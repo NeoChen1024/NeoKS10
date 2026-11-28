@@ -316,6 +316,18 @@ microword:
   NOT(G3+G2+G1+G0) and G = NOT(G3+P3G2+P3P2G1+P3P2P1P0) **[manual]**
   (The Am2900 Family Data Book, 1978, Am2901A, Figure 8). So a logic
   function also has a defined CARRY OUT and CARRY 02.
+- Design decision 2026-11-28: the model computes F, CARRY OUT and CARRY
+  02 for the whole word (`alu.rs`, `Alu::function`), not slice by
+  slice. The model is for the microcode, and the result is the same.
+  An arithmetic function is a sum in two halves, with the carry between
+  them; a logic function takes G and P of each slice from the terms
+  above. Before the change, a comparison with the loop over the slices
+  on 20 million random cases found no difference. **[measured]**
+  2026-11-28, the test `its_boot` of `ks10-core-uop` alone, release: 224.6 s
+  with the loop over the slices, 113.8 s with the whole word, and
+  108.9 s when the clock also takes F of D = 0 from the work before the
+  clock. The three runs had the same counts of instructions,
+  microcycles and cache hits.
 - The 2901 shift pins: RAM0 and Q0 are outputs in RAMQD and RAMD, RAM3
   and Q3 in RAMQU, RAM3 in RAMU, and all four are inputs in the other
   destinations **[manual]** (Am2901A, Figure 4). Thus the line QR 37 is

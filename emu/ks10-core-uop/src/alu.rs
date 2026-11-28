@@ -1,5 +1,5 @@
 //! The arithmetic unit: ten Am2901 slices of 4 bits, the 2902 carry
-//! lookahead and the shift mixers (docs/microcode-model.md, "Arithmetic
+//! lookahead and the shift mixers, computed for the whole word (docs/microcode-model.md, "Arithmetic
 //! unit" and "Shifts").
 //!
 //! The unit has 40 bits, numbered −2 to 37. Index 0 of a [`W40`] (its most
@@ -18,6 +18,8 @@ const LEFT: u64 = 0xF_FFFF_u64 << 20;
 /// The right half: bits 18 to 37, the five slices of DPE2.
 const RIGHT: u64 = 0xF_FFFF;
 const ALL: u64 = LEFT | RIGHT;
+/// The low bit of each slice of 4 bits.
+const SLICE_LOW: u64 = 0x11_1111_1111;
 
 /// The value of a 36-bit word at the D input.
 pub fn d_input(w: W36) -> W40 {
@@ -112,6 +114,18 @@ impl Outputs {
     }
 }
 
+/// The results of a microinstruction before the clock, from the
+/// registers and the controls ([`Alu::early`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Early {
+    /// Y if it does not depend on D ([`Alu::y_without_d`]).
+    pub y: Option<W40>,
+    /// Y with the D input of a word of all zeros and of all ones.
+    pub bounds: (W40, W40),
+    /// F and the carries with D = 0.
+    zero: (u64, bool, bool),
+}
+
 /// The 16 registers and Q of the ten slices.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Alu {
@@ -150,13 +164,17 @@ impl Alu {
 
     /// The function output F and the carries, with D at the D input.
     ///
-    /// Each slice gives G and P by the table "Logic functions for G, P,
-    /// Cn+4, and OVR" **[manual]** (The Am2900 Family Data Book, 1978,
-    /// Am2901A, Figure 8). The 2902 chips of DPE2 combine them: the carry
-    /// out of a slice is G + P·(its carry in), the carry into bit 37 is
-    /// CARRY IN, and the carry from the slice of bits 18–21 into the slice
-    /// of bits 14–17 goes through P2 of E711, which `SPEC/INHCRY18` turns
-    /// off **[manual]** (M8620-0-DPE2 rev A1).
+    /// The model computes the result of the ten slices for the whole
+    /// word. Design decision 2026-11-28: the model follows the
+    /// microcode, not the bit slices; a loop over the slices took two
+    /// thirds of the time of a microcycle, and this form gives the same
+    /// F and carries. The carries are those of the table "Logic functions
+    /// for G, P, Cn+4, and OVR" **[manual]** (The Am2900 Family Data Book,
+    /// 1978, Am2901A, Figure 8). The 2902 chips of DPE2 combine them: the
+    /// carry out of a slice is G + P·(its carry in), the carry into bit 37
+    /// is CARRY IN, and the carry from the slice of bits 18–21 into the
+    /// slice of bits 14–17 goes through P2 of E711, which `SPEC/INHCRY18`
+    /// turns off **[manual]** (M8620-0-DPE2 rev A1).
     fn function(&self, c: &Controls, d: W40) -> (u64, bool, bool) {
         let a = self.reg[usize::from(c.a & 15)].get();
         let b = self.reg[usize::from(c.b & 15)].get();
@@ -172,79 +190,95 @@ impl Alu {
             2 => (r, !s & ALL),
             _ => (r, s),
         };
-        let mut f = 0u64;
+        if func <= 2 {
+            // ADD, SUBR, SUBS: the sum of the two operands of Figure 8
+            // and CARRY IN. The carry out of a slice is the carry of the
+            // sum there. The right half (bits 18–37) gives the carry into
+            // the left half, unless SPEC/INHCRY18 stops it.
+            let low = (gr & RIGHT) + (gs & RIGHT) + u64::from(c.carry_in);
+            let into_left = u64::from(low >> 20 != 0 && !c.inhibit_carry_18);
+            let (hr, hs) = (gr >> 20, gs >> 20);
+            let high = hr + hs + into_left;
+            let f = (high << 20 | (low & RIGHT)) & ALL;
+            // CARRY 02: the carry out of bits 02–17, the low 16 bits of
+            // the left half.
+            let carry_02 = (hr & 0xFFFF) + (hs & 0xFFFF) + into_left > 0xFFFF;
+            return (f, high >> 20 != 0, carry_02);
+        }
+        let f = match func {
+            3 => r | s,
+            4 => r & s,
+            5 => !r & s,
+            6 => r ^ s,
+            _ => !(r ^ s),
+        } & ALL;
+        // G and P of each slice, in the low bit of its 4 bits.
+        let (p, g) = (gr | gs, gr & gs);
+        let all = |v: u64| v & (v >> 1) & (v >> 2) & (v >> 3) & SLICE_LOW;
+        let any = |v: u64| (v | (v >> 1) | (v >> 2) | (v >> 3)) & SLICE_LOW;
+        let (big_g, big_p) = match func {
+            3 => (!all(p) & SLICE_LOW, SLICE_LOW),
+            4 | 5 => (any(g), SLICE_LOW),
+            // R⊽S (and R⊻S with R̄): the last term has P0, not G0.
+            _ => {
+                let x = ((g >> 3)
+                    | ((p >> 3) & (g >> 2))
+                    | ((p >> 3) & (p >> 2) & (g >> 1))
+                    | ((p >> 3) & (p >> 2) & (p >> 1) & p))
+                    & SLICE_LOW;
+                (!x & SLICE_LOW, !any(g) & SLICE_LOW)
+            }
+        };
+        // The carry chain from the slice of bits 34–37 (shift 0) to the
+        // slice of bits −2 to 01 (shift 36).
         let mut carry = c.carry_in;
-        let (mut carry_02, mut carry_out) = (false, false);
-        // Slice 9 holds bits 34–37 (shift 0–3), slice 0 bits −2 to 01.
-        for slice in (0..10u32).rev() {
-            let sh = 4 * (9 - slice);
-            let (ri, si) = ((gr >> sh) & 15, (gs >> sh) & 15);
-            let (p, g) = (ri | si, ri & si);
-            let pb = |i: u32| (p >> i) & 1 != 0;
-            let gb = |i: u32| (g >> i) & 1 != 0;
-            let lookahead = gb(3)
-                || (pb(3) && gb(2))
-                || (pb(3) && pb(2) && gb(1))
-                || (pb(3) && pb(2) && pb(1) && gb(0));
-            let (big_g, big_p) = match func {
-                0..=2 => (lookahead, p == 15),
-                3 => (p != 15, true),
-                4 | 5 => (g != 0, true),
-                // R⊽S (and R⊻S with R̄): the last term has P0, not G0.
-                _ => {
-                    let x = gb(3)
-                        || (pb(3) && gb(2))
-                        || (pb(3) && pb(2) && gb(1))
-                        || (pb(3) && pb(2) && pb(1) && pb(0));
-                    (!x, g == 0)
-                }
-            };
-            let (x, y) = ((r >> sh) & 15, (s >> sh) & 15);
-            let fi = match func {
-                0 => x + y + u64::from(carry),
-                1 => y + (!x & 15) + u64::from(carry),
-                2 => x + (!y & 15) + u64::from(carry),
-                3 => x | y,
-                4 => x & y,
-                5 => !x & y,
-                6 => x ^ y,
-                _ => !(x ^ y),
-            } & 15;
-            f |= fi << sh;
-            let out = big_g || (big_p && carry);
-            if slice == 1 {
+        let mut carry_02 = false;
+        for sh in (0..40).step_by(4) {
+            let out = (big_g >> sh) & 1 != 0 || ((big_p >> sh) & 1 != 0 && carry);
+            if sh == 32 {
                 carry_02 = out;
             }
-            if slice == 0 {
-                carry_out = out;
-            }
-            carry = if slice == 5 {
-                out && !c.inhibit_carry_18
-            } else {
-                out
-            };
+            carry = out && !(sh == 16 && c.inhibit_carry_18);
         }
-        (f, carry_out, carry_02)
+        (f, carry, carry_02)
     }
 
     /// The output Y before the registers change, if it does not depend on
     /// D: `DEST/A` selects the A register, no source uses D, or the
     /// function gives the same Y for every D.
     pub fn y_without_d(&self, c: &Controls) -> Option<W40> {
-        if c.dest & 7 == 0 {
-            return Some(self.reg[usize::from(c.a & 15)]);
+        self.early(c).y
+    }
+
+    /// The results before the clock that do not need the DBus
+    /// ([`Early`]).
+    pub fn early(&self, c: &Controls) -> Early {
+        let zero = self.function(c, W40::ZERO);
+        let y_zero = W40::wrap(self.select_y(c, zero.0));
+        if !uses_d(c.src_left) && !uses_d(c.src_right) {
+            return Early {
+                y: Some(y_zero),
+                bounds: (y_zero, y_zero),
+                zero,
+            };
         }
-        let zero = self.function(c, W40::ZERO).0;
-        if uses_d(c.src_left) || uses_d(c.src_right) {
+        let y_ones = W40::wrap(self.select_y(c, self.function(c, d_input(W36::ONES)).0));
+        let y = if c.dest & 7 == 0 {
+            Some(y_zero)
+        } else {
             // D is one operand of each function. A function of D and a
             // fixed operand gives the same result for D = 0 and D = all
             // ones only if it does not depend on D: OR with all ones, AND
             // with 0, and NOT R AND S with S = 0. The sums, differences and
             // exclusive ORs differ for the two values.
             let ones = self.function(c, W40::ONES).0;
-            return (zero == ones).then_some(W40::wrap(zero));
+            (zero.0 == ones).then_some(y_zero)
+        };
+        Early {
+            y,
+            bounds: (y_zero, y_ones),
+            zero,
         }
-        Some(W40::wrap(zero))
     }
 
     /// The output Y for a D input, before the registers change.
@@ -263,7 +297,25 @@ impl Alu {
 
     /// Run one microinstruction: compute F and Y, and clock the registers.
     pub fn step(&mut self, c: &Controls, d: W40) -> Outputs {
-        let (f, carry_out, carry_02) = self.function(c, d);
+        let r = self.function(c, d);
+        self.clock(c, r)
+    }
+
+    /// [`Alu::step`] after [`Alu::early`] with the same registers and
+    /// controls: if F does not depend on D, or D is 0, it takes F and the
+    /// carries from `early`.
+    pub fn step_after(&mut self, c: &Controls, d: W40, early: &Early) -> Outputs {
+        let r = if d == W40::ZERO || (!uses_d(c.src_left) && !uses_d(c.src_right)) {
+            debug_assert_eq!(early.zero, self.function(c, d));
+            early.zero
+        } else {
+            self.function(c, d)
+        };
+        self.clock(c, r)
+    }
+
+    /// Clock the registers with F and the carries of the function.
+    fn clock(&mut self, c: &Controls, (f, carry_out, carry_02): (u64, bool, bool)) -> Outputs {
         let q = self.q.get();
         let dest = c.dest & 7;
         let y = self.select_y(c, f);
@@ -487,6 +539,48 @@ mod tests {
         u.reg[2] = W40::ZERO;
         let o = u.step(&ctl(4, 1, 3), W40::ZERO);
         assert!(!o.carry_out);
+    }
+
+    // Figure 8 of the Am2901A, worked by hand for single slices. The
+    // value bit k is bit 37 − k of the unit: bits 02–17 are value bits
+    // 20–35, and the slice of bits −2 to 01 is value bits 36–39.
+    #[test]
+    fn the_carries_of_one_slice_follow_the_data_sheet() {
+        let mut u = Alu::new(W40::ZERO);
+        let run = |u: &mut Alu, func: u8, r: u64, s: u64, carry_in: bool, inhibit: bool| {
+            u.reg[1] = W40::wrap(r);
+            u.reg[2] = W40::wrap(s);
+            let c = Controls {
+                carry_in,
+                inhibit_carry_18: inhibit,
+                ..ctl(func, 1, 3)
+            };
+            let o = u.step(&c, W40::ZERO);
+            (o.carry_02, o.carry_out)
+        };
+        // ADD: bits 02–17 all ones and nothing added: no carry into bit
+        // 01. Plus 1 at bit 17: CARRY 02, but no CARRY OUT.
+        assert_eq!(
+            run(&mut u, 0, 0xFFFF << 20, 0, false, false),
+            (false, false)
+        );
+        assert_eq!(
+            run(&mut u, 0, 0xFFFF << 20, 1 << 20, false, false),
+            (true, false)
+        );
+        // AND (P = 1, G = G3+G2+G1+G0): a common bit only in the slice of
+        // bits 02–05 generates there: CARRY 02 and CARRY OUT.
+        assert_eq!(run(&mut u, 4, 1 << 32, 1 << 32, false, false), (true, true));
+        // A common bit at bit 37 generates in the slice of bits 34–37;
+        // SPEC/INHCRY18 stops the carry at bit 18.
+        assert_eq!(run(&mut u, 4, 1, 1, false, false), (true, true));
+        assert_eq!(run(&mut u, 4, 1, 1, false, true), (false, false));
+        assert_eq!(run(&mut u, 4, 0, 0, true, true), (false, false));
+        // EXNOR with R all ones and S = 0: in each slice P3P2P1P0 = 1 and
+        // G = 0, so G = NOT(... + P3P2P1P0) = 0 and P = 1: the carry in
+        // passes through every slice.
+        assert_eq!(run(&mut u, 7, ALL, 0, false, false), (false, false));
+        assert_eq!(run(&mut u, 7, ALL, 0, true, false), (true, true));
     }
 
     #[test]

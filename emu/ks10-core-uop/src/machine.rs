@@ -818,7 +818,8 @@ impl Machine {
         };
 
         // DP before the clock, where it does not depend on the DBus.
-        let dp_early = self.alu.y_without_d(&c);
+        let early = self.alu.early(&c);
+        let dp_early = early.y;
         let uses_d = alu::uses_d(c.src_left) || alu::uses_d(c.src_right);
 
         // Memory control before the clock: the registers hold the values
@@ -923,10 +924,7 @@ impl Machine {
         let dbus_needed = uses_d || ram_write || ir_load || xr_load;
         // DP with D all 0 and all 1: the bits that agree do not depend on
         // the DBus ([`Machine::dbm`], input 2).
-        self.dp_bounds = Some((
-            alu::word(self.alu.y(&c, alu::d_input(W36::ZERO))),
-            alu::word(self.alu.y(&c, alu::d_input(W36::ONES))),
-        ));
+        self.dp_bounds = Some((alu::word(early.bounds.0), alu::word(early.bounds.1)));
         let dbus = if dbus_needed {
             Some(self.dbus(mw, dp_early, force_ramfile)?)
         } else {
@@ -982,7 +980,7 @@ impl Machine {
         }
         let undefined = self.byte_loop.take();
         let before = undefined.map(|_| self.alu.clone());
-        let out = self.alu.step(&c, d_in);
+        let out = self.alu.step_after(&c, d_in, &early);
         if let Some(mut alt) = loop_alu {
             let alt_out = alt.step(&c, d_in);
             if alt != self.alu || alt_out != out {
