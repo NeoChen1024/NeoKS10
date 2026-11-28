@@ -50,8 +50,12 @@ pub enum Input {
         unit: usize,
         path: PathBuf,
         read_only: bool,
+        /// Make a new empty image first (`image::create`); the file must
+        /// not exist.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        create: bool,
         /// The SHA-256 of the image when the record was made: a replay
-        /// checks that its image is the same.
+        /// checks that its image is the same. A new image has none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sha256: Option<String>,
     },
@@ -393,8 +397,16 @@ impl Engine {
     pub fn input(&mut self, i: Input) -> Result<String, String> {
         if let Some(w) = &mut self.record {
             let mut input = i.clone();
-            if let Input::Attach { path, sha256, .. } = &mut input {
-                *sha256 = Some(sha256_file(path)?);
+            if let Input::Attach {
+                path,
+                sha256,
+                create,
+                ..
+            } = &mut input
+            {
+                if !*create {
+                    *sha256 = Some(sha256_file(path)?);
+                }
                 let base = self.opts.record.as_deref().and_then(Path::parent);
                 let base = base
                     .filter(|b| !b.as_os_str().is_empty())
@@ -435,8 +447,15 @@ impl Engine {
                 unit,
                 path,
                 read_only,
+                create,
                 ..
             } => {
+                if create {
+                    if read_only {
+                        return Err("--create makes an image to write; it cannot be --ro".into());
+                    }
+                    crate::image::create(kind, &path)?;
+                }
                 let f = Self::open(&path, read_only)?;
                 match kind {
                     Kind::Disk => self.m.io.disk.attach(unit, f, read_only),
@@ -644,11 +663,13 @@ impl Engine {
                 unit,
                 path,
                 read_only,
+                create,
             } => r(self.input(Input::Attach {
                 kind: Kind::Disk,
                 unit,
                 path: absolute(&path),
                 read_only,
+                create,
                 sha256: None,
             })),
             Command::DiskDetach(u) => r(self.input(Input::Detach {
@@ -659,11 +680,13 @@ impl Engine {
                 unit,
                 path,
                 read_only,
+                create,
             } => r(self.input(Input::Attach {
                 kind: Kind::Tape,
                 unit,
                 path: absolute(&path),
                 read_only,
+                create,
                 sha256: None,
             })),
             Command::TapeUnmount(u) => r(self.input(Input::Detach {
@@ -1510,6 +1533,42 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    // `--create` makes the image before the attach. The record keeps the
+    // flag and no SHA-256, so that a replay on a fresh directory makes
+    // the image again. An image that exists, or `--ro`, is refused.
+    #[test]
+    fn attach_with_create_makes_a_new_image() {
+        let dir = std::env::temp_dir().join(format!("neoks10-new-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rec = dir.join("run.rec");
+        let tape = dir.join("out.tape");
+        let attach = |path: &Path, read_only| Input::Attach {
+            kind: Kind::Tape,
+            unit: 0,
+            path: path.to_path_buf(),
+            read_only,
+            create: true,
+            sha256: None,
+        };
+        let mut a = Engine::new(options(Some(rec.clone()), None)).unwrap();
+        assert!(a.input(attach(&dir.join("ro.tape"), true)).is_err());
+        assert!(!dir.join("ro.tape").exists());
+        a.input(attach(&tape, false)).unwrap();
+        assert_eq!(std::fs::metadata(&tape).unwrap().len(), 0);
+        assert!(a.images[kind_index(Kind::Tape)][0].is_some());
+        assert!(
+            a.input(attach(&tape, false))
+                .unwrap_err()
+                .contains("exists")
+        );
+        a.input(Input::Quit).unwrap();
+        drop(a);
+        let text = std::fs::read_to_string(&rec).unwrap();
+        assert!(text.contains("\"create\":true"), "{text}");
+        assert!(!text.contains("sha256"), "{text}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     // The record has the SHA-256 of a mounted tape. A replay with the same
     // image mounts it; a replay after a change of one byte ends with exit
     // status 1 and does not mount it.
@@ -1526,6 +1585,7 @@ mod tests {
             unit: 0,
             path: tape.clone(),
             read_only: true,
+            create: false,
             sha256: None,
         })
         .unwrap();

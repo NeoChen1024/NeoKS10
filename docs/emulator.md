@@ -434,7 +434,7 @@ neoks10 run [CONFIG] [--control PATH | --no-control] [--record FILE]
 neoks10 console [--control PATH]
 neoks10 ctl [--control PATH] [--json] COMMAND...
 neoks10 help [--markdown]
-neoks10 image create rp06 FILE
+neoks10 image create rp06|tape FILE
 neoks10 image info FILE
 neoks10 image convert --from klh10 IN OUT
 neoks10 tape list FILE
@@ -455,14 +455,21 @@ neoks10 trace diff A B
   once are counted apart and not in the rate.
 - `--script` reads operator commands from a file (see [Scripts](#scripts)).
 - `help --markdown` writes `docs/console.md`; `make gen` runs it.
+- `image create` makes a new empty image. The file must not exist, so
+  that an image is never written over. An RP06 image is a sparse file of
+  the full size (`ks10_machine::rh11::IMAGE_BYTES`) and reads as zero
+  words. A tape image is empty: a tape at its load point with no data.
+  The flag `--create` of `disk attach` and `tape mount` does the same
+  before the attach. The record keeps the flag and no SHA-256, so a
+  replay on a fresh directory makes the image again.
 - `image convert` exists for KLH10 images; the step 0 images need no
   conversion.
 - `run` ends with `quit`. With `--no-control` and no terminal on stdin,
   it also ends when the processor stops.
 
 The first version (2026-11-27) has `run`, `console`, `ctl` and `help`.
-`--trace`, `--cpu` and the subcommands `image`, `tape` and `trace` come
-later.
+`image create` came on 2026-11-28. `--trace`, `--cpu`, `image info`,
+`image convert` and the subcommands `tape` and `trace` come later.
 `docs/console.md` lists the commands that exist.
 
 ### Operator console

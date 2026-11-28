@@ -46,6 +46,11 @@ const DT_RP06: u16 = 0o20022;
 const WORDS: usize = rp06::WORDS_PER_SECTOR as usize;
 const SECTORS: u32 = rp06::CYLINDERS * rp06::TRACKS * rp06::SECTORS;
 
+/// The bytes of a full RP06 image: 8 bytes for each word of each sector.
+/// A shorter image reads as zero words after its end, and a write makes
+/// it longer.
+pub const IMAGE_BYTES: u64 = SECTORS as u64 * WORDS as u64 * 8;
+
 /// One RP06 drive.
 pub struct Rp06 {
     /// The function and GO of CS1 (bits 0 to 5).

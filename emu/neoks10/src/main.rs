@@ -5,6 +5,7 @@ mod config;
 mod control;
 mod dz;
 mod engine;
+mod image;
 mod script;
 mod term;
 
@@ -22,6 +23,7 @@ usage: neoks10 run [CONFIG] [--control PATH | --no-control] [--record FILE]
        neoks10 console [--control PATH]
        neoks10 ctl [--control PATH] [--json] COMMAND...
        neoks10 help [--markdown]
+       neoks10 image create rp06|tape FILE
 
 In `run`, Ctrl-] opens the operator prompt; `help` there lists the commands.
 Pace: `normal` takes the clock of the KS10 from the wall clock (as SIMH
@@ -32,7 +34,8 @@ uses `normal`; with --record it needs --pace fast or realtime. A run with
 `fast`.
 `run` listens on the control socket neoks10.sock in the directory of CONFIG
 (or the current directory). `console` and `ctl` use NEOKS10_CONTROL, or
-neoks10.sock in the current directory, if --control is not given.";
+neoks10.sock in the current directory, if --control is not given.
+`image create` makes a new empty image; the file must not exist.";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -40,6 +43,7 @@ fn main() {
         Some("run") => run(&args[1..]),
         Some("console") => control::console(&args[1..]),
         Some("ctl") => control::ctl(&args[1..]),
+        Some("image") => image::cli(&args[1..]),
         Some("help") => {
             if args.get(1).is_some_and(|a| a == "--markdown") {
                 print!("{}", cmd::markdown());
@@ -172,6 +176,7 @@ fn run(args: &[String]) -> Result<i32, String> {
                     unit,
                     path,
                     read_only: img.read_only,
+                    create: false,
                     sha256: None,
                 })?;
             }

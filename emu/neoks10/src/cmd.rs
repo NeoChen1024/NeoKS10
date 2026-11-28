@@ -169,8 +169,9 @@ pub const SPECS: &[Spec] = &[
             Lit("attach"),
             File(DISK_FILES),
             Flag("--ro"),
+            Flag("--create"),
         ],
-        help: "Attach a disk image to a unit",
+        help: "Attach a disk image to a unit; --create makes a new image",
         halted: false,
     },
     Spec {
@@ -187,8 +188,9 @@ pub const SPECS: &[Spec] = &[
             Lit("mount"),
             File(TAPE_FILES),
             Flag("--ro"),
+            Flag("--create"),
         ],
-        help: "Mount a tape image at the load point",
+        help: "Mount a tape image at the load point; --create makes a new image",
         halted: false,
     },
     Spec {
@@ -345,12 +347,14 @@ pub enum Command {
         unit: usize,
         path: String,
         read_only: bool,
+        create: bool,
     },
     DiskDetach(usize),
     TapeMount {
         unit: usize,
         path: String,
         read_only: bool,
+        create: bool,
     },
     TapeUnmount(usize),
     MemExamine(Space, u32, u32),
@@ -773,12 +777,14 @@ fn build(id: Id, v: Vec<Val>) -> Result<Command, String> {
             unit: unit(),
             path: path(),
             read_only: flag("--ro"),
+            create: flag("--create"),
         },
         Id::DiskDetach => Command::DiskDetach(unit()),
         Id::TapeMount => Command::TapeMount {
             unit: unit(),
             path: path(),
             read_only: flag("--ro"),
+            create: flag("--create"),
         },
         Id::TapeUnmount => Command::TapeUnmount(unit()),
         Id::MemExamine => {
@@ -1044,7 +1050,17 @@ mod tests {
             Some(Command::TapeMount {
                 unit: 2,
                 path: "my tapes/minsys.tape".into(),
-                read_only: true
+                read_only: true,
+                create: false
+            })
+        );
+        assert_eq!(
+            parse("disk 0 attach rp0.dsk --create").unwrap(),
+            Some(Command::DiskAttach {
+                unit: 0,
+                path: "rp0.dsk".into(),
+                read_only: false,
+                create: true
             })
         );
         assert_eq!(parse("boot disk").unwrap(), Some(Command::BootDisk(0)));
@@ -1166,7 +1182,7 @@ mod tests {
     fn help_lists_all() {
         let h = help();
         assert_eq!(h.lines().count(), SPECS.len());
-        assert!(h.contains("tape UNIT mount FILE [--ro]"));
+        assert!(h.contains("tape UNIT mount FILE [--ro] [--create]"));
         assert!(markdown().contains("| `mem deposit ADDR WORD` |"));
     }
 }
