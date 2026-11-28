@@ -728,10 +728,16 @@ the build prints `MAIN BUILD SCRIPT DONE`. It is not a measurement of
 speed: `make mips` measures the speed. **[measured]** 2026-11-28, one
 run each:
 
-| Settings | Wall time | User CPU time |
-|---|---|---|
-| `--pace fast --mips 30`, a wait of 3400000 instructions | 1063 s | 55 s |
-| `--pace normal`, a wait of 0.1 s of host time | 4135 s | 66 s |
+| Settings | Wall time |
+|---|---|
+| `--pace fast --mips 30`, a wait of 3400000 instructions | 1063 s |
+| `--pace normal`, a wait of 0.1 s of host time | 4135 s |
+
+**[measured]** 2026-11-28, one more run with `--pace fast --mips 30`
+and `run --stats` (1029 s of wall time): the two runs of `neoks10` did
+31921602889 instructions one by one and 936886541693 passes of the idle
+loop at once. Thus, with `--pace fast`, the soft core works for most of
+the wall time.
 
 ### DZ11 lines
 
