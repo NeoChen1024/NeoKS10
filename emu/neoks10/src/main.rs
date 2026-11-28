@@ -3,6 +3,7 @@
 mod cmd;
 mod config;
 mod control;
+mod cpu;
 mod dz;
 mod engine;
 mod image;
@@ -19,7 +20,7 @@ use engine::{Engine, Input, Kind, Options, Out, Pace, Request};
 const USAGE: &str = "\
 usage: neoks10 run [CONFIG] [--control PATH | --no-control] [--record FILE]
                    [--replay FILE] [--script FILE] [--pace normal|fast|realtime]
-                   [--no-idle] [--mips N] [--stats]
+                   [--no-idle] [--cpu soft|uop] [--mips N] [--stats]
        neoks10 console [--control PATH]
        neoks10 ctl [--control PATH] [--json] COMMAND...
        neoks10 help [--markdown]
@@ -35,9 +36,12 @@ uses `normal`; with --record it needs --pace fast or realtime. A run with
 `run` listens on the control socket neoks10.sock in the directory of CONFIG
 (or the current directory). `console` and `ctl` use NEOKS10_CONTROL, or
 neoks10.sock in the current directory, if --control is not given.
-`--mips N` gives the guest N instructions for each µs of virtual time
-(default 1): it sets the rate of the clock in `fast` and `realtime`, and of
-the idle passes in `normal`. A replay takes it from its record.
+`--cpu` selects the processor: `soft`, the software processor (default),
+or `uop`, the microcode-level model. `--mips N` gives the guest N
+instructions for each µs of virtual time (default 1, at most 3 decimals,
+up to 1000): it sets the rate of the clock in `fast` and `realtime`, and of
+the idle passes in `normal`. Both override `[machine]` of CONFIG. A replay
+takes both from its record.
 `image create` makes a new empty image; the file must not exist.";
 
 fn main() {
@@ -76,8 +80,10 @@ struct RunArgs {
     /// `--pace`; else the default of the run.
     pace: Option<Pace>,
     idle: bool,
-    /// `--mips`: instructions for each µs of virtual time.
-    mips: Option<u64>,
+    /// `--cpu`.
+    cpu: Option<cpu::Kind>,
+    /// `--mips`, as instructions for each millisecond of virtual time.
+    per_ms: Option<u64>,
     control: Option<PathBuf>,
     no_control: bool,
     script: Option<PathBuf>,
@@ -91,7 +97,8 @@ fn run_args(args: &[String]) -> Result<RunArgs, String> {
         replay: None,
         pace: None,
         idle: true,
-        mips: None,
+        cpu: None,
+        per_ms: None,
         control: None,
         no_control: false,
         script: None,
@@ -116,18 +123,13 @@ fn run_args(args: &[String]) -> Result<RunArgs, String> {
                 })
             }
             "--no-idle" => r.idle = false,
-            "--mips" => {
-                r.mips = Some(
-                    it.next()
-                        .and_then(|n| n.parse().ok())
-                        .ok_or("--mips needs a number")?,
-                )
-            }
+            "--mips" => r.per_ms = Some(per_ms(it.next().map_or("", String::as_str))?),
+            "--cpu" => r.cpu = Some(cpu::Kind::parse(it.next().map_or("", String::as_str))?),
             "--stats" => r.stats = true,
             "--control" => r.control = Some(value("--control")?),
             "--no-control" => r.no_control = true,
             "--script" => r.script = Some(value("--script")?),
-            "--trace" | "--cpu" => {
+            "--trace" => {
                 return Err(format!("{a} is not in this version yet"));
             }
             x if x.starts_with('-') => return Err(format!("unknown option {x}\n{USAGE}")),
@@ -142,10 +144,38 @@ fn run_args(args: &[String]) -> Result<RunArgs, String> {
     if r.record.is_some() && r.replay.is_some() {
         return Err("--record and --replay together are not possible".into());
     }
-    if r.mips.is_some() && r.replay.is_some() {
+    if r.per_ms.is_some() && r.replay.is_some() {
         return Err("--mips with --replay is not possible: the record has the rate".into());
     }
+    if r.cpu.is_some() && r.replay.is_some() {
+        return Err("--cpu with --replay is not possible: the record has the processor".into());
+    }
     Ok(r)
+}
+
+/// `--mips N`: N instructions for each µs, with at most 3 decimals, as
+/// instructions for each millisecond.
+fn per_ms(s: &str) -> Result<u64, String> {
+    let bad = || format!("--mips \"{s}\": a number of 0.001 to 1000 with at most 3 decimals");
+    let (int, frac) = s.split_once('.').unwrap_or((s, ""));
+    let digits = |t: &str| t.bytes().all(|b| b.is_ascii_digit());
+    if int.is_empty() && frac.is_empty() || !digits(int) || !digits(frac) || frac.len() > 3 {
+        return Err(bad());
+    }
+    let int: u64 = if int.is_empty() {
+        0
+    } else {
+        int.parse().map_err(|_| bad())?
+    };
+    let frac: u64 = format!("{frac:0<3}").parse().map_err(|_| bad())?;
+    let n = int
+        .checked_mul(1000)
+        .and_then(|n| n.checked_add(frac))
+        .ok_or_else(bad)?;
+    if !(1..=engine::MAX_PER_MS).contains(&n) {
+        return Err(bad());
+    }
+    Ok(n)
 }
 
 fn run(args: &[String]) -> Result<i32, String> {
@@ -182,12 +212,14 @@ fn run(args: &[String]) -> Result<i32, String> {
         record: a.record,
         replay: a.replay,
     })?;
-    // The rate and the configuration are inputs too: a replay has them in
-    // its record.
-    if let Some(n) = a.mips {
-        e.input(Input::Mips(n))?;
-    }
+    // The processor, the rate and the configuration are inputs too: a
+    // replay has them in its record.
     if !e.replaying() {
+        let kind = a.cpu.or(cfg.machine.cpu).unwrap_or_default();
+        e.input(Input::Cpu(kind))?;
+        if let Some(n) = a.per_ms.or(cfg.machine.instructions_per_ms) {
+            e.input(Input::Rate { per_ms: n })?;
+        }
         for (kind, map) in [(Kind::Disk, &cfg.disk), (Kind::Tape, &cfg.tape)] {
             for (unit, img) in Config::units(map) {
                 let path = std::path::absolute(cfg.path(&img.image)).map_err(|x| x.to_string())?;
@@ -315,6 +347,31 @@ fn stats(count: u64, skipped: u64, time: std::time::Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // --mips gives instructions for each µs with at most 3 decimals; the
+    // engine takes them for each ms.
+    #[test]
+    fn mips_are_read_as_instructions_for_each_millisecond() {
+        assert_eq!(per_ms("30"), Ok(30_000));
+        assert_eq!(per_ms("0.3"), Ok(300));
+        assert_eq!(per_ms(".25"), Ok(250));
+        assert_eq!(per_ms("1.5"), Ok(1500));
+        assert_eq!(per_ms("0.001"), Ok(1));
+        assert_eq!(per_ms("1000"), Ok(1_000_000));
+        for bad in [
+            "",
+            ".",
+            "0",
+            "0.0001",
+            "1000.001",
+            "-1",
+            "1e3",
+            "3,5",
+            "99999999999999999999",
+        ] {
+            assert!(per_ms(bad).is_err(), "{bad:?}");
+        }
+    }
 
     #[test]
     fn stats_count_only_the_instructions_done_one_by_one() {

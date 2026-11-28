@@ -1,0 +1,383 @@
+//! The processor of a run: the software processor (`ks10-core-soft`) or
+//! the microcode-level model (`ks10-core-uop`), with the same devices of
+//! `ks10-machine` (docs/emulator.md, "Program structure").
+
+use ks10_machine::boot::{self, BootError};
+use ks10_machine::console::Console;
+use ks10_machine::unibus::Io;
+use pdp10::{Half, W36};
+use serde::{Deserialize, Serialize};
+
+/// The processor of a run (`[machine] cpu`, `run --cpu`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    #[default]
+    Soft,
+    Uop,
+}
+
+impl Kind {
+    pub fn parse(s: &str) -> Result<Kind, String> {
+        match s {
+            "soft" => Ok(Kind::Soft),
+            "uop" => Ok(Kind::Uop),
+            _ => Err(format!("cpu \"{s}\": soft or uop expected")),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Soft => "soft",
+            Kind::Uop => "uop",
+        }
+    }
+}
+
+/// The most microcycles of one instruction of the model in `step`. The
+/// longest instruction of the ITS boot is a BLT that clears memory: about
+/// 1.05 million microcycles (`ks10-core-uop/tests/its_boot.rs`).
+const STALL_CYCLES: u64 = 10_000_000;
+
+pub enum Cpu {
+    Soft(Box<ks10_core_soft::Machine>),
+    Uop(Box<ks10_core_uop::machine::Machine>),
+}
+
+impl Cpu {
+    pub fn new(kind: Kind) -> Cpu {
+        match kind {
+            Kind::Soft => Cpu::Soft(Box::new(ks10_core_soft::Machine::new())),
+            Kind::Uop => Cpu::Uop(Box::new(ks10_core_uop::machine::Machine::its(
+                ks10_core_uop::alu::W40::ZERO,
+            ))),
+        }
+    }
+
+    pub fn kind(&self) -> Kind {
+        match self {
+            Cpu::Soft(_) => Kind::Soft,
+            Cpu::Uop(_) => Kind::Uop,
+        }
+    }
+
+    /// The device time: the instruction count of the software processor,
+    /// `Machine::now` of the model. The record stamps inputs with it.
+    pub fn count(&self) -> u64 {
+        match self {
+            Cpu::Soft(m) => m.count,
+            Cpu::Uop(m) => m.now(),
+        }
+    }
+
+    pub fn console(&self) -> &Console {
+        match self {
+            Cpu::Soft(m) => &m.console,
+            Cpu::Uop(m) => &m.cty,
+        }
+    }
+
+    pub fn console_mut(&mut self) -> &mut Console {
+        match self {
+            Cpu::Soft(m) => &mut m.console,
+            Cpu::Uop(m) => &mut m.cty,
+        }
+    }
+
+    pub fn io(&mut self) -> &mut Io {
+        match self {
+            Cpu::Soft(m) => &mut m.io,
+            Cpu::Uop(m) => &mut m.io,
+        }
+    }
+
+    pub fn io_ref(&self) -> &Io {
+        match self {
+            Cpu::Soft(m) => &m.io,
+            Cpu::Uop(m) => &m.io,
+        }
+    }
+
+    /// The state of the devices changed from outside a step. The model
+    /// runs the devices at each instruction, so it needs no call.
+    pub fn wake(&mut self) {
+        if let Cpu::Soft(m) = self {
+            m.wake();
+        }
+    }
+
+    /// The 1 ms ticks come from the host (`--pace normal`).
+    pub fn set_wall_clock(&mut self, on: bool) {
+        match self {
+            Cpu::Soft(m) => m.wall_clock = on,
+            Cpu::Uop(m) => m.wall_clock = on,
+        }
+    }
+
+    /// One tick of the wall clock; true if the caller must give the
+    /// processor instructions before the next one.
+    pub fn tick(&mut self) -> bool {
+        match self {
+            Cpu::Soft(m) => m.tick(),
+            Cpu::Uop(m) => m.tick(),
+        }
+    }
+
+    /// Units of device time in one millisecond.
+    pub fn per_ms(&self) -> u64 {
+        match self {
+            Cpu::Soft(m) => m.timer.per_ms,
+            Cpu::Uop(m) => m.per_ms,
+        }
+    }
+
+    pub fn set_per_ms(&mut self, n: u64) {
+        match self {
+            Cpu::Soft(m) => m.timer.per_ms = n,
+            Cpu::Uop(m) => m.per_ms = n,
+        }
+    }
+
+    /// One instruction. An error is a stop of the processor, as text.
+    pub fn step(&mut self) -> Result<(), String> {
+        match self {
+            Cpu::Soft(m) => m.step().map_err(soft_stop),
+            Cpu::Uop(m) if halted(m) => m.console_single().map_err(|s| s.to_string()),
+            Cpu::Uop(m) => {
+                let start = m.instructions;
+                let cycles = m.cycles;
+                while m.instructions == start {
+                    uop_step(m, |m| m.step().map(|()| 0))?;
+                    if m.cycles - cycles > STALL_CYCLES {
+                        return Err(format!(
+                            "no instruction for {STALL_CYCLES} microcycles, at {:04o}",
+                            m.upc
+                        ));
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// [`Cpu::step`], and the passes of the idle loop at once up to the
+    /// device time `limit`. Returns the passes done at once.
+    pub fn step_idle(&mut self, limit: u64) -> Result<u64, String> {
+        match self {
+            Cpu::Soft(m) => m.step_idle(limit).map_err(soft_stop),
+            Cpu::Uop(m) if m.in_idle_loop() => uop_step(m, |m| m.step_idle(limit)),
+            Cpu::Uop(_) => self.step().map(|()| 0),
+        }
+    }
+
+    /// The processor is in the idle loop of ITS.
+    pub fn idle(&self) -> bool {
+        match self {
+            Cpu::Soft(m) => m.idle(),
+            Cpu::Uop(m) => m.in_idle_loop(),
+        }
+    }
+
+    pub fn pc(&self) -> Half {
+        match self {
+            Cpu::Soft(m) => m.pc,
+            Cpu::Uop(m) => m.pc().rh(),
+        }
+    }
+
+    /// Paging is on, if the processor shows it: the model keeps it in
+    /// the microcode state, so it gives `None`.
+    pub fn paging(&self) -> Option<bool> {
+        match self {
+            Cpu::Soft(m) => Some(m.paging),
+            Cpu::Uop(_) => None,
+        }
+    }
+
+    /// Start the program at `addr`: the software processor sets the PC;
+    /// the model does the 8080 commands HA (if it runs) and ST.
+    pub fn start_at(&mut self, addr: u32) -> Result<(), String> {
+        match self {
+            Cpu::Soft(m) => {
+                m.pc = Half::wrap(u64::from(addr));
+                Ok(())
+            }
+            Cpu::Uop(m) => {
+                if !halted(m) {
+                    m.console_halt().map_err(|s| s.to_string())?;
+                }
+                boot::Processor::start_at(m.as_mut(), addr);
+                m.pending_stop.take().map_or(Ok(()), |s| Err(s.to_string()))
+            }
+        }
+    }
+
+    /// The operator halts the processor: the software processor only
+    /// stops; the model does the 8080 command HA, so that it halts at the
+    /// end of an instruction.
+    pub fn halt(&mut self) -> Result<(), String> {
+        match self {
+            Cpu::Uop(m) if !halted(m) => m.console_halt().map_err(|s| s.to_string()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Continue after a stop: the model leaves the halt loop with the
+    /// 8080 command CO.
+    pub fn resume(&mut self) {
+        if let Cpu::Uop(m) = self
+            && halted(m)
+        {
+            m.console_continue();
+        }
+    }
+
+    pub fn boot(&mut self, disk: bool, unit: u16) -> Result<(), BootError> {
+        match (self, disk) {
+            (Cpu::Soft(m), true) => boot::boot_disk(m.as_mut(), unit),
+            (Cpu::Soft(m), false) => boot::boot_tape(m.as_mut(), unit),
+            (Cpu::Uop(m), true) => boot::boot_disk(m.as_mut(), unit),
+            (Cpu::Uop(m), false) => boot::boot_tape(m.as_mut(), unit),
+        }
+    }
+
+    pub fn phys_read(&self, a: u32) -> Option<W36> {
+        match self {
+            Cpu::Soft(m) => m.phys_read(a).ok(),
+            Cpu::Uop(m) => m.memory.get(a as usize).copied(),
+        }
+    }
+
+    pub fn phys_write(&mut self, a: u32, w: W36) -> Result<(), String> {
+        let ok = match self {
+            Cpu::Soft(m) => m.phys_write(a, w).is_ok(),
+            Cpu::Uop(m) => m.memory.get_mut(a as usize).map(|v| *v = w).is_some(),
+        };
+        ok.then_some(()).ok_or_else(|| format!("{a:o}: no memory"))
+    }
+
+    /// AC `k` of the current block.
+    pub fn ac(&self, k: usize) -> W36 {
+        match self {
+            Cpu::Soft(m) => m.ac_get(k, false),
+            Cpu::Uop(m) => m.ac(k),
+        }
+    }
+
+    /// The physical address of a virtual address. The model has no
+    /// lookup of the page table for the operator.
+    pub fn peek(&self, a: u32, user: bool) -> Result<Option<u32>, String> {
+        match self {
+            Cpu::Soft(m) => Ok(ks10_core_soft::pager::peek(
+                m,
+                Half::wrap(u64::from(a)),
+                user,
+            )),
+            Cpu::Uop(_) => Err("a virtual address needs --cpu soft; give a physical one".into()),
+        }
+    }
+
+    /// The state for `cpu show`: lines of text after the first line, and
+    /// the fields for a program.
+    pub fn show(&self) -> (String, Vec<(&'static str, serde_json::Value)>) {
+        use serde_json::json;
+        let acs: Vec<String> = (0..16).map(|k| self.ac(k).halves_text()).collect();
+        let ac_text: String = acs
+            .chunks(4)
+            .enumerate()
+            .map(|(k, c)| format!("\nAC {:02o}: {}", 4 * k, c.join("  ")))
+            .collect();
+        match self {
+            Cpu::Soft(m) => {
+                // The time base in milliseconds (2^12 units for each).
+                let (hi, lo) = m.timer.read(m.count);
+                let clock = ((hi.get() << 35) | lo.get()) >> 12;
+                let text = format!(
+                    "flags {:06o}  clock {clock} ms  paging {}  PI {}\nEBR {}  UBR {}{ac_text}",
+                    m.flags.0,
+                    if m.paging { "on" } else { "off" },
+                    m.pi.word().halves_text(),
+                    m.ebr.halves_text(),
+                    m.ubr.halves_text(),
+                );
+                let fields = vec![
+                    ("flags", json!(format!("{:06o}", m.flags.0))),
+                    ("clock_ms", json!(clock)),
+                    ("paging", json!(m.paging)),
+                    ("ac", json!(acs)),
+                ];
+                (text, fields)
+            }
+            Cpu::Uop(m) => {
+                let text = format!(
+                    "microcycles {}  micro PC {:04o}  halt loop {}{ac_text}",
+                    m.cycles, m.upc, m.csl.halt_loop,
+                );
+                let fields = vec![
+                    ("microcycles", json!(m.cycles)),
+                    ("upc", json!(format!("{:04o}", m.upc))),
+                    ("halt_loop", json!(m.csl.halt_loop)),
+                    ("ac", json!(acs)),
+                ];
+                (text, fields)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+impl Cpu {
+    /// The software processor, for the tests of the engine.
+    pub fn soft(&mut self) -> &mut ks10_core_soft::Machine {
+        match self {
+            Cpu::Soft(m) => m,
+            Cpu::Uop(_) => panic!("the test needs the software processor"),
+        }
+    }
+
+    pub fn soft_ref(&self) -> &ks10_core_soft::Machine {
+        match self {
+            Cpu::Soft(m) => m,
+            Cpu::Uop(_) => panic!("the test needs the software processor"),
+        }
+    }
+}
+
+fn soft_stop(s: ks10_core_soft::Stop) -> String {
+    use ks10_core_soft::Stop;
+    match s {
+        Stop::Halt { pc, code } => format!("halt code {code:o} at PC {pc}"),
+        Stop::Unimplemented { pc, word } => {
+            format!(
+                "unimplemented instruction {} at PC {pc}",
+                word.halves_text()
+            )
+        }
+        Stop::Limit => "step limit".into(),
+    }
+}
+
+/// The model is halted: the microcode is in the halt loop, and the 8080
+/// has not set CONTINUE to leave it (inout, `HALTED`; cmds.m80, COCMD).
+fn halted(m: &ks10_core_uop::machine::Machine) -> bool {
+    m.csl.halt_loop && !m.csl.cont
+}
+
+/// A step of the model. When it enters the halt loop, the processor
+/// stopped: the microcode put the halt code in location 0 and the PC in
+/// location 1 (inout, `HALTED`).
+fn uop_step(
+    m: &mut ks10_core_uop::machine::Machine,
+    f: impl FnOnce(&mut ks10_core_uop::machine::Machine) -> Result<u64, ks10_core_uop::machine::Stop>,
+) -> Result<u64, String> {
+    let before = halted(m);
+    let n = f(m).map_err(|s| s.to_string())?;
+    if !before && halted(m) {
+        return Err(format!(
+            "halt code {:o} at PC {}",
+            m.memory[0].get(),
+            m.memory[1].rh()
+        ));
+    }
+    Ok(n)
+}

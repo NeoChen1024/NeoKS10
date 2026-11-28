@@ -2205,6 +2205,56 @@ impl Machine {
         Ok(())
     }
 
+    /// The console command HA **[its]** (cmds.m80, HACMD, HLTCM): RUN,
+    /// EXECUTE and CONTINUE 0 (a write of 212/0), then a wait for the halt
+    /// loop. The microcode halts at the end of the instruction (inout,
+    /// `HALTED`).
+    pub fn console_halt(&mut self) -> Result<(), Stop> {
+        let c = &mut self.csl;
+        (c.run, c.execute, c.cont) = (false, false, false);
+        if !self.run_until(CONSOLE_WAIT_CYCLES, |m| m.csl.halt_loop)? {
+            return Err(self.unmodelled("the microcode does not reach the halt loop after HA"));
+        }
+        Ok(())
+    }
+
+    /// The console command CO (cmds.m80, COCMD): CONTINUE and RUN (a write
+    /// of 212/5). The microcode leaves the halt loop.
+    pub fn console_continue(&mut self) {
+        let c = &mut self.csl;
+        (c.execute, c.cont, c.run) = (false, true, true);
+    }
+
+    /// The console command SI **[its]** (cmds.m80, SICMD): CONTINUE (a
+    /// write of 212/1) with RUN 0. The microcode clears CONTINUE (DNF),
+    /// does one instruction and halts again.
+    pub fn console_single(&mut self) -> Result<(), Stop> {
+        let c = &mut self.csl;
+        (c.execute, c.cont, c.run) = (false, true, false);
+        if !self.run_until(CONSOLE_WAIT_CYCLES, |m| !m.csl.cont)? {
+            return Err(self.unmodelled("the microcode does not clear CONTINUE after SI"));
+        }
+        if !self.run_until(CONSOLE_WAIT_CYCLES, |m| m.csl.halt_loop)? {
+            return Err(self.unmodelled("the microcode does not halt after SI"));
+        }
+        Ok(())
+    }
+
+    /// The PC: the right half of the 2901 register `A/PC`.
+    pub fn pc(&self) -> W36 {
+        alu::word(self.alu.reg[self.pc_register])
+    }
+
+    /// AC `k` of the current AC block (RAM file locations 0–177).
+    pub fn ac(&self, k: usize) -> W36 {
+        self.ram_file[(usize::from(self.cur_block & 7) << 4) + (k & 15)]
+    }
+
+    /// The processor is at the start of a pass of the ITS idle loop.
+    pub fn in_idle_loop(&self) -> bool {
+        self.idle_loop().is_some()
+    }
+
     /// The console command ST (cmds.m80, STINT, EXINT, COCMD): EXECUTE of
     /// JRST `addr`, then CONTINUE and RUN. The 8080 checks that the
     /// microcode clears CONTINUE (DNF). With RUN 0, the microcode halts at
@@ -2222,9 +2272,7 @@ impl Machine {
         if !self.run_until(CONSOLE_WAIT_CYCLES, |m| m.csl.halt_loop)? {
             return Err(self.unmodelled("the microcode does not halt after EXECUTE"));
         }
-        // 212/5: CONTINUE and RUN, EXECUTE 0.
-        let c = &mut self.csl;
-        (c.execute, c.cont, c.run) = (false, true, true);
+        self.console_continue();
         Ok(())
     }
 
@@ -2587,6 +2635,21 @@ mod tests {
         m.step().unwrap();
         assert!(!m.memory_cycle);
         assert!(m.cycle.write && !m.cycle.read);
+    }
+
+    // AC k of block b is RAM file location 20*b + k **[manual]**
+    // (M8620-0-DPE6 rev B, as `ram_address` with RAMADR 0).
+    #[test]
+    fn an_ac_is_in_the_current_block() {
+        let mut m = Machine::new(
+            vec![Microword::from_bits(0); CRAM_WORDS],
+            vec![0; DROM_WORDS],
+            W40::ZERO,
+        );
+        m.cur_block = 3;
+        m.ram_file[0o65] = W36::wrap(0o123);
+        assert_eq!(m.ac(5).get(), 0o123);
+        assert_eq!(m.ac(0o25).get(), 0o123, "k is 4 bits");
     }
 
     // With 30 instructions for each µs, the 1 ms clock ticks every 30000

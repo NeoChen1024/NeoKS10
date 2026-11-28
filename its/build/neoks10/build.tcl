@@ -6,7 +6,8 @@
 # `make its-build` of NeoKS10 runs it in a work directory: build/ is a
 # copy of build/ of the ITS tree with this directory as build/neoks10/,
 # and out/neoks10/ has the tapes of the ITS build. NEOKS10 names the
-# program, NEOKS10_PACE its --pace, NEOKS10_MIPS its --mips,
+# program, NEOKS10_CPU its --cpu, NEOKS10_PACE its --pace,
+# NEOKS10_MIPS its --mips,
 # NEOKS10_WAIT the wait before a text (see `type` below), and
 # NEOKS10_TYPIST=no selects the typing of build/build.tcl.
 #
@@ -21,6 +22,10 @@ set neoks10 $env(NEOKS10)
 set pace "fast"
 if [info exists env(NEOKS10_PACE)] {
     set pace $env(NEOKS10_PACE)
+}
+set cpu "soft"
+if [info exists env(NEOKS10_CPU)] {
+    set cpu $env(NEOKS10_CPU)
 }
 set control "$out/neoks10.sock"
 # Instructions for each µs of virtual time: about the rate of SIMH and of
@@ -55,13 +60,13 @@ proc ctl args {
 # Start the machine and wait for its control socket. The first start
 # makes the disk image of build/neoks10/neoks10.toml.
 proc start_neoks10 {} {
-    global neoks10 control pace mips out
+    global neoks10 control cpu pace mips out
     file delete $control
     if {![file exists "$out/rp0.dsk"]} {
         exec $neoks10 image create rp06 "$out/rp0.dsk"
     }
     uplevel #0 [list spawn $neoks10 run build/neoks10/neoks10.toml \
-                    --control $control --pace $pace --mips $mips]
+                    --control $control --cpu $cpu --pace $pace --mips $mips]
     setup_timeout
     for {set k 0} {$k < 100} {incr k} {
         if {![catch {ctl show devices}]} {

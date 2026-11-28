@@ -17,13 +17,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
-use ks10_core_soft::{Machine, Stop};
-use ks10_machine::boot;
-use pdp10::{Half, W36};
+use pdp10::W36;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::cmd::{Command, Space, Units};
+use crate::cpu::{self, Cpu};
 use crate::dz;
 use crate::script::Script;
 
@@ -97,9 +96,15 @@ pub enum Input {
     },
     /// The end of the run (`quit`); a replay ends here.
     Quit,
-    /// `run --mips N`: N instructions for each µs of virtual time, before
-    /// the first instruction.
-    Mips(u64),
+    /// The processor of the run (`[machine] cpu`, `run --cpu`), before
+    /// the first instruction and the other inputs.
+    Cpu(cpu::Kind),
+    /// Instructions for each millisecond of virtual time
+    /// (`[machine] instructions_per_ms`, `run --mips`), before the first
+    /// instruction.
+    Rate {
+        per_ms: u64,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -251,8 +256,9 @@ pub enum Pace {
     Normal,
 }
 
-/// The highest rate of `--mips`: instructions for each µs of virtual time.
-pub const MAX_MIPS: u64 = 1000;
+/// The highest rate: instructions for each millisecond of virtual time
+/// (1000 MIPS).
+pub const MAX_PER_MS: u64 = 1_000_000;
 
 pub struct Options {
     pub pace: Pace,
@@ -263,7 +269,7 @@ pub struct Options {
 }
 
 pub struct Engine {
-    m: Machine,
+    m: Cpu,
     running: bool,
     /// Why the processor stopped last.
     stopped: Option<String>,
@@ -291,6 +297,8 @@ pub struct Engine {
     answers: VecDeque<(Vec<u8>, Option<u64>)>,
     /// The passes of the idle loop done at once.
     skipped: u64,
+    /// An input other than `Input::Cpu` came: the processor stays.
+    configured: bool,
     pub quit: bool,
     /// The exit status of `run`: 1 after a script error.
     pub exit: i32,
@@ -311,8 +319,8 @@ impl Engine {
                     .into(),
             );
         }
-        let mut m = Machine::new();
-        m.wall_clock = opts.pace == Pace::Normal;
+        let mut m = Cpu::new(cpu::Kind::Soft);
+        m.set_wall_clock(opts.pace == Pace::Normal);
         let record = match &opts.record {
             Some(p) => Some(BufWriter::new(
                 File::create(p).map_err(|e| format!("{}: {e}", p.display()))?,
@@ -353,6 +361,7 @@ impl Engine {
             script: None,
             answers: VecDeque::new(),
             skipped: 0,
+            configured: false,
             quit: false,
             exit: 0,
         })
@@ -422,7 +431,7 @@ impl Engine {
                 *path = relative(path, &base);
             }
             let s = Stamped {
-                count: self.m.count,
+                count: self.m.count(),
                 input,
             };
             let line = serde_json::to_string(&s).map_err(|e| e.to_string())?;
@@ -444,9 +453,10 @@ impl Engine {
     fn apply(&mut self, i: Input) -> Result<String, String> {
         // An input can change the state of the devices or of the 8080.
         self.m.wake();
+        self.configured |= !matches!(i, Input::Cpu(_));
         match i {
             Input::Cty(b) => {
-                self.m.console.input.extend(b);
+                self.m.console_mut().input.extend(b);
                 Ok(String::new())
             }
             Input::Attach {
@@ -465,8 +475,8 @@ impl Engine {
                 }
                 let f = Self::open(&path, read_only)?;
                 match kind {
-                    Kind::Disk => self.m.io.disk.attach(unit, f, read_only),
-                    Kind::Tape => self.m.io.tape.mount(unit, f, read_only),
+                    Kind::Disk => self.m.io().disk.attach(unit, f, read_only),
+                    Kind::Tape => self.m.io().tape.mount(unit, f, read_only),
                 }
                 let t = format!("{} {unit}: {}", kind_name(kind), path.display());
                 self.images[kind_index(kind)][unit] = Some((path, read_only));
@@ -474,18 +484,16 @@ impl Engine {
             }
             Input::Detach { kind, unit } => {
                 match kind {
-                    Kind::Disk => self.m.io.disk.drives[unit] = None,
-                    Kind::Tape => self.m.io.tape.unmount(unit),
+                    Kind::Disk => self.m.io().disk.drives[unit] = None,
+                    Kind::Tape => self.m.io().tape.unmount(unit),
                 }
                 self.images[kind_index(kind)][unit] = None;
                 Ok(format!("{} {unit}: no image", kind_name(kind)))
             }
             Input::Boot { kind, unit } => {
-                let r = match kind {
-                    Kind::Disk => boot::boot_disk(&mut self.m, unit as u16),
-                    Kind::Tape => boot::boot_tape(&mut self.m, unit as u16),
-                };
-                r.map_err(|e| format!("boot: {e:?}"))?;
+                self.m
+                    .boot(kind == Kind::Disk, unit as u16)
+                    .map_err(|e| format!("boot: {e:?}"))?;
                 self.start_running();
                 Ok(format!("booted from {} {unit}", kind_name(kind)))
             }
@@ -493,11 +501,13 @@ impl Engine {
                 self.running = false;
                 self.stopped = Some("halted by the operator".into());
                 self.fail_expects("expect: the processor was halted");
-                Ok(format!("halted at PC {}", self.m.pc))
+                self.m.halt()?;
+                Ok(format!("halted at PC {}", self.m.pc()))
             }
             Input::Continue => {
+                self.m.resume();
                 self.start_running();
-                Ok(format!("running from PC {}", self.m.pc))
+                Ok(format!("running from PC {}", self.m.pc()))
             }
             Input::Step(n) => {
                 for _ in 0..n {
@@ -508,36 +518,45 @@ impl Engine {
                 }
                 Ok(format!(
                     "PC {} after {} instructions",
-                    self.m.pc, self.m.count
+                    self.m.pc(),
+                    self.m.count()
                 ))
             }
             Input::Start { space, addr } => {
-                if space != Space::Phys && self.m.paging {
+                if space != Space::Phys && self.m.paging() != Some(false) {
                     return Err("cpu start: give a physical address, or one without paging".into());
                 }
-                self.m.pc = Half::wrap(u64::from(addr));
+                self.m.start_at(addr)?;
                 self.start_running();
-                Ok(format!("running from PC {}", self.m.pc))
+                Ok(format!("running from PC {}", self.m.pc()))
             }
             Input::Deposit { space, addr, word } => {
                 let p = self
-                    .physical(space, addr)
+                    .physical(space, addr)?
                     .ok_or("no access to this address")?;
-                self.m
-                    .phys_write(p, W36::wrap(word))
-                    .map_err(|_| format!("{p:o}: no memory"))?;
+                self.m.phys_write(p, W36::wrap(word))?;
                 Ok(format!("{p:o}/ {}", W36::wrap(word).halves_text()))
             }
-            Input::Mark(t) => Ok(format!("mark at {}: {t}", self.m.count)),
-            Input::Mips(n) => {
-                if self.m.count != 0 {
+            Input::Mark(t) => Ok(format!("mark at {}: {t}", self.m.count())),
+            Input::Cpu(kind) => {
+                if self.configured {
+                    return Err("the processor is set before the other inputs".into());
+                }
+                self.m = Cpu::new(kind);
+                self.m.set_wall_clock(self.opts.pace == Pace::Normal);
+                Ok(format!("processor {}", kind.name()))
+            }
+            Input::Rate { per_ms } => {
+                if self.m.count() != 0 {
                     return Err("the rate is set before the first instruction".into());
                 }
-                if !(1..=MAX_MIPS).contains(&n) {
-                    return Err(format!("--mips needs 1 to {MAX_MIPS}"));
+                if !(1..=MAX_PER_MS).contains(&per_ms) {
+                    return Err(format!(
+                        "rate {per_ms}: 1 to {MAX_PER_MS} instructions for each ms"
+                    ));
                 }
-                self.m.timer.per_ms = n * 1000;
-                Ok(format!("{n} instructions for each µs"))
+                self.m.set_per_ms(per_ms);
+                Ok(format!("{per_ms} instructions for each ms"))
             }
             Input::DzConnect(l) | Input::DzHangup(l) if l >= 8 => {
                 Err(format!("dz line {l}: no such line"))
@@ -545,24 +564,24 @@ impl Engine {
             // The notices come from the inputs, so that a replay prints
             // them too.
             Input::DzConnect(l) => {
-                self.m.io.dz.lines[l].carrier = true;
+                self.m.io().dz.lines[l].carrier = true;
                 self.notice(format!("neoks10: dz line {l}: connected"));
                 Ok(format!("dz line {l}: connected"))
             }
             Input::DzHangup(l) => {
-                self.m.io.dz.lines[l].carrier = false;
-                self.m.io.dz.lines[l].hold = false;
+                self.m.io().dz.lines[l].carrier = false;
+                self.m.io().dz.lines[l].hold = false;
                 self.notice(format!("neoks10: dz line {l}: disconnected"));
                 Ok(format!("dz line {l}: disconnected"))
             }
-            Input::DzHold { line, on } => match self.m.io.dz.lines.get_mut(line) {
+            Input::DzHold { line, on } => match self.m.io().dz.lines.get_mut(line) {
                 Some(l) => {
                     l.hold = on;
                     Ok(String::new())
                 }
                 None => Err(format!("dz line {line}: no such line")),
             },
-            Input::DzData { line, data } => match self.m.io.dz.lines.get_mut(line) {
+            Input::DzData { line, data } => match self.m.io().dz.lines.get_mut(line) {
                 Some(l) => {
                     l.input.extend(data);
                     Ok(String::new())
@@ -579,31 +598,21 @@ impl Engine {
     fn start_running(&mut self) {
         self.running = true;
         self.stopped = None;
-        self.base = (Instant::now(), self.m.count);
+        self.base = (Instant::now(), self.m.count());
         self.ticks = 0;
     }
 
-    fn physical(&self, space: Space, a: u32) -> Option<u32> {
+    /// The physical address of `a` in `space`; `None` if the page table
+    /// gives no access.
+    fn physical(&self, space: Space, a: u32) -> Result<Option<u32>, String> {
         match space {
-            Space::Phys => Some(a),
-            Space::Exec | Space::User => {
-                ks10_core_soft::pager::peek(&self.m, Half::wrap(u64::from(a)), space == Space::User)
-            }
+            Space::Phys => Ok(Some(a)),
+            Space::Exec | Space::User => self.m.peek(a, space == Space::User),
         }
     }
 
-    fn note_stop(&mut self, s: Stop) {
+    fn note_stop(&mut self, t: String) {
         self.running = false;
-        let t = match s {
-            Stop::Halt { pc, code } => format!("halt code {code:o} at PC {pc}"),
-            Stop::Unimplemented { pc, word } => {
-                format!(
-                    "unimplemented instruction {} at PC {pc}",
-                    word.halves_text()
-                )
-            }
-            Stop::Limit => "step limit".into(),
-        };
         self.notice(format!("neoks10: processor stopped: {t}"));
         self.stopped = Some(t);
         self.fail_expects("expect: the processor stopped");
@@ -730,7 +739,7 @@ impl Engine {
                 Err(e) => Reply::err(e),
             },
             Command::CtyRead(f) => {
-                let out = &self.m.console.output;
+                let out = &self.m.console().output;
                 let start = f.map_or(0, |f| f as usize).min(out.len());
                 let text: String = out[start..]
                     .iter()
@@ -739,8 +748,8 @@ impl Engine {
                 Reply::ok(text.clone(), json!({"text": text, "next": out.len()}))
             }
             Command::Expect { text, steps } => {
-                let from = from.min(self.m.console.output.len());
-                if let Some(end) = find(&self.m.console.output[from..], &text) {
+                let from = from.min(self.m.console().output.len());
+                if let Some(end) = find(&self.m.console().output[from..], &text) {
                     let to = from + end;
                     return Some((Reply::ok("", json!({"next": to})), to));
                 }
@@ -751,7 +760,7 @@ impl Engine {
                 self.expects.push(Expect {
                     text,
                     from,
-                    until: self.m.count.saturating_add(steps.unwrap_or(EXPECT_STEPS)),
+                    until: self.m.count().saturating_add(steps.unwrap_or(EXPECT_STEPS)),
                     reply: tx.clone(),
                 });
                 return None;
@@ -800,7 +809,6 @@ impl Engine {
 
 impl Engine {
     fn cpu_show(&self) -> Reply {
-        let m = &self.m;
         let state = if self.running {
             "running".to_string()
         } else {
@@ -809,52 +817,42 @@ impl Engine {
                 self.stopped.as_deref().unwrap_or("not started")
             )
         };
-        let acs: Vec<String> = m.ac.iter().map(|w| w.halves_text()).collect();
-        let ac_text: String = acs
-            .chunks(4)
-            .enumerate()
-            .map(|(k, c)| format!("\nAC {:02o}: {}", 4 * k, c.join("  ")))
-            .collect();
-        // The time base in milliseconds (2^12 units for each).
-        let (hi, lo) = m.timer.read(m.count);
-        let clock = ((hi.get() << 35) | lo.get()) >> 12;
+        let (more, fields) = self.m.show();
         let text = format!(
-            "PC {}  flags {:06o}  {state}\ninstructions {} ({} idle passes at once)  clock {clock} ms  paging {}  PI {}\nEBR {}  UBR {}{ac_text}",
-            m.pc,
-            m.flags.0,
-            m.count,
+            "PC {}  {state}  processor {}\ninstructions {} ({} idle passes at once)  {more}",
+            self.m.pc(),
+            self.m.kind().name(),
+            self.m.count(),
             self.skipped,
-            if m.paging { "on" } else { "off" },
-            m.pi.word().halves_text(),
-            m.ebr.halves_text(),
-            m.ubr.halves_text(),
         );
-        Reply::ok(
-            text,
-            json!({
-                "pc": format!("{:06o}", m.pc.get()),
-                "flags": format!("{:06o}", m.flags.0),
-                "running": self.running,
-                "stopped": self.stopped,
-                "instructions": m.count,
-                "idle_skipped": self.skipped,
-                "clock_ms": clock,
-                "ac": acs,
-                "paging": m.paging,
-            }),
-        )
+        let mut result = json!({
+            "pc": format!("{:06o}", self.m.pc().get()),
+            "cpu": self.m.kind().name(),
+            "running": self.running,
+            "stopped": self.stopped,
+            "instructions": self.m.count(),
+            "idle_skipped": self.skipped,
+        });
+        for (k, v) in fields {
+            result[k] = v;
+        }
+        Reply::ok(text, result)
     }
 
     fn examine(&self, space: Space, a: u32, b: u32) -> Reply {
         let mut text = String::new();
         let mut words = Vec::new();
         for v in a..=b {
-            let (shown, w) = match self.physical(space, v) {
+            let p = match self.physical(space, v) {
+                Ok(p) => p,
+                Err(e) => return Reply::err(e),
+            };
+            let (shown, w) = match p {
                 // A virtual address below 20 is an AC.
                 Some(_) if space != Space::Phys && v < 0o20 => {
-                    ("ac".into(), Some(self.m.ac_get(v as usize, false)))
+                    ("ac".into(), Some(self.m.ac(v as usize)))
                 }
-                Some(p) => (format!("{p:o}"), self.m.phys_read(p).ok()),
+                Some(p) => (format!("{p:o}"), self.m.phys_read(p)),
                 None => ("-".into(), None),
             };
             let wt = w.map_or("no access".to_string(), |w| w.halves_text());
@@ -895,8 +893,8 @@ impl Engine {
 
     /// Answer the expects that have their text or their limit.
     fn check_expects(&mut self) {
-        let out = &self.m.console.output;
-        let count = self.m.count;
+        let out = &self.m.console().output;
+        let count = self.m.count();
         self.expects.retain(|e| {
             let from = e.from.min(out.len());
             if let Some(end) = find(&out[from..], &e.text) {
@@ -922,7 +920,7 @@ impl Engine {
         for k in 0..8 {
             let Some(c) = &self.dz[k].conn else { continue };
             let pending = c.pending.load(Ordering::SeqCst);
-            let held = self.m.io.dz.lines[k].hold;
+            let held = self.m.io_ref().dz.lines[k].hold;
             if !held && pending > HOLD_HIGH {
                 let _ = self.input(Input::DzHold { line: k, on: true });
             } else if held && pending <= HOLD_LOW {
@@ -932,7 +930,7 @@ impl Engine {
     }
 
     fn distribute(&mut self) {
-        for (k, l) in self.m.io.dz.lines.iter_mut().enumerate() {
+        for (k, l) in self.m.io().dz.lines.iter_mut().enumerate() {
             if l.output.is_empty() {
                 continue;
             }
@@ -945,7 +943,7 @@ impl Engine {
             }
         }
         self.dz_flow();
-        let out = &self.m.console.output;
+        let out = &self.m.console().output;
         if out.len() > self.sent {
             let b = out[self.sent..].to_vec();
             self.sent = out.len();
@@ -965,7 +963,7 @@ impl Engine {
             Request::Subscribe(s) => {
                 // The output so far first: a subscriber that comes late
                 // (the terminal) loses nothing.
-                let old = &self.m.console.output[..self.sent];
+                let old = &self.m.console().output[..self.sent];
                 if old.is_empty() || s.send(Out::Cty(old.to_vec())).is_ok() {
                     self.subscribers.push(s);
                 }
@@ -1061,8 +1059,8 @@ impl Engine {
     pub fn set_script(&mut self, s: Script, startup: bool) {
         self.script = Some(ScriptRun {
             s,
-            from: self.m.console.output.len(),
-            at: self.m.count,
+            from: self.m.console().output.len(),
+            at: self.m.count(),
             wait: None,
             startup,
         });
@@ -1104,7 +1102,7 @@ impl Engine {
         loop {
             let Some(r) = &mut self.script else { return };
             if let Some((_, until, line)) = r.wait {
-                if self.m.count >= until {
+                if self.m.count() >= until {
                     self.script_fail(line, "expect: the text did not come");
                 } else if !self.running {
                     self.script_fail(line, "expect: the processor stopped");
@@ -1119,28 +1117,28 @@ impl Engine {
             };
             match cmd {
                 Command::Expect { text, steps } => {
-                    let from = r.from.min(self.m.console.output.len());
+                    let from = r.from.min(self.m.console().output.len());
                     r.s.steps.pop_front();
-                    if let Some(end) = find(&self.m.console.output[from..], &text) {
+                    if let Some(end) = find(&self.m.console().output[from..], &text) {
                         r.from = from + end;
-                        r.at = self.m.count;
+                        r.at = self.m.count();
                     } else {
-                        let until = self.m.count.saturating_add(steps.unwrap_or(EXPECT_STEPS));
+                        let until = self.m.count().saturating_add(steps.unwrap_or(EXPECT_STEPS));
                         r.wait = Some((text, until, line));
                     }
                 }
                 Command::CtySend(b) => {
                     // The answer comes when the CTY output is quiet
                     // (docs/emulator.md, "Input without loss").
-                    let quiet = self.m.console.quiet_at();
-                    if !quiet.is_some_and(|t| self.m.count >= t.max(r.at)) {
-                        if self.m.count >= r.at.saturating_add(EXPECT_STEPS) {
+                    let quiet = self.m.console().quiet_at();
+                    if !quiet.is_some_and(|t| self.m.count() >= t.max(r.at)) {
+                        if self.m.count() >= r.at.saturating_add(EXPECT_STEPS) {
                             self.script_fail(line, "send: the CTY output did not stop");
                         }
                         return;
                     }
                     r.s.steps.pop_front();
-                    r.at = self.m.count;
+                    r.at = self.m.count();
                     if let Err(e) = self.input(Input::Cty(b)) {
                         self.script_fail(line, &e);
                         return;
@@ -1148,7 +1146,7 @@ impl Engine {
                 }
                 cmd => {
                     r.s.steps.pop_front();
-                    r.at = self.m.count;
+                    r.at = self.m.count();
                     let (tx, _rx) = std::sync::mpsc::channel();
                     if let Some((rep, _)) = self.command_now(cmd, 0, &tx)
                         && !rep.ok
@@ -1172,12 +1170,12 @@ impl Engine {
     fn answer_tick(&mut self) {
         while let Some(&(_, quiet)) = self.answers.front() {
             if let Some(q) = quiet
-                && (!self.m.console.input.is_empty()
+                && (!self.m.console().input.is_empty()
                     || !self
                         .m
-                        .console
+                        .console()
                         .quiet_for(q)
-                        .is_some_and(|t| self.m.count >= t))
+                        .is_some_and(|t| self.m.count() >= t))
             {
                 return;
             }
@@ -1191,7 +1189,7 @@ impl Engine {
 
     /// After an instruction that printed: does the waiting expect match?
     fn script_match(&mut self, before: usize) -> bool {
-        let out = &self.m.console.output;
+        let out = &self.m.console().output;
         let Some(r) = &mut self.script else {
             return false;
         };
@@ -1202,7 +1200,7 @@ impl Engine {
         match find(&out[from..], text) {
             Some(end) => {
                 r.from = from + end;
-                r.at = self.m.count;
+                r.at = self.m.count();
                 r.wait = None;
                 true
             }
@@ -1211,19 +1209,24 @@ impl Engine {
     }
 
     fn batch_end(&self) -> u64 {
-        let mut end = self.m.count.saturating_add(BATCH);
+        let mut end = self.m.count().saturating_add(BATCH);
         if let Some(r) = &self.script {
             match (&r.wait, r.s.steps.front()) {
                 (Some((_, until, _)), _) => end = end.min(*until),
                 (None, Some((_, Command::CtySend(_)))) => {
                     let limit = r.at.saturating_add(EXPECT_STEPS);
-                    end = end.min(self.m.console.quiet_bound().max(r.at).min(limit));
+                    end = end.min(self.m.console().quiet_bound().max(r.at).min(limit));
                 }
                 _ => {}
             }
         }
         if let Some(&(_, Some(quiet))) = self.answers.front() {
-            end = end.min(self.m.console.quiet_bound_for(quiet).max(self.m.count + 1));
+            end = end.min(
+                self.m
+                    .console()
+                    .quiet_bound_for(quiet)
+                    .max(self.m.count() + 1),
+            );
         }
         if let Some(r) = self.replay.front() {
             end = end.min(r.count);
@@ -1259,7 +1262,7 @@ impl Engine {
     /// The instructions that the processor did, and the idle passes of
     /// them that the engine did at once (`Machine::step_idle`).
     pub fn counts(&self) -> (u64, u64) {
-        (self.m.count, self.skipped)
+        (self.m.count(), self.skipped)
     }
 
     pub fn serve(&mut self, rx: &Receiver<Request>) {
@@ -1293,7 +1296,11 @@ impl Engine {
                 }
             }
             // Recorded inputs that are due.
-            while self.replay.front().is_some_and(|r| r.count <= self.m.count) {
+            while self
+                .replay
+                .front()
+                .is_some_and(|r| r.count <= self.m.count())
+            {
                 let Some(s) = self.replay.pop_front() else {
                     break;
                 };
@@ -1344,13 +1351,13 @@ impl Engine {
                 if left.is_zero() {
                     left = Duration::from_millis(1);
                 }
-                let n = instructions_in(left, self.m.timer.per_ms);
-                end = end.min(self.m.count + n.max(1));
+                let n = instructions_in(left, self.m.per_ms());
+                end = end.min(self.m.count() + n.max(1));
             }
             let skipped = self.skipped;
             let watch = self.script.as_ref().is_some_and(|r| r.wait.is_some());
-            while self.m.count < end {
-                let before = self.m.console.output.len();
+            while self.m.count() < end {
+                let before = self.m.console().output.len();
                 let r = if self.opts.idle {
                     self.m.step_idle(end).map(|n| self.skipped += n)
                 } else {
@@ -1360,17 +1367,17 @@ impl Engine {
                     self.note_stop(s);
                     break;
                 }
-                if watch && self.m.console.output.len() != before && self.script_match(before) {
+                if watch && self.m.console().output.len() != before && self.script_match(before) {
                     break;
                 }
             }
             self.distribute();
             self.check_expects();
-            let per_ms = self.m.timer.per_ms;
+            let per_ms = self.m.per_ms();
             let ns = |n: u64| virtual_time(n, per_ms);
             let due = match self.opts.pace {
                 Pace::Fast => continue,
-                Pace::Realtime => self.base.0 + ns(self.m.count - self.base.1),
+                Pace::Realtime => self.base.0 + ns(self.m.count() - self.base.1),
                 Pace::Normal => {
                     if self.skipped == skipped || !self.m.idle() {
                         continue;
@@ -1520,12 +1527,12 @@ mod tests {
     #[test]
     fn late_subscriber_gets_old_output() {
         let mut e = Engine::new(options(None, None)).unwrap();
-        e.m.console.output.extend_from_slice(b"\r\n DSKDMP");
+        e.m.soft().console.output.extend_from_slice(b"\r\n DSKDMP");
         e.distribute();
         let (tx, rx) = std::sync::mpsc::channel();
         e.request(Request::Subscribe(tx));
         assert_eq!(rx.try_recv(), Ok(Out::Cty(b"\r\n DSKDMP".to_vec())));
-        e.m.console.output.extend_from_slice(b"\r\n");
+        e.m.soft().console.output.extend_from_slice(b"\r\n");
         e.distribute();
         assert_eq!(rx.try_recv(), Ok(Out::Cty(b"\r\n".to_vec())));
     }
@@ -1578,15 +1585,15 @@ mod tests {
             a.m.step().unwrap();
         }
         a.input(Input::Halt).unwrap();
-        let (count, w32) = (a.m.count, a.m.mem[0o32]);
+        let (count, w32) = (a.m.soft().count, a.m.soft().mem[0o32]);
         assert_ne!(w32, W36::ZERO, "the 8080 gave a key");
         drop(a);
         let mut b = Engine::new(options(None, Some(rec))).unwrap();
         let (tx, rx) = std::sync::mpsc::channel::<Request>();
         drop(tx);
         b.serve(&rx);
-        assert_eq!(b.m.count, count);
-        assert_eq!(b.m.mem[0o32], w32);
+        assert_eq!(b.m.soft().count, count);
+        assert_eq!(b.m.soft().mem[0o32], w32);
         assert!(!b.running);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1618,45 +1625,68 @@ mod tests {
         // A plain send while texts wait comes after them, at once after
         // the one before it.
         e.command(Command::CtySend(b"z".to_vec()), 0, tx.clone());
-        assert!(e.m.console.input.is_empty());
+        assert!(e.m.soft().console.input.is_empty());
         // The batch ends where the output can be quiet, not BATCH later.
-        e.m.count = QUIET / 2;
+        e.m.soft().count = QUIET / 2;
         assert_eq!(e.batch_end(), QUIET);
-        e.m.count = QUIET - 1;
+        e.m.soft().count = QUIET - 1;
         e.answer_tick();
-        assert!(e.m.console.input.is_empty());
-        e.m.count = QUIET;
+        assert!(e.m.soft().console.input.is_empty());
+        e.m.soft().count = QUIET;
         e.answer_tick();
         assert_eq!(
-            e.m.console.input.iter().copied().collect::<Vec<u8>>(),
+            e.m.soft()
+                .console
+                .input
+                .iter()
+                .copied()
+                .collect::<Vec<u8>>(),
             b"ab"
         );
         e.answer_tick();
-        assert_eq!(e.m.console.input.len(), 2, "c waits for the guest");
-        e.m.console.input.clear();
+        assert_eq!(e.m.soft().console.input.len(), 2, "c waits for the guest");
+        e.m.soft().console.input.clear();
         e.answer_tick();
         assert_eq!(
-            e.m.console.input.iter().copied().collect::<Vec<u8>>(),
+            e.m.soft()
+                .console
+                .input
+                .iter()
+                .copied()
+                .collect::<Vec<u8>>(),
             b"cz"
         );
         assert!(e.answers.is_empty());
         // With nothing waiting, a plain send goes at once.
         e.command(Command::CtySend(b"y".to_vec()), 0, tx.clone());
         assert_eq!(
-            e.m.console.input.iter().copied().collect::<Vec<u8>>(),
+            e.m.soft()
+                .console
+                .input
+                .iter()
+                .copied()
+                .collect::<Vec<u8>>(),
             b"czy"
         );
         // `--quiet N` waits for N instructions of quiet output.
-        e.m.console.input.clear();
+        e.m.soft().console.input.clear();
         e.command(Command::CtyAnswer(b"d".to_vec(), 3 * QUIET), 0, tx);
-        e.m.count = 2 * QUIET + QUIET / 2;
+        e.m.soft().count = 2 * QUIET + QUIET / 2;
         assert_eq!(e.batch_end(), 3 * QUIET);
-        e.m.count = 3 * QUIET - 1;
+        e.m.soft().count = 3 * QUIET - 1;
         e.answer_tick();
-        assert!(e.m.console.input.is_empty());
-        e.m.count = 3 * QUIET;
+        assert!(e.m.soft().console.input.is_empty());
+        e.m.soft().count = 3 * QUIET;
         e.answer_tick();
-        assert_eq!(e.m.console.input.iter().copied().collect::<Vec<u8>>(), b"d");
+        assert_eq!(
+            e.m.soft()
+                .console
+                .input
+                .iter()
+                .copied()
+                .collect::<Vec<u8>>(),
+            b"d"
+        );
     }
 
     // `--create` makes the image before the attach. The record keeps the
@@ -1732,31 +1762,86 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    // `--mips 30` is the first input of the record, and a replay takes the
-    // rate from it. The rate is refused after the first instruction and
-    // outside 1 to MAX_MIPS.
+    // The processor and the rate are the first inputs of the record, and
+    // a replay takes them from it. The rate is refused after the first
+    // instruction and outside 1 to MAX_PER_MS; the processor is refused
+    // after another input.
     #[test]
-    fn the_rate_is_in_the_record() {
-        let dir = std::env::temp_dir().join(format!("neoks10-mips-{}", std::process::id()));
+    fn the_processor_and_the_rate_are_in_the_record() {
+        let dir = std::env::temp_dir().join(format!("neoks10-rate-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let rec = dir.join("run.rec");
         let mut a = Engine::new(options(Some(rec.clone()), None)).unwrap();
-        assert!(a.input(Input::Mips(0)).is_err());
-        assert!(a.input(Input::Mips(MAX_MIPS + 1)).is_err());
-        a.input(Input::Mips(30)).unwrap();
-        assert_eq!(a.m.timer.per_ms, 30_000);
+        a.input(Input::Cpu(cpu::Kind::Uop)).unwrap();
+        assert!(a.input(Input::Rate { per_ms: 0 }).is_err());
+        assert!(
+            a.input(Input::Rate {
+                per_ms: MAX_PER_MS + 1
+            })
+            .is_err()
+        );
+        a.input(Input::Rate { per_ms: 300 }).unwrap();
+        assert!(a.input(Input::Cpu(cpu::Kind::Soft)).is_err());
+        assert_eq!((a.m.kind(), a.m.per_ms()), (cpu::Kind::Uop, 300));
         a.input(Input::Quit).unwrap();
         drop(a);
         let mut b = Engine::new(options(None, Some(rec.clone()))).unwrap();
         let (tx, rx) = std::sync::mpsc::channel::<Request>();
         drop(tx);
         b.serve(&rx);
-        assert_eq!((b.exit, b.m.timer.per_ms), (0, 30_000));
+        assert_eq!((b.exit, b.m.kind(), b.m.per_ms()), (0, cpu::Kind::Uop, 300));
         std::fs::remove_dir_all(&dir).unwrap();
         let mut c = Engine::new(options(None, None)).unwrap();
         c.m.step().unwrap();
-        assert!(c.input(Input::Mips(2)).is_err());
-        assert_eq!(c.m.timer.per_ms, ks10_machine::INSTRUCTIONS_PER_MS);
+        assert!(c.input(Input::Rate { per_ms: 2000 }).is_err());
+        assert_eq!(c.m.per_ms(), ks10_machine::INSTRUCTIONS_PER_MS);
+    }
+
+    // The model through the engine **[its]**: HALT (simple.42, HALT) puts
+    // halt code 1 (ks10.47, HALT/HALT) in location 0 and E as the PC in
+    // location 1 (inout.50, HALTED, STOPC). CO (cmds.m80, COCMD) leaves
+    // the halt loop, HA (HACMD) halts with code 2 (HALT/CSL), and SI
+    // (SICMD) does one instruction.
+    #[test]
+    fn the_model_halts_and_continues_with_8080_commands() {
+        use pdp10::instructions::{AC_OPS, OPS};
+        let op = |n: &str| u64::from(OPS.iter().find(|o| o.name == n).unwrap().code) << 27;
+        let halt = AC_OPS.iter().find(|o| o.name == "HALT").unwrap();
+        let halt = u64::from(halt.code) << 27 | u64::from(halt.ac) << 23;
+        let mut e = Engine::new(options(None, None)).unwrap();
+        e.input(Input::Cpu(cpu::Kind::Uop)).unwrap();
+        for (addr, word) in [
+            (0o1000, op("MOVEI") | 1 << 23 | 0o123),
+            (0o1001, halt | 0o1002),
+            (0o1002, op("JRST") | 0o1002),
+        ] {
+            e.input(Input::Deposit {
+                space: Space::Phys,
+                addr,
+                word,
+            })
+            .unwrap();
+        }
+        e.input(Input::Start {
+            space: Space::Phys,
+            addr: 0o1000,
+        })
+        .unwrap();
+        e.input(Input::Step(10)).unwrap();
+        assert_eq!(e.stopped.as_deref(), Some("halt code 1 at PC 001002"));
+        assert_eq!(e.m.ac(1).get(), 0o123);
+        assert_eq!(e.m.phys_read(1).map(|w| w.rh().get()), Some(0o1002));
+        e.input(Input::Continue).unwrap();
+        e.stopped = None;
+        e.input(Input::Step(5)).unwrap();
+        assert_eq!(e.stopped, None, "JRST 1002 runs");
+        assert_eq!(e.m.phys_read(0).map(|w| w.get()), Some(1), "no new halt");
+        e.input(Input::Halt).unwrap();
+        assert_eq!(e.m.phys_read(0).map(|w| w.get()), Some(2));
+        let n = e.m.count();
+        e.input(Input::Step(1)).unwrap();
+        assert_eq!(e.m.count(), n + 1);
+        assert_eq!(e.m.pc().get(), 0o1002);
     }
 
     // At 30 instructions for each µs, 30 instructions are 1 µs, and 1 ms
@@ -1777,7 +1862,7 @@ mod tests {
         assert!(Engine::new(o).is_err());
         let mut o = options(None, None);
         o.pace = Pace::Normal;
-        assert!(Engine::new(o).unwrap().m.wall_clock);
+        assert!(Engine::new(o).unwrap().m.soft().wall_clock);
     }
 
     // After 5 s without ticks (a sleep of the host), the ticks come back
@@ -1788,19 +1873,19 @@ mod tests {
         let mut o = options(None, None);
         o.pace = Pace::Normal;
         let mut e = Engine::new(o).unwrap();
-        e.m.timer.period = W36::wrap(10 << 12);
-        e.m.timer.ttg = e.m.timer.period;
+        e.m.soft().timer.period = W36::wrap(10 << 12);
+        e.m.soft().timer.ttg = e.m.soft().timer.period;
         e.base.0 = Instant::now() - Duration::from_secs(5);
         e.wall_ticks();
         assert_eq!(e.ticks, 10);
         let mut calls = 1;
         while e.ticks < 5000 {
-            e.m.apr.flags = 0;
+            e.m.soft().apr.flags = 0;
             e.wall_ticks();
             calls += 1;
         }
         assert_eq!(calls, 500);
-        assert_eq!(e.m.timer.time1.get(), 5000 << 12);
+        assert_eq!(e.m.soft().timer.time1.get(), 5000 << 12);
     }
 
     // A Telnet client on line 3 (loopback): the line gets carrier and
@@ -1861,7 +1946,7 @@ mod tests {
         })
         .unwrap();
         let e = machine.join().unwrap();
-        let l = &e.m.io.dz.lines[3];
+        let l = &e.m.soft_ref().io.dz.lines[3];
         assert!(l.carrier);
         assert_eq!(l.input.iter().copied().collect::<Vec<u8>>(), b"ab\r");
         let text = std::fs::read_to_string(&rec).unwrap();
@@ -1880,19 +1965,19 @@ mod tests {
     fn the_end_of_a_hold_frees_the_line_at_the_next_step() {
         use ks10_machine::devregs::dz11 as d;
         let mut e = Engine::new(options(None, None)).unwrap();
-        e.m.mem[0o1000] = W36::wrap(0o254000_001000); // JRST 1000
-        e.m.pc = Half::wrap(0o1000);
-        let z = &mut e.m.io.dz;
+        e.m.soft().mem[0o1000] = W36::wrap(0o254000_001000); // JRST 1000
+        e.m.soft().pc = pdp10::Half::wrap(0o1000);
+        let z = &mut e.m.soft().io.dz;
         z.csr = (d::csr::MSE | d::csr::TIE) as u16;
         z.tcr = 1 << 2;
         z.lines[2].hold = true;
         e.m.step().unwrap();
-        let trdy = |e: &Engine| e.m.io.dz.csr & d::csr::TRDY as u16 != 0;
+        let trdy = |e: &Engine| e.m.soft_ref().io.dz.csr & d::csr::TRDY as u16 != 0;
         assert!(!trdy(&e));
         e.input(Input::DzHold { line: 2, on: false }).unwrap();
         e.m.step().unwrap();
         assert!(trdy(&e));
-        assert!(e.m.io.dz.tx_irq);
+        assert!(e.m.soft().io.dz.tx_irq);
     }
 
     // A client that does not read: above HOLD_HIGH bytes the line holds
@@ -1914,19 +1999,22 @@ mod tests {
             reply,
         });
         assert!(rrx.recv().unwrap().is_ok());
-        e.m.io.dz.lines[2].output = vec![b'x'; HOLD_HIGH];
+        e.m.soft().io.dz.lines[2].output = vec![b'x'; HOLD_HIGH];
         e.distribute();
-        assert!(!e.m.io.dz.lines[2].hold, "at HOLD_HIGH the line goes on");
-        e.m.io.dz.lines[2].output = vec![b'y'; 10];
+        assert!(
+            !e.m.soft().io.dz.lines[2].hold,
+            "at HOLD_HIGH the line goes on"
+        );
+        e.m.soft().io.dz.lines[2].output = vec![b'y'; 10];
         e.distribute();
-        assert!(e.m.io.dz.lines[2].hold);
+        assert!(e.m.soft().io.dz.lines[2].hold);
         // The writer has written all but HOLD_LOW + 1 bytes.
         pending.store(HOLD_LOW + 1, Ordering::SeqCst);
         e.distribute();
-        assert!(e.m.io.dz.lines[2].hold);
+        assert!(e.m.soft().io.dz.lines[2].hold);
         pending.store(HOLD_LOW, Ordering::SeqCst);
         e.distribute();
-        assert!(!e.m.io.dz.lines[2].hold);
+        assert!(!e.m.soft().io.dz.lines[2].hold);
         assert_eq!(
             orx.try_iter().map(|b| b.len()).sum::<usize>(),
             HOLD_HIGH + 10

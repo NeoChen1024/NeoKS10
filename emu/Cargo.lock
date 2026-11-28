@@ -294,6 +294,7 @@ version = "0.1.0"
 dependencies = [
  "crossterm",
  "ks10-core-soft",
+ "ks10-core-uop",
  "ks10-machine",
  "pdp10",
  "reedline",

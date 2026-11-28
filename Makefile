@@ -185,15 +185,17 @@ its-boot-neoks10:
 	rm -rf $(ITS_BOOT_DIR) && mkdir -p $(ITS_BOOT_DIR)
 	cp tests/its-boot/its.toml tests/its-boot/boot.script $(ITS_BOOT_DIR)/
 	cp "$(KS10_ITS_DISK)" $(ITS_BOOT_DIR)/rp0.start
-	cp $(ITS_BOOT_DIR)/rp0.start $(ITS_BOOT_DIR)/rp0.dsk
-	cd $(ITS_BOOT_DIR) && $(NICE) $(NEOKS10) run its.toml --no-control --script boot.script \
-	    --record boot.rec < /dev/null > boot.out
-	grep -q "FREE BLOCKS" $(ITS_BOOT_DIR)/boot.out
-	cp $(ITS_BOOT_DIR)/rp0.start $(ITS_BOOT_DIR)/rp0.dsk
-	cd $(ITS_BOOT_DIR) && $(NICE) $(NEOKS10) run --no-control --replay boot.rec < /dev/null > replay.out
-	cmp $(ITS_BOOT_DIR)/boot.out $(ITS_BOOT_DIR)/replay.out
+	cd $(ITS_BOOT_DIR) && for cpu in soft uop; do \
+	    cp rp0.start rp0.dsk && \
+	    $(NICE) $(NEOKS10) run its.toml --cpu $$cpu --no-control --script boot.script \
+	        --record $$cpu.rec < /dev/null > $$cpu.out && \
+	    grep -q "FREE BLOCKS" $$cpu.out && \
+	    cp rp0.start rp0.dsk && \
+	    $(NICE) $(NEOKS10) run --no-control --replay $$cpu.rec < /dev/null > $$cpu-replay.out && \
+	    cmp $$cpu.out $$cpu-replay.out || { echo "its-boot: --cpu $$cpu failed" >&2; exit 1; }; \
+	done
 	rm -f $(ITS_BOOT_DIR)/rp0.start $(ITS_BOOT_DIR)/rp0.dsk
-	@echo "its-boot: ITS booted, listed SYS;, and the replay gave the same output"
+	@echo "its-boot: ITS booted on soft and uop, listed SYS;, and each replay gave the same output"
 
 # The speed of the soft core: neoks10 runs the fixed workload of
 # tests/mips/mips.script three times on fresh copies of the disk image of
@@ -220,12 +222,13 @@ mips:
 # of the ITS build, which are in the directory of KS10_ITS_DISK (the
 # tapes of the SIMH build: minsys, minsrc, salv, dskdmp, sources). The
 # result is out/neoks10/rp0.dsk and output.tape there, the log is
-# build.log. ITS_BUILD_PACE and ITS_BUILD_MIPS are the --pace and --mips
-# of neoks10, ITS_BUILD_WAIT the wait before each text (instructions of
+# build.log. ITS_BUILD_CPU, ITS_BUILD_PACE and ITS_BUILD_MIPS are the
+# --cpu, --pace and --mips of neoks10, ITS_BUILD_WAIT the wait before each text (instructions of
 # quiet output, or host for 0.1 s of host time). ITS_BUILD_TYPIST=no types
 # with the delays of build/build.tcl instead of the rules of neoks10.
 ITS_BUILD_DIR = $(abspath $(BUILD_DIR))/its-build
 ITS_BUILD_TAPES = minsys minsrc salv dskdmp sources
+ITS_BUILD_CPU ?= soft
 ITS_BUILD_PACE ?= fast
 ITS_BUILD_TYPIST ?= yes
 ITS_BUILD_WAIT ?= 3400000
@@ -239,7 +242,7 @@ its-build:
 	for t in $(ITS_BUILD_TAPES); do \
 	    cp "$(dir $(KS10_ITS_DISK))$$t.tape" $(ITS_BUILD_DIR)/out/neoks10/ || exit 1; \
 	done
-	cd $(ITS_BUILD_DIR) && EMULATOR=neoks10 NEOKS10=$(NEOKS10) NEOKS10_PACE=$(ITS_BUILD_PACE) \
+	cd $(ITS_BUILD_DIR) && EMULATOR=neoks10 NEOKS10=$(NEOKS10) NEOKS10_CPU=$(ITS_BUILD_CPU) NEOKS10_PACE=$(ITS_BUILD_PACE) \
 	    NEOKS10_TYPIST=$(ITS_BUILD_TYPIST) NEOKS10_WAIT=$(ITS_BUILD_WAIT) NEOKS10_MIPS=$(ITS_BUILD_MIPS) \
 	    $(NICE) expect -f build/neoks10/build.tcl > build.log 2>&1 \
 	    || { tail -n 30 build.log; echo "its-build: failed, see $(ITS_BUILD_DIR)/build.log" >&2; exit 1; }

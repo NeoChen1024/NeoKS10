@@ -55,6 +55,12 @@ pub struct MachineCfg {
     /// The memory size in Ki words. The emulator has 512 Ki words.
     #[serde(default = "default_memory")]
     pub memory_kwords: usize,
+    /// The processor: "soft" or "uop" (`run --cpu`).
+    #[serde(default)]
+    pub cpu: Option<crate::cpu::Kind>,
+    /// Instructions for each millisecond of virtual time (`run --mips`).
+    #[serde(default)]
+    pub instructions_per_ms: Option<u64>,
 }
 
 fn default_memory() -> usize {
@@ -65,6 +71,8 @@ impl Default for MachineCfg {
     fn default() -> Self {
         MachineCfg {
             memory_kwords: default_memory(),
+            cpu: None,
+            instructions_per_ms: None,
         }
     }
 }

@@ -295,21 +295,50 @@ offsets and the bit fields of the RH11, RP06, TM03, DZ11, CH11 and the
 adapter registers, with their sources. A generator writes the Rust
 constants and `docs/devices.md`.
 
-Processor back ends: `soft` is the interpreter. `pl` (step 5) runs the core
-in the PL through the register map, with the same devices. A run with `pl`
-records its inputs with the instruction count of the core. A replay of
-that record on `soft` then repeats the run in software.
+Processor back ends (`run --cpu`, `[machine] cpu`):
+
+- `soft` is the interpreter, and the default.
+- `uop` is the microcode-level model (`emu/ks10-core-uop`), with the
+  same devices (`emu/neoks10/src/cpu.rs`).
+- `pl` (step 5) runs the core in the PL through the register map, with
+  the same devices.
+
+With `uop`, the operator commands of the processor are 8080 commands
+**[its]** (`cmds.m80`). `cpu halt` is HA (HACMD), `cpu continue` is CO
+(COCMD), `cpu step` in the halt loop is SI (SICMD), and `cpu start` is
+HA and ST. The model is halted when the microcode is in the halt loop
+and CONTINUE is 0. Its examine and deposit take physical addresses
+only: the model has no lookup of the page table for the operator.
+
+A record starts with the processor (`cpu`), so a replay uses the
+processor of its run. A run with `pl` records its inputs with the
+instruction count of the core. A replay of that record on `uop` then
+repeats the run in software, microcycle by microcycle.
+
+**[measured]** 2026-11-29, x86-64 host, release build: `neoks10 run
+--cpu uop` with `tests/its-boot/boot.script` listed SYS; in 25.9 s of
+wall time. 19452720 instructions ran one by one, at 0.78 MIPS, and
+117917928 were idle passes at once. The replay of its record gave the
+same CTY output and the same number of instructions, 137370648.
 
 ### Time
 
 - By default, virtual time advances by 1 µs for each instruction
   **[estimate]** (`ks10_machine::INSTRUCTIONS_PER_MS`). Basis: none yet.
   The instruction times of the KS10 technical manual will replace it.
-- `run --mips N` sets N instructions for each µs (1 to 1000). The rate
-  sets the length of a millisecond for `RDTIME`, for the interval timer
-  and for `--pace`. It is an input of the record, so a replay uses the
-  rate of its run. The microcode-level model has the same setting
-  (`Machine::per_ms` of `ks10-core-uop`).
+- `run --mips N` sets N instructions for each µs, with at most 3
+  decimals (0.001 to 1000). `[machine] instructions_per_ms` sets the
+  same rate in the configuration file. The rate sets the length of a
+  millisecond for `RDTIME`, for the interval timer and for `--pace`. It
+  is an input of the record (`rate`, in instructions for each
+  millisecond), so a replay uses the rate of its run. The
+  microcode-level model has the same setting (`Machine::per_ms` of
+  `ks10-core-uop`).
+- Design decision 2026-11-29: the programs keep the rate in one unit,
+  instructions for each millisecond. The 1 ms clock, the MSEC count of
+  `RDTIME` and the time of the 8080 board count in milliseconds. A whole
+  number for each µs cannot give a rate below 1 instruction for each
+  µs. The command line keeps MIPS, because people think in MIPS.
 - Design decision 2026-11-28: the rate is a setting. Guest programs
   measure their CPU time with the clock, and the ITS build expects a
   fast machine. **[measured]** 2026-11-28: with `--pace fast` at 1 µs
@@ -439,7 +468,8 @@ The program `neoks10` has subcommands.
 neoks10 run [CONFIG] [--control PATH | --no-control] [--record FILE]
             [--replay FILE] [--script FILE]
             [--pace normal|fast|realtime]
-            [--no-idle] [--stats] [--trace FILE] [--cpu soft|pl]
+            [--no-idle] [--cpu soft|uop|pl] [--mips N] [--stats]
+            [--trace FILE]
 neoks10 console [--control PATH]
 neoks10 ctl [--control PATH] [--json] COMMAND...
 neoks10 help [--markdown]
@@ -456,6 +486,9 @@ neoks10 trace diff A B
   control socket of a running `run`.
 - `ctl` sends one command to the control socket and prints the reply. It
   is for scripts and coding agents.
+- `--cpu` selects the processor, and `--mips` the rate of virtual time
+  (see [Time](#time)). They override `[machine]` of the configuration
+  file. With `--replay`, both are errors: the record has them.
 - `--trace` writes one record for each completed instruction, in the
   format that the co-simulation compares.
 - `--stats` writes one line to stderr at the end of the run: the
@@ -477,8 +510,9 @@ neoks10 trace diff A B
   it also ends when the processor stops.
 
 The first version (2026-11-27) has `run`, `console`, `ctl` and `help`.
-`image create` came on 2026-11-28. `--trace`, `--cpu`, `image info`,
-`image convert` and the subcommands `tape` and `trace` come later.
+`image create` came on 2026-11-28, and `--cpu soft|uop` on 2026-11-29.
+`--trace`, `--cpu pl`, `image info`, `image convert` and the subcommands
+`tape` and `trace` come later.
 `docs/console.md` lists the commands that exist.
 
 ### Operator console
@@ -719,9 +753,9 @@ tree (AGENTS.md):
 `build/its-build/`. It needs the input tapes of the ITS build in the
 directory of `KS10_ITS_DISK`. The work directory has a copy of `build/`
 of `3rdparty/its` with `its/build/neoks10/`. The build runs with
-`--pace fast --mips 30`. `ITS_BUILD_PACE`, `ITS_BUILD_MIPS`,
-`ITS_BUILD_WAIT` and `ITS_BUILD_TYPIST` change the pace, the rate, the
-wait before a text and the typing. At `--mips 1`, the build stops in
+`--cpu soft --pace fast --mips 30`. `ITS_BUILD_CPU`, `ITS_BUILD_PACE`,
+`ITS_BUILD_MIPS`, `ITS_BUILD_WAIT` and `ITS_BUILD_TYPIST` change the
+processor, the pace, the rate, the wait before a text and the typing. At `--mips 1`, the build stops in
 MUDDLE ([Time](#time)).
 
 `make its-build` is a test of the full system (AGENTS.md). It passes if
@@ -801,6 +835,8 @@ in TOML:
 ```toml
 [machine]
 memory_kwords = 512
+cpu = "soft"
+instructions_per_ms = 1000
 
 [disk.0]
 type = "rp06"
@@ -820,6 +856,15 @@ enabled = false
 The defaults keep all network listeners on the loopback address. A
 listener on a LAN needs an explicit address.
 
+The keys of `[machine]` describe the machine, so they take effect at the
+start of the run only. Design decision 2026-11-29: the configuration
+file has no separate class of start-only keys. `run` reads the file
+once, before the first instruction, so each key of the file is a
+start-time setting. An operator command changes the running machine. A
+key that the command line also sets (`cpu`, `instructions_per_ms`) has
+the command line value. A replay takes the processor and the rate from
+its record, not from the file.
+
 ### Tests
 
 - Each instruction: random differential runs against the reference
@@ -835,6 +880,7 @@ listener on a LAN needs an explicit address.
      sys;`) with `--record`. The output must have `FREE BLOCKS`.
   3. A replay of the record on a fresh copy must give the same CTY
      output.
+  Steps 2 and 3 run with `--cpu soft` and again with `--cpu uop`.
   The record is not in git: it belongs to the image of one ITS build
   (the record has its SHA-256).
   **[measured]** 2026-11-27: 25 s on the x86-64 host. A script with an
