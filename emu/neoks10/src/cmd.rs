@@ -213,13 +213,19 @@ pub const SPECS: &[Spec] = &[
     },
     Spec {
         id: Id::CtySend,
-        toks: &[Lit("cty"), Lit("send"), Text],
-        help: "Type text on the CTY (\\r, \\n, \\e, \\xHH)",
+        toks: &[
+            Lit("cty"),
+            Lit("send"),
+            Text,
+            Flag("--when-quiet"),
+            Num("--quiet"),
+        ],
+        help: "Type text on the CTY (\\r, \\n, \\e, \\xHH); --when-quiet waits for quiet output, --quiet N for N instructions of it",
         halted: false,
     },
     Spec {
         id: Id::Send,
-        toks: &[Lit("send"), Text],
+        toks: &[Lit("send"), Text, Flag("--when-quiet"), Num("--quiet")],
         help: "Type text on the CTY (as cty send)",
         halted: false,
     },
@@ -360,6 +366,10 @@ pub enum Command {
     MemExamine(Space, u32, u32),
     MemDeposit(Space, u32, u64),
     CtySend(Vec<u8>),
+    /// `cty send --when-quiet` or `--quiet N`: the text waits until the
+    /// CTY output was quiet for N instructions (`console::QUIET` with
+    /// `--when-quiet`) and the guest took the text before it.
+    CtyAnswer(Vec<u8>, u64),
     CtyRead(Option<u64>),
     Expect {
         text: Vec<u8>,
@@ -811,6 +821,12 @@ fn build(id: Id, v: Vec<Val>) -> Result<Command, String> {
                 .unwrap_or(0);
             Command::MemDeposit(s, a, w)
         }
+        Id::CtySend | Id::Send if flag("--when-quiet") || num("--quiet").is_some() => {
+            Command::CtyAnswer(
+                unescape(&text())?,
+                num("--quiet").unwrap_or(ks10_machine::console::QUIET),
+            )
+        }
         Id::CtySend | Id::Send => Command::CtySend(unescape(&text())?),
         Id::CtyRead => Command::CtyRead(num("--from")),
         Id::Expect => Command::Expect {
@@ -1078,6 +1094,17 @@ mod tests {
         assert_eq!(
             parse(r#"cty send "its\r""#).unwrap(),
             Some(Command::CtySend(b"its\r".to_vec()))
+        );
+        assert_eq!(
+            parse(r#"send "\x22a b\\" --when-quiet"#).unwrap(),
+            Some(Command::CtyAnswer(
+                b"\"a b\\".to_vec(),
+                ks10_machine::console::QUIET
+            ))
+        );
+        assert_eq!(
+            parse("cty send x --quiet 100000").unwrap(),
+            Some(Command::CtyAnswer(b"x".to_vec(), 100_000))
         );
         assert_eq!(
             parse(r#"expect "DSKDMP" --steps 1000"#).unwrap(),

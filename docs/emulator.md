@@ -541,8 +541,17 @@ clients that do not own the terminal:
 | Command | Function |
 |---|---|
 | `cty send TEXT`, `send TEXT` | Type TEXT on the CTY (escapes `\r`, `\e`, `\xHH`) |
+| `cty send TEXT --when-quiet` | Type TEXT by the rule of a script `send`: when the CTY output is quiet and the guest took the text before it |
+| `cty send TEXT --quiet N` | The same, when the CTY output was quiet for N instructions |
 | `cty read [--from N]` | The CTY output from byte N, and the next N |
 | `expect TEXT [--steps N]` | Wait until TEXT is in the CTY output, at most N instructions |
+
+A `cty send` without these flags types at once, unless texts of
+`--when-quiet` or `--quiet` wait: then it comes after them, at once
+after the text before it. Thus the texts keep their order.
+**[measured]** 2026-11-28: without this rule, the ITS build sent ESC
+with `--quiet` and G at once. G came first, MTBOOT did not start
+DSKDMP, and the build stopped.
 
 `neoks10 console` and `neoks10 ctl` use the socket. Several clients can
 connect at the same time. Each connection has its own position in the

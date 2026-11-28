@@ -283,6 +283,10 @@ pub struct Engine {
     /// A sender for the DZ11 listeners, if the run takes requests.
     requests: Option<Sender<Request>>,
     script: Option<ScriptRun>,
+    /// The texts of `cty send --when-quiet` with their quiet times, in
+    /// order (`answer_tick`). A `cty send` while texts wait comes after
+    /// them, with no quiet time, so that the order stays.
+    answers: VecDeque<(Vec<u8>, Option<u64>)>,
     /// The passes of the idle loop done at once.
     skipped: u64,
     pub quit: bool,
@@ -345,6 +349,7 @@ impl Engine {
             dz_next: 0,
             requests: None,
             script: None,
+            answers: VecDeque::new(),
             skipped: 0,
             quit: false,
             exit: 0,
@@ -696,6 +701,17 @@ impl Engine {
             Command::MemExamine(space, a, b) => self.examine(space, a, b),
             Command::MemDeposit(space, addr, word) => {
                 r(self.input(Input::Deposit { space, addr, word }))
+            }
+            Command::CtyAnswer(b, quiet) => {
+                let n = b.len();
+                self.answers.push_back((b, Some(quiet)));
+                Reply::ok("", json!({"bytes": n, "waiting": self.answers.len()}))
+            }
+            Command::CtySend(b) if !self.answers.is_empty() => {
+                // After the texts that wait, in order.
+                let n = b.len();
+                self.answers.push_back((b, None));
+                Reply::ok("", json!({"bytes": n, "waiting": self.answers.len()}))
             }
             Command::CtySend(b) => match self.input(Input::Cty(b.clone())) {
                 Ok(_) => Reply::ok("", json!({"bytes": b.len()})),
@@ -1136,6 +1152,31 @@ impl Engine {
         }
     }
 
+    /// Type the next text of `cty send --when-quiet` if it is due: by the
+    /// rule of a script `send` (docs/emulator.md, "Input without loss"),
+    /// it comes when the CTY output is quiet, here for the time of the
+    /// text. It also waits until the guest took the text before it,
+    /// which may have no echo.
+    fn answer_tick(&mut self) {
+        while let Some(&(_, quiet)) = self.answers.front() {
+            if let Some(q) = quiet
+                && (!self.m.console.input.is_empty()
+                    || !self
+                        .m
+                        .console
+                        .quiet_for(q)
+                        .is_some_and(|t| self.m.count >= t))
+            {
+                return;
+            }
+            if let Some((b, _)) = self.answers.pop_front()
+                && let Err(e) = self.input(Input::Cty(b))
+            {
+                self.notice(format!("neoks10: cty send: {e}"));
+            }
+        }
+    }
+
     /// After an instruction that printed: does the waiting expect match?
     fn script_match(&mut self, before: usize) -> bool {
         let out = &self.m.console.output;
@@ -1168,6 +1209,9 @@ impl Engine {
                 }
                 _ => {}
             }
+        }
+        if let Some(&(_, Some(quiet))) = self.answers.front() {
+            end = end.min(self.m.console.quiet_bound_for(quiet).max(self.m.count + 1));
         }
         if let Some(r) = self.replay.front() {
             end = end.min(r.count);
@@ -1254,6 +1298,7 @@ impl Engine {
                 }
             }
             self.script_tick();
+            self.answer_tick();
             if self.quit {
                 return;
             }
@@ -1531,6 +1576,60 @@ mod tests {
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // `cty send --when-quiet` types its text when the CTY output is quiet
+    // (QUIET instructions after the last character), and the next text
+    // only after the guest took the one before it.
+    #[test]
+    fn an_answer_waits_for_quiet_output() {
+        use ks10_machine::console::QUIET;
+        let mut e = Engine::new(options(None, None)).unwrap();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        e.command(Command::CtyAnswer(b"ab".to_vec(), QUIET), 0, tx.clone());
+        e.command(Command::CtyAnswer(b"c".to_vec(), QUIET), 0, tx.clone());
+        // A plain send while texts wait comes after them, at once after
+        // the one before it.
+        e.command(Command::CtySend(b"z".to_vec()), 0, tx.clone());
+        assert!(e.m.console.input.is_empty());
+        // The batch ends where the output can be quiet, not BATCH later.
+        e.m.count = QUIET / 2;
+        assert_eq!(e.batch_end(), QUIET);
+        e.m.count = QUIET - 1;
+        e.answer_tick();
+        assert!(e.m.console.input.is_empty());
+        e.m.count = QUIET;
+        e.answer_tick();
+        assert_eq!(
+            e.m.console.input.iter().copied().collect::<Vec<u8>>(),
+            b"ab"
+        );
+        e.answer_tick();
+        assert_eq!(e.m.console.input.len(), 2, "c waits for the guest");
+        e.m.console.input.clear();
+        e.answer_tick();
+        assert_eq!(
+            e.m.console.input.iter().copied().collect::<Vec<u8>>(),
+            b"cz"
+        );
+        assert!(e.answers.is_empty());
+        // With nothing waiting, a plain send goes at once.
+        e.command(Command::CtySend(b"y".to_vec()), 0, tx.clone());
+        assert_eq!(
+            e.m.console.input.iter().copied().collect::<Vec<u8>>(),
+            b"czy"
+        );
+        // `--quiet N` waits for N instructions of quiet output.
+        e.m.console.input.clear();
+        e.command(Command::CtyAnswer(b"d".to_vec(), 3 * QUIET), 0, tx);
+        e.m.count = 2 * QUIET + QUIET / 2;
+        assert_eq!(e.batch_end(), 3 * QUIET);
+        e.m.count = 3 * QUIET - 1;
+        e.answer_tick();
+        assert!(e.m.console.input.is_empty());
+        e.m.count = 3 * QUIET;
+        e.answer_tick();
+        assert_eq!(e.m.console.input.iter().copied().collect::<Vec<u8>>(), b"d");
     }
 
     // `--create` makes the image before the attach. The record keeps the

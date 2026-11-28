@@ -80,16 +80,27 @@ impl Console {
     /// is due, and no character came for [`QUIET`] instructions. `None`
     /// while a service is due.
     pub fn quiet_at(&self) -> Option<u64> {
+        self.quiet_for(QUIET)
+    }
+
+    /// As [`Console::quiet_at`], with `n` instructions without a
+    /// character in place of [`QUIET`].
+    pub fn quiet_for(&self, n: u64) -> Option<u64> {
         match self.service_at {
             Some(_) => None,
-            None => Some(self.last_output_at + QUIET),
+            None => Some(self.last_output_at.saturating_add(n)),
         }
     }
 
     /// The earliest instruction count at which the CTY output can be
     /// quiet: a bound for a caller that waits for [`Console::quiet_at`].
     pub fn quiet_bound(&self) -> u64 {
-        let q = self.last_output_at + QUIET;
+        self.quiet_bound_for(QUIET)
+    }
+
+    /// As [`Console::quiet_bound`], for [`Console::quiet_for`] `n`.
+    pub fn quiet_bound_for(&self, n: u64) -> u64 {
+        let q = self.last_output_at.saturating_add(n);
         self.service_at.map_or(q, |t| t.max(q))
     }
 
