@@ -1,0 +1,418 @@
+# The first core in the PL
+
+This document is the design of the first processor core in the PL and of
+its interface to `neoks10`. The core runs the assembled ITS microcode on
+the KS10 data path. Its reference is the microcode-level model
+`emu/ks10-core-uop` ([`microcode-model.md`](microcode-model.md)): the two
+are compared at each microcycle, exactly.
+
+State (2026-11-29): design only. No logic of the core exists yet. The
+sections "Decisions" and "Interface to `neoks10`" give the plan. The
+section "Plan" gives the order of the work.
+
+## Goal and limits
+
+- The core runs the microcode of `spec/micro.py` (`KSHACK; MCR 262`) and
+  boots ITS on the PYNQ-Z2, with the devices of `emu/ks10-machine` on the
+  PS.
+- At each microcycle, the state of the core is the state of the model
+  after the same microcycle. The number of clocks of a microcycle is free.
+- The part is the `xc7z020clg400-1` of the board (`3rdparty/PYNQ-Z2`,
+  `docs/fpga.md`).
+- The core is multi-cycle. It has no pipeline
+  ([`AGENTS.md`](../AGENTS.md), "Rules for the logic").
+- The DEC 8080 program does not run in the PL. The console is the
+  high-level console of `neoks10` ([`console-interface.md`](console-interface.md)).
+
+## Inputs to the design
+
+### The model
+
+The model gives the data path, the order of the effects in a microcycle,
+and the bus timing in microcycles. The RTL copies the behaviour, not the
+code. Facts from [`microcode-model.md`](microcode-model.md) that set the
+structure of the RTL:
+
+- The control RAM has 4000 (octal) words of 96 bits, and the dispatch ROM
+  has 512 words of 36 bits **[manual]** (EK-OKS10-TM-002 5.4.3, 5.4.4.1).
+- The RAM file has 1024 words of 36 bits **[manual]** (5.5.3). It holds
+  the AC blocks, the workspace and the cache data at 1000 to 1777.
+- The page table has 512 entries by VMA 18–26, and the cache directory
+  has 512 entries by VMA 27–35 **[manual]** (MP00540 DPM6 rev C, DPM7
+  rev B).
+- The arithmetic unit is ten Am2901 slices with 16 registers and Q. The
+  model computes it for the whole 40-bit word (`alu.rs`). Before that
+  change, 20 million random cases gave no difference from the slices
+  **[measured]** ([`microcode-model.md`](microcode-model.md), "Arithmetic
+  unit").
+- A memory function takes two microinstructions: one starts the cycle,
+  one completes it **[manual]** (5.6). If the data is not there, the
+  processor clock waits **[manual]** (5.6.1).
+- The model counts the I/O bus timing in microcycles: I/O BUSY, the data
+  cycle and I/O LATCH ([`microcode-model.md`](microcode-model.md), "I/O
+  cycles"). Some of these times are estimates.
+- The devices run at the `SPEC/NICOND` word, before the instruction count
+  increases (`Machine::instruction_boundary`). The device time is the
+  instruction count plus the time with the clock stopped.
+
+### Workload
+
+**[measured]** 2026-11-29: the ITS boot of `ks10-core-uop/tests/its_boot.rs`
+(BT, `its` ESC G, a login, `:listf sys;`), commit 612bfaf, fill 0,
+`step_idle`, 1000 instructions for each millisecond. Method: counters
+added to `machine.rs` for this run only, at the main memory read and
+write, at the I/O cycles, at `Io::run_events` and at the doorbell. The
+counts are in [`data/uop-bus-counts.csv`](data/uop-bus-counts.csv).
+"Active" excludes the passes of the idle loop that `step_idle` did at
+once.
+
+| Quantity | To `IN OPERATION` | To the listing of `SYS;` |
+|---|---|---|
+| Active instructions | 9 778 667 | 19 319 613 |
+| Microcycles for each active instruction | 9.05 | 10.08 |
+| Ticks for each active microcycle | 2.26 | 2.27 |
+| Main memory reads for each active instruction | 0.80 | 0.67 |
+| Main memory writes for each active instruction | 0.21 | 0.19 |
+| Reads that the cache of the RAM file answered, share of all reads | 44 % | 52 % |
+| Reads completed in the microcycle after the start | 84 % | 83 % |
+| I/O, WRU and vector cycles | 32 856 | 68 620 |
+| Runs of device events | 114 308 | 332 252 |
+| Doorbells | 175 | 1 061 |
+
+Results for the design:
+
+- Most reads give no time to hide the memory latency. The word after the
+  start takes the data. So each main memory read stops the core for the
+  latency of the memory bridge.
+- In the boot, one action of the PS (an I/O cycle, a device event or a
+  doorbell) comes for each 66 active instructions. If the core runs
+  3 million instructions in each second, this is about 45 000 stops in each
+  second **[estimate]** (basis: the counts above and the speed estimate
+  below).
+- **[estimate]** A KS10 with a 150 ns tick (EK-OKS10-TM-002 5.2.1) and no
+  memory waits takes 2.26 × 150 ns = 339 ns for each microcycle, and
+  3.1 µs for each instruction of the boot: about 0.33 million
+  instructions in each second. Basis: the ticks of the model. The
+  instruction times of the KS10 are still open ([`unknowns.md`](unknowns.md)).
+
+### The memory path
+
+From [`mem-path-experiment.md`](mem-path-experiment.md) **[measured]**
+(2026-11-26, 100 MHz, 64-bit beats):
+
+- A read of one beat takes 19 cycles at the median with sequential
+  addresses, and 22 cycles with random addresses. The 99th percentile is
+  near 43 cycles, and the maximum near 1 µs with a load on the PS.
+- A write gets its response after 12 cycles. The response does not wait
+  for the DDR memory **[estimate]**.
+- No read gave a value from before an earlier write (B6). AXI does not
+  guarantee this order.
+- The PS reads one word of the uncached region in about 133 ns and writes
+  one in about 27 ns (B8).
+
+### KS10FPGA
+
+KS10FPGA, commit 5090e7a1, runs the DEC microcode on the KS10 data path
+**[emulator]**:
+
+- Its target is an Intel Cyclone V (`fpga/de10_top/quartus/de10_ks10.tcl`).
+  The repository gives no resource counts and no maximum frequency.
+- One microinstruction takes one cycle of 80 ns. Four clocks of 12.5 MHz
+  at four phases clock the parts (`fpga/ks10/ks10.sv`, `cpu/cpu.sv`). It
+  does not use the `T` field.
+- The 2901 unit is one 40-bit adder. The left half, the right half and
+  the whole word are computed in parallel for the carry inhibit at bit
+  18 (`cpu/alu.v`).
+- The control RAM is a block RAM with its contents in the bitstream. Its
+  output register is the microinstruction register (`cpu/useq/useq.v`).
+- The stalls are clock enables: one for the microsequencer, one for the
+  data path (`cpu/timing.v`).
+- It has addresses of the DEC microcode in the logic, for example 3726
+  at the end of the WRU cycle (`cpu/bus.v`). This design has no
+  microcode address in the logic.
+
+## Decisions
+
+Design decisions of 2026-11-29.
+
+1. **One clock.** The core, the memory bridge, the register block and
+   the HP port run on `FCLK_CLK0` at 100 MHz. Reason: no clock domain
+   crossing, and the memory path is measured at 100 MHz. A different
+   clock needs a new decision with the timing report.
+2. **A microcycle is a sequence of clock enables.** A microcycle has
+   three phases of one clock each, plus wait clocks ("Microcycle"). The
+   `T` field does not set the length. The core counts the ticks (2 + `T`)
+   as the model does.
+3. **Exact at the microcycle.** The core and the model agree at the end
+   of each microcycle. A wait for memory adds clocks and no microcycle,
+   as on the KS10. The I/O bus timing is in microcycles in both.
+4. **The arithmetic unit is one 40-bit unit,** as in the model and in
+   KS10FPGA. No 2901 slices.
+5. **No combinational loop through DP.** If the DBus selects DP, the D
+   input of the 2901 does not take it. The microcode does not use D in
+   such a word; the model stops if it does. The DBus value for the RAM
+   file, IR and XR is computed from the registered DP in the last phase.
+6. **The devices stay on the PS.** An I/O cycle stops the core. The PS
+   computes the answer with the code of `ks10-machine`, and the core
+   continues. The bus timing (I/O BUSY, data cycle, I/O LATCH) runs in
+   the PL. The answer gives its times in microcycles. Thus the timing
+   values stay in one place, the Rust code.
+7. **The device time is in the PL.** The core counts the device time and
+   runs the 1 ms clock from it, as `Machine::run_devices` does. It stops
+   at a device time that the PS gives (the deadline). In daily use, a
+   timer of the PL gives the 1 ms ticks from the wall clock.
+8. **The guest memory is the reserved region.** Word n is at byte offset
+   8n, as a little-endian 64-bit value with the word in bits 35:0. The
+   PL keeps a cache and a write queue. The PS reads and writes guest
+   memory only while the core is stopped and the write queue is empty.
+9. **The control RAM and the dispatch ROM come in the bitstream.**
+   `make gen` writes their contents from `spec/micro.py`. The PS can
+   also write the control RAM while the core is stopped, for tests.
+10. **The console registers are in the PL.** They are the inputs of the
+    `Csl` structure of the model: RUN, CONTINUE, EXECUTE, TRAP EN, 1 MSEC
+    EN, CACHE EN, the console instruction register and I/O DATA CYCLE.
+
+## Microcycle
+
+The phases are a plan **[estimate]**. Basis: the longest path of the
+model is the RAM file, then the DBus, then the 40-bit sum. The timing
+report of `make synth` decides the number of phases.
+
+| Phase | Starts with | Work | Registered at the end |
+|---|---|---|---|
+| A | The microword (block RAM output), the dispatch ROM word, the page table and cache directory entries of VMA | Decode. The 2901 A and B reads. The RAM file address (DPE6). PAGED REF, page fail, cache hit, AC REF, STOP MAIN MEMORY, FORCE RAMFILE. The bus address. | RAM file read address. Memory request to the bridge |
+| W | | Wait clocks while the word needs read data or the I/O data cycle that has not come | |
+| B | The RAM file word, MB | The DBus for the D input. The 2901 function, the shift lines, the carries | F, Y, DP, the carries, the shift lines |
+| C | DP | DBM, SCAD, the program flags, the skip and dispatch conditions, the next address. The DBus for the RAM file, IR and XR | All state of the microcycle: the 2901 registers, Q, the RAM file, VMA, the cycle type, SC, FE, the flags, the APR, the PI, the page table, the cache directory, the bus timing. The next control RAM address |
+
+- The control RAM is a block RAM with its address at the end of phase C.
+  Its output is the microinstruction register, as in KS10FPGA.
+- The page table and the cache directory take their read address at the
+  edge that loads VMA. Their output is then ready in phase A. A write in
+  the same edge needs a bypass, because the model writes the table with
+  the VMA before the load.
+- Three clocks give 33.3 million microcycles in each second. With the
+  boot workload, this is 272 ns for each instruction without memory
+  waits **[estimate]**.
+- A memory read that the bridge cache answers adds about 2 clocks. A miss
+  adds the read latency, 22 clocks at the median. With a miss rate m,
+  each instruction waits 0.8 × (2 + 22 m) clocks. With m = 10 %, the core
+  runs about 3.3 million instructions in each second; with no PL cache,
+  about 2.2 million **[estimate]** (basis: the counts of "Workload", the
+  latency of B4, and the three phases). The stops for the PS come in
+  addition.
+
+**Stops inside a microcycle.** Some functions of the PS take place in
+the middle of a microcycle of the model. The core stops at the same
+point:
+
+| Function | Point in the model | Point in the core |
+|---|---|---|
+| I/O read, WRU, vector: the command | After the clock of the word that starts the cycle (`io_command`) | After phase C |
+| I/O write | In the word that completes the cycle, before the bus timing (`write_cycle`) | Between phase B and phase C |
+| Device events | In `SPEC/NICOND`, after the memory write of the word and before the other special functions (`instruction_boundary`) | In phase C, at the same point |
+| Doorbell | At the load of APR flag 25 (`cty.doorbell`) | In phase C, at the load |
+
+The commit of phase C is thus in two parts for these words. The
+co-simulation checks the order.
+
+## Parts of the core
+
+The planned files are in `rtl/ks10/`, as `rtl/memprobe/` is for its
+design. [`AGENTS.md`](../AGENTS.md) gets the name when the directory
+exists.
+
+| File | Contents | Drawings |
+|---|---|---|
+| `ks10_cra.sv` | Control RAM, microinstruction register, next address, skip and dispatch mixers, the stack, NICOND, page fail address | CRA1–CRA3 |
+| `ks10_drom.sv` | Dispatch ROM, AREAD, AC dispatch | DPEA |
+| `ks10_alu.sv` | The 40-bit unit, the 16 registers, Q, the shift mixers, the E603 flags (DIVIDE, MULTI PREC) | DPE1, DPE2, DPE5 |
+| `ks10_dbus.sv` | DBus and DBM mixers, the byte insertion | DPE3, DPM1, DPM2 |
+| `ks10_ramfile.sv` | RAM file, its address (AC blocks, XR, VMA, the 74181) | DPE6 |
+| `ks10_scad.sv` | SCAD, SC, FE | DPM3, DPM4 |
+| `ks10_flags.sv` | Program flags, JFCL, overflow | DPE9 |
+| `ks10_mem.sv` | VMA, VMA flags, cycle type, MEM EN and MEM WAIT, PXCT, AC REF | DPM4, DPM5, DPMA |
+| `ks10_pag.sv` | Page table, cache directory, page fail, cache hit, NXM | DPM6, DPM7, DPMC |
+| `ks10_apr.sv` | APR flags and enables, PI, the 1 ms clock, the console inputs | DPMB, DPEB, DPMC, CSL4 |
+| `ks10_bus.sv` | I/O bus timing, I/O LATCH, the mailbox to the PS | CRA2 |
+| `ks10_seq.sv` | Phases, wait clocks, stops, device time, deadline, the counts | |
+| `ks10_core.sv` | The core without AXI | |
+| `ks10_bridge.sv` | PL cache, write queue, AXI3 master on HP0 | |
+| `ks10_regs.sv` | Register block on M_AXI_GP0, from `spec/regmap.toml` | |
+| `ks10_top.sv` | PS7, GP0, HP0, the interrupt | |
+
+`make gen` writes into `rtl/gen/`: a package with the microword fields
+(the same source as `emu/ks10-core-uop/src/fields.rs`), the memory files
+of the control RAM and of the dispatch ROM, and the register package of
+the block.
+
+## Storage
+
+| Store | Size | Kind | Note |
+|---|---|---|---|
+| Control RAM | 2048 × 96 bits | Block RAM, 6 RAMB36 (2 Ki × 18 each) | Port B for the PS |
+| Dispatch ROM | 512 × 36 bits | 1 RAMB18 | Contents in the bitstream |
+| RAM file | 1024 × 36 bits | 1 RAMB36 | Port B for the PS: ACs, workspace |
+| Page table | 512 × 15 bits | 1 RAMB18 | Read address at the VMA load |
+| Cache directory | 512 × 11 bits | 1 RAMB18 | The same |
+| 2901 registers | 16 × 40 bits | Distributed RAM (RAM32M), 3 read ports | A, B and a port for the PS |
+| Stack | 16 × 12 bits | Flip-flops | |
+| PL cache | parameter, for example 16 Ki words | Block RAM, 16 RAMB36 for 16 Ki × 36 bits plus tags | Size from Part A of the memory path experiment |
+| Trace | parameter, for example 1 Ki microcycles | Block RAM | The last microcycles, for a fault on the board |
+
+The part has 140 RAMB36 **[manual]** (630 KB of block RAM, `docs/fpga.md`
+of the board repository; 630 KB / 4.5 KB). The table uses about 30 of them
+**[estimate]** (basis: the sizes above). The logic of the data path is
+not estimated yet; the first synthesis gives it.
+
+## Interface to `neoks10`
+
+### Run loop
+
+`neoks10 run --cpu pl` (step 5 of [`architecture.md`](architecture.md))
+keeps the devices, the console and the operator console of `neoks10`.
+The processor is the core in the PL. The loop of the machine thread:
+
+1. Set `DEADLINE` to the first device time at which the CTY service or a
+   device can do something (`Console::deadline`, `Io::deadline`).
+2. Start the clock. Wait for a stop: poll `STATUS`, or wait for the
+   interrupt after a time without a stop.
+3. Read the stop record: the cause, the device time, and the I/O request.
+4. Do the function of the cause (the table below), with the code of
+   `ks10-machine`.
+5. Invalidate the lines of the PL cache that the PS wrote. Continue at
+   step 1.
+
+| Cause | Function of the PS | Effect on the core |
+|---|---|---|
+| I/O read | `Io::read_cycle`, the console register, or the memory status register | Reply: a word or no answer; the I/O BUSY time, the time to the data cycle, I/O DATA CYCLE |
+| WRU, vector | `Io::wru`, `Io::vector` | The same reply |
+| I/O write | `Io::write_cycle` | The I/O BUSY time |
+| Deadline | `Console::run`, `Io::poll`, `Io::run_events` at the device time | `BUS_REQ`, INT 10, memory |
+| Doorbell | `Console::doorbell` at the device time | None; the PS sets a new deadline |
+| Watch | As for a deadline: the processor wrote word 32 (CTY input) | As for a deadline |
+| Request | An input or a command of the operator console | As for a deadline |
+| Halt loop | The microcode is in the halt loop with CONTINUE 0 | Operator console prompt |
+
+- The bus request lines of the devices (`Io::requests`) are the register
+  `BUS_REQ`. The core latches them at each microcycle, as DPEB E167
+  does.
+- The CTY service decides its next time from word 32
+  (`Console::deadline`). The model runs the service at each instruction.
+  The core stops after a processor write to a watched address, so the PS
+  sees each change of word 32 at the next instruction boundary.
+- The answers to I/O cycles need one function for the model and for the
+  run on the PL. The function of `ks10-core-uop` (`io_command`, `answer`)
+  moves to `ks10-machine`. It returns the word and the times in
+  microcycles, and both callers use it.
+
+### Registers
+
+The block `ks10` goes into `spec/regmap.toml`, the only definition of the
+interface. This list gives its contents; the offsets come with the file.
+
+| Group | Registers |
+|---|---|
+| Identification | `ID`, `VERSION`, `BUILD`, `CAPS` (clock, memory size, trace depth, cache size) |
+| Control | `CTRL`: RUN, STOP (at the next instruction boundary), STEP (one microcycle), CRAM RESET, DP RESET. `DIAG_ADDRESS`: the CRA diagnostic address |
+| Status | `STATUS`: running, stop cause, HALT LOOP, write queue empty, bus error. `IRQ_EN` |
+| Console | `CSL`: RUN, CONTINUE, EXECUTE, TRAP EN, 1 MSEC EN, CACHE EN, I/O DATA CYCLE. `CSL_DATA_LO`, `CSL_DATA_HI`. `INT10` |
+| Time | `TIME` (device time, 64 bits), `DEADLINE` (64 bits), `PER_MS`, `LAST_TICK` (64 bits), `TICK_MODE` (device time, wall clock, off). The counts `INSTRUCTIONS`, `MICROCYCLES`, `TICKS` |
+| Bus | `BUS_REQ` (7 levels). `IO_REQUEST`: address, I/O BYTE, read or write, WRU, vector, PI level. `IO_DATA` (the word of a write). `IO_REPLY`: the word, a controller answers, I/O BUSY microcycles, microcycles to the data cycle, I/O DATA CYCLE |
+| Watch | `WATCH_ADDRESS` with an enable bit |
+| Memory bridge | `MEM_WORDS` (larger addresses are nonexistent memory), `BRIDGE_CTRL` (invalidate all, invalidate a range), counters of hits, misses and wait clocks |
+| Record | The last instruction record: the fields of `ks10_record` of `spec/capi.toml` |
+| Memories | Control RAM (4 words of 32 bits for each microword), dispatch ROM, RAM file, page table, cache directory, 2901 registers, trace. Writes only while the core is stopped |
+
+A 64-bit value has two registers. A read of the low register latches the
+high register, so the PS reads a value that the core changes in one piece.
+
+### Memory
+
+- Guest memory is the first 4 MiB of the reserved region: 512 Ki words
+  of 8 bytes. The devices of `ks10-machine` take it as `&mut [W36]`.
+  `pdp10::Word` thus needs `#[repr(transparent)]`, and `plio::mmio`
+  gives the slice of the mapping.
+- The PS uses the slice only while the core is stopped and `STATUS`
+  shows an empty write queue. After its writes, it invalidates the PL
+  cache for the written words.
+- The cache of the KS10 (RAM file 1000 to 1777 and the cache directory)
+  does not see writes of the PS. This is the behaviour of the model.
+- The PL cache is write-through. A read that misses waits until the
+  write queue has no write to the same line, and until each such write
+  has its response. Thus a read does not pass a queued write to the same
+  address ([`AGENTS.md`](../AGENTS.md), "Rules for the logic"), and the
+  design does not rely on the order that B6 observed.
+- The size, the line size and the associativity of the PL cache come
+  from Part A of [`mem-path-experiment.md`](mem-path-experiment.md). The
+  model can record the trace of Part A: its reads already exclude AC
+  references and hits of the KS10 cache.
+
+### Determinism
+
+- With `TICK_MODE` "device time", the run depends only on the inputs and
+  their device times. A run on the PL then equals a run of the model with
+  the same inputs, microcycle for microcycle. A record of a run on the
+  PL thus replays on `uop` ([`emulator.md`](emulator.md), "Program
+  structure").
+- An input from the terminal or the socket goes to the core at a stop.
+  The PS stamps it with the device time of the stop.
+- `--pace realtime` sets `DEADLINE` to the device time that the wall
+  clock allows, and waits at each stop. `--pace fast` sets no such
+  limit.
+- `--pace normal` uses `TICK_MODE` "wall clock". It cannot be repeated,
+  as with the other processors.
+
+### Stop cost
+
+The stops come about every 66 active instructions ("Workload"). The time
+of one stop is a few register accesses on M_AXI_GP0 plus the work of the
+device. The latency of a register read on M_AXI_GP0 is not measured
+([`unknowns.md`](unknowns.md)). The stop record is therefore a block of
+consecutive registers, and a stop needs few accesses. The PS polls while
+the guest is busy, and uses the interrupt after a time without a stop.
+
+## Verification
+
+- **Co-simulation at each microcycle.** Verilator runs the core, and the
+  testbench runs the model through `ks10-capi`. After each microcycle,
+  the testbench compares the state of the core with the record of the
+  model. The C interface needs new functions: one microcycle, a
+  microcycle record, and the log of the bus answers and bus request
+  lines that the devices of the model gave. The testbench gives the same
+  answers to the core.
+- **Programs.** The single-instruction programs of
+  `emu/ks10-core-uop/tests/`, then the DEC diagnostics of `make diag`,
+  then the ITS boot.
+- **Fill.** The model starts with a fill value for the state that no
+  reset defines. The testbench writes the same value into the core. Both
+  fills of the tests run.
+- **Model stops.** If the model stops ("unmodelled"), the comparison
+  ends there. The core gives some value; that is not a result.
+- **Formal proofs.** The bridge: a read does not pass a queued write to
+  the same line, and each request gets one answer. The register block:
+  the AXI protocol. The stack of the CRA.
+- **Mutants.** `make mutate` for each module with new behaviour.
+- **On the board.** `neoks10 run --cpu pl` records a run; the replay on
+  `uop` must give the same CTY output and the same instruction count.
+
+## Plan
+
+| Step | Result | Check |
+|---|---|---|
+| R0 | `make gen` writes the field package and the memory files. The I/O answer moves to `ks10-machine`. The C interface gets the microcycle functions | `make check`, `make microcode` |
+| R1 | The data path and the microsequencer without paging and I/O, on a memory of the testbench | Co-simulation with the single-instruction programs |
+| R2 | Memory control, page table, cache directory, APR, PI, the I/O mailbox, device time | Co-simulation with the diagnostics and the ITS boot |
+| R3 | The memory bridge with an AXI model of random latency | Co-simulation, formal proof of the order |
+| R4 | The register block, the top level, `make synth` at 100 MHz | Timing report, resource counts |
+| R5 | `neoks10 run --cpu pl` with `plio` | ITS boot on the board, replay on `uop` |
+
+## Open items
+
+- The number of phases: the timing of the RAM file, DBus and 40-bit path
+  at 100 MHz. The first synthesis decides it.
+- The size of the PL cache: Part A of the memory path experiment.
+- The latency of a register access on M_AXI_GP0 and of the UIO interrupt.
+- The speed of Verilator for the ITS boot (904 million microcycles).
+
+These items are also in [`unknowns.md`](unknowns.md).

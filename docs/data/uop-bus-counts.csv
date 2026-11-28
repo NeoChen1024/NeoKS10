@@ -1,0 +1,12 @@
+# Counts of the microcode-level model on the ITS boot of emu/ks10-core-uop/tests/its_boot.rs
+# (BT, "its" ESC G, login, :listf sys;), fill 0, step_idle, per_ms 1000, commit 612bfaf.
+# Measured 2026-11-29 with counters added to machine.rs for the run only (docs/pl-core.md, "Workload").
+# Cumulative values at the first "IN OPERATION" and at "FREE BLOCKS".
+# idle_* : the instructions, microcycles and ticks of the step_idle calls that did passes at once.
+# mem_reads, mem_writes: main memory bus cycles (not AC references, not cache hits, not I/O).
+# read_gap_1, _2, _3plus: microcycles from the word that starts a main memory read to the word that takes the word.
+# io_reads, io_writes: I/O read and write cycles; wru_vector: WRU and vector cycles.
+# device_event_runs: calls of Io::run_events with a due event. cty_input: words 32 that the CTY service wrote.
+point,instructions,idle_instructions,microcycles,idle_microcycles,ticks,idle_ticks,cache_hits,mem_reads,mem_writes,read_gap_1,read_gap_2,read_gap_3plus,io_reads,io_writes,wru_vector,page_fails,device_event_runs,cty_input,doorbells
+in_operation,11022654,1243987,96001033,7463922,218966626,18659805,6185535,7780944,2095004,6536883,349715,894346,17706,14382,768,26504,114308,181,175
+free_blocks,137370648,118051035,903021802,708306210,2212068233,1770765525,13882333,13008806,3684042,10785325,1056860,1166621,31320,24132,13168,536925,332252,1093,1061

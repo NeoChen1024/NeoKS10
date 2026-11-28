@@ -169,6 +169,22 @@ then, the model takes each value as a parameter, or stops.
   parameter. The place of a bell in the CTY output of ITS changes with
   it ([`console-interface.md`](console-interface.md)).
 
+## The first core in the PL
+
+[`pl-core.md`](pl-core.md) depends on these values:
+
+- **Answer not found.** The number of clocks of a microcycle at 100 MHz.
+  The plan has three phases; the timing report of the first synthesis
+  gives the longest path (RAM file, DBus, the 40-bit sum).
+- **Answer not found.** The miss rate of the PL cache for each size, line
+  size and associativity: Part A of
+  [`mem-path-experiment.md`](mem-path-experiment.md).
+- **Answer not found.** The latency of a register read and write on
+  M_AXI_GP0, and of the UIO interrupt to a waiting thread. They set the
+  time of a stop for the PS.
+- **Answer not found.** The speed of the co-simulation in Verilator, for
+  the ITS boot of 904 million microcycles.
+
 ## AFI: 64-bit writes after 32-bit writes stop the PS
 
 **[measured]** 2026-11-26, Linux 6.18.64-pynq-z2, memprobe build a4249ad7 at
