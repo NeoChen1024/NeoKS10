@@ -1,0 +1,7 @@
+# The machine of the ITS build (its/build/neoks10/build.tcl). The build
+# copies this directory to build/neoks10/ of its work directory, so the
+# disk is out/neoks10/rp0.dsk there. The build mounts the tapes and boots
+# with commands on the control socket.
+
+[disk.0]
+image = "../../out/neoks10/rp0.dsk"

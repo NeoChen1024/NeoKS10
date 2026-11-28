@@ -6,7 +6,7 @@ CARGO     ?= cargo
 VERILATOR ?= verilator
 NICE      ?= nice -n 19
 
-.PHONY: gen check check-gen check-py check-rust check-rtl check-capi check-oracle cosim formal mutate synth cross references its-boot its-boot-soft its-boot-neoks10 mips microcode microcode-test diag diag-soft diag-uop csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
+.PHONY: gen check check-gen check-py check-rust check-rtl check-capi check-oracle cosim formal mutate synth cross references its-boot its-boot-soft its-boot-neoks10 mips its-build microcode microcode-test diag diag-soft diag-uop csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
 
 # The targets that need these give them to cargo themselves. Without this,
 # a variable on the command line reaches every recipe, and `cargo test` of
@@ -213,6 +213,34 @@ mips:
 	    grep -q ":KILL" $(MIPS_DIR)/run$$k.out && grep "^neoks10:" $(MIPS_DIR)/run$$k.err || exit 1; \
 	done
 	rm -f $(MIPS_DIR)/rp0.dsk
+
+# The ITS build on neoks10 with the soft core: build/pdp10-ks/build.tcl
+# of the ITS tree with its/build/neoks10/build.tcl for the emulator. The
+# work directory has a copy of build/ of the ITS tree and the input tapes
+# of the ITS build, which are in the directory of KS10_ITS_DISK (the
+# tapes of the SIMH build: minsys, minsrc, salv, dskdmp, sources). The
+# result is out/neoks10/rp0.dsk and output.tape there, the log is
+# build.log. ITS_BUILD_PACE is the --pace of neoks10. ITS_BUILD_TYPIST=no
+# types with the delays of build/build.tcl instead of the rules of neoks10.
+ITS_BUILD_DIR = $(abspath $(BUILD_DIR))/its-build
+ITS_BUILD_TAPES = minsys minsrc salv dskdmp sources
+ITS_BUILD_PACE ?= normal
+ITS_BUILD_TYPIST ?= yes
+its-build:
+	@test -n "$(KS10_ITS_DISK)" || { echo "its-build: KS10_ITS_DISK must name rp0.dsk of the ITS build" >&2; exit 2; }
+	cd emu && $(NICE) $(CARGO) build --locked --release -p neoks10
+	rm -rf $(ITS_BUILD_DIR) && mkdir -p $(ITS_BUILD_DIR)/out/neoks10
+	cp -r $(ITS_TREE)/build $(ITS_BUILD_DIR)/build
+	cp -r its/build/neoks10 $(ITS_BUILD_DIR)/build/
+	for t in $(ITS_BUILD_TAPES); do \
+	    cp "$(dir $(KS10_ITS_DISK))$$t.tape" $(ITS_BUILD_DIR)/out/neoks10/ || exit 1; \
+	done
+	cd $(ITS_BUILD_DIR) && EMULATOR=neoks10 NEOKS10=$(NEOKS10) NEOKS10_PACE=$(ITS_BUILD_PACE) \
+	    NEOKS10_TYPIST=$(ITS_BUILD_TYPIST) \
+	    $(NICE) expect -f build/neoks10/build.tcl > build.log 2>&1 \
+	    || { tail -n 30 build.log; echo "its-build: failed, see $(ITS_BUILD_DIR)/build.log" >&2; exit 1; }
+	grep -q "MAIN BUILD SCRIPT DONE" $(ITS_BUILD_DIR)/build.log
+	@echo "its-build: done, $(ITS_BUILD_DIR)/out/neoks10/rp0.dsk"
 
 # The microcode of the ITS build (emu/ks10-core-uop). KS10_ITS_DISK names rp0.dsk
 # of the ITS build; output.tape, the dump tape of the build, is in the same

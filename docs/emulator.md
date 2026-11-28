@@ -662,13 +662,58 @@ Design decision 2026-11-28.
 The ITS build of `its/` and `make its-boot` use scripts. The waits count
 instructions, so a script gives the same result on a slow host.
 
+#### The ITS build
+
 The ITS build drives the emulator with these operations
 (`build/pdp10-ks/build.tcl` and `build/ks10/include.tcl` of the ITS tree):
-start with an initial command file, a prompt, attach a tape image to a
-unit, boot from a tape unit, boot from the disk, continue, quit, and the
-escape character. The `its/` directory of this repository holds the
-scripts that the ITS build needs under `build/<emulator>/` (AGENTS.md).
-They use the commands above.
+start the machine, attach a tape image to a unit, make a new tape, boot
+from a tape unit, boot from the disk, and quit. `its/build/neoks10/`
+holds the part of the build for `neoks10`, as `build/neoks10/` of the ITS
+tree (AGENTS.md):
+
+- `neoks10.toml` is the machine: the disk `out/neoks10/rp0.dsk`.
+- `build.tcl` has the procedures of `build/pdp10-ks/build.tcl`. The
+  terminal of `neoks10 run` is the CTY. The operator commands go to the
+  control socket with `neoks10 ctl`, so the build needs no escape
+  character. The tape units are those of the SIMH build: 0 for the
+  tapes to read and to write, 1 for `salv.tape`, 2 for `dskdmp.tape`.
+- The procedure `type` of `build/build.tcl` waits 0.1 s before each
+  text and 0.03 s after each character, in host time. Then it waits for
+  the echo of the character. `build.tcl` replaces it. It keeps the wait
+  before the text, sends each character with `cty send`, and waits for
+  its echo, but not 0.03 s more. `NEOKS10_TYPIST=no` keeps the original.
+- The echo of a character shows that the guest read it, so the next
+  character can follow. For the first character of a text there is no
+  such signal: a program can be at work without output, or about to
+  discard the input. Design decision 2026-11-28: keep the wait of the
+  original there. **[measured]** 2026-11-28, other waits that failed:
+  - One `cty send` for the whole text: a command to EMACS ran, but its
+    echo line was not in the output. The echo wait of `type` then took
+    characters of the output after it, `:EJ` too, and the next `respond
+    ":EJ"` timed out. The cause is an **[estimate]**: EMACS does not
+    show its echo while input waits.
+  - Quiet CTY output for 10000 instructions before the first character:
+    the guest took `:vk` after `:login db`, but it did not echo. With
+    100000 instructions, the same happened after ADVENT took ^Z and
+    stopped with an I/O channel error. The cause is an **[estimate]**:
+    the text came while the guest worked without output, and DDT
+    discarded it when it printed the error. The wait of the original is
+    in host time: while the guest works, 0.1 s is millions of
+    instructions.
+  - The idle loop of ITS as the signal: MTBOOT, DSKDMP and the Salvager
+    have no idle loop. They read word 32 in a loop.
+
+`make its-build KS10_ITS_DISK=PATH` runs the build in
+`build/its-build/`. It needs the input tapes of the ITS build in the
+directory of `KS10_ITS_DISK`. The work directory has a copy of `build/`
+of `3rdparty/its` with `its/build/neoks10/`. `ITS_BUILD_PACE` and
+`ITS_BUILD_TYPIST` select the pace and the typing.
+
+`make its-build` is a test of the full system (AGENTS.md). It passes if
+the build prints `MAIN BUILD SCRIPT DONE`. It is not a measurement of
+speed: the build waits for most of its time, in host time. `make mips`
+measures the speed. **[measured]** 2026-11-28: one run with `--pace
+normal` took 4135 s of wall time and 66 s of user CPU time.
 
 ### DZ11 lines
 
