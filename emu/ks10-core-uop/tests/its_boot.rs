@@ -6,6 +6,8 @@
 //! those of `tests/its-boot/boot.script` and of `emu/ks10-core-soft/tests/idle.rs`:
 //! "its" and ESC G at the DSKDMP prompt, then a login on the console and
 //! `:listf sys;`. The test passes when the listing shows the free blocks.
+//! It does the passes of the idle loop at once (`Machine::step_idle`);
+//! `tests/idle.rs` shows that they give the state of single passes.
 //! `ks10-core-soft` boots ITS in its own test; the two processors do not
 //! run in step (docs/microcode-model.md, "Time and the boot of ITS").
 //!
@@ -89,7 +91,8 @@ fn boot_its_from_disk() {
             ));
             break;
         }
-        if let Err(e) = m.step() {
+        let limit = script.due(&m.cty).unwrap_or(u64::MAX);
+        if let Err(e) = m.step_idle(limit) {
             stop = Some(e.to_string());
             break;
         }

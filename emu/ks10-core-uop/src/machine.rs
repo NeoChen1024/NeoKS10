@@ -10,6 +10,7 @@ use ks10_machine::boot;
 use ks10_machine::console::Console as Cty;
 use ks10_machine::unibus::{Io, Reply, level_bit};
 use pdp10::W36;
+use pdp10::instructions as ins;
 
 use crate::alu::{self, Alu, Controls, Outputs, W40};
 use crate::cram::Microword;
@@ -220,6 +221,33 @@ pub struct Bus {
     pub reply: Option<W36>,
 }
 
+/// The most microcycles of a pass of the idle loop that
+/// [`Machine::step_idle`] waits for. A pass takes 6 **[measured]**
+/// (2026-11-29, the boot of ITS on the model).
+const IDLE_PASS_CYCLES: usize = 64;
+
+/// The state of [`Machine::idle_view`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct IdleView {
+    e603: Flags603,
+    q: W40,
+    micro: (u16, [u16; 16], u8, u16, u16),
+    inst: (u16, u8, u8, bool, bool),
+    blocks: (u8, u8),
+    vma: (W36, VmaFlags, bool, u16),
+    memory: (bool, Cycle, bool, W36, Pxct),
+    latches: (bool, bool, bool, bool),
+    apr: (W36, u8, bool, W36),
+    requests: (bool, u8),
+    dp_bounds: Option<(W36, W36)>,
+    csl: Csl,
+    bus: Bus,
+    flags: (PcFlags, bool),
+    other: (u64, u64, u64, u16),
+    quiet: bool,
+    cty_output: usize,
+}
+
 /// The microcode-level machine.
 pub struct Machine {
     /// The control RAM ([`Machine::cram`]); `decoded` has the same words
@@ -344,6 +372,8 @@ pub struct Machine {
     pub record: Option<Record>,
     /// A `NICOND` word is in progress: `step` takes the record at its end.
     record_due: bool,
+    /// The last `step` ended an instruction ([`Machine::step_idle`]).
+    at_boundary: bool,
     /// The 2901 register PC (ks10, `A/PC`) **[microcode]**.
     pc_register: usize,
     /// The memory writes since the last record, and their hash.
@@ -570,6 +600,7 @@ impl Machine {
             ticks: 0,
             record: None,
             record_due: false,
+            at_boundary: false,
             pc_register: crate::ucode::symbol("A", "PC").expect("the symbol A/PC") as usize,
             writes: 0,
             write_hash: record::HASH_START,
@@ -794,11 +825,168 @@ impl Machine {
     /// (docs/unknowns.md).
     pub fn step(&mut self) -> Result<(), Stop> {
         let r = self.step_cycle();
+        self.at_boundary = self.record_due;
         if self.record_due {
             self.record_due = false;
             self.take_record();
         }
         r
+    }
+
+    /// The idle loop, if the last step ended an instruction and the next
+    /// one is a pass of the loop: the index in the RAM file of the AC
+    /// that the loop counts in. The loop is the one of the ITS null job
+    /// **[its]** (its.1652, NULJOB), as `idle_loop` of `ks10-core-soft`:
+    /// an `AOJA` in an AC that jumps to itself and does not count in its
+    /// own AC.
+    fn idle_loop(&self) -> Option<usize> {
+        if !self.at_boundary || self.csl_model || self.flags.trap1 || self.flags.trap2 {
+            return None;
+        }
+        let pc = alu::word(self.alu.reg[self.pc_register]).field(18, 35) as usize;
+        if pc >= 16 {
+            return None;
+        }
+        let base = usize::from(self.cur_block & 7) << 4;
+        let w = self.ram_file[base + pc];
+        let ac = w.field(9, 12) as usize;
+        // Bits 13 to 17: no indirect, no index; E is the PC.
+        let jumps_to_itself = w.field(13, 17) == 0 && w.field(18, 35) as usize == pc;
+        (ins::OPS[w.field(0, 8) as usize].name == "AOJA" && jumps_to_itself && ac != pc)
+            .then_some(base + ac)
+    }
+
+    /// The first device time at which the 1 ms clock, the 8080 or a device
+    /// can do something, if the processor does not change their state.
+    fn device_deadline(&self) -> u64 {
+        let tick = self.last_tick + INSTRUCTIONS_PER_MS;
+        let cty = self
+            .cty
+            .deadline(self.memory[ks10_machine::console::CTYIN as usize]);
+        tick.min(cty).min(self.io.deadline())
+    }
+
+    /// The state that a pass of the idle loop must leave as it is
+    /// ([`Machine::step_idle`]): all but the AC of the loop, the 2901
+    /// registers that take that AC, the counts and memory.
+    fn idle_view(&self) -> IdleView {
+        IdleView {
+            e603: self.e603,
+            q: self.alu.q,
+            micro: (self.upc, self.stack, self.sp, self.sc, self.fe),
+            inst: (self.ir, self.ac, self.xr, self.indirect, self.xr_prev),
+            blocks: (self.cur_block, self.prev_block),
+            vma: (self.vma, self.vma_flags, self.vma_sweep, self.vma_ram),
+            memory: (
+                self.page_write_en,
+                self.cycle,
+                self.memory_cycle,
+                self.mb,
+                self.pxct,
+            ),
+            latches: (
+                self.int_latched,
+                self.one_ms_latched,
+                self.one_ms,
+                self.one_ms_sync,
+            ),
+            apr: (self.apr_enables, self.apr_flags, self.nxm_err, self.pi),
+            requests: (self.interrupt_req, self.bus_requests),
+            dp_bounds: self.dp_bounds,
+            csl: self.csl,
+            bus: self.bus,
+            flags: (self.flags, self.trap_cycle),
+            other: (
+                self.cache_hits,
+                self.idle,
+                self.last_tick,
+                self.diag_address,
+            ),
+            quiet: self.byte_loop.is_none()
+                && self.byte_loop_alu.is_none()
+                && self.pending_stop.is_none()
+                && !self.mir_clear,
+            cty_output: self.cty.output.len(),
+        }
+    }
+
+    /// One [`Machine::step`]. If the last step ended an instruction and
+    /// the next instruction is a pass of the idle loop
+    /// ([`Machine::idle_loop`]), do that pass instead, and then the next
+    /// passes at once, up to the first device time at which the 1 ms
+    /// clock, the 8080 or a device can do something, and at most up to
+    /// the device time `limit` ([`Machine::now`]). Returns the number of
+    /// passes done at once. A caller that types on the CTY when its output
+    /// is quiet gives that time as `limit` (`Script::due`).
+    ///
+    /// The passes at once give the state of the same number of passes:
+    /// the pass before them must change only the AC of the loop (plus
+    /// 1), the 2901 registers that take the new AC, the instruction
+    /// count, the microcycles and the ticks; it must write no memory and
+    /// print nothing. Each later pass does the same with the next value
+    /// of the AC. Passes that would set a flag (the AC at 377777,,777777
+    /// or 777777,,777777) are done one by one. `step` does no passes at
+    /// once; it stays the model for the RTL.
+    pub fn step_idle(&mut self, limit: u64) -> Result<u64, Stop> {
+        let Some(a) = self.idle_loop() else {
+            self.step()?;
+            return Ok(0);
+        };
+        let deadline = self.device_deadline();
+        let view = self.idle_view();
+        let (alu_before, ram_before) = (self.alu.reg, self.ram_file.clone());
+        let (pages, cache) = (self.page_table.clone(), self.cache_dir.clone());
+        let (start, start_time) = (self.instructions, self.now());
+        let (cycles, ticks) = (self.cycles, self.ticks);
+        let x = W36::wrap(self.ram_file[a].get() + 1);
+        // The pass, one microcycle at a time, up to the end of the
+        // instruction. A pass of the loop takes 6 microcycles.
+        for _ in 0..IDLE_PASS_CYCLES {
+            self.step()?;
+            if self.at_boundary {
+                break;
+            }
+        }
+        let d = alu::d_input(x);
+        let regs_take_ac =
+            (0..16).all(|k| self.alu.reg[k] == alu_before[k] || self.alu.reg[k] == d);
+        let same = self.at_boundary
+            && self.instructions == start + 1
+            && self.idle_loop() == Some(a)
+            && self.ram_file[a] == x
+            && self.record.as_ref().is_some_and(|r| r.writes == 0)
+            && regs_take_ac
+            && self.idle_view() == view
+            && view.quiet
+            && (0..RAM_FILE_WORDS).all(|k| k == a || self.ram_file[k] == ram_before[k])
+            && self.page_table == pages
+            && self.cache_dir == cache
+            && deadline > start_time;
+        if !same {
+            return Ok(0);
+        }
+        let to_flag = |top: u64| top.wrapping_sub(x.get()) & W36::MASK;
+        let n = deadline
+            .min(self.device_deadline())
+            .saturating_sub(self.now())
+            .min(limit.saturating_sub(self.now()))
+            .min(to_flag(W36::SIGN - 1))
+            .min(to_flag(W36::MASK));
+        if n == 0 {
+            return Ok(0);
+        }
+        let xn = W36::wrap(x.get() + n);
+        for (r, before) in self.alu.reg.iter_mut().zip(alu_before) {
+            if *r != before {
+                *r = alu::d_input(xn);
+            }
+        }
+        self.ram_file[a] = xn;
+        self.instructions += n;
+        self.cycles += n * (self.cycles - cycles);
+        self.ticks += n * (self.ticks - ticks);
+        self.take_record();
+        Ok(n)
     }
 
     /// The record at the end of a `NICOND` word (`record`).

@@ -1194,6 +1194,30 @@ The bus semantics come from the microcode and the schematics, and the
 DEC diagnostics check them. The timing in microcycles is for the
 co-simulation of the model with the logic in `rtl/`.
 
+**The idle loop.** Design decision 2026-11-29: the model has
+`Machine::step_idle`, as `emu/ks10-core-soft` has (the loop `AOJA 0,17`
+of the ITS null job, [emulator.md](emulator.md), "Time"). `step` stays
+the model for the RTL and does no passes at once.
+
+- At the end of an instruction, if the next one is a pass of the loop,
+  `step_idle` does that pass one microcycle at a time. Then it checks
+  that the pass changed only the AC (plus 1), the 2901 registers that
+  take the new AC, the instruction count, the microcycles and the
+  ticks, and that it wrote no memory and printed nothing.
+- If so, it does the next passes at once: the same changes, as many
+  times as there are passes. It stops before the AC reaches
+  377777,,777777 or 777777,,777777, before the next device time at
+  which the 1 ms clock, the 8080 or a device can do something, and at
+  the limit of the caller.
+- **[measured]** 2026-11-29, `emu/ks10-core-uop/tests/idle.rs`: the boot
+  of ITS to the listing of `SYS;`, once with `step` and once with
+  `step_idle`, ended at the same instruction count (137370648) with the
+  same state, memory and CTY output. 117929940 instructions were passes
+  at once.
+- **[measured]** 2026-11-29, the test `its_boot` alone, release: 96.5 s
+  with `step`, 24.7 s with `step_idle`, with the same counts of
+  instructions, microcycles and cache hits.
+
 ### Results
 
 **[measured]** 2026-11-27, the ITS listing 262:
