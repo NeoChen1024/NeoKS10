@@ -92,6 +92,15 @@ The 8080 loads it from the RAM file before it starts the microcode
 `ks10_machine::boot::read_microcode` does these steps on the emulated RH11 and
 RP06.
 
+Design decision 2026-11-28: the model decodes each word when it enters
+the control RAM (`Decoded` in `machine.rs`, at the start and at each
+`cram_write`). A microcycle reads the decoded values, such as `SPEC`
+with its groups and the bits of `NUM`, in place of the fields. The
+decoded values are the same information as the fields. **[measured]**
+2026-11-28, the test `its_boot` of `ks10-core-uop` alone, release: 108.9 s
+before, 96.5 s after, with the same counts of instructions,
+microcycles and cache hits.
+
 `.RAMFILE` in `ks10` gives the layout of an entry **[microcode]**: 108
 bits, the listed fields from left to right, two parity bits and two pads
 (MICRO, `$RAMFL` and `RAMFL4`). The generator `spec/gen_microcode.py`

@@ -222,7 +222,10 @@ pub struct Bus {
 
 /// The microcode-level machine.
 pub struct Machine {
-    pub cram: Vec<Microword>,
+    /// The control RAM ([`Machine::cram`]); `decoded` has the same words
+    /// decoded. `cram_write` changes both.
+    cram: Vec<Microword>,
+    decoded: Vec<Decoded>,
     pub drom: Vec<u64>,
     pub alu: Alu,
     pub e603: Flags603,
@@ -352,6 +355,96 @@ fn get(mw: Microword, f: Field) -> u32 {
     mw.get(f)
 }
 
+/// The values of a microword that depend on it alone, decoded when the
+/// word enters the control RAM. They are the same information as the
+/// fields; a microcycle then reads them in place of the fields.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Decoded {
+    spec_low: u32,
+    spec_en: u32,
+    dest: u32,
+    multi_prec: bool,
+    divide: bool,
+    /// MULTI SHIFT reaches F 37 (see `step_word`).
+    multi_shift_used: bool,
+    ad: u32,
+    rsrc: u8,
+    a: u8,
+    b: u8,
+    cry38: bool,
+    inhibit_carry_18: bool,
+    clkl: bool,
+    clkr: bool,
+    num: u32,
+    mem: bool,
+    spec_mem_wait: bool,
+    spec_mem_clr: bool,
+    fmwrite: bool,
+    ir_load: bool,
+    xr_load: bool,
+    load_sc: bool,
+    load_fe: bool,
+    disp: u32,
+    scad_needed: bool,
+    pc_flags: bool,
+    ash_test: bool,
+    exp_test: bool,
+    set_sweep: bool,
+    ldvma: bool,
+    dbus_dp: bool,
+    page_write: bool,
+    load_pi: bool,
+    t: u64,
+}
+
+impl Decoded {
+    fn new(mw: Microword) -> Decoded {
+        let spec = get(mw, u::SPEC);
+        let (spec_low, spec_en) = (spec & 7, spec >> 3);
+        let dest = get(mw, u::DEST);
+        let load_sc = get(mw, u::LOADSC) != 0;
+        let load_fe = get(mw, u::LOADFE) != 0;
+        let disp = get(mw, u::DISP);
+        let dbus = get(mw, u::DBUS);
+        Decoded {
+            spec_low,
+            spec_en,
+            dest,
+            multi_prec: get(mw, u::MULTI_PREC) != 0,
+            divide: get(mw, u::DIVIDE) != 0,
+            multi_shift_used: dest >= 4 && dest & 2 == 0 && spec_low == 0,
+            ad: get(mw, u::AD),
+            rsrc: get(mw, u::RSRC) as u8,
+            a: get(mw, u::A) as u8,
+            b: get(mw, u::B) as u8,
+            cry38: get(mw, u::CRY38) != 0,
+            inhibit_carry_18: spec_en & 4 != 0 && spec_low == 0,
+            clkl: get(mw, u::CLKL) != 0,
+            clkr: get(mw, u::CLKR) != 0,
+            num: get(mw, u::NUM),
+            mem: get(mw, u::MEM) != 0,
+            spec_mem_wait: spec_en & 1 != 0 && spec_low == 7,
+            spec_mem_clr: spec_en & 2 != 0 && spec_low == 7,
+            fmwrite: get(mw, u::FMWRITE) != 0,
+            ir_load: spec_en & 4 != 0 && spec_low == 1,
+            xr_load: spec_en & 2 != 0 && spec_low == 1,
+            load_sc,
+            load_fe,
+            disp,
+            scad_needed: load_sc || load_fe || (disp >> 3 & 1 == 0 && disp & 7 == 7),
+            pc_flags: spec_en & 4 != 0 && spec_low == 6,
+            ash_test: spec_en & 4 != 0 && spec_low == 4,
+            exp_test: spec_en & 4 != 0 && spec_low == 5,
+            set_sweep: spec_en & 2 != 0 && spec_low == 4,
+            ldvma: get(mw, u::LDVMA) != 0,
+            dbus_dp: dbus == 1 || (dbus == 3 && matches!(get(mw, u::DBM), 3 | 4)),
+            page_write: spec_en & 1 != 0 && spec_low == 4,
+            load_pi: spec_en & 4 != 0 && spec_low == 3,
+            t: u64::from(get(mw, u::T)),
+        }
+    }
+}
+
 impl Machine {
     /// The machine with the control RAM and the dispatch ROM of the ITS
     /// microcode (`ucode`, assembled by spec/micro.py). `fill` as in
@@ -407,6 +500,7 @@ impl Machine {
             extended: p,
         };
         Machine {
+            decoded: cram.iter().map(|&w| Decoded::new(w)).collect(),
             cram,
             drom,
             alu: Alu::new(fill),
@@ -730,13 +824,14 @@ impl Machine {
         // A clear microinstruction register: J 0, no skip, and the
         // dispatch selects the diagnostic address (EK-OKS10-TM-002 5.4.6).
         if self.mir_clear {
-            self.step_word(Microword::default())?;
+            self.step_word(Microword::default(), &Decoded::new(Microword::default()))?;
             self.mir_clear = false;
             return Ok(());
         }
-        let mw = self.cram[usize::from(self.upc & 0o3777)];
+        let i = usize::from(self.upc & 0o3777);
+        let (mw, w) = (self.cram[i], self.decoded[i]);
         if get(mw, u::MULTI_SHIFT) == 0 {
-            return self.step_word(mw);
+            return self.step_word(mw, &w);
         }
         // The data path state that such a word can change.
         if get(mw, u::MEM) != 0 || get(mw, u::FMWRITE) != 0 || get(mw, u::SPEC) >> 3 != 0 {
@@ -744,7 +839,7 @@ impl Machine {
         }
         if self.fe & 0o1000 != 0 {
             let (upc, sp, stack) = (self.upc, self.sp, self.stack);
-            self.step_word(mw)?;
+            self.step_word(mw, &w)?;
             (self.upc, self.sp, self.stack) = (upc, sp, stack);
         } else {
             // The DPE/M clock is off (CSL5 E52, E45, E54). The check above
@@ -758,20 +853,17 @@ impl Machine {
                 self.interrupt_req,
                 self.bus_requests,
             );
-            self.step_word(mw)?;
+            self.step_word(mw, &w)?;
             (self.alu, self.e603, self.sc, self.fe) = (alu, e603, sc, fe);
             (self.interrupt_req, self.bus_requests) = (int, bus);
         }
         Ok(())
     }
 
-    fn step_word(&mut self, mw: Microword) -> Result<(), Stop> {
-        let spec = get(mw, u::SPEC);
-        let spec_low = spec & 7;
-        let spec_en = spec >> 3;
-        let dest = get(mw, u::DEST);
-        let multi_prec = get(mw, u::MULTI_PREC) != 0;
-        let divide = get(mw, u::DIVIDE) != 0;
+    fn step_word(&mut self, mw: Microword, w: &Decoded) -> Result<(), Stop> {
+        debug_assert_eq!(*w, Decoded::new(mw));
+        let (spec_low, spec_en, dest) = (w.spec_low, w.spec_en, w.dest);
+        let (multi_prec, divide) = (w.multi_prec, w.divide);
         let f = self.e603;
         let need = |v: Option<bool>, what: &str| -> Result<bool, Stop> {
             v.ok_or_else(|| self.unmodelled(format!("{what} of the previous cycle is not defined")))
@@ -790,28 +882,26 @@ impl Machine {
         // MULTI SHIFT reaches only F 37 of a left shift of F with the shift
         // style 0 (alu.rs, `into_f37`). Another word does not use FL 02,
         // which the 2901 drives only in a shift (Am2901A, Figure 4).
-        let multi_shift_used = dest >= 4 && dest & 2 == 0 && spec_low == 0;
+        let multi_shift_used = w.multi_shift_used;
         let flag_fl_02 = if multi_prec && multi_shift_used {
             need(f.fl_02, "FL 02")?
         } else {
             false
         };
-        let ad = get(mw, u::AD);
+        let ad = w.ad;
         let func01 = (ad >> 3) & 1 != 0 || (multi_prec && f.func_01) || (divide && flag_carry_out);
         let func = ((ad >> 3) as u8 & 0b110) | u8::from(func01);
         let c = Controls {
             func,
             src_left: (ad & 7) as u8,
-            src_right: get(mw, u::RSRC) as u8,
+            src_right: w.rsrc,
             dest: dest as u8,
-            a: get(mw, u::A) as u8,
-            b: get(mw, u::B) as u8,
-            carry_in: get(mw, u::CRY38) != 0
-                || (multi_prec && flag_carry_02)
-                || (divide && flag_carry_out),
-            inhibit_carry_18: spec_en & 4 != 0 && spec_low == 0,
-            clock_left: get(mw, u::CLKL) != 0,
-            clock_right: get(mw, u::CLKR) != 0,
+            a: w.a,
+            b: w.b,
+            carry_in: w.cry38 || (multi_prec && flag_carry_02) || (divide && flag_carry_out),
+            inhibit_carry_18: w.inhibit_carry_18,
+            clock_left: w.clkl,
+            clock_right: w.clkr,
             shstyle: spec_low as u8,
             multi_shift: multi_prec && flag_fl_02,
             divide_shift: divide && flag_carry_out,
@@ -824,16 +914,15 @@ impl Machine {
 
         // Memory control before the clock: the registers hold the values
         // of the last load (docs/microcode-model.md, "Memory functions").
-        let num = get(mw, u::NUM);
+        let num = w.num;
         let nb = |k: u32| (num >> (17 - k)) & 1 != 0;
-        let mem = get(mw, u::MEM) != 0;
+        let mem = w.mem;
         let dw = self.drom_word();
         let drom_bit = |f| crate::drom::drom_field(dw, f) != 0;
         use crate::fields::d;
         // DPM5 E118, E8.
         let mem_en = mem && (nb(16) || (nb(17) && drom_bit(d::COND_FUNC)));
-        let spec_mem_wait = spec_en & 1 != 0 && spec_low == 7;
-        let spec_mem_clr = spec_en & 2 != 0 && spec_low == 7;
+        let (spec_mem_wait, spec_mem_clr) = (w.spec_mem_wait, w.spec_mem_clr);
         let mem_wait = mem_en || spec_mem_wait || spec_mem_clr;
         // DPM5 E30: MEMORY DELAY, the word that completes a cycle.
         let memory_delay = (mem_en || spec_mem_wait) && self.memory_cycle;
@@ -917,9 +1006,7 @@ impl Machine {
         let cache_write =
             self.vma_sweep || (self.memory_cycle && mem_wait && !ac_ref && !stop_main_memory);
 
-        let fmwrite = get(mw, u::FMWRITE) != 0;
-        let ir_load = spec_en & 4 != 0 && spec_low == 1;
-        let xr_load = spec_en & 2 != 0 && spec_low == 1;
+        let (fmwrite, ir_load, xr_load) = (w.fmwrite, w.ir_load, w.xr_load);
         let ram_write = fmwrite || ramfile_write;
         let dbus_needed = uses_d || ram_write || ir_load || xr_load;
         // DP with D all 0 and all 1: the bits that agree do not depend on
@@ -937,10 +1024,8 @@ impl Machine {
         };
 
         // SCAD, with the SC of this cycle (before LOADSC).
-        let load_sc = get(mw, u::LOADSC) != 0;
-        let load_fe = get(mw, u::LOADFE) != 0;
-        let disp = get(mw, u::DISP);
-        let scad_needed = load_sc || load_fe || (disp >> 3 & 1 == 0 && disp & 7 == 7);
+        let (load_sc, load_fe, disp) = (w.load_sc, w.load_fe, w.disp);
+        let scad_needed = w.scad_needed;
         let scad = if scad_needed {
             let dp = dp_early.or_else(|| dbus.map(|d| self.alu.y(&c, alu::d_input(d))));
             Some(self.scad(mw, dp.map(alu::word))?)
@@ -949,9 +1034,7 @@ impl Machine {
         };
 
         self.check_spec(spec_en, spec_low)?;
-        let pc_flags = spec_en & 4 != 0 && spec_low == 6;
-        let ash_test = spec_en & 4 != 0 && spec_low == 4;
-        let exp_test = spec_en & 4 != 0 && spec_low == 5;
+        let (pc_flags, ash_test, exp_test) = (w.pc_flags, w.ash_test, w.exp_test);
         let exp_scad = if exp_test {
             Some(self.scad(mw, dp_early.map(alu::word))?)
         } else {
@@ -963,8 +1046,8 @@ impl Machine {
             None
         };
         // SET SWEEP also loads VMA **[manual]** (DPE5 VMA EN, E205, E601).
-        let set_sweep = spec_en & 2 != 0 && spec_low == 4;
-        let vma_en = (mem && (get(mw, u::LDVMA) != 0 || (nb(12) && drom_bit(d::VMA)))) || set_sweep;
+        let set_sweep = w.set_sweep;
+        let vma_en = (mem && (w.ldvma || (nb(12) && drom_bit(d::VMA)))) || set_sweep;
         let previous_en = self.previous_en(mw);
 
         // The clock. The skip and dispatch conditions see F and DP of this
@@ -973,8 +1056,7 @@ impl Machine {
         // The word after a byte loop: the result must be the same with the
         // undefined bits 0 and 1. Its D input must not come from DP.
         let loop_alu = self.byte_loop_alu.take();
-        let dbus_dp =
-            get(mw, u::DBUS) == 1 || (get(mw, u::DBUS) == 3 && matches!(get(mw, u::DBM), 3 | 4));
+        let dbus_dp = w.dbus_dp;
         if loop_alu.is_some() && dbus_needed && dbus_dp {
             return Err(self.unmodelled("the word after a byte loop of DBM uses DP on the DBus"));
         }
@@ -1103,7 +1185,7 @@ impl Machine {
         if cache_write {
             self.write_cache_dir();
         }
-        self.page_write_en = spec_en & 1 != 0 && spec_low == 4;
+        self.page_write_en = w.page_write;
         if vma_en {
             self.load_vma(dp, nb, previous_en, spec_en, spec_low);
             self.vma_sweep = set_sweep;
@@ -1123,7 +1205,7 @@ impl Machine {
         let bus_next = self.bus_request_lines();
         let int_next = self.interrupt_request();
         self.spec(mw, spec_en, spec_low, &out);
-        if spec_en & 4 != 0 && spec_low == 3 {
+        if w.load_pi {
             self.pi = dp;
         }
         self.interrupt_req = int_next;
@@ -1136,7 +1218,7 @@ impl Machine {
             qr_37: out.qr_37,
         };
         self.cycles += 1;
-        self.ticks += 2 + u64::from(get(mw, u::T));
+        self.ticks += 2 + w.t;
         self.upc = next;
         Ok(())
     }
@@ -1144,10 +1226,10 @@ impl Machine {
     /// The entries that VMA selects in a table of two halves: the left half
     /// if `bit` is 0, the right half if `bit` is 1 or VMA SWEEP **[manual]**
     /// (DPM6 and DPM7: the chip selects of the RAM pairs).
-    fn halves(&self, bit: bool, index: usize) -> impl Iterator<Item = usize> {
+    fn halves(&self, bit: bool, index: usize) -> [Option<usize>; 2] {
         let left = (!bit).then_some(index);
         let right = (bit || self.vma_sweep).then_some(256 | index);
-        left.into_iter().chain(right)
+        [left, right]
     }
 
     /// PAGE WRITE **[manual]** (DPMA E119, E134): the entry by VMA 18–26
@@ -1163,7 +1245,7 @@ impl Machine {
             page: dp.field(25, 35) as u16,
         };
         let index = self.vma.field(19, 26) as usize;
-        for k in self.halves(self.vma.bit(18), index).collect::<Vec<_>>() {
+        for k in self.halves(self.vma.bit(18), index).into_iter().flatten() {
             self.page_table[k] = Some(e);
         }
     }
@@ -1177,7 +1259,7 @@ impl Machine {
             page: self.vma.field(18, 26) as u16,
         };
         let index = self.vma.field(28, 35) as usize;
-        for k in self.halves(self.vma.bit(27), index).collect::<Vec<_>>() {
+        for k in self.halves(self.vma.bit(27), index).into_iter().flatten() {
             self.cache_dir[k] = Some(t);
         }
     }
@@ -1988,6 +2070,11 @@ impl Machine {
     /// With the microinstruction register clear, the dispatch selects the
     /// diagnostic address, so it is the address of the control RAM
     /// (EK-OKS10-TM-002 5.4.6).
+    /// The control RAM.
+    pub fn cram(&self) -> &[Microword] {
+        &self.cram
+    }
+
     pub fn cram_write(&mut self, function: u8, data: u16) -> Result<(), &'static str> {
         if function > 7 {
             return Err("a CRAM write with DIAG 10");
@@ -1997,6 +2084,7 @@ impl Machine {
         }
         let a = usize::from(self.diag_address & 0o3777);
         self.cram[a] = crate::cram::write_segment(self.cram[a], function, data);
+        self.decoded[a] = Decoded::new(self.cram[a]);
         Ok(())
     }
 

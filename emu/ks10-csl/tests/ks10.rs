@@ -283,7 +283,7 @@ fn the_boot_loads_the_control_ram_and_starts_the_disk_program() {
     let k = c.ks10();
     let its = Machine::its(W40::ZERO);
     let wrong: Vec<usize> = (0..CRAM_WORDS)
-        .filter(|&a| k.cram[a] != its.cram[a])
+        .filter(|&a| k.cram()[a] != its.cram()[a])
         .collect();
     assert!(
         wrong.is_empty(),
