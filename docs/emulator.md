@@ -759,6 +759,38 @@ listener on a LAN needs an explicit address.
   number of instructions is the same in each run, so the rates compare.
   **[measured]** 2026-11-28, x86-64 host, commit of `make mips`:
   23384751 instructions, 18.36 to 18.96 MIPS in three runs.
+  **[measured]** 2026-11-28, after commit ce291d9: 30.16 to 31.30
+  MIPS in three runs. With `--no-idle`, the same run does 141760364
+  instructions in 3.26 s, 43.4 MIPS.
+
+  A comparison with SIMH `pdp10-ks` **[measured]** 2026-11-28, x86-64
+  host, the commit of `oracle/sims.pin`:
+
+  - Method: a local copy of SIMH counts the instructions. It also adds
+    the host time between the entry into the idle loop and the exit
+    from it. The idle loop has the condition of SIMH (`kx10_cpu.c`, the
+    test before `sim_idle`). This change is not in the repository.
+  - SIMH runs the same script with its `expect` and `send` commands and
+    `set cpu noidle`. The time outside the idle loop is the total time
+    less the time in the loop. It includes the events of SIMH in that
+    time. Each build ran once.
+
+  | Program | Instructions outside the idle loop | Time | MIPS | MIPS in the idle loop |
+  |---|---|---|---|---|
+  | SIMH, `-O2` (the build of the ITS tree) | 31585924 | 0.917 s | 34.4 | 65.0 |
+  | SIMH, `-O2` and LTO | 32893742 | 0.881 s | 37.3 | 76.0 |
+  | `neoks10`, soft core | 23384751 | 0.75 to 0.78 s | 30.2 to 31.3 | about 47.5 |
+
+  - The two programs do not run the same instructions. The clock of
+    SIMH follows the host clock, so ITS gets other interrupt times and
+    other I/O times.
+  - A first run of the `-O2` build, with the counter but without the
+    time, did the idle loop at 47 MIPS. Thus the rate of SIMH in the
+    idle loop changes much with the build.
+  - The run to `:KILL` takes 137.7 s on SIMH and 0.77 s on `neoks10`.
+    In about 140 s of KS10 time, ITS waits (for the time from the
+    network, for example). SIMH waits in host time. `neoks10` does the
+    idle passes at once (see "The idle loop").
 - `make its-build`: build ITS from source with the scripts of `its/`.
 
 ### Differential runs
