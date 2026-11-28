@@ -19,7 +19,7 @@ use engine::{Engine, Input, Kind, Options, Out, Pace, Request};
 const USAGE: &str = "\
 usage: neoks10 run [CONFIG] [--control PATH | --no-control] [--record FILE]
                    [--replay FILE] [--script FILE] [--pace normal|fast|realtime]
-                   [--no-idle] [--stats]
+                   [--no-idle] [--mips N] [--stats]
        neoks10 console [--control PATH]
        neoks10 ctl [--control PATH] [--json] COMMAND...
        neoks10 help [--markdown]
@@ -35,6 +35,9 @@ uses `normal`; with --record it needs --pace fast or realtime. A run with
 `run` listens on the control socket neoks10.sock in the directory of CONFIG
 (or the current directory). `console` and `ctl` use NEOKS10_CONTROL, or
 neoks10.sock in the current directory, if --control is not given.
+`--mips N` gives the guest N instructions for each µs of virtual time
+(default 1): it sets the rate of the clock in `fast` and `realtime`, and of
+the idle passes in `normal`. A replay takes it from its record.
 `image create` makes a new empty image; the file must not exist.";
 
 fn main() {
@@ -73,6 +76,8 @@ struct RunArgs {
     /// `--pace`; else the default of the run.
     pace: Option<Pace>,
     idle: bool,
+    /// `--mips`: instructions for each µs of virtual time.
+    mips: Option<u64>,
     control: Option<PathBuf>,
     no_control: bool,
     script: Option<PathBuf>,
@@ -86,6 +91,7 @@ fn run_args(args: &[String]) -> Result<RunArgs, String> {
         replay: None,
         pace: None,
         idle: true,
+        mips: None,
         control: None,
         no_control: false,
         script: None,
@@ -110,6 +116,13 @@ fn run_args(args: &[String]) -> Result<RunArgs, String> {
                 })
             }
             "--no-idle" => r.idle = false,
+            "--mips" => {
+                r.mips = Some(
+                    it.next()
+                        .and_then(|n| n.parse().ok())
+                        .ok_or("--mips needs a number")?,
+                )
+            }
             "--stats" => r.stats = true,
             "--control" => r.control = Some(value("--control")?),
             "--no-control" => r.no_control = true,
@@ -128,6 +141,9 @@ fn run_args(args: &[String]) -> Result<RunArgs, String> {
     }
     if r.record.is_some() && r.replay.is_some() {
         return Err("--record and --replay together are not possible".into());
+    }
+    if r.mips.is_some() && r.replay.is_some() {
+        return Err("--mips with --replay is not possible: the record has the rate".into());
     }
     Ok(r)
 }
@@ -166,7 +182,11 @@ fn run(args: &[String]) -> Result<i32, String> {
         record: a.record,
         replay: a.replay,
     })?;
-    // The configuration is an input too: a replay has it in its record.
+    // The rate and the configuration are inputs too: a replay has them in
+    // its record.
+    if let Some(n) = a.mips {
+        e.input(Input::Mips(n))?;
+    }
     if !e.replaying() {
         for (kind, map) in [(Kind::Disk, &cfg.disk), (Kind::Tape, &cfg.tape)] {
             for (unit, img) in Config::units(map) {

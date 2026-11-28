@@ -10,8 +10,9 @@
 //! set. The low 12 bits of the time base are a hardware counter that runs
 //! inside the millisecond (RDTIME).
 //!
-//! Virtual time: one millisecond is [`INSTRUCTIONS_PER_MS`] completed
-//! instructions (docs/emulator.md, "Time").
+//! Virtual time: one millisecond is [`Timer::per_ms`] completed
+//! instructions, by default [`INSTRUCTIONS_PER_MS`] (docs/emulator.md,
+//! "Time").
 
 use pdp10::{Half, W36};
 
@@ -25,7 +26,7 @@ const UNITS_PER_MS: u64 = 1 << 12;
 
 const MASK36: u64 = 0o777777_777777;
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct Timer {
     /// WORK[TIME0], WORK[TIME1]: the time base without the hardware part.
     pub time0: W36,
@@ -37,6 +38,23 @@ pub struct Timer {
     pub quan: W36,
     /// The instruction count of the last tick.
     pub last_tick: u64,
+    /// Completed instructions in one millisecond of virtual time. A
+    /// reset keeps it.
+    pub per_ms: u64,
+}
+
+impl Default for Timer {
+    fn default() -> Timer {
+        Timer {
+            time0: W36::ZERO,
+            time1: W36::ZERO,
+            period: W36::ZERO,
+            ttg: W36::ZERO,
+            quan: W36::ZERO,
+            last_tick: 0,
+            per_ms: INSTRUCTIONS_PER_MS,
+        }
+    }
 }
 
 impl Timer {
@@ -45,7 +63,7 @@ impl Timer {
     /// and 35 of input 2 are 0 **[manual]** (M8621-0-DPM2 rev B, E165,
     /// E188; the counter is DPMC E181, E189, E180).
     fn hardware(&self, now: u64) -> u64 {
-        ks10_machine::msec_count(now, self.last_tick) & !3
+        ks10_machine::msec_count(now, self.last_tick, self.per_ms) & !3
     }
 
     /// RDTIME: the double word time base.
@@ -67,8 +85,8 @@ pub fn run(m: &mut Machine) {
     if m.wall_clock {
         return;
     }
-    while m.count >= m.timer.last_tick + INSTRUCTIONS_PER_MS {
-        m.timer.last_tick += INSTRUCTIONS_PER_MS;
+    while m.count >= m.timer.last_tick + m.timer.per_ms {
+        m.timer.last_tick += m.timer.per_ms;
         tock(m);
     }
 }
@@ -169,6 +187,24 @@ mod tests {
         // Half a millisecond later, the hardware part is 2^11.
         m.count += INSTRUCTIONS_PER_MS / 2;
         assert_eq!(m.timer.read(m.count).1.get(), 3 * UNITS_PER_MS + 2048);
+    }
+
+    // With 30 instructions for each µs, a millisecond is 30000
+    // instructions: the tick and the hardware part follow it, and a reset
+    // keeps the rate.
+    #[test]
+    fn the_rate_sets_the_length_of_a_millisecond() {
+        let mut m = Machine::new();
+        m.timer.per_ms = 30_000;
+        m.reset();
+        assert_eq!(m.timer.per_ms, 30_000);
+        m.count = 29_999;
+        run(&mut m);
+        assert_eq!(m.timer.time1.get(), 0);
+        m.count = 30_000 + 15_000;
+        run(&mut m);
+        assert_eq!(m.timer.time1.get(), UNITS_PER_MS);
+        assert_eq!(m.timer.read(m.count).1.get(), UNITS_PER_MS + 2048);
     }
 
     #[test]

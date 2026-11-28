@@ -27,16 +27,19 @@ pub mod unibus;
 /// Words of memory: 512 Ki (docs/emulator.md, configuration DB, `TSYSM`).
 pub const MEMORY_WORDS: usize = 512 * 1024;
 
-/// Virtual time: completed instructions in one millisecond of the 1 ms
-/// clock, for both processors and for the pace of `neoks10`
-/// **[estimate]**: 1 µs for each instruction (docs/emulator.md, "Time"). The KS10 instruction times
-/// are not known yet (docs/unknowns.md).
+/// Virtual time: the default number of completed instructions in one
+/// millisecond of the 1 ms clock **[estimate]**: 1 µs for each
+/// instruction (docs/emulator.md, "Time"). The KS10 instruction times are
+/// not known yet (docs/unknowns.md). The microcode-level model always
+/// uses it; the software processor can use another rate
+/// (`Timer::per_ms` of `ks10-core-soft`).
 pub const INSTRUCTIONS_PER_MS: u64 = 1000;
 
 /// The MSEC counter (DPMC E181, E189, E180) at instruction `now`, for a
-/// tick at `last_tick`: it counts 2^12 units in each millisecond of the
-/// time base, and stays below 2^12 until the next tick.
-pub fn msec_count(now: u64, last_tick: u64) -> u64 {
-    let k = now.saturating_sub(last_tick).min(INSTRUCTIONS_PER_MS - 1);
-    (k << 12) / INSTRUCTIONS_PER_MS
+/// tick at `last_tick` and `per_ms` instructions in each millisecond: it
+/// counts 2^12 units in each millisecond of the time base, and stays below
+/// 2^12 until the next tick.
+pub fn msec_count(now: u64, last_tick: u64, per_ms: u64) -> u64 {
+    let k = now.saturating_sub(last_tick).min(per_ms - 1);
+    (k << 12) / per_ms
 }

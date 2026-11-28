@@ -262,6 +262,7 @@ impl Machine {
         self.pcst = W36::ZERO;
         self.timer = Timer {
             last_tick: self.count,
+            per_ms: self.timer.per_ms,
             ..Timer::default()
         };
         self.dbr = [W36::ZERO; 4];
@@ -473,7 +474,7 @@ impl Machine {
         let tick = if self.wall_clock {
             u64::MAX
         } else {
-            self.timer.last_tick + timer::INSTRUCTIONS_PER_MS
+            self.timer.last_tick + self.timer.per_ms
         };
         tick.min(
             self.console

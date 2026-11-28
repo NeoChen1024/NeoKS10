@@ -1380,7 +1380,7 @@ impl Machine {
             _ => return Err(self.unmodelled("DBM EXP needs DP 09-17, which depends on the DBus")),
         };
         let exponent = u64::from(scad) & 0o377; // SCAD 02-09
-        let count = ks10_machine::msec_count(self.now(), self.last_tick);
+        let count = ks10_machine::msec_count(self.now(), self.last_tick, INSTRUCTIONS_PER_MS);
         let left = exponent << 9 | dp_left;
         Ok(W36::wrap(left << 18 | (count & 0o7774)))
     }

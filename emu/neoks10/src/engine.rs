@@ -97,6 +97,9 @@ pub enum Input {
     },
     /// The end of the run (`quit`); a replay ends here.
     Quit,
+    /// `run --mips N`: N instructions for each µs of virtual time, before
+    /// the first instruction.
+    Mips(u64),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -248,9 +251,8 @@ pub enum Pace {
     Normal,
 }
 
-/// The virtual time of one instruction, in ns: the time base of the
-/// processors (`ks10_machine::INSTRUCTIONS_PER_MS`).
-const NS_PER_INSTRUCTION: u64 = 1_000_000 / ks10_machine::INSTRUCTIONS_PER_MS;
+/// The highest rate of `--mips`: instructions for each µs of virtual time.
+pub const MAX_MIPS: u64 = 1000;
 
 pub struct Options {
     pub pace: Pace,
@@ -527,6 +529,16 @@ impl Engine {
                 Ok(format!("{p:o}/ {}", W36::wrap(word).halves_text()))
             }
             Input::Mark(t) => Ok(format!("mark at {}: {t}", self.m.count)),
+            Input::Mips(n) => {
+                if self.m.count != 0 {
+                    return Err("the rate is set before the first instruction".into());
+                }
+                if !(1..=MAX_MIPS).contains(&n) {
+                    return Err(format!("--mips needs 1 to {MAX_MIPS}"));
+                }
+                self.m.timer.per_ms = n * 1000;
+                Ok(format!("{n} instructions for each µs"))
+            }
             Input::DzConnect(l) | Input::DzHangup(l) if l >= 8 => {
                 Err(format!("dz line {l}: no such line"))
             }
@@ -1332,7 +1344,7 @@ impl Engine {
                 if left.is_zero() {
                     left = Duration::from_millis(1);
                 }
-                let n = left.as_nanos() as u64 / NS_PER_INSTRUCTION;
+                let n = instructions_in(left, self.m.timer.per_ms);
                 end = end.min(self.m.count + n.max(1));
             }
             let skipped = self.skipped;
@@ -1354,7 +1366,8 @@ impl Engine {
             }
             self.distribute();
             self.check_expects();
-            let ns = |n: u64| Duration::from_nanos(n.saturating_mul(NS_PER_INSTRUCTION));
+            let per_ms = self.m.timer.per_ms;
+            let ns = |n: u64| virtual_time(n, per_ms);
             let due = match self.opts.pace {
                 Pace::Fast => continue,
                 Pace::Realtime => self.base.0 + ns(self.m.count - self.base.1),
@@ -1391,6 +1404,20 @@ impl Engine {
 }
 
 /// The SHA-256 of a file, in hexadecimal.
+/// The virtual time of `n` instructions at `per_ms` instructions for each
+/// millisecond (`Timer::per_ms`).
+fn virtual_time(n: u64, per_ms: u64) -> Duration {
+    let ns = u128::from(n) * 1_000_000 / u128::from(per_ms);
+    Duration::from_nanos(u64::try_from(ns).unwrap_or(u64::MAX))
+}
+
+/// The instructions in the virtual time `d` (the inverse of
+/// [`virtual_time`]).
+fn instructions_in(d: Duration, per_ms: u64) -> u64 {
+    let n = d.as_nanos() * u128::from(per_ms) / 1_000_000;
+    u64::try_from(n).unwrap_or(u64::MAX)
+}
+
 pub fn sha256_file(path: &Path) -> Result<String, String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
@@ -1703,6 +1730,43 @@ mod tests {
         std::fs::write(&tape, [4, 0, 0, 0, 1, 2, 3, 5, 4, 0, 0, 0]).unwrap();
         assert_eq!(replay(), (1, false));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // `--mips 30` is the first input of the record, and a replay takes the
+    // rate from it. The rate is refused after the first instruction and
+    // outside 1 to MAX_MIPS.
+    #[test]
+    fn the_rate_is_in_the_record() {
+        let dir = std::env::temp_dir().join(format!("neoks10-mips-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rec = dir.join("run.rec");
+        let mut a = Engine::new(options(Some(rec.clone()), None)).unwrap();
+        assert!(a.input(Input::Mips(0)).is_err());
+        assert!(a.input(Input::Mips(MAX_MIPS + 1)).is_err());
+        a.input(Input::Mips(30)).unwrap();
+        assert_eq!(a.m.timer.per_ms, 30_000);
+        a.input(Input::Quit).unwrap();
+        drop(a);
+        let mut b = Engine::new(options(None, Some(rec.clone()))).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<Request>();
+        drop(tx);
+        b.serve(&rx);
+        assert_eq!((b.exit, b.m.timer.per_ms), (0, 30_000));
+        std::fs::remove_dir_all(&dir).unwrap();
+        let mut c = Engine::new(options(None, None)).unwrap();
+        c.m.step().unwrap();
+        assert!(c.input(Input::Mips(2)).is_err());
+        assert_eq!(c.m.timer.per_ms, ks10_machine::INSTRUCTIONS_PER_MS);
+    }
+
+    // At 30 instructions for each µs, 30 instructions are 1 µs, and 1 ms
+    // is 30000 instructions.
+    #[test]
+    fn virtual_time_follows_the_rate() {
+        assert_eq!(virtual_time(30, 30_000), Duration::from_micros(1));
+        assert_eq!(virtual_time(1, 1000), Duration::from_micros(1));
+        assert_eq!(instructions_in(Duration::from_millis(1), 30_000), 30_000);
+        assert_eq!(instructions_in(Duration::from_micros(3), 1000), 3);
     }
 
     // A run with the wall clock cannot be repeated: no record, no replay.

@@ -29,7 +29,7 @@ tapes"). Not known yet:
 - **Answer not found.** The time of a reference to nonexistent memory. NXM ERR sets three
   bus cycles after COM/ADR (EK-OKS10-TM-002 5.6.5; M8621-0-DPMC rev
   D, E4). The microcode-level model adds no time for the wait.
-- **Implementation-defined.** Device times in `emu/ks10-machine`, all estimates in instructions at 1 µs each:
+- **Implementation-defined.** Device times in `emu/ks10-machine`, all estimates in instructions at 1 µs each (the default rate of `run --mips`):
   the RP06 seek and transfer time (`rh11.rs`, DELAY = 100), the DZ11
   character time (`dz11.rs`, 9600 baud), the CH11 transmission time
   (`ch11.rs`), the TM03 command time and rewind time (`tm03.rs`, DELAY =

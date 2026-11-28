@@ -302,15 +302,23 @@ that record on `soft` then repeats the run in software.
 
 ### Time
 
-- Virtual time advances by 1 µs for each instruction **[estimate]**
-  (`ks10_machine::INSTRUCTIONS_PER_MS`). Basis: none yet. The instruction
-  times of the KS10 technical manual will replace it. This amount sets the
-  rate of `RDTIM`, of the interval timer and of `--pace`. It is a
-  constant: a configuration value that only changes the pace would make
-  the guest clock and the wall clock disagree.
-- Device delays (seek, tape motion, line speed of the DZ11) are in virtual
-  time. They do not change the results of the guest program, only its
-  timing.
+- By default, virtual time advances by 1 µs for each instruction
+  **[estimate]** (`ks10_machine::INSTRUCTIONS_PER_MS`). Basis: none yet.
+  The instruction times of the KS10 technical manual will replace it.
+- `run --mips N` sets N instructions for each µs (1 to 1000). The rate
+  sets the length of a millisecond for `RDTIME`, for the interval timer
+  and for `--pace`. It is an input of the record, so a replay uses the
+  rate of its run. The microcode-level model always uses the default.
+- Design decision 2026-11-28: the rate is a setting. Guest programs
+  measure their CPU time with the clock, and the ITS build expects a
+  fast machine. **[measured]** 2026-11-28: with `--pace fast` at 1 µs
+  for each instruction, the compile times that the guest printed were
+  about 30 times those of `--pace normal`, and the build stopped in
+  MUDDLE. The cause is an **[estimate]**: a compiler job reached its
+  limit of CPU time ("You have about 8 cpu minutes").
+- Device delays (seek, tape motion, line speed of the DZ11) are counts of
+  instructions. At a higher rate, they are thus shorter in virtual time.
+  They do not change the results of the guest program, only its timing.
 - `--pace` selects how the run follows the wall clock. In `fast` and
   `realtime`, the wait does not change the result of a run, only its
   speed. While the machine thread waits, a command from the terminal or
@@ -318,7 +326,7 @@ that record on `soft` then repeats the run in software.
 - `normal` is the mode for daily use. The ticks of the 1 ms clock
   (`Machine::tick`) come from the wall clock, as in SIMH. The guest works
   at full speed; while ITS is idle, the host sleeps to the next tick, and
-  the idle passes count at 1 µs each. The run depends on the host and
+  the idle passes count at the rate of `--mips`. The run depends on the host and
   cannot be repeated, so `normal` refuses `--record` and `--replay`.
 - If the host stops (a sleep of the host, a stop of the process), the
   ticks of the lost time come back. They come one interval of the timer
@@ -330,7 +338,7 @@ that record on `soft` then repeats the run in software.
 |---|---|---|---|---|
 | `normal` | To the next tick, while ITS is idle | The wall clock | Low while ITS is idle | No |
 | `fast` | None | Far ahead of the wall clock, most of all while ITS is idle | One core | Yes |
-| `realtime` | Until the wall clock reaches the virtual time | At wall speed; work is limited to 1 instruction for each µs | Low | Yes |
+| `realtime` | Until the wall clock reaches the virtual time | At wall speed; work is limited to the rate of `--mips` | Low | Yes |
 
 - `run` with a terminal, a control socket or `[dz11]` uses `normal`, if
   it has no `--script` and no `--replay`. Such a run with `--record` needs
