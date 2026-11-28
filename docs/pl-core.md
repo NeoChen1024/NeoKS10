@@ -139,10 +139,10 @@ Design decisions of 2026-11-29.
    the HP port run on `FCLK_CLK0` at 100 MHz. Reason: no clock domain
    crossing, and the memory path is measured at 100 MHz. A different
    clock needs a new decision with the timing report.
-2. **A microcycle is a sequence of clock enables.** A microcycle has
-   three phases of one clock each, plus wait clocks ("Microcycle"). The
-   `T` field does not set the length. The core counts the ticks (2 + `T`)
-   as the model does.
+2. **A microcycle is a clock enable.** A microcycle is one or more
+   clocks, plus wait clocks ("Microcycle"). A timing experiment before
+   the data path decides the number of clocks. The `T` field does not set
+   the length. The core counts the ticks (2 + `T`) as the model does.
 3. **Exact at the microcycle.** The core and the model agree at the end
    of each microcycle. A wait for memory adds clocks and no microcycle,
    as on the KS10. The I/O bus timing is in microcycles in both.
@@ -150,8 +150,8 @@ Design decisions of 2026-11-29.
    KS10FPGA. No 2901 slices.
 5. **No combinational loop through DP.** If the DBus selects DP, the D
    input of the 2901 does not take it. The microcode does not use D in
-   such a word; the model stops if it does. The DBus value for the RAM
-   file, IR and XR is computed from the registered DP in the last phase.
+   such a word; the model stops if it does. The RAM file, IR and XR can
+   take DP from the DBus, because they load at the end of the microcycle.
 6. **The devices stay on the PS.** An I/O cycle stops the core. The PS
    computes the answer with the code of `ks10-machine`, and the core
    continues. The bus timing (I/O BUSY, data cycle, I/O LATCH) runs in
@@ -174,47 +174,78 @@ Design decisions of 2026-11-29.
 
 ## Microcycle
 
-The phases are a plan **[estimate]**. Basis: the longest path of the
-model is the RAM file, then the DBus, then the 40-bit sum. The timing
-report of `make synth` decides the number of phases.
+A microcycle is one or more clocks of 100 MHz. The core state loads at
+the last clock of the microcycle: the clock enable of the core is 1 only
+in that clock. A wait for memory, for an I/O data cycle or for the PS
+keeps the clock enable at 0 and makes the microcycle longer.
 
-| Phase | Starts with | Work | Registered at the end |
-|---|---|---|---|
-| A | The microword (block RAM output), the dispatch ROM word, the page table and cache directory entries of VMA | Decode. The 2901 A and B reads. The RAM file address (DPE6). PAGED REF, page fail, cache hit, AC REF, STOP MAIN MEMORY, FORCE RAMFILE. The bus address. | RAM file read address. Memory request to the bridge |
-| W | | Wait clocks while the word needs read data or the I/O data cycle that has not come | |
-| B | The RAM file word, MB | The DBus for the D input. The 2901 function, the shift lines, the carries | F, Y, DP, the carries, the shift lines |
-| C | DP | DBM, SCAD, the program flags, the skip and dispatch conditions, the next address. The DBus for the RAM file, IR and XR | All state of the microcycle: the 2901 registers, Q, the RAM file, VMA, the cycle type, SC, FE, the flags, the APR, the PI, the page table, the cache directory, the bus timing. The next control RAM address |
+**Storage without extra clocks.** A block RAM reads synchronously: the
+address goes in at one edge, and the data comes after it. The stores of
+the core avoid an extra clock for this:
 
-- The control RAM is a block RAM with its address at the end of phase C.
-  Its output is the microinstruction register, as in KS10FPGA.
-- The page table and the cache directory take their read address at the
-  edge that loads VMA. Their output is then ready in phase A. A write in
-  the same edge needs a bypass, because the model writes the table with
-  the VMA before the load.
-- Three clocks give 33.3 million microcycles in each second. With the
-  boot workload, this is 272 ns for each instruction without memory
-  waits **[estimate]**.
+- The control RAM is a block RAM. The next address goes in at the edge
+  that ends the microcycle. Its output is the microinstruction register,
+  as in KS10FPGA.
+- The dispatch ROM is a block RAM. Its address is the value that loads
+  into IR, at the same edge.
+- The page table and the cache directory are block RAMs. Their address is
+  the value that loads into VMA, at the same edge. A write in the same
+  edge needs a bypass, because the model writes the table with the VMA
+  before the load.
+- The RAM file and the 2901 registers are distributed RAM (LUTRAM). They
+  read without a clock and write at the edge. The model has the same
+  order: a microcycle reads the old word, and the new word loads at its
+  end (`Machine::step`, `FMWRITE` and RAMFILE WRITE). A block RAM for the RAM file would need its address one clock
+  before the data, and thus one clock more in each microcycle.
+
+**The longest path** goes from the microword through the RAM file
+address (DPE6), the RAM file, the DBus, the 2901 source and the 40-bit
+sum to the skip conditions (AD=0, the carries) and the next control RAM
+address. A dispatch on DP and a memory word on the DBus are on similar
+paths.
+
+**Candidates.** The timing experiment synthesizes this path alone for
+the `xc7z020clg400-1` and reads the timing report. Its result selects
+one row:
+
+| Candidate | Microcycle | Note |
+|---|---|---|
+| One microcycle each 2 clocks of 100 MHz, with a multicycle constraint for the paths between core registers | 20 ns | No second clock domain. The constraints must cover each path between core registers |
+| Two phases at 100 MHz: the RAM file, the DBus and the sum in the first; the skip, the dispatch, the next address and the load in the second | 20 ns | A register holds F, DP and the carries between the phases |
+| Three phases at 100 MHz: the RAM file address, then the RAM file, the DBus and the sum, then the rest | 30 ns | The RAM file can then be a block RAM |
+
+A longer path than 20 ns gives a microcycle of 3 or more clocks with the
+first candidate. The candidates differ only in the clocks. The state at
+the end of a microcycle is the same in each.
+
+**Speed** **[estimate]**. Basis: the counts of "Workload", the read
+latency of B4, and a microcycle of 20 ns or 30 ns.
+
+- With the boot workload, 9.05 microcycles take 181 ns at 20 ns, and
+  272 ns at 30 ns, without memory waits.
 - A memory read that the bridge cache answers adds about 2 clocks. A miss
   adds the read latency, 22 clocks at the median. With a miss rate m,
-  each instruction waits 0.8 × (2 + 22 m) clocks. With m = 10 %, the core
-  runs about 3.3 million instructions in each second; with no PL cache,
-  about 2.2 million **[estimate]** (basis: the counts of "Workload", the
-  latency of B4, and the three phases). The stops for the PS come in
-  addition.
+  each instruction waits 0.8 × (2 + 22 m) clocks.
+- With m = 10 %, this gives about 4.7 million instructions in each
+  second at 20 ns, and 3.3 million at 30 ns. Without a PL cache, it
+  gives 2.7 and 2.2 million. The stops for the PS come in addition.
 
 **Stops inside a microcycle.** Some functions of the PS take place in
-the middle of a microcycle of the model. The core stops at the same
-point:
+the middle of a microcycle of the model. The core keeps the clock enable
+at 0 at the same point. The signals of the microcycle stay stable, the
+PS does its function, and then the microcycle continues:
 
 | Function | Point in the model | Point in the core |
 |---|---|---|
-| I/O read, WRU, vector: the command | After the clock of the word that starts the cycle (`io_command`) | After phase C |
-| I/O write | In the word that completes the cycle, before the bus timing (`write_cycle`) | Between phase B and phase C |
-| Device events | In `SPEC/NICOND`, after the memory write of the word and before the other special functions (`instruction_boundary`) | In phase C, at the same point |
-| Doorbell | At the load of APR flag 25 (`cty.doorbell`) | In phase C, at the load |
+| I/O read, WRU, vector: the command | After the clock of the word that starts the cycle (`io_command`) | After the edge that ends the word |
+| I/O write | In the word that completes the cycle, before the bus timing (`write_cycle`) | Before the edge that ends the word |
+| Device events | In `SPEC/NICOND`, after the memory write of the word and after the latch of the bus request lines (`instruction_boundary`) | Before the edge that ends the word. The memory write of the word goes to the bridge first, and the queue empties |
+| Doorbell | At the load of APR flag 25 (`cty.doorbell`) | Before the edge that ends the word |
 
-The commit of phase C is thus in two parts for these words. The
-co-simulation checks the order.
+INT 10 from a device event loads at that edge. A new value of `BUS_REQ`
+reaches the latch of DPEB E167 at the next edge, because the model
+latches the request lines before the devices run. The co-simulation
+checks the order.
 
 ## Parts of the core
 
@@ -235,7 +266,7 @@ exists.
 | `ks10_pag.sv` | Page table, cache directory, page fail, cache hit, NXM | DPM6, DPM7, DPMC |
 | `ks10_apr.sv` | APR flags and enables, PI, the 1 ms clock, the console inputs | DPMB, DPEB, DPMC, CSL4 |
 | `ks10_bus.sv` | I/O bus timing, I/O LATCH, the mailbox to the PS | CRA2 |
-| `ks10_seq.sv` | Phases, wait clocks, stops, device time, deadline, the counts | |
+| `ks10_seq.sv` | The clock enable of the core, wait clocks, stops, device time, deadline, the counts | |
 | `ks10_core.sv` | The core without AXI | |
 | `ks10_bridge.sv` | PL cache, write queue, AXI3 master on HP0 | |
 | `ks10_regs.sv` | Register block on M_AXI_GP0, from `spec/regmap.toml` | |
@@ -252,7 +283,7 @@ the block.
 |---|---|---|---|
 | Control RAM | 2048 × 96 bits | Block RAM, 6 RAMB36 (2 Ki × 18 each) | Port B for the PS |
 | Dispatch ROM | 512 × 36 bits | 1 RAMB18 | Contents in the bitstream |
-| RAM file | 1024 × 36 bits | 1 RAMB36 | Port B for the PS: ACs, workspace |
+| RAM file | 1024 × 36 bits | Distributed RAM, about 600 LUTs and the read multiplexers | A second read port for the PS: ACs, workspace |
 | Page table | 512 × 15 bits | 1 RAMB18 | Read address at the VMA load |
 | Cache directory | 512 × 11 bits | 1 RAMB18 | The same |
 | 2901 registers | 16 × 40 bits | Distributed RAM (RAM32M), 3 read ports | A, B and a port for the PS |
@@ -261,9 +292,11 @@ the block.
 | Trace | parameter, for example 1 Ki microcycles | Block RAM | The last microcycles, for a fault on the board |
 
 The part has 140 RAMB36 **[manual]** (630 KB of block RAM, `docs/fpga.md`
-of the board repository; 630 KB / 4.5 KB). The table uses about 30 of them
-**[estimate]** (basis: the sizes above). The logic of the data path is
-not estimated yet; the first synthesis gives it.
+of the board repository; 630 KB / 4.5 KB). The table uses fewer than 30
+of them **[estimate]** (basis: the sizes above). 1024 × 36 bits of
+distributed RAM are 36 × 4 RAM256X1S cells of 4 LUTs each, 576 LUTs
+**[estimate]** (basis: the RAM256X1S cell of the 7 series). The logic of
+the data path is not estimated yet; the first synthesis gives it.
 
 ## Interface to `neoks10`
 
@@ -401,6 +434,7 @@ the guest is busy, and uses the interrupt after a time without a stop.
 | Step | Result | Check |
 |---|---|---|
 | R0 | `make gen` writes the field package and the memory files. The I/O answer moves to `ks10-machine`. The C interface gets the microcycle functions | `make check`, `make microcode` |
+| R1a | The timing experiment: the longest path of "Microcycle" alone, synthesized for the `xc7z020clg400-1` | Timing report; the selection of a candidate |
 | R1 | The data path and the microsequencer without paging and I/O, on a memory of the testbench | Co-simulation with the single-instruction programs |
 | R2 | Memory control, page table, cache directory, APR, PI, the I/O mailbox, device time | Co-simulation with the diagnostics and the ITS boot |
 | R3 | The memory bridge with an AXI model of random latency | Co-simulation, formal proof of the order |
@@ -409,8 +443,8 @@ the guest is busy, and uses the interrupt after a time without a stop.
 
 ## Open items
 
-- The number of phases: the timing of the RAM file, DBus and 40-bit path
-  at 100 MHz. The first synthesis decides it.
+- The clocks of a microcycle: the timing of the longest path at 100 MHz.
+  Step R1a decides it.
 - The size of the PL cache: Part A of the memory path experiment.
 - The latency of a register access on M_AXI_GP0 and of the UIO interrupt.
 - The speed of Verilator for the ITS boot (904 million microcycles).

@@ -174,8 +174,9 @@ then, the model takes each value as a parameter, or stops.
 [`pl-core.md`](pl-core.md) depends on these values:
 
 - **Answer not found.** The number of clocks of a microcycle at 100 MHz.
-  The plan has three phases; the timing report of the first synthesis
-  gives the longest path (RAM file, DBus, the 40-bit sum).
+  The timing experiment of step R1a gives the longest path (RAM file,
+  DBus, the 40-bit sum, the next address) and selects one of the
+  candidates of [`pl-core.md`](pl-core.md), "Microcycle".
 - **Answer not found.** The miss rate of the PL cache for each size, line
   size and associativity: Part A of
   [`mem-path-experiment.md`](mem-path-experiment.md).
