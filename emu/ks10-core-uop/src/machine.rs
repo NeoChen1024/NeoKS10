@@ -481,6 +481,12 @@ impl Decoded {
     }
 }
 
+/// The highest level (1 is the highest) of a 7-bit mask in which level n
+/// is bit 7 − n.
+fn highest_level(mask: u8) -> Option<u8> {
+    (mask != 0).then(|| mask.leading_zeros() as u8)
+}
+
 impl Machine {
     /// The machine with the control RAM and the dispatch ROM of the ITS
     /// microcode (`ucode`, assembled by spec/micro.py). `fill` as in
@@ -653,20 +659,21 @@ impl Machine {
     /// a latched bus request if the level is active (E168, E154, E161).
     fn interrupt_request(&self) -> bool {
         let on = !self.pi.bit(28);
-        let current = (1..=7u8).find(|&n| !self.pi.bit(20 + u32::from(n)));
+        // The levels in progress: bits 21–27, active low.
+        let current = highest_level(!self.pi.field(21, 27) as u8 & 0o177);
         on && self
             .pi_request()
             .is_some_and(|r| current.is_none_or(|c| r < c))
     }
 
-    /// The highest level that requests (E168, E154, E161, E147).
+    /// The highest level that requests (E168, E154, E161, E147). The
+    /// program requests are bits 11–17 and the active levels bits 29–35,
+    /// both active low. Level n is bit 7 − n of each field, as in
+    /// `level_bit`.
     fn pi_request(&self) -> Option<u8> {
-        let dp = self.pi;
-        let requested = |n: u8| {
-            let k = u32::from(n);
-            !dp.bit(10 + k) || (self.bus_requests & level_bit(n) != 0 && !dp.bit(28 + k))
-        };
-        (1..=7).find(|&n| requested(n))
+        let program = !self.pi.field(11, 17) as u8;
+        let active = !self.pi.field(29, 35) as u8;
+        highest_level((program | (self.bus_requests & active)) & 0o177)
     }
 
     /// PI NEW (DPEB E147, a 74148 with active low outputs and PI ON at its
@@ -1255,7 +1262,13 @@ impl Machine {
         let d_in = dbus.map(alu::d_input).unwrap_or(W40::ZERO);
         // The word after a byte loop: the result must be the same with the
         // undefined bits 0 and 1. Its D input must not come from DP.
-        let loop_alu = self.byte_loop_alu.take();
+        // `take` only if there is one: a copy of `Alu` in each word cost
+        // 4 % of the time.
+        let loop_alu = if self.byte_loop_alu.is_some() {
+            self.byte_loop_alu.take()
+        } else {
+            None
+        };
         let dbus_dp = w.dbus_dp;
         if loop_alu.is_some() && dbus_needed && dbus_dp {
             return Err(self.unmodelled("the word after a byte loop of DBM uses DP on the DBus"));
@@ -2635,6 +2648,37 @@ mod tests {
         m.step().unwrap();
         assert!(!m.memory_cycle);
         assert!(m.cycle.write && !m.cycle.read);
+    }
+
+    // PI REQ and the interrupt request, level by level as on DPEB
+    // **[manual]** (E168, E154, E161, E147): level n requests with its
+    // program request (bit 10 + n, active low), or with a bus request if
+    // it is active (bit 28 + n, active low); level n is in progress if bit
+    // 20 + n is 0. The masks of `pi_request` must give the same level.
+    #[test]
+    fn the_pi_request_is_that_of_the_levels() {
+        let mut m = Machine::new(
+            vec![Microword::from_bits(0); CRAM_WORDS],
+            vec![0; DROM_WORDS],
+            W40::ZERO,
+        );
+        let mut x: u64 = 0x2545_F491_4F6C_DD1D;
+        for _ in 0..100_000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            m.pi = W36::wrap(x);
+            m.bus_requests = (x >> 36) as u8;
+            let dp = m.pi;
+            let req = (1..=7u8).find(|&n| {
+                let k = u32::from(n);
+                !dp.bit(10 + k) || (m.bus_requests & level_bit(n) != 0 && !dp.bit(28 + k))
+            });
+            let current = (1..=7u8).find(|&n| !dp.bit(20 + u32::from(n)));
+            let int = !dp.bit(28) && req.is_some_and(|r| current.is_none_or(|c| r < c));
+            assert_eq!(m.pi_request(), req, "{:o} {:o}", x, m.bus_requests);
+            assert_eq!(m.interrupt_request(), int, "{:o} {:o}", x, m.bus_requests);
+        }
     }
 
     // AC k of block b is RAM file location 20*b + k **[manual]**

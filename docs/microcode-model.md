@@ -337,6 +337,11 @@ microword:
   108.9 s when the clock also takes F of D = 0 from the work before the
   clock. The three runs had the same counts of instructions,
   microcycles and cache hits.
+- Design decision 2026-11-29: the carry chain of a logic function is one
+  addition (`carry_chain` in `alu.rs`). The sum of G + P and G gives the
+  carry G + P·(carry in) at each bit. The 3 bits between two slices
+  pass the carry, and INHCRY18 clears them above the slice of bits
+  18–21. A test compares it with the chain slice by slice.
 - The 2901 shift pins: RAM0 and Q0 are outputs in RAMQD and RAMD, RAM3
   and Q3 in RAMQU, RAM3 in RAMU, and all four are inputs in the other
   destinations **[manual]** (Am2901A, Figure 4). Thus the line QR 37 is
@@ -1218,6 +1223,15 @@ the model for the RTL and does no passes at once.
 - **[measured]** 2026-11-29, the test `its_boot` alone, release: 96.5 s
   with `step`, 24.7 s with `step_idle`, with the same counts of
   instructions, microcycles and cache hits.
+- **[measured]** 2026-11-29, the test `its_boot` alone, release, after
+  the carry chain as one addition, the PI request as one mask and no
+  copy of the 2901 state for a byte loop that does not exist: 23.44 s
+  and 25.38 s before, 20.06 s to 21.66 s in three runs after, with the
+  same counts. Before the change, a counter in a copy of `its_boot`
+  found 195 million microcycles that ran one by one. The rest of the
+  903 million were idle passes at once. With callgrind, `neoks10 run
+  --cpu uop` with `tests/its-boot/boot.script` took about 1520 host
+  instructions for each of them.
 
 ### Results
 

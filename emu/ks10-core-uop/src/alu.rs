@@ -138,6 +138,31 @@ pub fn uses_d(src: u8) -> bool {
     src >= 5
 }
 
+/// The carry chain of the ten slices: the carry out of the slice of bits
+/// −2 to 01 and CARRY 02, the carry out of the slice of bits 02–05. G
+/// and P of each slice are in the low bit of its 4 bits; the carry out
+/// of a slice is G + P·(its carry in), from the slice of bits 34–37 to
+/// the slice of bits −2 to 01, and INHCRY18 stops the carry out of the
+/// slice of bits 18–21.
+///
+/// The model computes the chain with one addition: x + y with x = G + P
+/// and y = G carries G + P·carry out of each bit, and the 3 bits between
+/// two slices have x = 1 and y = 0, so that a carry passes them.
+fn carry_chain(big_g: u64, big_p: u64, carry_in: bool, inhibit_18: bool) -> (bool, bool) {
+    let mut gaps = ALL & !SLICE_LOW;
+    if inhibit_18 {
+        // The 3 bits above the slice of bits 18–21 (shift 16).
+        gaps &= !(0b111 << 17);
+    }
+    let x = ((big_g | big_p) & SLICE_LOW) | gaps;
+    let y = big_g & SLICE_LOW;
+    let sum = x + y + u64::from(carry_in);
+    // The carry into each bit; the carry out of the slice at shift 32
+    // reaches bit 33, and the carry out of the last slice reaches bit 40.
+    let carries = sum ^ x ^ y;
+    (carries >> 40 & 1 != 0, carries >> 33 & 1 != 0)
+}
+
 impl Alu {
     pub fn new(fill: W40) -> Self {
         Alu {
@@ -229,17 +254,7 @@ impl Alu {
                 (!x & SLICE_LOW, !any(g) & SLICE_LOW)
             }
         };
-        // The carry chain from the slice of bits 34–37 (shift 0) to the
-        // slice of bits −2 to 01 (shift 36).
-        let mut carry = c.carry_in;
-        let mut carry_02 = false;
-        for sh in (0..40).step_by(4) {
-            let out = (big_g >> sh) & 1 != 0 || ((big_p >> sh) & 1 != 0 && carry);
-            if sh == 32 {
-                carry_02 = out;
-            }
-            carry = out && !(sh == 16 && c.inhibit_carry_18);
-        }
+        let (carry, carry_02) = carry_chain(big_g, big_p, c.carry_in, c.inhibit_carry_18);
         (f, carry, carry_02)
     }
 
@@ -544,6 +559,41 @@ mod tests {
     // Figure 8 of the Am2901A, worked by hand for single slices. The
     // value bit k is bit 37 − k of the unit: bits 02–17 are value bits
     // 20–35, and the slice of bits −2 to 01 is value bits 36–39.
+    // The carry chain as the 2902 chips of DPE2 make it **[manual]**
+    // (M8620-0-DPE2 rev A1): slice by slice, the carry out is G + P·(the
+    // carry in), and INHCRY18 stops the carry out of the slice of bits
+    // 18–21 (shift 16). The addition of `carry_chain` must give the same
+    // carries for G and P of all ten slices.
+    #[test]
+    fn the_carry_chain_is_that_of_the_slices() {
+        let chain = |g: u64, p: u64, cin: bool, inh: bool| {
+            let (mut carry, mut carry_02) = (cin, false);
+            for k in 0..10 {
+                let out = g >> (4 * k) & 1 != 0 || (p >> (4 * k) & 1 != 0 && carry);
+                if k == 8 {
+                    carry_02 = out;
+                }
+                carry = out && !(k == 4 && inh);
+            }
+            (carry, carry_02)
+        };
+        // The 10 bits of G and of P, spread to the low bit of each slice.
+        let spread = |v: u64| (0..10).fold(0, |a, k| a | (v >> k & 1) << (4 * k));
+        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+        for _ in 0..200_000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let (g, p) = (spread(x & 0x3FF), spread(x >> 10 & 0x3FF));
+            let (cin, inh) = (x >> 20 & 1 != 0, x >> 21 & 1 != 0);
+            assert_eq!(
+                carry_chain(g, p, cin, inh),
+                chain(g, p, cin, inh),
+                "{g:x} {p:x} {cin} {inh}"
+            );
+        }
+    }
+
     #[test]
     fn the_carries_of_one_slice_follow_the_data_sheet() {
         let mut u = Alu::new(W40::ZERO);
