@@ -6,8 +6,9 @@
 # `make its-build` of NeoKS10 runs it in a work directory: build/ is a
 # copy of build/ of the ITS tree with this directory as build/neoks10/,
 # and out/neoks10/ has the tapes of the ITS build. NEOKS10 names the
-# program, NEOKS10_PACE its --pace, NEOKS10_TYPIST=no selects the typing
-# of build/build.tcl (see `type` below).
+# program, NEOKS10_PACE its --pace, NEOKS10_MIPS its --mips,
+# NEOKS10_WAIT the wait before a text (see `type` below), and
+# NEOKS10_TYPIST=no selects the typing of build/build.tcl.
 #
 # The terminal of `neoks10 run` is the CTY. The operator commands go to
 # the control socket with `neoks10 ctl`, so the build needs no escape
@@ -17,11 +18,26 @@ set build [pwd]/build
 set out "out/$env(EMULATOR)"
 set emulator_escape ""
 set neoks10 $env(NEOKS10)
-set pace "normal"
+set pace "fast"
 if [info exists env(NEOKS10_PACE)] {
     set pace $env(NEOKS10_PACE)
 }
 set control "$out/neoks10.sock"
+# Instructions for each µs of virtual time: about the rate of SIMH and of
+# the soft core (docs/emulator.md, `make mips`). At 1, the guest is too
+# slow for the CPU time limits of the build.
+set mips 30
+if [info exists env(NEOKS10_MIPS)] {
+    set mips $env(NEOKS10_MIPS)
+}
+# The wait of `type` before the first character of a text: a number of
+# instructions of quiet CTY output, or "host" for the 0.1 s of host time
+# of build/build.tcl (for --pace normal). 3400000 instructions are 0.1 s
+# of SIMH at 34 MIPS.
+set wait 3400000
+if [info exists env(NEOKS10_WAIT)] {
+    set wait $env(NEOKS10_WAIT)
+}
 
 # build/build.tcl converts two network addresses from the command line.
 # The KS10 build does not use them.
@@ -39,13 +55,13 @@ proc ctl args {
 # Start the machine and wait for its control socket. The first start
 # makes the disk image of build/neoks10/neoks10.toml.
 proc start_neoks10 {} {
-    global neoks10 control pace out
+    global neoks10 control pace mips out
     file delete $control
     if {![file exists "$out/rp0.dsk"]} {
         exec $neoks10 image create rp06 "$out/rp0.dsk"
     }
     uplevel #0 [list spawn $neoks10 run build/neoks10/neoks10.toml \
-                    --control $control --pace $pace]
+                    --control $control --pace $pace --mips $mips]
     setup_timeout
     for {set k 0} {$k < 100} {incr k} {
         if {![catch {ctl show devices}]} {
@@ -130,9 +146,19 @@ proc neoks10_text s {
 # terminal. NEOKS10_TYPIST=no keeps the `type` of build/build.tcl.
 if {![info exists env(NEOKS10_TYPIST)] || $env(NEOKS10_TYPIST) ne "no"} {
     proc type s {
-        sleep .1
+        global wait
+        set first 1
+        if {$wait eq "host"} {
+            sleep .1
+            set first 0
+        }
         foreach c [split $s ""] {
-            ctl cty send [neoks10_text $c]
+            if {$first} {
+                ctl cty send [neoks10_text $c] --quiet $wait
+                set first 0
+            } else {
+                ctl cty send [neoks10_text $c]
+            }
             if [string match {[a-zA-Z0-9]} $c] {
                 expect -nocase $c
             } else {

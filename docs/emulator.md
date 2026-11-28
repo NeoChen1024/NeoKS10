@@ -687,14 +687,18 @@ tree (AGENTS.md):
   tapes to read and to write, 1 for `salv.tape`, 2 for `dskdmp.tape`.
 - The procedure `type` of `build/build.tcl` waits 0.1 s before each
   text and 0.03 s after each character, in host time. Then it waits for
-  the echo of the character. `build.tcl` replaces it. It keeps the wait
+  the echo of the character. `build.tcl` replaces it. It keeps a wait
   before the text, sends each character with `cty send`, and waits for
   its echo, but not 0.03 s more. `NEOKS10_TYPIST=no` keeps the original.
 - The echo of a character shows that the guest read it, so the next
   character can follow. For the first character of a text there is no
   such signal: a program can be at work without output, or about to
-  discard the input. Design decision 2026-11-28: keep the wait of the
-  original there. **[measured]** 2026-11-28, other waits that failed:
+  discard the input. Design decision 2026-11-28: keep the length of the
+  wait of the original there, but in virtual time. The first character
+  goes with `cty send --quiet 3400000`: 3400000 instructions are 0.1 s
+  of SIMH at 34 MIPS (`make mips`). With `--pace normal`,
+  `NEOKS10_WAIT=host` keeps the 0.1 s of host time.
+  **[measured]** 2026-11-28, shorter waits that failed:
   - One `cty send` for the whole text: a command to EMACS ran, but its
     echo line was not in the output. The echo wait of `type` then took
     characters of the output after it, `:EJ` too, and the next `respond
@@ -705,23 +709,29 @@ tree (AGENTS.md):
     100000 instructions, the same happened after ADVENT took ^Z and
     stopped with an I/O channel error. The cause is an **[estimate]**:
     the text came while the guest worked without output, and DDT
-    discarded it when it printed the error. The wait of the original is
-    in host time: while the guest works, 0.1 s is millions of
-    instructions.
+    discarded it when it printed the error. While the guest works, the
+    0.1 s of the original are millions of instructions.
   - The idle loop of ITS as the signal: MTBOOT, DSKDMP and the Salvager
     have no idle loop. They read word 32 in a loop.
 
 `make its-build KS10_ITS_DISK=PATH` runs the build in
 `build/its-build/`. It needs the input tapes of the ITS build in the
 directory of `KS10_ITS_DISK`. The work directory has a copy of `build/`
-of `3rdparty/its` with `its/build/neoks10/`. `ITS_BUILD_PACE` and
-`ITS_BUILD_TYPIST` select the pace and the typing.
+of `3rdparty/its` with `its/build/neoks10/`. The build runs with
+`--pace fast --mips 30`. `ITS_BUILD_PACE`, `ITS_BUILD_MIPS`,
+`ITS_BUILD_WAIT` and `ITS_BUILD_TYPIST` change the pace, the rate, the
+wait before a text and the typing. At `--mips 1`, the build stops in
+MUDDLE ([Time](#time)).
 
 `make its-build` is a test of the full system (AGENTS.md). It passes if
 the build prints `MAIN BUILD SCRIPT DONE`. It is not a measurement of
-speed: the build waits for most of its time, in host time. `make mips`
-measures the speed. **[measured]** 2026-11-28: one run with `--pace
-normal` took 4135 s of wall time and 66 s of user CPU time.
+speed: `make mips` measures the speed. **[measured]** 2026-11-28, one
+run each:
+
+| Settings | Wall time | User CPU time |
+|---|---|---|
+| `--pace fast --mips 30`, a wait of 3400000 instructions | 1063 s | 55 s |
+| `--pace normal`, a wait of 0.1 s of host time | 4135 s | 66 s |
 
 ### DZ11 lines
 
