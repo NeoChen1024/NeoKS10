@@ -1,7 +1,6 @@
 //! The microcode-level model as the KS10 of the board.
 
 use ks10_core_uop::machine::Machine;
-use ks10_machine::INSTRUCTIONS_PER_MS;
 use ks10_machine::unibus::Reply as IoReply;
 use pdp10::W36;
 
@@ -60,9 +59,9 @@ impl Ks10 for Machine {
     /// The device time of the board: the 8080 time at the rate of the
     /// 1 ms clock of the model. One millisecond is 1638.4 states, the
     /// 8080 clock of 14.7456 MHz / 9 **[manual]** (EK-OKS10-TM-002 5.8.1,
-    /// "14.746 MHz"), and `INSTRUCTIONS_PER_MS` units of device time.
+    /// "14.746 MHz"), and `per_ms` units of device time.
     fn idle_to(&mut self, stopped: u64) {
-        let target = u128::from(stopped) * u128::from(INSTRUCTIONS_PER_MS) * 5 / 8192;
+        let target = u128::from(stopped) * u128::from(self.per_ms) * 5 / 8192;
         let target = u64::try_from(target).unwrap_or(u64::MAX);
         if let Some(d) = target.checked_sub(self.idle) {
             self.idle(d);
@@ -139,6 +138,7 @@ impl Ks10 for Machine {
 mod tests {
     use super::*;
     use ks10_core_uop::alu::W40;
+    use ks10_machine::INSTRUCTIONS_PER_MS;
 
     #[test]
     fn peek_gives_the_memory_word_without_a_cycle() {

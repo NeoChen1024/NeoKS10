@@ -194,7 +194,8 @@ statements about the 8080 and the 8251 cite 98-153B (`third-party.lock`).
   clock (`Ks10::idle_to`). While the clock runs, the instructions give
   the time, as without the board. One millisecond is
   1638.4 states, the 8080 clock (EK-OKS10-TM-002 5.8.1), and
-  `INSTRUCTIONS_PER_MS` units of device time. The rule adds no new
+  `Machine::per_ms` units of device time (by default
+  `INSTRUCTIONS_PER_MS`). The rule adds no new
   estimate. A transfer that never completed would send the program to
   its timeout path, and its error would look like a result.
 - The USART model has the asynchronous mode, the transmitter, the

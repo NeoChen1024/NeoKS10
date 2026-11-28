@@ -906,8 +906,8 @@ time in microcycles.
   that word the 1 ms clock, the CTY service of the 8080 and the devices
   first run to the count, and then the count increases. This is the
   order of `emu/ks10-core-soft`, so a device event comes before the same
-  instruction in both. One millisecond is `INSTRUCTIONS_PER_MS`
-  instructions (`emu/ks10-machine`). An instruction that an interrupt
+  instruction in both. One millisecond is `Machine::per_ms`
+  instructions, by default `INSTRUCTIONS_PER_MS` (`emu/ks10-machine`). An instruction that an interrupt
   stops and that starts again later (BLT: `CLEANUP AND TRAP`, itspag
   `PF-INT`) passes `SPEC/NICOND` again and counts twice. The 1 ms page
   fail does not: `PF-INT` updates the time and continues the instruction
@@ -1175,9 +1175,10 @@ compares them at each instruction, with the cases of
 
 The time base:
 
-- The devices run on the instruction count (`INSTRUCTIONS_PER_MS`, at
+- The devices run on the instruction count (`Machine::per_ms`, at
   `SPEC/NICOND`). This time base is a convention of the emulators, not
-  of the hardware.
+  of the hardware. With `Machine::wall_clock`, the host gives the 1 ms
+  ticks (`Machine::tick`, for `neoks10 run --pace normal`).
 - The timing values of the I/O model are estimates
   ([`unknowns.md`](unknowns.md)).
 - **Interrupt timing.** The microcode takes a request some clocks after

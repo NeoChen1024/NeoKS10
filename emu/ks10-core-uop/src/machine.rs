@@ -342,6 +342,12 @@ pub struct Machine {
     pub idle: u64,
     /// The device time of the last 1 ms tick.
     pub last_tick: u64,
+    /// Units of device time in one millisecond of the 1 ms clock, by
+    /// default `INSTRUCTIONS_PER_MS` (docs/emulator.md, "Time").
+    pub per_ms: u64,
+    /// The host gives the 1 ms ticks ([`Machine::tick`]), and the
+    /// device time gives none (`neoks10 run --pace normal`).
+    pub wall_clock: bool,
     /// The CTY service of the 8080 (the communication words 32 and 33).
     pub cty: Cty,
     /// The diagnostic address register of the CRA (CSL4 CRAM ADR LOAD;
@@ -586,6 +592,8 @@ impl Machine {
             io: Io::default(),
             instructions: 0,
             last_tick: 0,
+            per_ms: INSTRUCTIONS_PER_MS,
+            wall_clock: false,
             cty: Cty::default(),
             diag_address: 0,
             mir_clear: false,
@@ -859,7 +867,11 @@ impl Machine {
     /// The first device time at which the 1 ms clock, the 8080 or a device
     /// can do something, if the processor does not change their state.
     fn device_deadline(&self) -> u64 {
-        let tick = self.last_tick + INSTRUCTIONS_PER_MS;
+        let tick = if self.wall_clock {
+            u64::MAX
+        } else {
+            self.last_tick + self.per_ms
+        };
         let cty = self
             .cty
             .deadline(self.memory[ks10_machine::console::CTYIN as usize]);
@@ -1637,7 +1649,7 @@ impl Machine {
     /// E189, E180) counts 4.1 MHz in 12 bits, so it wraps about each
     /// millisecond; its two low bits do not reach DBM. The model takes it
     /// as the units of the time base since the last tick: one millisecond
-    /// is `INSTRUCTIONS_PER_MS` instructions and 2^12 units, the time base
+    /// is `per_ms` units of device time and 2^12 units, the time base
     /// of `emu/ks10-core-soft` (docs/microcode-model.md, "Time and the boot
     /// of ITS").
     fn dbm_exp(&mut self, mw: Microword, dp: Option<W40>) -> Result<W36, Stop> {
@@ -1648,7 +1660,7 @@ impl Machine {
             _ => return Err(self.unmodelled("DBM EXP needs DP 09-17, which depends on the DBus")),
         };
         let exponent = u64::from(scad) & 0o377; // SCAD 02-09
-        let count = ks10_machine::msec_count(self.now(), self.last_tick, INSTRUCTIONS_PER_MS);
+        let count = ks10_machine::msec_count(self.now(), self.last_tick, self.per_ms);
         let left = exponent << 9 | dp_left;
         Ok(W36::wrap(left << 18 | (count & 0o7774)))
     }
@@ -1980,8 +1992,8 @@ impl Machine {
     /// the device time.
     fn run_devices(&mut self) {
         let now = self.now();
-        while now >= self.last_tick + INSTRUCTIONS_PER_MS {
-            self.last_tick += INSTRUCTIONS_PER_MS;
+        while !self.wall_clock && now >= self.last_tick + self.per_ms {
+            self.last_tick += self.per_ms;
             self.millisecond();
         }
         if !self.csl_model && self.cty.run(now, &mut self.memory) {
@@ -2007,6 +2019,17 @@ impl Machine {
     /// A 1 ms tick of the timer (DPMC E1): E1 takes 1 MSEC EN.
     pub fn millisecond(&mut self) {
         self.one_ms = self.csl.one_ms_en;
+    }
+
+    /// A 1 ms tick from the host, with [`Machine::wall_clock`]. The
+    /// microcode takes the tick (the time base and the interval are in
+    /// the RAM file), so a caller gives the next tick only after more
+    /// instructions: the result is always true, as for a tick at which
+    /// the interval of `ks10-core-soft` expires.
+    pub fn tick(&mut self) -> bool {
+        self.last_tick = self.now();
+        self.millisecond();
+        true
     }
 
     /// NICOND 09–11 (CRA2 E147, DPE9 E125): the first active input of
@@ -2564,6 +2587,36 @@ mod tests {
         m.step().unwrap();
         assert!(!m.memory_cycle);
         assert!(m.cycle.write && !m.cycle.read);
+    }
+
+    // With 30 instructions for each µs, the 1 ms clock ticks every 30000
+    // units of device time. With the wall clock, the device time gives no
+    // tick, and the host gives each one.
+    #[test]
+    fn the_rate_and_the_wall_clock_give_the_ticks() {
+        let mut m = Machine::new(
+            vec![Microword::from_bits(0); CRAM_WORDS],
+            vec![0; DROM_WORDS],
+            W40::ZERO,
+        );
+        m.csl.one_ms_en = true;
+        m.per_ms = 30_000;
+        m.instructions = 29_999;
+        m.run_devices();
+        assert!(!m.one_ms);
+        assert_eq!(m.device_deadline().min(30_000), 30_000);
+        m.instructions = 30_000;
+        m.run_devices();
+        assert!(m.one_ms);
+        assert_eq!(m.last_tick, 30_000);
+        m.one_ms = false;
+        m.wall_clock = true;
+        m.instructions = 1_000_000;
+        m.run_devices();
+        assert!(!m.one_ms);
+        assert!(m.tick());
+        assert!(m.one_ms);
+        assert_eq!(m.last_tick, 1_000_000);
     }
 
     #[test]

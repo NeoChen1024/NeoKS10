@@ -308,7 +308,8 @@ that record on `soft` then repeats the run in software.
 - `run --mips N` sets N instructions for each µs (1 to 1000). The rate
   sets the length of a millisecond for `RDTIME`, for the interval timer
   and for `--pace`. It is an input of the record, so a replay uses the
-  rate of its run. The microcode-level model always uses the default.
+  rate of its run. The microcode-level model has the same setting
+  (`Machine::per_ms` of `ks10-core-uop`).
 - Design decision 2026-11-28: the rate is a setting. Guest programs
   measure their CPU time with the clock, and the ITS build expects a
   fast machine. **[measured]** 2026-11-28: with `--pace fast` at 1 µs
