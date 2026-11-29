@@ -403,3 +403,27 @@ fn dskda_dec_v117() {
     )];
     run_jobs(Ucode::Dec(&cram), &d, &jobs);
 }
+
+/// DSMMB (BLT and floating 1-0 memory exerciser) and DSMMC (fast AC
+/// diagnostic) of the diagnostic tape, on the DEC microcode V117: under
+/// SUBSM with all switches 0, to the end of the first pass. The tape has
+/// no documents of these programs; they ask no question with these
+/// switches **[measured]** (2026-11-29).
+#[test]
+fn dsmmb_dsmmc_dec_v117() {
+    let cram = dir()
+        .ok_or_else(|| "KS10_DIAG_DIR is not set".to_string())
+        .and_then(|d| {
+            dec_cram(
+                &d.join("diagnostics..ks10.ram"),
+                &d.join("diagnostics..ks10.uld"),
+            )
+        });
+    let (Some(d), Ok(cram)) = (dir(), cram) else {
+        println!("SKIPPED: DSMMB, DSMMC: KS10_DIAG_DIR is not set");
+        return;
+    };
+    let jobs =
+        ["DSMMB", "DSMMC"].map(|n| (n.to_string(), How::Subsm("000000"), "0".to_string(), 1));
+    run_jobs(Ucode::Dec(&cram), &d, &jobs);
+}

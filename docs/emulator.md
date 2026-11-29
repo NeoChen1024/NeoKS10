@@ -1315,6 +1315,32 @@ microcode-level model with a DEC microcode, all of them apply but DSKEB
 other programs, a difference that comes from the ITS microcode goes into
 `docs/discrepancies.md`, with the instruction and the two behaviours.
 
+**Second round: memory and device diagnostics.** These programs of
+`ks_diag_gs.tap.bz2` are not in SMCPU.CMD. Except DSKDA, no tape has
+their documents, so each run starts from the questions that the program
+asks. They ran on the microcode-level model with the DEC microcode V117,
+under SUBSM with all switches 0, with an empty scratch RP06 image on
+unit 0 and an empty scratch tape on transport 0 **[measured]**
+(2026-11-29):
+
+| Program | Function (its title) | State |
+|---|---|---|
+| DSKDA | CPU and memory reliability | Passes with `INHBLT` ([`microcode-model.md`](microcode-model.md)); `tests/diag.rs` |
+| DSMMB | BLT and floating 1-0 memory exerciser | `END PASS 1.` after 74697225 instructions, no error; `tests/diag.rs` |
+| DSMMC | Fast AC diagnostic | `END PASS 1.` after 8203102 instructions, no error; `tests/diag.rs` |
+| DSMMA | 1024K memory diagnostic | No pass and no output after 300 million instructions: a loop in AC 6 to 13 writes memory with a step of 4000 |
+| DSMMD | Memory diagnostic | Asks for the test selection; not run to a pass |
+| DSDZA | DZ11 | Finds the DZ11 (3760010, vector 340, BR 5); then "AFTER XMITTING CHAR RDONE DID NOT SET" in each transmit and receive test |
+| DSUBA | Unibus adapter exerciser | On adapter 1: test 10, "TIMOUT AND NED DID NOT BOTH SET ON WRITING TO A NON-EXISTENT DEVICE"; tests 11 to 15, 21 and 22, the wrap-around transfers, fail with a page fail and NED |
+| DSRPA | RP06 and RH11 basic drive diagnostic | Finds drive 0; 179 error messages in about 10 tests, for example test 11, "RHCLR IS NOT CLEARING C00-C06 REG-11" |
+| DSTUA | TM02/TM03 and TU45 basic device diagnostic | Asks for the TM03 numbers and the slave type; not run further |
+
+The errors of DSDZA, DSUBA and DSRPA are in the device model of
+`emu/ks10-machine`, which both processors use: the maintenance loop of
+the DZ11, the time-out bit and the wrap-around of the Unibus adapter,
+and registers of the RH11 and the RP06. Each one needs a check against
+the DEC manuals before a change ("To do").
+
 ### Processor model
 
 The software processor in `emu/ks10-core-soft` follows the contract of
@@ -1465,6 +1491,10 @@ Open:
   halt (`inout.50`, WRTHSB: "TURN OFF PI SYSTEM"), and the 8080 CO does
   not turn it on (`cmds.m80`, `COCMD`) **[its]**. `emu/ks10-core-soft`
   does not model a continue after a halt.
+- The device errors of the second round of diagnostics ("Diagnostics"):
+  the DZ11 maintenance loop (DSDZA), the time-out bit and the
+  wrap-around of the Unibus adapter (DSUBA), and the RH11 and RP06
+  registers (DSRPA). Then DSTUA, DSMMD and DSMMA to a pass.
 - The disk of `make its-build` has no microcode. **[measured]**
   2026-11-29: `KSFEDR` printed "File too small. Nothing was written." for
   `.;RAM RAM`, and the log of the build has no run of MICRO. Thus the
