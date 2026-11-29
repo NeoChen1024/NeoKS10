@@ -42,7 +42,7 @@ source = "[microcode] ks10.47, the RAM file locations 0 to 177 (the AC blocks)"
 name = "pc"
 kind = "half"
 doc = "The PC of the next instruction."
-source = "[microcode] ks10.47, the 2901 register PC"
+source = "[microcode] ks10.47, the 2901 register PC (A/PC=1)"
 
 [[field]]
 name = "flags"
@@ -55,73 +55,73 @@ name = "oneproc"
 kind = "bits"
 width = 2
 doc = "The one-proceed state: 0 off, 1 armed by JRSTF (the next instruction runs), 2 running (trap before the next instruction)."
-source = "[microcode] ks10.47, FLG.1PROC and FLG.2PROC; simple.42 uses them"
+source = "[microcode] ks10.47, FLG.1PROC and FLG.2PROC: bits 8 and 10 of the 2901 register FLG (A/FLG=13); simple.42 uses them"
 
 [[field]]
 name = "apr_enables"
 kind = "bits"
 width = 8
 doc = "The enables of the APR flags (RDAPR bits 6 to 13)."
-source = "[microcode] inout.50, WRAPR"
+source = "[microcode] inout.50, WRAPR: WORK[APR] (location 230)"
 
 [[field]]
 name = "apr_flags"
 kind = "bits"
 width = 8
 doc = "The APR flags (RDAPR bits 24 to 31)."
-source = "[microcode] inout.50, WRAPR, RDAPR"
+source = "[microcode] inout.50, WRAPR, RDAPR: the APR flags of the hardware"
 
 [[field]]
 name = "apr_level"
 kind = "bits"
 width = 3
 doc = "The PI level of the APR interrupt (RDAPR bits 33 to 35)."
-source = "[microcode] inout.50, WRAPR"
+source = "[microcode] inout.50, WRAPR: WORK[APR] (location 230)"
 
 [[field]]
 name = "pi_on"
 kind = "flag"
 doc = "The PI system is on (RDPI bit 28)."
-source = "[microcode] inout.50, WRPI, RDPI"
+source = "[microcode] inout.50, WRPI, RDPI: the 2901 register PI (A/PI=14)"
 
 [[field]]
 name = "pi_active"
 kind = "bits"
 width = 7
 doc = "The active PI levels (RDPI bits 29 to 35; bit 7 - n is level n)."
-source = "[microcode] inout.50, WRPI, RDPI"
+source = "[microcode] inout.50, WRPI, RDPI: the 2901 register PI (A/PI=14)"
 
 [[field]]
 name = "pi_requested"
 kind = "bits"
 width = 7
 doc = "The program requests of WRPI (RDPI bits 11 to 17; bit 7 - n is level n)."
-source = "[microcode] inout.50, WRPI, RDPI"
+source = "[microcode] inout.50, WRPI, RDPI: the 2901 register PI (A/PI=14)"
 
 [[field]]
 name = "pi_in_progress"
 kind = "bits"
 width = 7
 doc = "The PI levels in progress (RDPI bits 21 to 27; bit 7 - n is level n)."
-source = "[microcode] inout.50, WRPI, RDPI"
+source = "[microcode] inout.50, WRPI, RDPI: the 2901 register PI (A/PI=14)"
 
 [[field]]
 name = "paging"
 kind = "flag"
 doc = "The pager and the traps are enabled."
-source = "[microcode] ks10.47, WORK[APR] bits 2.5 and 2.4 (WREBR)"
+source = "[microcode] ks10.47, WORK[APR] (location 230) bits 2.5 and 2.4; inout.50, WREBR"
 
 [[field]]
 name = "ebr"
 kind = "word"
 doc = "The EBR as the microcode keeps it (the WREBR operand shifted left 9 places)."
-source = "[microcode] ks10.47, WORK[EBR] (location 10); inout.50, WREBR"
+source = "[microcode] ks10.47, the 2901 register EBR (A/EBR=10); inout.50, WREBR"
 
 [[field]]
 name = "ubr"
 kind = "word"
 doc = "The UBR: the current AC block in bits 6 to 8, the previous block in bits 9 to 11, the UPT address in bits 16 to 35."
-source = "[microcode] ks10.47, WORK[UBR] (location 11); inout.50, WRUBR"
+source = "[microcode] ks10.47, the 2901 register UBR (A/UBR=11); inout.50, WRUBR"
 
 [[field]]
 name = "dbr"

@@ -81,6 +81,24 @@ pub fn flag_half(f: PcFlags) -> Half {
     })
 }
 
+/// The program flags of a left half of a PC word ([`flag_half`]).
+pub fn flags_of_half(h: Half) -> PcFlags {
+    let b = |bit: u32| h.get() & (1 << (17 - bit)) != 0;
+    PcFlags {
+        ov: b(0),
+        cry0: b(1),
+        cry1: b(2),
+        fov: b(3),
+        fpd: b(4),
+        user: b(5),
+        pcu: b(6),
+        trap2: b(9),
+        trap1: b(10),
+        fxu: b(11),
+        nodiv: b(12),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

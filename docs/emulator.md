@@ -691,8 +691,10 @@ after, with no condition set, and the same count of instructions.
 
 A checkpoint is the state of the machine at an instruction boundary
 ([`checkpoint.md`](checkpoint.md) gives the design and its uses). The
-software processor has them now. The microcode-level model gets them
-after open item 1 of `checkpoint.md` has an answer.
+software processor has them now. The microcode-level model can start
+from the state of a checkpoint ([`microcode-model.md`](microcode-model.md),
+"Start at an instruction boundary"); `neoks10` does not load a checkpoint
+into it yet.
 
 | Command | Effect |
 |---|---|

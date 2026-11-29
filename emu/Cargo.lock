@@ -210,6 +210,7 @@ dependencies = [
  "ks10-core-soft",
  "ks10-machine",
  "pdp10",
+ "serde_json",
  "sha2",
 ]
 

@@ -9,19 +9,19 @@ only list of it.
 | Field | Kind | Values | Meaning | Source |
 |---|---|---|---|---|
 | `ac` | word | 128 | The accumulators of the 8 AC blocks: AC k of block b is value 16 b + k. | [microcode] ks10.47, the RAM file locations 0 to 177 (the AC blocks) |
-| `pc` | half | 1 | The PC of the next instruction. | [microcode] ks10.47, the 2901 register PC |
+| `pc` | half | 1 | The PC of the next instruction. | [microcode] ks10.47, the 2901 register PC (A/PC=1) |
 | `flags` | half | 1 | The left half of a PC word: the program flags in bits 0 to 12. | [microcode] ks10.47, DBUS/PC FLAGS ("PC FLAGS IN LEFT HALF"), SPEC/FLAGS; [manual] M8620-0-DPE9 rev A1, E209, E210, E305 (the flag register) |
-| `oneproc` | bits (2) | 1 | The one-proceed state: 0 off, 1 armed by JRSTF (the next instruction runs), 2 running (trap before the next instruction). | [microcode] ks10.47, FLG.1PROC and FLG.2PROC; simple.42 uses them |
-| `apr_enables` | bits (8) | 1 | The enables of the APR flags (RDAPR bits 6 to 13). | [microcode] inout.50, WRAPR |
-| `apr_flags` | bits (8) | 1 | The APR flags (RDAPR bits 24 to 31). | [microcode] inout.50, WRAPR, RDAPR |
-| `apr_level` | bits (3) | 1 | The PI level of the APR interrupt (RDAPR bits 33 to 35). | [microcode] inout.50, WRAPR |
-| `pi_on` | flag | 1 | The PI system is on (RDPI bit 28). | [microcode] inout.50, WRPI, RDPI |
-| `pi_active` | bits (7) | 1 | The active PI levels (RDPI bits 29 to 35; bit 7 - n is level n). | [microcode] inout.50, WRPI, RDPI |
-| `pi_requested` | bits (7) | 1 | The program requests of WRPI (RDPI bits 11 to 17; bit 7 - n is level n). | [microcode] inout.50, WRPI, RDPI |
-| `pi_in_progress` | bits (7) | 1 | The PI levels in progress (RDPI bits 21 to 27; bit 7 - n is level n). | [microcode] inout.50, WRPI, RDPI |
-| `paging` | flag | 1 | The pager and the traps are enabled. | [microcode] ks10.47, WORK[APR] bits 2.5 and 2.4 (WREBR) |
-| `ebr` | word | 1 | The EBR as the microcode keeps it (the WREBR operand shifted left 9 places). | [microcode] ks10.47, WORK[EBR] (location 10); inout.50, WREBR |
-| `ubr` | word | 1 | The UBR: the current AC block in bits 6 to 8, the previous block in bits 9 to 11, the UPT address in bits 16 to 35. | [microcode] ks10.47, WORK[UBR] (location 11); inout.50, WRUBR |
+| `oneproc` | bits (2) | 1 | The one-proceed state: 0 off, 1 armed by JRSTF (the next instruction runs), 2 running (trap before the next instruction). | [microcode] ks10.47, FLG.1PROC and FLG.2PROC: bits 8 and 10 of the 2901 register FLG (A/FLG=13); simple.42 uses them |
+| `apr_enables` | bits (8) | 1 | The enables of the APR flags (RDAPR bits 6 to 13). | [microcode] inout.50, WRAPR: WORK[APR] (location 230) |
+| `apr_flags` | bits (8) | 1 | The APR flags (RDAPR bits 24 to 31). | [microcode] inout.50, WRAPR, RDAPR: the APR flags of the hardware |
+| `apr_level` | bits (3) | 1 | The PI level of the APR interrupt (RDAPR bits 33 to 35). | [microcode] inout.50, WRAPR: WORK[APR] (location 230) |
+| `pi_on` | flag | 1 | The PI system is on (RDPI bit 28). | [microcode] inout.50, WRPI, RDPI: the 2901 register PI (A/PI=14) |
+| `pi_active` | bits (7) | 1 | The active PI levels (RDPI bits 29 to 35; bit 7 - n is level n). | [microcode] inout.50, WRPI, RDPI: the 2901 register PI (A/PI=14) |
+| `pi_requested` | bits (7) | 1 | The program requests of WRPI (RDPI bits 11 to 17; bit 7 - n is level n). | [microcode] inout.50, WRPI, RDPI: the 2901 register PI (A/PI=14) |
+| `pi_in_progress` | bits (7) | 1 | The PI levels in progress (RDPI bits 21 to 27; bit 7 - n is level n). | [microcode] inout.50, WRPI, RDPI: the 2901 register PI (A/PI=14) |
+| `paging` | flag | 1 | The pager and the traps are enabled. | [microcode] ks10.47, WORK[APR] (location 230) bits 2.5 and 2.4; inout.50, WREBR |
+| `ebr` | word | 1 | The EBR as the microcode keeps it (the WREBR operand shifted left 9 places). | [microcode] ks10.47, the 2901 register EBR (A/EBR=10); inout.50, WREBR |
+| `ubr` | word | 1 | The UBR: the current AC block in bits 6 to 8, the previous block in bits 9 to 11, the UPT address in bits 16 to 35. | [microcode] ks10.47, the 2901 register UBR (A/UBR=11); inout.50, WRUBR |
 | `dbr` | word | 4 | The ITS page table pointers DBR1 to DBR4. | [microcode] ks10.47, WORK[DBR1] to WORK[DBR4] (locations 215 to 220); inout.50, LDBRn |
 | `hsb` | word | 1 | The address of the halt status block. | [microcode] ks10.47, WORK[HSBADR] (location 227); inout.50, WRHSB |
 | `pcst` | word | 1 | The AOBJN pointer of the PC sample table. | [microcode] ks10.47, WORK[PCST] (location 233) |

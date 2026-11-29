@@ -8,9 +8,10 @@
 use ks10_machine::INSTRUCTIONS_PER_MS;
 use ks10_machine::boot;
 use ks10_machine::console::Console as Cty;
+use ks10_machine::state::ProcState;
 use ks10_machine::unibus::{Io, Reply, level_bit};
-use pdp10::W36;
 use pdp10::instructions as ins;
+use pdp10::{Half, W36};
 
 use crate::alu::{self, Alu, Controls, Outputs, W40};
 use crate::cram::Microword;
@@ -2055,6 +2056,191 @@ impl Machine {
         self.last_tick = self.now();
         self.millisecond();
         true
+    }
+
+    /// The 2901 register `name` of the ITS microcode (field `A`).
+    fn reg_index(name: &str) -> usize {
+        crate::ucode::symbol("A", name).map_or(0, |v| v as usize)
+    }
+
+    /// The RAM file address of the workspace word `name` (field `WORK`).
+    fn work_index(name: &str) -> usize {
+        crate::ucode::symbol("WORK", name).map_or(0, |v| v as usize)
+    }
+
+    fn reg36(&self, name: &str) -> W36 {
+        alu::word(self.alu.reg[Self::reg_index(name)])
+    }
+
+    fn work(&self, name: &str) -> W36 {
+        self.ram_file[Self::work_index(name)]
+    }
+
+    /// The processor state of a checkpoint (spec/state.toml,
+    /// docs/checkpoint.md). The model must be at an instruction boundary:
+    /// at the end of a `NICOND` word. Each field comes from the place
+    /// where the ITS microcode keeps it; `spec/state.toml` gives them. A
+    /// 1 ms tick that the microcode has not taken yet (the 1 ms flag is
+    /// set) is a tick that is due: `last_tick` is that of the tick
+    /// before.
+    pub fn processor_state(&self) -> Result<ProcState, String> {
+        if !self.at_boundary {
+            return Err("the model is not at an instruction boundary".into());
+        }
+        let apr = self.work("APR");
+        let (flg, pi) = (self.reg36("FLG"), self.reg36("PI"));
+        let last_tick = if self.one_ms {
+            self.last_tick.saturating_sub(self.per_ms)
+        } else {
+            self.last_tick
+        };
+        let half = |w: W36| Half::wrap(w.field(18, 35));
+        Ok(ProcState {
+            ac: self.ram_file[..128].to_vec(),
+            pc: half(self.reg36("PC")),
+            flags: record::flag_half(self.flags),
+            oneproc: match (flg.bit(8), flg.bit(10)) {
+                (false, _) => 0,
+                (true, false) => 1,
+                (true, true) => 2,
+            },
+            apr_enables: apr.field(24, 31) as u8,
+            apr_flags: self.apr_flags,
+            apr_level: apr.field(33, 35) as u8,
+            pi_on: pi.bit(28),
+            pi_active: pi.field(29, 35) as u8,
+            pi_requested: pi.field(11, 17) as u8,
+            pi_in_progress: pi.field(21, 27) as u8,
+            paging: apr.field(22, 23) == 3,
+            ebr: self.reg36("EBR"),
+            ubr: self.reg36("UBR"),
+            dbr: ["DBR1", "DBR2", "DBR3", "DBR4"]
+                .iter()
+                .map(|n| self.work(n))
+                .collect(),
+            hsb: self.work("HSBADR"),
+            pcst: self.work("PCST"),
+            time: vec![self.work("TIME0"), self.work("TIME1")],
+            period: self.work("PERIOD"),
+            ttg: self.work("TTG"),
+            quantum: self.work("QUAN"),
+            count: self.now(),
+            last_tick,
+            per_ms: self.per_ms,
+        })
+    }
+
+    /// Set the processor state of a checkpoint, and start the processor
+    /// at the instruction boundary. The model must have reached the halt
+    /// loop after a reset (`console_reset`): the microcode then has its
+    /// constants in the 2901 and in the RAM file. The page table and the
+    /// cache directory are cleared. The microcode continues as after a
+    /// `NEXT INST` word without a fetch: at `NICOND` with the dispatch of
+    /// NICOND 09–11, so that a trap or a halt that is due comes first
+    /// (simple, `NICOND`); the normal case is `START`, which fetches the
+    /// instruction at PC. A 1 ms tick that is due comes as at the end of a
+    /// `NICOND` word. The page table and the cache directory have no valid
+    /// entry.
+    pub fn set_processor_state(&mut self, s: &ProcState) -> Result<(), String> {
+        s.check()?;
+        if s.per_ms == 0 {
+            return Err("per_ms: 0".into());
+        }
+        if !self.csl.halt_loop {
+            return Err("the microcode is not in the halt loop".into());
+        }
+        let nicond_tag = crate::ucode::tag("NICOND").ok_or("no tag NICOND")?;
+        self.ram_file[..128].copy_from_slice(&s.ac);
+        let set_reg = |m: &mut Machine, name: &str, w: W36| {
+            m.alu.reg[Self::reg_index(name)] = alu::d_input(w);
+        };
+        let set_work = |m: &mut Machine, name: &str, w: W36| {
+            m.ram_file[Self::work_index(name)] = w;
+        };
+        set_reg(self, "PC", W36::from_halves(Half::ZERO, s.pc));
+        set_reg(self, "EBR", s.ebr);
+        set_reg(self, "UBR", s.ubr);
+        // FLG.1PROC and FLG.2PROC: bits 8 and 10 of the left half (the
+        // number field bits 98 and 100 with HOLD RIGHT).
+        let flg =
+            (u64::from(s.oneproc >= 1) << (35 - 8)) | (u64::from(s.oneproc == 2) << (35 - 10));
+        set_reg(self, "FLG", W36::wrap(flg));
+        // The RDPI word (inout, RDPI) and the PI hardware as LOADPI loads
+        // it: .NOT. (PI.RH AND PI.LH ,, PI.RH).
+        let pi = W36::from_halves(
+            Half::wrap(u64::from(s.pi_requested)),
+            Half::wrap(
+                (u64::from(s.pi_in_progress) << 8)
+                    | (u64::from(s.pi_on) << 7)
+                    | u64::from(s.pi_active),
+            ),
+        );
+        set_reg(self, "PI", pi);
+        let t0 = W36::from_halves(
+            Half::wrap(pi.field(18, 35) & pi.field(0, 17)),
+            Half::wrap(pi.field(18, 35)),
+        );
+        self.pi = W36::wrap(!t0.get() & W36::MASK);
+        // WORK[APR] (inout, WRAPR, WREBR) and the APR enables that SET APR
+        // ENABLES loaded from it.
+        let apr = W36::from_halves(
+            Half::ZERO,
+            Half::wrap(
+                (if s.paging { 0o30000 } else { 0 })
+                    | (u64::from(s.apr_enables) << 4)
+                    | u64::from(s.apr_level),
+            ),
+        );
+        set_work(self, "APR", apr);
+        self.apr_enables = apr;
+        self.apr_flags = s.apr_flags;
+        for (n, w) in ["DBR1", "DBR2", "DBR3", "DBR4"].iter().zip(&s.dbr) {
+            set_work(self, n, *w);
+        }
+        set_work(self, "HSBADR", s.hsb);
+        set_work(self, "PCST", s.pcst);
+        set_work(self, "TIME0", s.time[0]);
+        set_work(self, "TIME1", s.time[1]);
+        set_work(self, "PERIOD", s.period);
+        set_work(self, "TTG", s.ttg);
+        set_work(self, "QUAN", s.quantum);
+        self.flags = record::flags_of_half(s.flags);
+        // LOAD AC BLOCKS from UBR (DPE5 E308).
+        self.cur_block = s.ubr.field(6, 8) as u8;
+        self.prev_block = s.ubr.field(9, 11) as u8;
+        // The page table and the cache directory as the microcode clears
+        // them: CLRPT writes DP 0 into each entry of the page table (inout,
+        // CLRPT), the cache sweep writes each tag with VMA PHYSICAL (not
+        // VALID).
+        self.page_table
+            .iter_mut()
+            .for_each(|e| *e = Some(PageEntry::default()));
+        self.cache_dir
+            .iter_mut()
+            .for_each(|e| *e = Some(CacheTag::default()));
+        (self.instructions, self.idle) = (s.count, 0);
+        (self.last_tick, self.per_ms) = (s.last_tick, s.per_ms);
+        // The ticks of the NICOND word of this boundary: the devices ran
+        // to the count before it (`instruction_boundary`).
+        let before = s.count.saturating_sub(1);
+        self.one_ms = false;
+        while !self.wall_clock && before >= self.last_tick + self.per_ms {
+            self.last_tick += self.per_ms;
+            self.millisecond();
+        }
+        self.one_ms_sync = self.one_ms;
+        let c = &mut self.csl;
+        (c.run, c.cont, c.execute, c.halt_loop) = (true, false, false, false);
+        self.memory_cycle = false;
+        self.pxct = Pxct::default();
+        self.trap_cycle = self.nicond() < 4;
+        self.upc = nicond_tag | self.nicond();
+        self.record = None;
+        self.record_due = false;
+        self.at_boundary = true;
+        self.writes = 0;
+        self.write_hash = record::HASH_START;
+        Ok(())
     }
 
     /// NICOND 09–11 (CRA2 E147, DPE9 E125): the first active input of

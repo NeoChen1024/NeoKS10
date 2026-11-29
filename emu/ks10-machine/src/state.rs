@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 /// The SHA-256 of spec/state.toml: a checkpoint names the list of
 /// the state that it has.
-pub const SOURCE_SHA256: &str = "ece14399bedde4b8a01d5baea488072069d620ed9b0565979c7f51214d73b1a7";
+pub const SOURCE_SHA256: &str = "5ff3cad09df9590b22108d0911a17a238c491d1d916b0d47facc0daf4ebabdc1";
 
 /// The offset basis of the state hash (FNV-1a 64).
 pub const HASH_OFFSET: u64 = 0xcbf29ce484222325;

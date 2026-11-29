@@ -113,7 +113,7 @@ A test item or a benchmark item is:
 | Processor | How |
 |---|---|
 | `ks10-core-soft` | It sets its state from the checkpoint (built) |
-| `ks10-core-uop` | It sets the machine state, and puts the microcode at the point where it fetches the next instruction. The other registers of the data path must not have an effect on the run ("Open items") |
+| `ks10-core-uop` | It sets the machine state, and puts the microcode at the NICOND dispatch, before the fetch of the next instruction (built in the model; [`microcode-model.md`](microcode-model.md), "Start at an instruction boundary") |
 | A core in the simulation | Through the C interface of the model and the same state list |
 | A core on the board | Through the console registers. The PS writes the memory directly |
 
@@ -163,11 +163,11 @@ This document changes nothing else. These changes follow from it:
 
 ## Open items
 
-1. **The start of `ks10-core-uop` at an instruction boundary.** Does the
-   microcode read a register of the data path before it writes it, after
-   the fetch point? If so, the checkpoint needs that register. A test on
-   the model can answer this: load a checkpoint with random values in
-   those registers and compare the run.
+1. **The start of `ks10-core-uop` at an instruction boundary.** Answered
+   2026-11-29: at 11 points of the boot of ITS, a model that starts from
+   the state with random values in the other registers runs as the
+   original ([`microcode-model.md`](microcode-model.md), "Start at an
+   instruction boundary"). The state list needs no more registers.
 2. **Compression of the memory part.** The file has no compression now
    ([`emulator.md`](emulator.md), "Checkpoints"). A compression crate
    would be a new dependency.

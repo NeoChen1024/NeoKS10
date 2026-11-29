@@ -1356,6 +1356,63 @@ of MOVEI, MOVEM, AOS and HALT gives 4 records, with the PC values
 1000 to 1003 and one write for each of MOVEM and AOS. Both fills. A
 mutant that hashes the word before the address fails the test.
 
+### Start at an instruction boundary
+
+`Machine::processor_state` and `Machine::set_processor_state` read and
+set the processor state of a checkpoint ([`checkpoint.md`](checkpoint.md),
+[`state.md`](state.md)). `spec/state.toml` gives the place of each field
+in the ITS microcode: a 2901 register, a workspace word of the RAM file,
+or a register of the hardware.
+
+The boundary is the end of a `SPEC/NICOND` word, where the record is
+taken. The 2901 register PC then holds the address of the next
+instruction, and the fetch of that instruction has started (ks10,
+`DONE`, `NEXT INST FETCH`) **[microcode]**. A load does not set up that
+fetch. It starts as after a `NEXT INST` word without a fetch:
+
+1. A new model gets a reset. The microcode then reaches the halt loop,
+   and the 2901 and the RAM file hold the constants of the power-up.
+2. The load sets the fields of the state. The hardware copies follow
+   them: the APR enables are `WORK[APR]` (inout, `WRAPR`), the PI
+   hardware is the value of `LOADPI`, and the AC blocks come from UBR.
+3. The page table and the cache directory get no valid entry, as after
+   `CLRPT` and the cache sweep of the microcode.
+4. The microcode continues at `NICOND` with the dispatch of NICOND 09 to
+   11 (simple, `NICOND`). A trap that is due thus comes before the next
+   instruction. In the usual case the dispatch goes to `START`, which
+   fetches the instruction at PC.
+
+A 1 ms tick that the microcode has not taken (the 1 ms flag is set) is a
+tick that is due: `processor_state` gives the `last_tick` of the tick
+before. The load raises the tick again, as the `NICOND` word does.
+
+**[measured]** 2026-11-29 (`emu/ks10-core-uop/tests/resume.rs`, `make
+microcode`): machine A boots ITS, logs in and lists `SYS;`. At 11 device
+times, from the boot loader to the listing, a machine B starts from the
+state of A. Three of these boundaries have a 1 ms tick due. B has the
+other fill of the power-up state, and random values in the 2901
+registers HR, AR, ARX, BR, BRX, T0, T1 and Q, in SC, FE, MB and in the
+microcode stack. A and B then run 300 000 instructions each. In each
+case the PC, the flags and the ACs of each instruction, the device time
+and the CTY output agree, and so do the processor state and the memory
+at the end. Thus no register outside `spec/state.toml` has an effect on
+the run at these points.
+
+- The memory writes of the two machines differ after the start. B has no
+  page table entries, and each refill of the ITS microcode writes the
+  page table word back with its age bit cleared (itspag, `PAGE-REFILL`).
+  The memory at the end is the same. A possible reason is that ITS clears
+  a hardware entry when it sets the age bit of its word, so a valid entry
+  always has a clear age bit **[estimate]**.
+- 12 mutants of the load each fail a test of `resume.rs`: no tick at the load, no
+  correction of `last_tick`, no PI hardware, no APR enables, no APR
+  flags, no `TIME1`, no `TTG`, no `FLG`, no AC block, a start at `START`
+  without the dispatch, and no clear of the page table or of the cache
+  directory.
+- The tests without the disk check that a state comes back the same, and
+  that a trap that is due comes first (TRAP 1 at `NICOND`+3, TRAP 1 and 2
+  at `NICOND`+1).
+
 ### The C interface
 
 `emu/ks10-capi` is the C interface of the model, for the testbench of the
