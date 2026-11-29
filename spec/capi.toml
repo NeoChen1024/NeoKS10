@@ -328,3 +328,48 @@ name = "uop_set_console"
 returns = "int"
 args = [["ks10_uop *", "m"], ["uint64_t", "bits"]]
 doc = "Set the console inputs, with bits 0 to 6 of ks10_ucycle.csl. HALT LOOP does not change. No microcycle runs. BAD_ARG for other bits."
+
+# The signature of the microcycles (docs/pl-core.md, decision 23): a
+# CRC-32C over the fields of ks10_ucycle below, after each microcycle from
+# power on. spec/gen_capi.py also writes from this table:
+#   rtl/gen/ks10_sig_pkg.sv               the packing and the step for the logic
+#   emu/ks10-core-uop/src/sig_layout.rs   the field list for the model
+# The packed record P has `bits` bits: the fields in this order, the first
+# field at bit 0, each field with its bit 0 at the lowest bit of its place,
+# and 0 in the bits after the last field. A field takes the low `width`
+# bits of its ks10_ucycle field; `part = true` marks a field of which the
+# signature takes fewer bits than the field has. The step:
+#   S_0 = 0;  S_n = crc32c_update(S_{n-1}, bytes(P_n)),
+# where byte k of P is P[8k+7:8k] (k = 0 first), and crc32c_update is the
+# reflected CRC with `polynomial` (LSB first in each byte), without an
+# inversion at the start or at the end.
+[signature]
+polynomial = 0x82F6_3B78
+bits = 448
+field = [
+    { name = "upc", width = 12 },
+    { name = "sp", width = 4 },
+    { name = "q", width = 40 },
+    { name = "dp", width = 36 },
+    { name = "sc", width = 10 },
+    { name = "fe", width = 10 },
+    { name = "ir", width = 13 },
+    { name = "xr", width = 5 },
+    { name = "blocks", width = 6 },
+    { name = "vma", width = 36 },
+    { name = "vma_flags", width = 9 },
+    { name = "cycle", width = 5 },
+    { name = "mb", width = 36 },
+    { name = "flags", width = 18 },
+    { name = "apr_enables", width = 36 },
+    { name = "apr_flags", width = 8 },
+    { name = "pi", width = 36 },
+    { name = "writes", width = 4 },
+    { name = "ram_address", width = 10 },
+    { name = "mem_address", width = 22 },
+    { name = "ram_word", width = 36 },
+    { name = "csl", width = 8 },
+    { name = "latches", width = 28 },
+    # E603 bits 1 to 4 are not always defined in the model.
+    { name = "e603", width = 1, part = true },
+]

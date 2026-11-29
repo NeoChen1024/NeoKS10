@@ -238,9 +238,20 @@ then, the model takes each value as a parameter, or stops.
   0.18 ns at 2 clocks **[measured]** (2026-11-29, step R1a, the routed
   path in Vivado); the core uses 3 clocks until step R4
   ([`pl-core.md`](pl-core.md), decision 13, and "Timing experiment" in
-  "Microcycle"). Since step R1b, the copy of the 2901 function with
-  D = 0 puts two sums in series on the paths of the D input and of the
-  `RAMADR` 7 address (decision 5).
+  "Microcycle"). Since step R1c, the long form of decision 26 keeps the
+  copy of the 2901 function with D = 0 out of the paths of the D input.
+  The system of step R1c meets timing with 3 clocks and misses 2 clocks
+  by 2.02 to 2.31 ns **[measured]**; its board build uses 3 clocks
+  ([`pl-core.md`](pl-core.md), decisions 25 and 26, "Step R1c").
+- **Design open.** The read of the control RAM in the clock of a write of
+  the PS to the same word: Verilator does not model it. The design does
+  not use the value ([`pl-core.md`](pl-core.md), decision 22); the run
+  on the board covers it.
+- **Design open.** The share of the microcycles of the long form in the
+  ITS boot ([`pl-core.md`](pl-core.md), decision 26). Each takes
+  CYCLE_CLOCKS more clocks. In the single-instruction cases of the
+  co-simulation, the share is 0.32 % **[measured]** 2026-11-30; the boot
+  is not measured.
 - **Answer not found.** The miss rate of the PL cache for the workloads
   other than the ITS boot (Part A of
   [`mem-path-experiment.md`](mem-path-experiment.md); the boot is A1).

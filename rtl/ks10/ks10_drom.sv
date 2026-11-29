@@ -23,7 +23,11 @@ module ks10_drom
     output logic [3:0]  j_high,   // J 04-07
     output logic        a_eq_j,   // DROM I (A=J)
     output logic [3:0]  rom_a,
-    output logic [3:0]  rom_b
+    output logic [3:0]  rom_b,
+    // The read port of the PS (port B): the word at drom_raddr one clock
+    // later.
+    input  logic [8:0]  drom_raddr,
+    output logic [35:0] drom_rdata
 );
   (* rom_style = "block" *) logic [DROM_WIDTH-1:0] drom[DROM_WORDS];
 
@@ -34,6 +38,7 @@ module ks10_drom
     dw = drom[IR_INIT];
   end
   always_ff @(posedge clk) if (ce) dw <= drom[ir_next];
+  always_ff @(posedge clk) drom_rdata <= drom[drom_raddr];
   /* verilator lint_on MULTIDRIVEN */
 
   // The model uses DROM J bits 04-11 only; the dispatch gives 0011 in

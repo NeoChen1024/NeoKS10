@@ -2,16 +2,59 @@
 //! fixed cases, the random cases from fixed seeds, and the cases with flags
 //! set. `tests/instructions.rs` runs them on the model and on
 //! `ks10-core-soft`; `examples/cosim_cases.rs` writes them for the
-//! co-simulation of the logic (tb/ks10). This file is the one list.
+//! co-simulation of the logic (tb/ks10); `ks10-pl` runs them on the core in
+//! the PL (docs/pl-core.md, step R1c). This module is the one list.
 
-#![allow(dead_code)]
+use crate::alu::W40;
+use crate::ucode;
+
+/// The value of a symbol of a microword field: a register (field `A`) or
+/// a workspace address (field `WORK`) of the ITS microcode.
+pub fn symbol(field: &str, name: &str) -> usize {
+    ucode::symbol(field, name).expect(name) as usize
+}
+
+/// The address of a tag of the ITS microcode.
+pub fn label(name: &str) -> u16 {
+    ucode::tag(name).expect(name)
+}
+
+/// The two fills of each test: 0 and a pattern of alternate bits.
+pub const FILLS: [W40; 2] = [W40::ZERO, W40::wrap(0xA5_A5A5_A5A5)];
+
+/// The program flags of a case: the flag of PC word bit k (DEC numbering)
+/// in bit 17 - k of the left half, the form of `record::flag_half` and of
+/// `ks10_uop_set_flags` **[manual]** (PRM 1982, 2.9 "Program Flags", page
+/// 2-65). `ks10-core-soft` keeps its flags in the same form;
+/// `tests/instructions.rs` checks that the values are equal.
+pub mod flag {
+    const fn pc_bit(n: u32) -> u32 {
+        1 << (17 - n)
+    }
+    pub const AROV: u32 = pc_bit(0);
+    pub const CRY0: u32 = pc_bit(1);
+    pub const CRY1: u32 = pc_bit(2);
+    pub const FOV: u32 = pc_bit(3);
+    pub const FPD: u32 = pc_bit(4);
+    pub const USER: u32 = pc_bit(5);
+    pub const USERIO: u32 = pc_bit(6);
+    /// Bit 8: the ITS one-proceed bit; the KS10 has no flag there.
+    pub const OIP: u32 = pc_bit(8);
+    pub const TRAP2: u32 = pc_bit(9);
+    pub const TRAP1: u32 = pc_bit(10);
+    pub const FXU: u32 = pc_bit(11);
+    pub const NODIV: u32 = pc_bit(12);
+    /// All flags that the KS10 has.
+    pub const ALL: u32 =
+        AROV | CRY0 | CRY1 | FOV | FPD | USER | USERIO | TRAP2 | TRAP1 | FXU | NODIV;
+}
 
 pub const CODE: usize = 0o1000;
 pub const E: usize = 0o2000;
 
 /// A case: the instruction word (its E is 2000, 2001 or an AC), the ACs,
 /// the words at 2000 and 2001, and the program flags before the
-/// instruction (in the form of `ks10-core-soft`).
+/// instruction (in the form of [`flag`]).
 #[derive(Clone)]
 pub struct Case {
     pub name: String,
@@ -565,7 +608,7 @@ pub type Base = (&'static str, u64, Vec<(usize, u64)>, [u64; 2]);
 /// simple). The cases start with the two trap flags, and with all flags
 /// of executive mode except FPD.
 pub fn flag_cases() -> Vec<Case> {
-    use ks10_core_soft::flags::Flags as F;
+    use flag as F;
     const MAX: u64 = 0o377777_777777;
     const M1: u64 = 0o777777_777777;
     const MIN: u64 = 0o400000_000000;
@@ -750,7 +793,7 @@ pub fn flag_cases() -> Vec<Case> {
 /// group names the words of the listing (build/microcode/mcr.262) and the
 /// part of the logic that only these words use.
 pub fn coverage_cases() -> Vec<Case> {
-    use ks10_core_soft::flags::Flags as F;
+    use flag as F;
     const M1: u64 = 0o777777_777777;
     const MIN: u64 = 0o400000_000000;
     let e = E as u64;

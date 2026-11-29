@@ -2,32 +2,18 @@
 
 #![allow(dead_code)]
 
-pub mod cases;
 pub mod tape;
 
 use ks10_core_uop::alu::W40;
+#[allow(unused_imports)]
+pub use ks10_core_uop::cases::{self, FILLS, label, symbol};
 use ks10_core_uop::machine::{Machine, PcFlags, Stop};
-use ks10_core_uop::ucode;
-
-/// The value of a symbol of a microword field: a register (field `A`) or
-/// a workspace address (field `WORK`) of the ITS microcode.
-pub fn symbol(field: &str, name: &str) -> usize {
-    ucode::symbol(field, name).expect(name) as usize
-}
-
-/// The address of a tag of the ITS microcode.
-pub fn label(name: &str) -> u16 {
-    ucode::tag(name).expect(name)
-}
 
 /// The model with the control RAM and the dispatch ROM of the ITS
 /// microcode (`ucode`, assembled by spec/micro.py).
 pub fn machine(fill: W40) -> Machine {
     Machine::its(fill)
 }
-
-/// The two fills of each test: 0 and a pattern of alternate bits.
-pub const FILLS: [W40; 2] = [W40::ZERO, W40::wrap(0xA5_A5A5_A5A5)];
 
 /// Step until `done` or a stop; at most `limit` cycles.
 pub fn run_until(

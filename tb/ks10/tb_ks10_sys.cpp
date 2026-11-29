@@ -1,0 +1,773 @@
+// Verilator testbench of the system of step R1c (rtl/ks10/ks10_sys.sv,
+// docs/pl-core.md): the register block, the R1 core, the guest memory and
+// the signature, without the PS7. An AXI3 master in the testbench takes the
+// place of M_AXI_GP0. Its VALID and READY delays and the idle clocks
+// between requests come from the seed.
+//
+// Each request must get its answer within 64 clocks (docs/pl-interface.md
+// of the board repository, rule 3: a request without an answer stops the
+// PS), with RRESP and BRESP OKAY, RID and BID of the request, and RLAST on
+// the last beat; else the testbench prints FATAL and exits with 1.
+//
+// Usage: tb_ks10_sys --selftest [--seed N] --cases FILE
+//        tb_ks10_sys --serve [--seed N]
+//   --selftest  directed checks of the register block (the list at
+//               `selftest`); FILE is the case file of `make cosim`, for
+//               HALTLP, the 2901 register A/PC and the address of the code
+//   --serve     the protocol of plio::sim::PipeRegs on standard input and
+//               output: "r OFF", "R OFF N", "w OFF VAL", "q"; offsets and
+//               values in hexadecimal. ks10-pl --sim drives it.
+// The build gives KS10_FILL and KS10_CYCLE_CLOCKS, the parameters of the
+// design.
+
+#include <algorithm>
+#include <cinttypes>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "Vks10_sys.h"
+#include "verilated.h"
+
+#include "../gen/regmap.h"
+
+#ifndef KS10_FILL
+#error "the build gives KS10_FILL, the parameter FILL of the design"
+#endif
+#ifndef KS10_CYCLE_CLOCKS
+#error "the build gives KS10_CYCLE_CLOCKS, the parameter CYCLE_CLOCKS of the design"
+#endif
+
+namespace {
+
+constexpr uint64_t FILL = KS10_FILL;
+constexpr uint64_t WORD_MASK = (1ull << 36) - 1;
+
+#define FATAL(...)                                \
+    do {                                          \
+        std::fprintf(stderr, "FATAL: ");          \
+        std::fprintf(stderr, __VA_ARGS__);        \
+        std::fprintf(stderr, "\n");               \
+        std::exit(1);                             \
+    } while (0)
+#define CHECK(c, ...) \
+    do {              \
+        if (!(c)) FATAL(__VA_ARGS__); \
+    } while (0)
+#define R(name) KS10_##name##_OFFSET
+#define FIELD(reg, f) ((v >> KS10_##reg##_##f##_LSB) & (KS10_##reg##_##f##_MASK >> KS10_##reg##_##f##_LSB))
+
+struct Rng {
+    uint64_t s;
+    explicit Rng(uint64_t seed) : s(seed * 0x9E3779B97F4A7C15ull + 0x1234567) {}
+    uint64_t next() {
+        s ^= s >> 12;
+        s ^= s << 25;
+        s ^= s >> 27;
+        return s * 0x2545F4914F6CDD1Dull;
+    }
+    uint32_t below(uint32_t n) { return n ? uint32_t(next() % n) : 0; }
+};
+
+// The AXI3 master of M_AXI_GP0: one request at a time, as the PS issues
+// them through the UIO mapping.
+struct Master {
+    VerilatedContext ctx;
+    Vks10_sys* d;
+    Rng rng;
+    uint64_t n = 0;  // clocks
+    bool random_ready;
+
+    Master(uint64_t seed, bool random) : d(new Vks10_sys(&ctx)), rng(seed), random_ready(random) {
+        d->clk = 0;
+        d->rst = 1;
+        d->eval();
+        for (int k = 0; k < 4; k++) clock();
+        d->rst = 0;
+        clock();
+    }
+    ~Master() {
+        d->final();
+        delete d;
+    }
+
+    void clock() {
+        d->clk = 1;
+        d->eval();
+        ctx.timeInc(5);
+        d->clk = 0;
+        d->eval();
+        ctx.timeInc(5);
+        n++;
+    }
+
+    // Clocks before a VALID or with READY low: 0 most of the time.
+    unsigned delay() { return random_ready && rng.below(4) == 0 ? rng.below(4) : 0; }
+
+    void gap() {
+        unsigned g = random_ready ? rng.below(3) : 0;
+        for (unsigned k = 0; k < g; k++) clock();
+    }
+
+    std::vector<uint32_t> read(uint32_t off, unsigned beats) {
+        CHECK(beats >= 1 && beats <= 16, "read of %u beats", beats);
+        gap();
+        for (unsigned k = delay(); k > 0; k--) clock();
+        uint16_t id = uint16_t(rng.below(4096));
+        d->araddr = off;
+        d->arlen = beats - 1;
+        d->arid = id;
+        d->arvalid = 1;
+        d->rready = 0;
+        uint64_t start = n;
+        for (;;) {
+            d->eval();
+            bool hs = d->arready;
+            clock();
+            if (hs) break;
+            CHECK(n - start < 64, "no answer to the read address %05x", off);
+        }
+        d->arvalid = 0;
+        std::vector<uint32_t> out;
+        start = n;
+        while (out.size() < beats) {
+            d->rready = delay() == 0;
+            d->eval();
+            if (d->rvalid && d->rready) {
+                CHECK(d->rresp == 0, "RRESP %u at %05x", unsigned(d->rresp), off);
+                CHECK(d->rid == id, "RID %03x, ARID %03x", unsigned(d->rid), unsigned(id));
+                CHECK(bool(d->rlast) == (out.size() + 1 == beats), "RLAST at beat %zu of %u",
+                      out.size(), beats);
+                out.push_back(d->rdata);
+                start = n;
+            }
+            clock();
+            CHECK(n - start < 64, "no answer to the read of %05x, beat %zu", off, out.size());
+        }
+        d->rready = 0;
+        d->eval();
+        return out;
+    }
+
+    void write(uint32_t off, const std::vector<uint32_t>& v, uint8_t strb = 0xF) {
+        CHECK(!v.empty() && v.size() <= 16, "write of %zu beats", v.size());
+        gap();
+        for (unsigned k = delay(); k > 0; k--) clock();
+        uint16_t id = uint16_t(rng.below(4096));
+        d->awaddr = off;
+        d->awlen = unsigned(v.size()) - 1;
+        d->awid = id;
+        d->awvalid = 1;
+        uint64_t start = n;
+        for (;;) {
+            d->eval();
+            bool hs = d->awready;
+            clock();
+            if (hs) break;
+            CHECK(n - start < 64, "no answer to the write address %05x", off);
+        }
+        d->awvalid = 0;
+        for (size_t k = 0; k < v.size();) {
+            d->wvalid = delay() == 0;
+            d->wdata = v[k];
+            d->wstrb = strb;
+            d->wlast = k + 1 == v.size();
+            d->eval();
+            bool hs = d->wvalid && d->wready;
+            clock();
+            if (hs) {
+                k++;
+                start = n;
+            }
+            CHECK(n - start < 64, "no answer to the write data of %05x", off);
+        }
+        d->wvalid = 0;
+        start = n;
+        for (;;) {
+            d->bready = delay() == 0;
+            d->eval();
+            bool hs = d->bvalid && d->bready;
+            if (hs) {
+                CHECK(d->bresp == 0, "BRESP %u at %05x", unsigned(d->bresp), off);
+                CHECK(d->bid == id, "BID %03x, AWID %03x", unsigned(d->bid), unsigned(id));
+            }
+            clock();
+            if (hs) break;
+            CHECK(n - start < 64, "no write response at %05x", off);
+        }
+        d->bready = 0;
+        d->eval();
+    }
+
+    uint32_t rd(uint32_t off) { return read(off, 1)[0]; }
+    void wr(uint32_t off, uint32_t v) { write(off, {v}); }
+};
+
+// ---- The selftest -----------------------------------------------------------------------
+
+struct CaseFile {
+    uint64_t haltlp = 0, pc = 0, code = 0;
+};
+
+CaseFile read_cases(const char* path) {
+    std::ifstream in(path);
+    if (!in) FATAL("cannot read %s", path);
+    CaseFile f;
+    std::string line, key;
+    while (std::getline(in, line)) {
+        std::istringstream s(line);
+        s >> key >> std::oct;
+        if (key == "haltlp") s >> f.haltlp;
+        else if (key == "pc") s >> f.pc;
+        else if (key == "code") s >> f.code;
+    }
+    CHECK(f.haltlp && f.code, "%s has no haltlp or code", path);
+    return f;
+}
+
+struct Selftest {
+    Master& m;
+    int checks = 0;
+
+    void expect(bool c, const char* what) {
+        checks++;
+        if (!c) FATAL("selftest: %s", what);
+    }
+    uint32_t status() { return m.rd(R(STATUS)); }
+    uint64_t rd64(uint32_t lo) {
+        uint64_t l = m.rd(lo);
+        return l | uint64_t(m.rd(lo + 4)) << 32;
+    }
+    uint32_t cause() {
+        uint32_t v = status();
+        return FIELD(STATUS, CAUSE);
+    }
+    // Poll STATUS until RUNNING is 0.
+    uint32_t wait_stop() {
+        for (int k = 0; k < 100000; k++) {
+            uint32_t v = status();
+            if (!(v & KS10_STATUS_RUNNING_MASK)) return v;
+        }
+        FATAL("selftest: the core does not stop");
+    }
+    void wr_word(uint32_t base, uint32_t n, uint64_t w) {
+        m.write(base + 8 * n, {uint32_t(w), uint32_t(w >> 32)});
+    }
+    uint64_t rd_word(uint32_t base, uint32_t n) {
+        auto v = m.read(base + 8 * n, 2);
+        return (uint64_t(v[1] & 0xF) << 32) | v[0];
+    }
+
+    // Clocks with `rst` 1. While the PL reset is 1, the block takes no read
+    // address, write address or write beat.
+    void reset_clocks(int n) {
+        m.d->rst = 1;
+        for (int k = 0; k < n; k++) {
+            m.d->eval();
+            expect(!m.d->arready && !m.d->awready && !m.d->wready,
+                   "no AR, AW or W handshake during a PL reset");
+            m.clock();
+        }
+        m.d->rst = 0;
+        m.d->eval();
+    }
+    // Clocks until `ready()`, at most 64.
+    template <typename F>
+    void until(F ready, const char* what) {
+        for (int k = 0;; k++) {
+            m.d->eval();
+            if (ready()) return;
+            expect(k < 64, what);
+            m.clock();
+        }
+    }
+
+    // The PL reset does not lose a request (the master of M_AXI_GP0 does not
+    // reset with the PL; ks10_regs.sv): a request made during the reset waits
+    // for its end, and a request in progress gets its answer.
+    void reset_checks() {
+        auto* d = m.d;
+        // A read address during the reset.
+        d->araddr = R(ID);
+        d->arlen = 0;
+        d->arid = 0x5A5;
+        d->arvalid = 1;
+        d->rready = 1;
+        reset_clocks(6);
+        until([&] { return bool(d->arready); }, "a read address of the reset is taken after it");
+        m.clock();
+        d->arvalid = 0;
+        until([&] { return bool(d->rvalid); }, "the answer of a read address of the reset");
+        expect(d->rdata == KS10_ID_VALUE && d->rid == 0x5A5 && d->rlast && d->rresp == 0,
+               "the answer of a read address of the reset");
+        m.clock();
+        // A write address during the reset (no read address).
+        d->rready = 0;
+        d->awaddr = R(RUN_LIMIT);
+        d->awlen = 0;
+        d->awid = 0x1E7;
+        d->awvalid = 1;
+        reset_clocks(5);
+        until([&] { return bool(d->awready); }, "a write address of the reset is taken after it");
+        m.clock();
+        d->awvalid = 0;
+        d->wdata = 0;
+        d->wstrb = 0xF;
+        d->wlast = 1;
+        d->wvalid = 1;
+        until([&] { return bool(d->wready); }, "the write beat of a write address of the reset");
+        m.clock();
+        d->wvalid = 0;
+        d->bready = 1;
+        until([&] { return bool(d->bvalid); }, "the answer of a write address of the reset");
+        expect(d->bid == 0x1E7 && d->bresp == 0, "the answer of a write address of the reset");
+        m.clock();
+        d->bready = 0;
+        // A reset between the read address and its answer.
+        d->rready = 0;
+        d->araddr = R(VERSION);
+        d->arid = 0x0C3;
+        d->arvalid = 1;
+        until([&] { return bool(d->arready); }, "a read address");
+        m.clock();
+        d->arvalid = 0;
+        reset_clocks(3);
+        until([&] { return bool(d->rvalid); }, "the answer of a read across a reset");
+        expect(d->rdata == KS10_VERSION_VALUE && d->rid == 0x0C3 && d->rlast,
+               "the answer of a read across a reset");
+        d->rready = 1;
+        m.clock();
+        d->rready = 0;
+        // A reset between the write address and the write beat: the beat
+        // waits, then takes effect.
+        auto write_until_b = [&](uint32_t off, uint32_t val, uint16_t id, int reset_before_w,
+                                 int reset_before_b) {
+            d->awaddr = off;
+            d->awlen = 0;
+            d->awid = id;
+            d->awvalid = 1;
+            until([&] { return bool(d->awready); }, "a write address");
+            m.clock();
+            d->awvalid = 0;
+            d->wdata = val;
+            d->wstrb = 0xF;
+            d->wlast = 1;
+            d->wvalid = 1;
+            reset_clocks(reset_before_w);
+            until([&] { return bool(d->wready); }, "a write beat after a reset");
+            m.clock();
+            d->wvalid = 0;
+            reset_clocks(reset_before_b);
+            until([&] { return bool(d->bvalid); }, "the write response across a reset");
+            expect(d->bid == id && d->bresp == 0, "the write response across a reset");
+            d->bready = 1;
+            m.clock();
+            d->bready = 0;
+            d->eval();
+        };
+        write_until_b(R(IRQ_EN), 1, 0x3C1, 4, 0);
+        expect(m.rd(R(IRQ_EN)) == 1, "a write beat after a reset takes effect");
+        // A reset between the write beat and the write response. The reset
+        // clears IRQ_EN (its reset value is 0).
+        write_until_b(R(IRQ_EN), 0, 0x2B4, 0, 3);
+        expect(m.rd(R(IRQ_EN)) == 0, "IRQ_EN after a reset");
+    }
+
+    // FRESH falls at the first accepted write of the state (spec/regmap.toml,
+    // STATUS.FRESH): for each port into the core, from a new power on. The
+    // first word of a memory word only goes to the staging register.
+    void fresh_ports(uint64_t seed) {
+        struct Port {
+            const char* name;
+            uint32_t off;
+            std::vector<uint32_t> staged, last;
+        };
+        const std::vector<Port> ports = {
+            {"RAM_FILE", KS10_RAM_FILE_OFFSET + 8 * 01000, {1}, {0}},
+            {"ALU_REGS", KS10_ALU_REGS_OFFSET + 8 * 3, {1}, {0}},
+            {"GUEST", KS10_GUEST_OFFSET + 8 * 037777, {1}, {0}},
+            {"FLAGS", R(FLAGS), {}, {0}},
+            {"CSL", R(CSL), {}, {0}},
+            {"CRAM", KS10_CRAM_OFFSET + 16 * 03777, {0, 0, 0}, {0}},
+            {"CTRL.TICK", R(CTRL), {}, {KS10_CTRL_TICK_MASK}},
+        };
+        for (const Port& p : ports) {
+            Master x(seed, true);
+            std::string what = std::string("FRESH after the first word of ") + p.name;
+            if (!p.staged.empty()) {
+                x.write(p.off, p.staged);
+                expect(x.rd(R(STATUS)) & KS10_STATUS_FRESH_MASK, what.c_str());
+            }
+            x.write(p.off + 4 * uint32_t(p.staged.size()), p.last);
+            what = std::string("FRESH falls at the first write of ") + p.name;
+            expect(!(x.rd(R(STATUS)) & KS10_STATUS_FRESH_MASK), what.c_str());
+        }
+        std::printf("tb_ks10_sys selftest: FRESH falls at the first write of each of %zu ports, "
+                    "%d checks in all\n", ports.size(), checks);
+    }
+
+    // The clocks of a run (docs/pl-core.md, "Step R1c", "The run control"):
+    // a run of N microcycles has 1 clock before the first microcycle, and
+    // 1 clock after each microcycle, in which the next one starts or the run
+    // ends. A STEP is a run of 1 microcycle. So from the same power on, N
+    // microcycles in one run take N - 1 clocks fewer than N steps, whatever
+    // the clocks of each microcycle are.
+    void run_clocks_rule(uint64_t seed) {
+        const uint32_t n = 640;  // the power-up, with its memory cycles
+        auto stop = [&](Master& x) {
+            for (int k = 0; k < 100000; k++)
+                if (!(x.rd(R(STATUS)) & KS10_STATUS_RUNNING_MASK)) return;
+            FATAL("selftest: the core does not stop");
+        };
+        auto rd64 = [](Master& x, uint32_t lo) {
+            uint64_t l = x.rd(lo);
+            return l | uint64_t(x.rd(lo + 4)) << 32;
+        };
+        Master a(seed, true);
+        a.wr(R(RUN_LIMIT), n);
+        a.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+        stop(a);
+        expect(rd64(a, R(MICROCYCLES_LO)) == n, "a run of RUN_LIMIT microcycles");
+        uint64_t run = rd64(a, R(RUN_CLOCKS_LO));
+        Master b(seed, true);
+        for (uint32_t k = 0; k < n; k++) {
+            b.wr(R(CTRL), KS10_CTRL_STEP_MASK);
+            stop(b);
+        }
+        expect(rd64(b, R(MICROCYCLES_LO)) == n, "steps of one microcycle");
+        uint64_t steps = rd64(b, R(RUN_CLOCKS_LO));
+        expect(a.rd(R(SIGNATURE)) == b.rd(R(SIGNATURE)), "the same microcycles in one run and in steps");
+        if (run + n - 1 != steps)
+            FATAL("selftest: %u microcycles: RUN_CLOCKS %" PRIu64 " in one run, %" PRIu64
+                  " in steps; the rule gives %" PRIu64 " in one run",
+                  n, run, steps, steps - (n - 1));
+        checks++;
+        std::printf("tb_ks10_sys selftest: %u microcycles from power on: RUN_CLOCKS %" PRIu64
+                    " in one run, %" PRIu64 " in steps\n", n, run, steps);
+    }
+
+    void run(const CaseFile& cf) {
+        const uint64_t fill_word = (FILL >> 2) & WORD_MASK;
+        // Identification.
+        expect(m.rd(R(ID)) == KS10_ID_VALUE, "ID");
+        expect(m.rd(R(VERSION)) == KS10_VERSION_VALUE, "VERSION");
+        uint32_t v = m.rd(R(CAPS));
+        expect(FIELD(CAPS, CYCLE_CLOCKS) == KS10_CYCLE_CLOCKS, "CAPS.CYCLE_CLOCKS");
+        expect(FIELD(CAPS, MEM_BRAM) == 1 && FIELD(CAPS, CLK_MHZ) == 100 &&
+                   FIELD(CAPS, TRACE_LOG2) == 10,
+               "CAPS");
+        expect(m.rd(R(FILL_LO)) == uint32_t(FILL) && m.rd(R(FILL_HI)) == uint32_t(FILL >> 32),
+               "FILL");
+        expect(m.rd(R(MEM_WORDS)) == KS10_MEM_WORDS_RESET, "MEM_WORDS");
+        expect(status() == KS10_STATUS_RESET, "STATUS after the configuration (FRESH)");
+        reset_checks();
+        expect(status() == KS10_STATUS_RESET, "STATUS after a PL reset (FRESH)");
+        expect(rd64(R(MICROCYCLES_LO)) == 0, "MICROCYCLES 0 at power on");
+        expect(m.rd(R(SIGNATURE)) == 0, "SIGNATURE 0 at power on");
+        // Offsets that the block does not name read 0; writes to them do
+        // nothing.
+        for (uint32_t off : {0x018u, 0x0B0u, 0x104u, 0x200u, 0x2FCu, 0x350u, 0x488u, 0x540u,
+                             0x1000u, 0x3000u, 0x14000u, 0x40000u, 0xA0000u, 0xFFFFCu}) {
+            m.wr(off, 0xFFFFFFFFu);
+            expect(m.rd(off) == 0, "an offset that the block does not name reads 0");
+        }
+        // Read bursts of 1 to 16 beats give the words of single reads.
+        std::vector<uint32_t> single;
+        for (uint32_t k = 0; k < 16; k++) single.push_back(m.rd(R(ID) + 4 * k));
+        for (unsigned b = 1; b <= 16; b++) {
+            auto v = m.read(R(ID), b);
+            for (unsigned k = 0; k < b; k++) expect(v[k] == single[k], "a read burst");
+        }
+        // The interrupt: IRQ_EN.STOPPED and not RUNNING. IRQ_EN is not
+        // state of the core: FRESH stays 1.
+        expect(!m.d->irq, "no interrupt at power on");
+        m.wr(R(IRQ_EN), 1);
+        m.clock();
+        expect(m.d->irq, "the interrupt with IRQ_EN.STOPPED");
+        expect(m.rd(R(IRQ_EN)) == 1, "IRQ_EN reads back");
+        expect(status() & KS10_STATUS_FRESH_MASK, "FRESH after a write of IRQ_EN");
+        // The RAM file: the first write of a port ends FRESH. A write burst
+        // of 16 beats writes 8 words.
+        wr_word(KS10_RAM_FILE_OFFSET, 01000, 0123456765432ull);
+        expect(!(status() & KS10_STATUS_FRESH_MASK), "FRESH falls at the first write of a port");
+        expect(rd_word(KS10_RAM_FILE_OFFSET, 01000) == 0123456765432ull, "RAM file word");
+        std::vector<uint32_t> burst;
+        for (uint32_t k = 0; k < 8; k++) {
+            uint64_t w = (0x9ull << 32) | (0x1000u + k);
+            burst.push_back(uint32_t(w));
+            burst.push_back(uint32_t(w >> 32));
+        }
+        m.write(KS10_RAM_FILE_OFFSET + 8 * 01001, burst);
+        auto rb = m.read(KS10_RAM_FILE_OFFSET + 8 * 01001, 16);
+        for (uint32_t k = 0; k < 16; k++) expect(rb[k] == burst[k], "RAM file write burst");
+        // The 2901 registers and Q (index 16); index 17 reads 0, and a write
+        // there does nothing.
+        for (uint32_t i = 0; i <= 16; i++) {
+            uint64_t val = (uint64_t(0xA0 + i) << 32) | (0x12345600u + i);
+            m.write(KS10_ALU_REGS_OFFSET + 8 * i, {uint32_t(val), uint32_t(val >> 32)});
+        }
+        for (uint32_t i = 0; i <= 16; i++) {
+            auto r = m.read(KS10_ALU_REGS_OFFSET + 8 * i, 2);
+            expect(r[0] == 0x12345600u + i && r[1] == 0xA0 + i, "2901 register or Q");
+        }
+        m.write(KS10_ALU_REGS_OFFSET + 8 * 17, {1, 1});
+        expect(m.rd(KS10_ALU_REGS_OFFSET + 8 * 17) == 0, "ALU_REGS index 17");
+        // The program flags.
+        m.wr(R(FLAGS), 0400000);
+        expect(m.rd(R(FLAGS)) == 0400000, "FLAGS");
+        m.wr(R(FLAGS), 0);
+        // The console register.
+        m.wr(R(CSL), 0x15);
+        expect((m.rd(R(CSL)) & 0x7F) == 0x15, "CSL");
+        m.wr(R(CSL), 0);
+        // The guest memory: the fill word at power on; the first and last
+        // words.
+        expect(rd_word(KS10_GUEST_OFFSET, 1) == fill_word, "guest word 1 has the fill word");
+        expect(rd_word(KS10_GUEST_OFFSET, 037777) == fill_word, "guest word 37777 has the fill word");
+        wr_word(KS10_GUEST_OFFSET, 037777, 0707070707070ull);
+        wr_word(KS10_GUEST_OFFSET, 037776, 0070707070707ull);
+        expect(rd_word(KS10_GUEST_OFFSET, 037777) == 0707070707070ull, "guest word 37777");
+        expect(rd_word(KS10_GUEST_OFFSET, 037776) == 0070707070707ull, "guest word 37776");
+        // The control RAM: a microword takes effect at its fourth word; the
+        // bits outside CRAM_CARRIED read 0. The word is restored.
+        const uint32_t cw = KS10_CRAM_OFFSET + 16 * 03777;
+        auto orig = m.read(cw, 4);
+        m.write(cw, {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu});
+        auto same = m.read(cw, 4);
+        expect(same == orig, "a microword without its fourth word does not change");
+        m.write(cw, {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFu});
+        auto ones = m.read(cw, 4);
+        bool carried_only = ones[3] <= 0xFFF && ones != orig;
+        bool some_zero = ones[0] != 0xFFFFFFFFu || ones[1] != 0xFFFFFFFFu ||
+                         ones[2] != 0xFFFFFFFFu || ones[3] != 0xFFFu;
+        expect(carried_only && some_zero, "a microword of ones reads the bits of CRAM_CARRIED");
+        m.write(cw, orig);
+        expect(m.read(cw, 4) == orig, "the microword is restored");
+        // STEP: one microcycle, CAUSE STEP.
+        m.wr(R(CTRL), KS10_CTRL_STEP_MASK);
+        v = wait_stop();
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_STEP, "CAUSE STEP");
+        expect(rd64(R(MICROCYCLES_LO)) == 1, "STEP gives one microcycle");
+        expect(m.d->irq, "the interrupt after the stop");
+        // RUN_LIMIT: 5 microcycles, CAUSE LIMIT.
+        m.wr(R(RUN_LIMIT), 5);
+        expect(m.rd(R(RUN_LIMIT)) == 5, "RUN_LIMIT reads back");
+        m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+        v = wait_stop();
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_LIMIT, "CAUSE LIMIT");
+        expect(rd64(R(MICROCYCLES_LO)) == 6, "RUN_LIMIT 5 gives 5 microcycles");
+        // A run without a limit; HALT_NOW stops it, CAUSE OPERATOR. A write of
+        // a port while it runs is lost and sets BAD_WRITE.
+        m.wr(R(RUN_LIMIT), 0);
+        m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+        expect(status() & KS10_STATUS_RUNNING_MASK, "RUNNING");
+        expect(!m.d->irq, "no interrupt while the core runs");
+        wr_word(KS10_GUEST_OFFSET, 037777, 1);
+        m.wr(R(MEM_WAIT), 3);
+        m.wr(R(CTRL), KS10_CTRL_HALT_NOW_MASK);
+        v = wait_stop();
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_OPERATOR, "HALT_NOW: CAUSE OPERATOR");
+        expect(FIELD(STATUS, BAD_WRITE) == 1, "a write while the core runs sets BAD_WRITE");
+        expect(rd_word(KS10_GUEST_OFFSET, 037777) == 0707070707070ull,
+               "a write while the core runs is lost");
+        expect(m.rd(R(MEM_WAIT)) == 0, "a write of MEM_WAIT while the core runs is lost");
+        uint64_t c0 = rd64(R(MICROCYCLES_LO));
+        m.wr(R(CTRL), KS10_CTRL_HALT_NOW_MASK);
+        expect(rd64(R(MICROCYCLES_LO)) == c0 && cause() == KS10_STATUS_CAUSE_OPERATOR,
+               "HALT_NOW of a stopped core changes nothing");
+        // An accepted STEP clears BAD_WRITE.
+        m.wr(R(CTRL), KS10_CTRL_STEP_MASK);
+        v = wait_stop();
+        expect(FIELD(STATUS, BAD_WRITE) == 0, "STEP clears BAD_WRITE");
+        // CTRL.STOP: the run ends at an instruction boundary or in the halt
+        // loop, CAUSE OPERATOR.
+        m.wr(R(MEM_WAIT), 2);
+        m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+        m.wr(R(CTRL), KS10_CTRL_STOP_MASK);
+        v = wait_stop();
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_OPERATOR ||
+                   FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_HALT,
+               "CTRL.STOP: CAUSE OPERATOR (or HALT)");
+        // The power-up to the halt loop: CAUSE HALT, HALT_LOOP 1, upc HALTLP.
+        m.wr(R(RUN_LIMIT), 100000);
+        while (!(status() & KS10_STATUS_HALT_LOOP_MASK)) {
+            m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+            v = wait_stop();
+            expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_HALT ||
+                       FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_OPERATOR,
+                   "the power-up ends with CAUSE HALT");
+        }
+        v = m.rd(R(S_UPC));
+        expect(FIELD(S_UPC, UPC) == cf.haltlp, "the halt loop is at HALTLP");
+        // The halt wrote words 0 and 1 (the halt code and the PC): a write of
+        // the PS to them after the last write of the core stays.
+        wr_word(KS10_GUEST_OFFSET, 0, 0606060606060ull);
+        wr_word(KS10_GUEST_OFFSET, 1, 0505050505050ull);
+        for (int k = 0; k < 8; k++) m.clock();
+        expect(rd_word(KS10_GUEST_OFFSET, 0) == 0606060606060ull &&
+                   rd_word(KS10_GUEST_OFFSET, 1) == 0505050505050ull,
+               "a write of the PS after the last write of the core");
+        // A word at 2000000 (octal), the scope case WRHSB of tb_ks10: from the
+        // halt loop, the console command SI (CONTINUE without RUN) runs
+        // WRHSB of that address, and the halt after it writes the halt
+        // status block there: CAUSE SCOPE with scope bit 2 and NXM. The
+        // microcode then goes on to the halt loop; the runs after it end
+        // with CAUSE HALT, without NXM.
+        {
+            const uint32_t e = 02000;
+            wr_word(KS10_GUEST_OFFSET, e, 02000000);
+            wr_word(KS10_GUEST_OFFSET, uint32_t(cf.code), (0702ull << 27) | (016ull << 23) | e);
+            uint64_t pc = cf.code << 2;
+            m.write(KS10_ALU_REGS_OFFSET + 8 * uint32_t(cf.pc), {uint32_t(pc), uint32_t(pc >> 32)});
+            m.wr(R(CSL), 2);
+            m.wr(R(RUN_LIMIT), 20000);
+            m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+            v = wait_stop();
+            expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_SCOPE, "the halt status block: CAUSE SCOPE");
+            expect((FIELD(STATUS, SCOPE) & 4) && FIELD(STATUS, NXM) == 1,
+                   "the halt status block: scope bit 2 and NXM");
+            int runs = 0;
+            do {
+                m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+                v = wait_stop();
+            } while (FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_SCOPE && ++runs < 64);
+            expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_HALT && FIELD(STATUS, NXM) == 0 &&
+                       FIELD(STATUS, SCOPE) == 0,
+                   "after the halt status block: CAUSE HALT without NXM");
+        }
+        // The 64-bit values: a read of _HI after _LO gives the latched half.
+        uint64_t rc = rd64(R(RUN_CLOCKS_LO));
+        expect(rc > 0 && rc < (1ull << 32), "RUN_CLOCKS");
+        // The trace: the newest entry has the signature and the address of
+        // the last microcycle.
+        auto last = m.read(KS10_TRACE_OFFSET + 4 * (4096 - 4), 4);
+        expect(last[3] == m.rd(R(SIGNATURE)), "the last entry of the trace has SIGNATURE");
+        expect((last[0] & 07777) == cf.haltlp, "the last entry of the trace has upc HALTLP");
+        // CTRL.STOP in a loop of JRST ., started with RUN and CONTINUE of the
+        // console: the run ends at the end of an instruction with CAUSE
+        // OPERATOR, and the next run goes on with the next instruction.
+        wr_word(KS10_GUEST_OFFSET, uint32_t(cf.code), (0254ull << 27) | cf.code);
+        uint64_t pc = cf.code << 2;
+        m.write(KS10_ALU_REGS_OFFSET + 8 * uint32_t(cf.pc), {uint32_t(pc), uint32_t(pc >> 32)});
+        m.wr(R(CSL), 3);
+        m.wr(R(RUN_LIMIT), 0);
+        for (int k = 0; k < 3; k++) {
+            uint64_t i0 = rd64(R(INSTRUCTIONS_LO));
+            m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+            for (int d = 0; d < 20; d++) m.clock();
+            m.wr(R(CTRL), KS10_CTRL_STOP_MASK);
+            v = wait_stop();
+            expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_OPERATOR, "CTRL.STOP: CAUSE OPERATOR");
+            expect(rd64(R(INSTRUCTIONS_LO)) > i0, "CTRL.STOP: the loop ran instructions");
+            v = m.rd(R(S_UPC));
+            expect(FIELD(S_UPC, UPC) != cf.haltlp, "CTRL.STOP: not in the halt loop");
+        }
+        // HALT_NOW in the loop: CAUSE OPERATOR.
+        m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+        m.wr(R(CTRL), KS10_CTRL_HALT_NOW_MASK);
+        v = wait_stop();
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_OPERATOR, "HALT_NOW in a loop: CAUSE OPERATOR");
+        // A word between MEM_WORDS and 2^19: MOVE 1,40000 in place of the
+        // JRST ends the run with CAUSE SCOPE and SCOPE bit 5.
+        wr_word(KS10_GUEST_OFFSET, uint32_t(cf.code), (0200ull << 27) | (1ull << 23) | 040000);
+        m.wr(R(RUN_LIMIT), 20000);
+        m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+        v = wait_stop();
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_SCOPE, "MOVE 1,40000: CAUSE SCOPE");
+        expect(FIELD(STATUS, SCOPE) == 040, "MOVE 1,40000: SCOPE bit 5 only");
+        expect(FIELD(STATUS, NXM) == 0, "MOVE 1,40000: no NXM");
+        // The next run starts without the scope bits: JRST . at the code and
+        // at the word after it (the MOVE goes on there), 5 microcycles,
+        // CAUSE LIMIT.
+        wr_word(KS10_GUEST_OFFSET, uint32_t(cf.code), (0254ull << 27) | cf.code);
+        wr_word(KS10_GUEST_OFFSET, uint32_t(cf.code) + 1, (0254ull << 27) | (cf.code + 1));
+        m.write(KS10_ALU_REGS_OFFSET + 8 * uint32_t(cf.pc), {uint32_t(pc), uint32_t(pc >> 32)});
+        m.wr(R(RUN_LIMIT), 5);
+        m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+        v = wait_stop();
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_LIMIT, "after SCOPE: CAUSE LIMIT");
+        expect(FIELD(STATUS, SCOPE) == 0 && FIELD(STATUS, NXM) == 0, "after SCOPE: no scope bit");
+        std::printf("tb_ks10_sys selftest fill %" PRIo64 " CYCLE_CLOCKS %d: %d checks pass, %" PRIu64
+                    " clocks\n",
+                    FILL, KS10_CYCLE_CLOCKS, checks, m.n);
+    }
+};
+
+// ---- The protocol of plio::sim::PipeRegs -------------------------------------------------
+
+int serve(Master& m) {
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        std::istringstream s(line);
+        std::string c;
+        s >> c >> std::hex;
+        if (c == "q") return 0;
+        uint32_t off = 0, val = 0;
+        if (!(s >> off)) FATAL("serve: bad line: %s", line.c_str());
+        if (c == "r") {
+            std::printf("%x\n", m.rd(off & ~3u));
+        } else if (c == "R") {
+            if (!(s >> val) || val == 0) FATAL("serve: bad line: %s", line.c_str());
+            std::string out;
+            char buf[16];
+            for (uint32_t k = 0; k < val;) {
+                // Bursts do not cross a 4 KiB boundary (AXI).
+                uint32_t a = (off & ~3u) + 4 * k;
+                uint32_t room = (0x1000 - (a & 0xFFF)) / 4;
+                uint32_t beats = std::min({val - k, 16u, room});
+                for (uint32_t w : m.read(a, beats)) {
+                    std::snprintf(buf, sizeof buf, out.empty() ? "%x" : " %x", w);
+                    out += buf;
+                }
+                k += beats;
+            }
+            std::printf("%s\n", out.c_str());
+        } else if (c == "w") {
+            if (!(s >> val)) FATAL("serve: bad line: %s", line.c_str());
+            m.wr(off & ~3u, val);
+            continue;
+        } else {
+            FATAL("serve: unknown command: %s", line.c_str());
+        }
+        std::fflush(stdout);
+    }
+    return 0;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    bool selftest = false, serve_mode = false;
+    uint64_t seed = 1;
+    const char* cases = nullptr;
+    for (int i = 1; i < argc; i++) {
+        if (!std::strcmp(argv[i], "--selftest")) selftest = true;
+        else if (!std::strcmp(argv[i], "--serve")) serve_mode = true;
+        else if (!std::strcmp(argv[i], "--seed") && i + 1 < argc) seed = std::strtoull(argv[++i], nullptr, 0);
+        else if (!std::strcmp(argv[i], "--cases") && i + 1 < argc) cases = argv[++i];
+        else if (argv[i][0] == '+') continue;  // Verilator arguments
+        else {
+            std::fprintf(stderr,
+                         "usage: tb_ks10_sys --selftest [--seed N] --cases FILE\n"
+                         "       tb_ks10_sys --serve [--seed N]\n");
+            return 2;
+        }
+    }
+    if (selftest == serve_mode || (selftest && !cases)) {
+        std::fprintf(stderr, "tb_ks10_sys: give --selftest with --cases, or --serve\n");
+        return 2;
+    }
+    Master m(seed, true);
+    if (serve_mode) return serve(m);
+    Selftest t{m};
+    t.run(read_cases(cases));
+    t.fresh_ports(seed);
+    t.run_clocks_rule(seed);
+    return 0;
+}

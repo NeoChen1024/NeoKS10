@@ -13,7 +13,14 @@ Usage: mutate.py --module NAME [--count N] [--seed S] [--jobs J] [--match REGEX]
   The tests of rtl/memprobe are the testbenches of tb/memprobe (tb_hist with
   4 and 1 banks for the histogram modules, then tb_core; seeds 1 to 3) and
   the task "prove_region" (else "prove") of tb/memprobe/NAME.sby if it exists.
-  The test of rtl/ks10 is the co-simulation tb/ks10/tb_ks10.cpp, built
+  The test of the system modules of rtl/ks10 (ks10_regs, ks10_gmem,
+  ks10_sig, ks10_sys; step R1c of docs/pl-core.md) is the Verilator model
+  tb/ks10/tb_ks10_sys.cpp, built twice (CYCLE_CLOCKS 2 with the fill
+  a5a5a5a5a5, CYCLE_CLOCKS 3 with the fill 0): its selftest (seed 1), then
+  a session of emu/target/release/ks10-pl on it (--quick, both passes).
+  For ks10_gmem, the testbench of the memory alone (tb/ks10/tb_ks10_gmem.cpp,
+  seeds 1 to 3) runs first.
+  The test of the other modules of rtl/ks10 is the co-simulation tb/ks10/tb_ks10.cpp, built
   twice: CYCLE_CLOCKS 1 with the fill a5a5a5a5a5, and CYCLE_CLOCKS 3 with
   the fill 0. First all cases of build/tb/ks10/cases.txt (seed 1); for a
   mutant that they do not kill, then the directed cases (--directed) and
@@ -71,6 +78,13 @@ COSIM_SEEDS = (1, 2, 3)
 KS10_RTL = ["rtl/gen/ks10_ucode_pkg.sv"] + [f"rtl/ks10/ks10_{m}.sv" for m in (
     "core_pkg", "alu", "drom", "cra", "scad", "dbus", "ramfile", "flags", "mem", "apr", "seq",
     "core")]
+KS10_SYS_MODULES = ("ks10_regs", "ks10_gmem", "ks10_sig", "ks10_sys")
+# The files of KS10_SYS_RTL in the Makefile, in that order.
+KS10_SYS_RTL = (["rtl/gen/regmap_pkg.sv", "rtl/gen/ks10_sig_pkg.sv"] + KS10_RTL
+                + [f"rtl/ks10/{m}.sv" for m in KS10_SYS_MODULES])
+KS10_SYS_BUILDS = ((2, "a5a5a5a5a5"), (3, "0000000000"))
+GMEM_FILL = "123456789"  # KS10_GMEM_FILL of the Makefile
+KS10_PL = ROOT / "emu/target/release/ks10-pl"
 KS10_CASES = "build/tb/ks10/cases.txt"
 CAPI_LIB = ROOT / "emu/target/release/libks10_capi.a"
 # (CYCLE_CLOCKS, FILL in hex) of the builds for a mutant.
@@ -168,8 +182,59 @@ def test_ks10_mutant(module, text, workdir):
     return "survived"
 
 
+def test_ks10_sys_mutant(module, text, workdir):
+    """The Verilator model of the system of step R1c for a mutant of one of
+    its modules: 'killed: reason', 'survived' or 'invalid: reason'."""
+    tree = Path(workdir)
+    for rel in KS10_SYS_RTL + ["rtl/gen/ks10_cram.mem", "rtl/gen/ks10_drom.mem",
+                               "tb/ks10/tb_ks10_sys.cpp", "tb/gen/regmap.h", KS10_CASES]:
+        (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / rel, tree / rel)
+    (tree / f"rtl/ks10/{module}.sv").write_text(text)
+    if module == "ks10_gmem":
+        shutil.copy(ROOT / "tb/ks10/tb_ks10_gmem.cpp", tree / "tb/ks10")
+        rc, out = run(["nice", "-n", "19", "verilator", "--cc", "--exe", "--build", "-j", "2",
+                       "-Wno-fatal", "--top-module", "ks10_gmem", f"-GFILL_WORD=36'h{GMEM_FILL}",
+                       "-GWORDS=16384", "-Mdir", "obj_gmem", "-o", "../tb_ks10_gmem", "-CFLAGS", "-O1",
+                       "-CFLAGS", "-std=c++17", "-CFLAGS", f"-DFILL_WORD=0x{GMEM_FILL}ull",
+                       "-CFLAGS", "-DWORDS=16384", "rtl/ks10/ks10_gmem.sv", "tb/ks10/tb_ks10_gmem.cpp"],
+                      tree, 600)
+        if rc != 0:
+            return "invalid: does not compile"
+        for s in COSIM_SEEDS:
+            rc, out = run(["./tb_ks10_gmem", "--seed", str(s)], tree, 120)
+            if rc != 0:
+                first = next((l for l in out.splitlines() if l.startswith("FAIL")), out[-200:])
+                return f"killed: tb_ks10_gmem seed {s}: {first.strip()}" if rc is not None \
+                    else "killed: tb_ks10_gmem timeout"
+    for clocks, fill in KS10_SYS_BUILDS:
+        name = f"tb_ks10_sys_c{clocks}_f{fill}"
+        rc, out = run(["nice", "-n", "19", "verilator", "--cc", "--exe", "--build", "-j", "2",
+                       "-Wno-fatal", "--top-module", "ks10_sys", f"-GCYCLE_CLOCKS={clocks}",
+                       f"-GFILL=40'h{fill}", "-GBUILD=32'h5EED0001", "-Mdir", f"obj_{name}",
+                       "-o", f"../{name}", "-CFLAGS", "-O1", "-CFLAGS", "-std=c++17",
+                       "-CFLAGS", f"-DKS10_FILL=0x{fill}ull",
+                       "-CFLAGS", f"-DKS10_CYCLE_CLOCKS={clocks}"]
+                      + KS10_SYS_RTL + ["tb/ks10/tb_ks10_sys.cpp"], tree, 600)
+        if rc != 0:
+            return "invalid: does not compile"
+        rc, out = run([f"./{name}", "--selftest", "--seed", "1", "--cases", KS10_CASES], tree, 300)
+        if rc != 0:
+            return f"killed: {name} selftest: {first_failure(out)}" if rc is not None \
+                else f"killed: {name} selftest timeout"
+        rc, out = run([str(KS10_PL), "cases", "--sim", f"./{name}", "--quick"], tree, 600)
+        if rc != 0:
+            first = next((l for l in out.splitlines()
+                          if l.startswith(("DIFFER", "NOT RUN", "ks10-pl:", "FATAL"))), out[-200:])
+            return f"killed: {name} ks10-pl: {first.strip()}" if rc is not None \
+                else f"killed: {name} ks10-pl timeout"
+    return "survived"
+
+
 def test_mutant(module, text, sby, workdir):
     """Return 'killed: reason', 'survived' or 'invalid: reason'."""
+    if module in KS10_SYS_MODULES:
+        return test_ks10_sys_mutant(module, text, workdir)
     if module.startswith("ks10_"):
         return test_ks10_mutant(module, text, workdir)
     tree = Path(workdir)
@@ -239,6 +304,9 @@ def main(argv=None):
     if not src.exists():
         print(f"no file {src}", file=sys.stderr)
         return 2
+    if args.module in KS10_SYS_MODULES and not KS10_PL.exists():
+        print(f"{KS10_PL.relative_to(ROOT)} is missing (make mutate makes it)", file=sys.stderr)
+        return 2
     if ks10 and not ((ROOT / KS10_CASES).exists() and CAPI_LIB.exists()):
         print(f"{KS10_CASES} or {CAPI_LIB.relative_to(ROOT)} is missing (make mutate makes them)",
               file=sys.stderr)
@@ -252,7 +320,8 @@ def main(argv=None):
     rng = random.Random(args.seed)
     chosen = rng.sample(cands, min(args.count, len(cands)))
     where = f" in lines that match {args.match!r}" if args.match else ""
-    tests = (f"tb_ks10 builds {KS10_BUILDS}" if ks10 else
+    tests = (f"tb_ks10_sys builds {KS10_SYS_BUILDS} and ks10-pl" if args.module in KS10_SYS_MODULES
+             else f"tb_ks10 builds {KS10_BUILDS}" if ks10 else
              f"cosim seeds {COSIM_SEEDS}; formal {'yes' if sby else 'no'}")
     print(f"{args.module}: {len(cands)} possible mutants{where}, testing {len(chosen)} "
           f"(seed {args.seed}; {tests})")
@@ -276,7 +345,7 @@ def main(argv=None):
             else:
                 survived += 1
     print(f"{args.module}: killed {killed}, survived {survived}, invalid {invalid}")
-    if ks10:
+    if ks10 and args.module not in KS10_SYS_MODULES:
         print(f"{args.module}: killed by the cases {killed - by_random}, "
               f"only by the directed cases or the random microwords {by_random}")
     return 0 if killed > 0 else 1

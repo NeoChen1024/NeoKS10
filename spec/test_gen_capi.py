@@ -87,5 +87,50 @@ class Render(unittest.TestCase):
                     load(text)
 
 
+SIG = SMALL + """
+[[ucycle]]
+name = "upc"
+doc = "u"
+[[ucycle]]
+name = "e603"
+doc = "e"
+[[ucycle]]
+name = "r"
+count = 16
+doc = "r"
+[signature]
+polynomial = 0x82F63B78
+bits = 16
+field = [{ name = "upc", width = 12 }, { name = "e603", width = 1, part = true }]
+"""
+
+
+class Signature(unittest.TestCase):
+    def test_layout(self):
+        data = load(SIG)
+        self.assertEqual(list(gc.sig_fields(data)), [("upc", 0, 12, False), ("e603", 12, 1, True)])
+        sv = gc.render_sig_sv(data)
+        self.assertIn("    p[11:0] = upc;", sv)
+        self.assertIn("    p[12:12] = e603;", sv)
+        self.assertIn("localparam logic [31:0] SIG_POLY = 32'h82F63B78;", sv)
+        self.assertIn("for (int i = 0; i < 16; i++)", sv)
+        rs = gc.render_sig_rs(data)
+        self.assertIn("pub const SIG_POLY: u32 = 0x82f6_3b78;", rs)
+        self.assertIn('    ("e603", 1, true),', rs)
+
+    def test_rejects(self):
+        cases = [
+            (SIG.replace('name = "e603", width = 1', 'name = "r", width = 1'), "single field"),
+            (SIG.replace('name = "e603", width = 1', 'name = "upc", width = 1'), "twice"),
+            (SIG.replace("bits = 16", "bits = 12"), "multiple of 8"),
+            (SIG.replace("bits = 16", "bits = 8"), "more than 8"),
+            (SIG.replace("width = 12", "width = 65"), "width"),
+        ]
+        for text, msg in cases:
+            with self.subTest(msg=msg):
+                with self.assertRaisesRegex(gc.CapiError, msg):
+                    load(text)
+
+
 if __name__ == "__main__":
     unittest.main()

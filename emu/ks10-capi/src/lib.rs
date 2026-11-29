@@ -19,23 +19,19 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 pub use capi::*;
 use ks10_core_uop::alu::W40;
 use ks10_core_uop::cram::{CRAM_WORDS, Microword};
-use ks10_core_uop::machine::{CycleLog, Machine, RAM_FILE_WORDS};
-use ks10_core_uop::record::{self, Record};
+use ks10_core_uop::machine::Machine;
+use ks10_core_uop::record::Record;
+use ks10_core_uop::ucycle::{Stepper, UCycle};
 use ks10_machine::boot::Processor;
 use pdp10::{Half, W36};
 
-/// A model behind the C interface (`ks10_uop`).
+/// A model behind the C interface (`ks10_uop`): the stepper of the model
+/// (`ks10_core_uop::ucycle::Stepper`), which keeps the reason of a stop and
+/// the device writes of the last microcycle.
 pub struct Ks10Uop {
-    m: Machine,
-    /// The reason of a stop of the model. The machine stays stopped.
-    stop: Option<String>,
+    s: Stepper,
     /// A panic happened in a call.
     broken: bool,
-    /// The memory keeps the log of the device writes: `ks10_uop_step`
-    /// turns it on, `ks10_uop_next_record` turns it off.
-    logging: bool,
-    /// The device writes of the last `ks10_uop_step`: address and word.
-    device: Vec<(u32, u64)>,
 }
 
 // Each function has the type of spec/capi.toml.
@@ -57,115 +53,46 @@ const _: UopSetFlags = ks10_uop_set_flags;
 const _: UopMillisecond = ks10_uop_millisecond;
 const _: UopSetConsole = ks10_uop_set_console;
 
-/// A bit of a field of `ks10_ucycle`.
-fn bit(on: bool, n: u32) -> u64 {
-    u64::from(on) << n
-}
-
-/// The record of the microcycle that `m` just ran (spec/capi.toml,
-/// `ks10_ucycle`). `log` is the log of that microcycle.
-fn ucycle(m: &Machine, log: &CycleLog, device_writes: usize) -> Ks10Ucycle {
-    let f = m.vma_flags;
-    let c = m.cycle;
-    let b = &m.bus;
-    let (data_at, data_io) = b.data_in.unwrap_or((0, false));
-    let csl = &m.csl;
-    let e = m.e603;
-    let defined = |v: Option<bool>, n: u32| bit(v.is_some(), n + 8) | bit(v.unwrap_or(false), n);
-    let (io, io_word) = match (log.io_read, log.io_write) {
-        (Some(Some(a)), _) => (
-            1 | bit(true, 1)
-                | bit(a.io_data_cycle, 2)
-                | u64::from(a.busy.min(255)) << 8
-                | u64::from(a.data_at.unwrap_or(0).min(255)) << 16,
-            a.word.get(),
-        ),
-        (Some(None), _) => (1, 0),
-        (None, Some(busy)) => (bit(true, 3) | u64::from(busy.min(255)) << 8, 0),
-        (None, None) => (0, 0),
-    };
-    Ks10Ucycle {
-        cycles: m.cycles,
-        ticks: m.ticks,
-        instructions: m.instructions,
-        upc: u64::from(m.upc),
-        sp: u64::from(m.sp),
-        stack: m.stack.map(u64::from),
-        r: m.alu.reg.map(|w| w.get()),
-        q: m.alu.q.get(),
-        dp: log.dp.get(),
-        sc: u64::from(m.sc),
-        fe: u64::from(m.fe),
-        ir: u64::from(m.ir) << 4 | u64::from(m.ac),
-        xr: u64::from(m.xr) | bit(m.indirect, 4),
-        blocks: u64::from(m.cur_block) | u64::from(m.prev_block) << 3,
-        vma: m.vma.get(),
-        vma_flags: bit(f.user, 0)
-            | bit(f.fetch, 1)
-            | bit(f.physical, 2)
-            | bit(f.previous, 3)
-            | bit(f.io, 4)
-            | bit(f.wru, 5)
-            | bit(f.vector, 6)
-            | bit(f.io_byte, 7)
-            | bit(f.extended, 8),
-        cycle: bit(c.read, 0)
-            | bit(c.write_test, 1)
-            | bit(c.write, 2)
-            | bit(c.cache_inhibit, 3)
-            | bit(m.memory_cycle, 4),
-        mb: m.mb.get(),
-        flags: record::flag_half(m.flags).get(),
-        apr_enables: m.apr_enables.get(),
-        apr_flags: u64::from(m.apr_flags),
-        pi: m.pi.get(),
-        bus: bit(b.io_latch, 0)
-            | bit(b.io_latch_skip, 1)
-            | u64::from(b.io_busy.min(255)) << 8
-            | u64::from(data_at.min(255)) << 16
-            | bit(data_io, 24)
-            | bit(b.reply.is_some(), 25),
-        writes: bit(log.ram_write.is_some(), 0)
-            | bit(log.mem_write.is_some(), 1)
-            | bit(log.page_write, 2)
-            | bit(log.cache_write, 3),
-        ram_address: log.ram_write.map_or(0, u64::from),
-        mem_address: log.mem_write.map_or(0, u64::from),
-        io,
-        io_word,
-        events: bit(log.int_10, 0) | bit(log.corrected, 1),
-        bus_req: u64::from(m.io.requests()),
-        device_writes: device_writes as u64,
-        ram_word: log
-            .ram_write
-            .map_or(0, |a| m.ram_file[usize::from(a)].get()),
-        csl: bit(csl.run, 0)
-            | bit(csl.cont, 1)
-            | bit(csl.execute, 2)
-            | bit(csl.trap_en, 3)
-            | bit(csl.one_ms_en, 4)
-            | bit(csl.cache_en, 5)
-            | bit(csl.io_data_cycle, 6)
-            | bit(csl.halt_loop, 7),
-        latches: bit(m.interrupt_req, 0)
-            | bit(m.one_ms, 1)
-            | bit(m.one_ms_sync, 2)
-            | bit(m.trap_cycle, 3)
-            | bit(m.int_latched, 4)
-            | bit(m.one_ms_latched, 5)
-            | bit(m.nxm_err, 6)
-            | bit(m.bad_data_err, 7)
-            | u64::from(m.bus_requests & 0o177) << 8
-            | bit(m.page_write_en, 16)
-            | bit(m.vma_sweep, 17)
-            | bit(m.xr_prev, 18)
-            | bit(m.pxct.on, 20)
-            | u64::from(m.pxct.bits & 15) << 24,
-        e603: bit(e.func_01, 0)
-            | defined(e.carry_02, 1)
-            | defined(e.carry_out, 2)
-            | defined(e.fl_02, 3)
-            | defined(e.qr_37, 4),
+impl From<&UCycle> for Ks10Ucycle {
+    /// The record of the C interface: each field of the record of the model.
+    fn from(u: &UCycle) -> Self {
+        Ks10Ucycle {
+            cycles: u.cycles,
+            ticks: u.ticks,
+            instructions: u.instructions,
+            upc: u.upc.into(),
+            sp: u.sp.into(),
+            stack: u.stack.map(u64::from),
+            r: u.r.map(W40::get),
+            q: u.q.get(),
+            dp: u.dp.get(),
+            sc: u.sc.into(),
+            fe: u.fe.into(),
+            ir: u.ir.into(),
+            xr: u.xr.into(),
+            blocks: u.blocks.into(),
+            vma: u.vma.get(),
+            vma_flags: u.vma_flags.into(),
+            cycle: u.cycle.into(),
+            mb: u.mb.get(),
+            flags: u.flags.into(),
+            apr_enables: u.apr_enables.get(),
+            apr_flags: u.apr_flags.into(),
+            pi: u.pi.get(),
+            bus: u.bus.into(),
+            writes: u.writes.into(),
+            ram_address: u.ram_address.into(),
+            mem_address: u.mem_address.into(),
+            io: u.io.into(),
+            io_word: u.io_word.get(),
+            events: u.events.into(),
+            bus_req: u.bus_req.into(),
+            device_writes: u.device_writes,
+            ram_word: u.ram_word.get(),
+            csl: u.csl.into(),
+            latches: u.latches.into(),
+            e603: u.e603.into(),
+        }
     }
 }
 
@@ -207,9 +134,9 @@ unsafe fn with_mut(m: *mut Ks10Uop, f: impl FnOnce(&mut Ks10Uop) -> c_int) -> c_
 
 /// Take a stop that `master_reset` or `start_at` left for the next step.
 fn pending_stop(u: &mut Ks10Uop) -> c_int {
-    match u.m.pending_stop.take() {
+    match u.s.machine_mut().pending_stop.take() {
         Some(s) => {
-            u.stop = Some(s.to_string());
+            u.s.set_stop(s.to_string());
             KS10_STOP
         }
         None => KS10_OK,
@@ -225,11 +152,8 @@ pub extern "C" fn ks10_uop_new(fill: u64) -> *mut Ks10Uop {
 /// A model behind the C interface, around `m`.
 fn boxed(m: Machine) -> *mut Ks10Uop {
     Box::into_raw(Box::new(Ks10Uop {
-        m,
-        stop: None,
+        s: Stepper::new(m),
         broken: false,
-        logging: false,
-        device: Vec::new(),
     }))
 }
 
@@ -300,8 +224,8 @@ pub unsafe extern "C" fn ks10_uop_master_reset(m: *mut Ks10Uop) -> c_int {
     // SAFETY: the contract of this function.
     unsafe {
         with_mut(m, |u| {
-            u.m.master_reset();
-            u.stop = None;
+            u.s.machine_mut().master_reset();
+            u.s.clear_stop();
             pending_stop(u)
         })
     }
@@ -318,7 +242,7 @@ pub unsafe extern "C" fn ks10_uop_deposit(m: *mut Ks10Uop, address: u32, word: u
     // SAFETY: the contract of this function.
     unsafe {
         with_mut(m, |u| match W36::new(word) {
-            Some(w) if u.m.memory.set(address as usize, w) => KS10_OK,
+            Some(w) if u.s.deposit(address as usize, w) => KS10_OK,
             _ => KS10_BAD_ARG,
         })
     }
@@ -346,7 +270,7 @@ pub unsafe extern "C" fn ks10_uop_examine(
     if u.broken {
         return KS10_PANIC;
     }
-    let Some(w) = u.m.memory.get(address as usize) else {
+    let Some(w) = u.s.examine(address as usize) else {
         return KS10_BAD_ARG;
     };
     // SAFETY: `word` is not NULL and points to a uint64_t of the caller.
@@ -365,13 +289,13 @@ pub unsafe extern "C" fn ks10_uop_start(m: *mut Ks10Uop, address: u32) -> c_int 
     // SAFETY: the contract of this function.
     unsafe {
         with_mut(m, |u| {
-            if u.stop.is_some() {
+            if u.s.stop_text().is_some() {
                 return KS10_STOP;
             }
-            if address as usize >= u.m.memory.len() {
+            if address as usize >= u.s.machine().memory.len() {
                 return KS10_BAD_ARG;
             }
-            u.m.start_at(address);
+            u.s.machine_mut().start_at(address);
             pending_stop(u)
         })
     }
@@ -393,19 +317,16 @@ pub unsafe extern "C" fn ks10_uop_next_record(
         return KS10_NULL;
     }
     let run = |u: &mut Ks10Uop| {
-        if u.stop.is_some() {
+        if u.s.stop_text().is_some() {
             return KS10_STOP;
         }
-        if u.logging {
-            u.m.memory.log_device_writes(false);
-            u.logging = false;
-        }
+        u.s.log_device_writes(false);
         for _ in 0..max_cycles {
-            if let Err(s) = u.m.step() {
-                u.stop = Some(s.to_string());
+            if let Err(s) = u.s.machine_mut().step() {
+                u.s.set_stop(s.to_string());
                 return KS10_STOP;
             }
-            if let Some(r) = u.m.record.take() {
+            if let Some(r) = u.s.machine_mut().record.take() {
                 // SAFETY: `record` is not NULL and points to a ks10_record of
                 // the caller (the contract of this function).
                 unsafe { record.write(r.into()) };
@@ -429,30 +350,14 @@ pub unsafe extern "C" fn ks10_uop_step(m: *mut Ks10Uop, ucycle: *mut Ks10Ucycle)
     if ucycle.is_null() {
         return KS10_NULL;
     }
-    let run = |u: &mut Ks10Uop| {
-        if u.stop.is_some() {
-            return KS10_STOP;
+    let run = |u: &mut Ks10Uop| match u.s.step() {
+        Ok(c) => {
+            // SAFETY: `ucycle` is not NULL and points to a ks10_ucycle of
+            // the caller (the contract of this function).
+            unsafe { ucycle.write(Ks10Ucycle::from(&c)) };
+            KS10_OK
         }
-        if !u.logging {
-            u.m.memory.log_device_writes(true);
-            u.logging = true;
-        }
-        u.m.log = CycleLog::default();
-        let r = u.m.step();
-        u.device.clear();
-        for a in u.m.memory.take_device_log() {
-            let w = u.m.memory.get(a as usize).map_or(0, W36::get);
-            u.device.push((a, w));
-        }
-        if let Err(s) = r {
-            u.stop = Some(s.to_string());
-            return KS10_STOP;
-        }
-        let log = u.m.log;
-        // SAFETY: `ucycle` is not NULL and points to a ks10_ucycle of the
-        // caller (the contract of this function).
-        unsafe { ucycle.write(self::ucycle(&u.m, &log, u.device.len())) };
-        KS10_OK
+        Err(_) => KS10_STOP,
     };
     // SAFETY: the contract of this function.
     unsafe { with_mut(m, run) }
@@ -469,7 +374,7 @@ pub unsafe extern "C" fn ks10_uop_take_record(m: *mut Ks10Uop, record: *mut Ks10
     if record.is_null() {
         return KS10_NULL;
     }
-    let take = |u: &mut Ks10Uop| match u.m.record.take() {
+    let take = |u: &mut Ks10Uop| match u.s.machine_mut().record.take() {
         Some(r) => {
             // SAFETY: `record` is not NULL and points to a ks10_record of the
             // caller (the contract of this function).
@@ -500,15 +405,15 @@ pub unsafe extern "C" fn ks10_uop_device_writes(
         return 0;
     };
     if !addresses.is_null() && !words.is_null() {
-        for (k, &(a, w)) in u.device.iter().take(size).enumerate() {
+        for (k, &(a, w)) in u.s.device_writes().iter().take(size).enumerate() {
             // SAFETY: k < size, and each pointer points to `size` values.
             unsafe {
                 addresses.add(k).write(u64::from(a));
-                words.add(k).write(w);
+                words.add(k).write(w.get());
             }
         }
     }
-    u.device.len()
+    u.s.device_writes().len()
 }
 
 /// `ks10_uop_set_ram_file` (spec/capi.toml).
@@ -521,10 +426,7 @@ pub unsafe extern "C" fn ks10_uop_set_ram_file(m: *mut Ks10Uop, address: u32, wo
     // SAFETY: the contract of this function.
     unsafe {
         with_mut(m, |u| match W36::new(word) {
-            Some(w) if (address as usize) < RAM_FILE_WORDS => {
-                u.m.ram_file[address as usize] = w;
-                KS10_OK
-            }
+            Some(w) if u.s.set_ram_file(address as usize, w) => KS10_OK,
             _ => KS10_BAD_ARG,
         })
     }
@@ -540,14 +442,7 @@ pub unsafe extern "C" fn ks10_uop_set_alu(m: *mut Ks10Uop, index: u32, value: u6
     // SAFETY: the contract of this function.
     unsafe {
         with_mut(m, |u| match W40::new(value) {
-            Some(v) if index < 16 => {
-                u.m.alu.reg[index as usize] = v;
-                KS10_OK
-            }
-            Some(v) if index == 16 => {
-                u.m.alu.q = v;
-                KS10_OK
-            }
+            Some(v) if u.s.set_alu(index as usize, v) => KS10_OK,
             _ => KS10_BAD_ARG,
         })
     }
@@ -567,10 +462,9 @@ pub unsafe extern "C" fn ks10_uop_set_flags(m: *mut Ks10Uop, flags: u64) -> c_in
     // SAFETY: the contract of this function.
     unsafe {
         with_mut(m, |u| {
-            if flags & !FLAG_BITS != 0 {
+            if flags & !FLAG_BITS != 0 || !u.s.set_flags(Half::wrap(flags)) {
                 return KS10_BAD_ARG;
             }
-            u.m.flags = record::flags_of_half(Half::wrap(flags));
             KS10_OK
         })
     }
@@ -586,7 +480,7 @@ pub unsafe extern "C" fn ks10_uop_millisecond(m: *mut Ks10Uop) -> c_int {
     // SAFETY: the contract of this function.
     unsafe {
         with_mut(m, |u| {
-            u.m.millisecond();
+            u.s.millisecond();
             KS10_OK
         })
     }
@@ -602,13 +496,9 @@ pub unsafe extern "C" fn ks10_uop_set_console(m: *mut Ks10Uop, bits: u64) -> c_i
     // SAFETY: the contract of this function.
     unsafe {
         with_mut(m, |u| {
-            if bits & !0o177 != 0 {
+            if bits & !0o177 != 0 || !u.s.set_console(bits as u32) {
                 return KS10_BAD_ARG;
             }
-            let on = |n: u32| bits >> n & 1 != 0;
-            let c = &mut u.m.csl;
-            (c.run, c.cont, c.execute, c.trap_en) = (on(0), on(1), on(2), on(3));
-            (c.one_ms_en, c.cache_en, c.io_data_cycle) = (on(4), on(5), on(6));
             KS10_OK
         })
     }
@@ -630,7 +520,7 @@ pub unsafe extern "C" fn ks10_uop_stop_text(
     let Some(u) = (unsafe { m.as_ref() }) else {
         return 0;
     };
-    let Some(s) = &u.stop else {
+    let Some(s) = u.s.stop_text() else {
         return 0;
     };
     if !text.is_null() && size > 0 {
@@ -1019,7 +909,7 @@ mod tests {
     fn stop_text() {
         let m = ks10_uop_new(0);
         // SAFETY: from ks10_uop_new.
-        unsafe { (*m).stop = Some("abcdef".into()) };
+        unsafe { (*m).s.set_stop("abcdef".into()) };
         let mut buf: [c_char; 4] = [0x7f; 4];
         assert_eq!(
             unsafe { ks10_uop_stop_text(m, buf.as_mut_ptr(), buf.len()) },

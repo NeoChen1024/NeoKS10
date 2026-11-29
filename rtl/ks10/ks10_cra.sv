@@ -33,13 +33,20 @@ module ks10_cra
     input  logic         clk,
     input  logic         ce,
     input  logic         busy,
-    // The write port of the PS: a microword in the form of
-    // rtl/gen/ks10_cram.mem (bit 0 of MICRO in bit 107). The control RAM
+    // CYCLE_CLOCKS - 1 clocks without a microcycle passed (ks10_seq).
+    input  logic         settled,
+    // The port of the PS (port B of the block RAM): a microword in the form
+    // of rtl/gen/ks10_cram.mem (bit 0 of MICRO in bit 107). The control RAM
     // keeps the bits that the RAM file carries (CRAM_CARRIED); the model
-    // keeps the others, but no function reads them.
+    // keeps the others, but no function reads them. A read gives the word
+    // at cram_addr one clock later.
     input  logic         cram_we,
-    input  logic [10:0]  cram_waddr,
+    input  logic [10:0]  cram_addr,
     input  logic [107:0] cram_wdata,
+    output logic [107:0] cram_rdata,
+    // The read port of the PS for the stack, without a clock.
+    input  logic [3:0]   dbg_stack_index,
+    output logic [11:0]  dbg_stack_data,
     // A page fail in this word: the stack takes the address of the word,
     // and the next address is 7777 [manual] (CRA2 E34, CRA1).
     input  logic         page_fail,
@@ -82,8 +89,7 @@ module ks10_cra
     input  logic         flag_qr_37,
     output logic [107:0] mir,
     output logic [11:0]  upc,
-    output logic [3:0]   sp,
-    output logic [11:0]  stack_out[16]
+    output logic [3:0]   sp
 );
   (* ram_style = "block" *) logic [CRAM_WIDTH-1:0] cram[CRAM_WORDS] = '{default: '0};
   logic [11:0] stack[16] = '{default: 12'd0};
@@ -226,11 +232,17 @@ module ks10_cra
 
   /* verilator lint_off MULTIDRIVEN */
   always_ff @(posedge clk) begin
-    if (cram_we && !busy) cram[cram_waddr] <= cram_wdata & CRAM_CARRIED;
+    if (cram_we && !busy) cram[cram_addr] <= cram_wdata & CRAM_CARRIED;
+    cram_rdata <= cram[cram_addr];
   end
 
+  // While the core is stopped, the reload of mir from upc waits for
+  // `settled`: upc loads at the edge that ends a microcycle, and its path
+  // to the address of the block RAM has CYCLE_CLOCKS clocks (decision 13
+  // of docs/pl-core.md). In a run, the next microcycle starts before
+  // `settled`; mir then keeps the word of upc_next.
   always_ff @(posedge clk) begin
-    if (ce || !busy) mir <= cram[ce ? upc_next[10:0] : upc_q[10:0]];
+    if (ce || (!busy && settled)) mir <= cram[ce ? upc_next[10:0] : upc_q[10:0]];
   end
 
   always_ff @(posedge clk) begin
@@ -246,5 +258,5 @@ module ks10_cra
   end
   /* verilator lint_on MULTIDRIVEN */
 
-  assign stack_out = stack;
+  assign dbg_stack_data = stack[dbg_stack_index];
 endmodule

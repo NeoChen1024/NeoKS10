@@ -9,7 +9,7 @@
 //
 // The runs: the power-up sequence to the halt loop, then for each case of
 // the case file (written by emu/ks10-core-uop/examples/cosim_cases.rs from
-// tests/common/cases.rs) the single instruction of tests/instructions.rs:
+// emu/ks10-core-uop/src/cases.rs) the single instruction of tests/instructions.rs:
 // power-up to HALTLP, the ACs, the instruction and its operands, PC in the
 // 2901 register A/PC, a tick of the 1 ms timer, the flags, and CONTINUE
 // without RUN; then the microcode runs to the halt loop again. Both sides
@@ -48,6 +48,7 @@
 //        tb_ks10 --fuzz SEED [--runs N] [--limit N] [--min-cycles N] [--max-wait N]
 //                [--seeds FILE] [--coverage X]
 //        tb_ks10 --directed [--limit N]
+//        tb_ks10 --long-words CRAM
 //   --quick         only the power-up and every eighth case
 //   --case          only the cases whose name contains TEXT
 //   --coverage      print the values of the dispatch, skip, special, RAM
@@ -57,7 +58,9 @@
 //                   fields of the random words (CRAM is not read)
 //   --expect-scope  the check of the scope edge (the cases of
 //                   `scope_cases`): each case must end as NOT RUN, with a
-//                   bit of the octal MASK in the scope bits of the core
+//                   bit of the octal MASK in the scope bits of the core;
+//                   for bit 1 (I/O) and bit 2 (a nonexistent address), the
+//                   model must have the same event in that microcycle
 //   --load-cram     load the control RAM file CRAM (the form of
 //                   rtl/gen/ks10_cram.mem) through the port before each run
 //   --fuzz          random microwords: runs SEED to SEED + N - 1 (--runs,
@@ -68,6 +71,10 @@
 //   --directed      the directed cases of `directed_cases`: small control
 //                   RAMs for words that random words reach seldom; each
 //                   must be equal to the limit (default 50 microcycles)
+//   --long-words    count the words of the control RAM file CRAM that have
+//                   the long form (decision 26 of docs/pl-core.md)
+// In each run, each microcycle must take CYCLE_CLOCKS clocks without the
+// memory clocks, or 2 * CYCLE_CLOCKS for a word of the long form.
 // Exit status 0 if each run is equal at each microcycle (with
 // --expect-scope: if the power-up is equal and each case ends as
 // expected).
@@ -126,6 +133,28 @@ u128 set_field(u128 w, int first, int last, uint64_t v) {
     return (w & ~field_mask(first, last)) | ((u128(v) << (107 - last)) & field_mask(first, last));
 }
 #define FIELD(name) KS10_U_##name##_FIRST, KS10_U_##name##_LAST
+
+// The long form of decision 26 of docs/pl-core.md, from the fields of the
+// word, as the testbench reads the rule there: the D input takes DP before
+// the clock (DBUS 1, or DBUS 3 with DBM 0 to 4), or the RAMADR 7 address
+// takes DBM 0 to 4 and the DBus may take the RAM file (DBUS 2 or 3) for
+// the D input, a RAM file write (FMWRITE, MEM, SPEC/MEM WAIT, SPEC/MEM CLR),
+// IR or XR (SPEC/LOAD IR, SPEC/XR LOAD). Such a word takes 2 * CYCLE_CLOCKS
+// clocks.
+bool long_form(u128 w) {
+    uint64_t lsrc = get_field(w, FIELD(LSRC)), rsrc = get_field(w, FIELD(RSRC));
+    uint64_t dbus = get_field(w, FIELD(DBUS)), dbm = get_field(w, FIELD(DBM));
+    uint64_t spec = get_field(w, FIELD(SPEC)), en = spec >> 3, low = spec & 7;
+    bool d_used = lsrc >= 5 || rsrc >= 5;
+    bool dbm_dp = dbm <= 4;
+    bool used = d_used || get_field(w, FIELD(FMWRITE)) || get_field(w, FIELD(MEM)) ||
+                ((en & 3) && low == 7) || ((en & 6) && low == 1);
+    return (d_used && (dbus == 1 || (dbus == 3 && dbm_dp))) ||
+           (get_field(w, FIELD(RAMADR)) == 7 && dbm_dp && dbus >= 2 && used);
+}
+
+// The microcycles of the long form that the runs compared.
+uint64_t g_long = 0;
 
 // The control RAM file of `make gen` (rtl/gen/ks10_cram.mem): 2048 lines of
 // 27 hex digits.
@@ -364,6 +393,11 @@ struct Run {
     bool nxm = false;  // the core asked for a nonexistent address in this microcycle
     uint32_t nxm_address = 0;
     unsigned scope_bits = 0;  // the scope bits of the core at the end of the run
+    // The scope bits that the events of the model give in the microcycle of
+    // the end of the run: bit 1 for an I/O cycle or a device event, bit 2
+    // when NXM ERR (bit 6 of the latches) goes from 0 to 1. An expected
+    // scope bit 1 or 2 of the core counts only with the same bit here.
+    unsigned model_scope = 0;
     uint64_t last_upc = 0;  // the address of the word of the last microcycle
     uint64_t compared = 0;  // microcycles compared
     uint64_t reads = 0, writes = 0, waits = 0;  // memory requests and their wait clocks
@@ -400,7 +434,7 @@ struct Run {
         for (uint32_t a = 0; a < KS10_CRAM_WORDS; a++) {
             port([&](bool on) {
                 k.cram_we = on;
-                k.cram_waddr = on ? a : (a + 1) % KS10_CRAM_WORDS;
+                k.cram_addr = on ? a : (a + 1) % KS10_CRAM_WORDS;
                 uint64_t hi = c[2 * a], lo = c[2 * a + 1];
                 if (!on) hi = ~hi, lo = ~lo;
                 k.cram_wdata[0] = uint32_t(lo);
@@ -408,6 +442,19 @@ struct Run {
                 k.cram_wdata[2] = uint32_t(hi);
                 k.cram_wdata[3] = uint32_t(hi >> 32) & 0xfff;
             });
+        }
+        // The read of port B gives each word one clock after its address,
+        // with the bits that the control RAM carries.
+        for (uint32_t a = 0; a < KS10_CRAM_WORDS; a++) {
+            k.cram_addr = a;
+            clock();
+            uint64_t lo = uint64_t(k.cram_rdata[1]) << 32 | k.cram_rdata[0];
+            uint64_t hi = uint64_t(k.cram_rdata[3]) << 32 | k.cram_rdata[2];
+            if (lo != (c[2 * a + 1] & KS10_CRAM_CARRIED_LOW) || hi != (c[2 * a] & KS10_CRAM_CARRIED_HIGH)) {
+                std::fprintf(stderr, "FATAL: the read of control RAM word %04o through port B gives "
+                             "%011" PRIx64 "%016" PRIx64 "\n", a, hi, lo);
+                std::exit(1);
+            }
         }
     }
     ~Run() {
@@ -461,12 +508,49 @@ struct Run {
         core->eval();
     }
 
+    // One microcycle of the core. Port B of the control RAM reads the word
+    // at upc in the clock of the step. The clocks of the microcycle without
+    // a memory request, plus the last clock of a write, must be
+    // CYCLE_CLOCKS, or 2 * CYCLE_CLOCKS for the long form (decision 26).
+    bool long_word = false;
+    std::string clock_error;
     bool core_step() {
         nxm = false;
+        clock_error.clear();
+        core->cram_addr = core->o_upc & (KS10_CRAM_WORDS - 1);
         core->step = 1;
         clock();
         core->step = 0;
-        for (int k = 0; k < 10000 && core->busy; k++) clock();
+        u128 w = u128(uint64_t(core->cram_rdata[3]) << 32 | core->cram_rdata[2]) << 64 |
+                 (uint64_t(core->cram_rdata[1]) << 32 | core->cram_rdata[0]);
+        long_word = long_form(w);
+        // The register of the long form loads once, in clock CYCLE_CLOCKS
+        // of the count (`early_load` of ks10_seq), and only in that form.
+        int n = 0, early = 0;
+        bool write = false, early_bad = false;
+        for (int k = 0; k < 10000 && core->busy; k++) {
+            if (core->o_early_load) {
+                early++;
+                early_bad |= !long_word || core->mem_req || n != KS10_CYCLE_CLOCKS - 1;
+            }
+            if (!core->mem_req) n++;
+            else if (core->mem_we) write = true;
+            clock();
+        }
+        early_bad |= core->o_early_load || early != (long_word ? 1 : 0);
+        int expect = (long_word ? 2 : 1) * KS10_CYCLE_CLOCKS;
+        if (early_bad) {
+            char text[160];
+            std::snprintf(text, sizeof text, "upc %04" PRIo64 ": the register of the long form loads %d times%s",
+                          uint64_t(core->o_upc), early, early == 1 ? ", in another clock" : "");
+            clock_error = text;
+        } else if (n + write != expect) {
+            char text[160];
+            std::snprintf(text, sizeof text, "upc %04" PRIo64 ": the microcycle takes %d clocks, not %d%s",
+                          uint64_t(core->o_upc), n + int(write), expect,
+                          long_word ? " (long form)" : "");
+            clock_error = text;
+        }
         return !core->busy;
     }
 
@@ -491,15 +575,34 @@ struct Run {
         if (differ("instructions", u.instructions, c.o_instructions, u)) return false;
         if (differ("upc", u.upc, c.o_upc, u)) return false;
         if (differ("sp", u.sp, c.o_sp, u)) return false;
+        // The stack, the 2901 registers and Q through the read ports of the
+        // PS, without a clock.
         for (int k = 0; k < 16; k++) {
             std::snprintf(f, sizeof f, "stack[%o]", k);
-            if (differ(f, u.stack[k], c.o_stack[k], u)) return false;
+            c.dbg_stack_index = k;
+            c.eval();
+            if (differ(f, u.stack[k], c.dbg_stack_data, u)) return false;
         }
         for (int k = 0; k < 16; k++) {
             std::snprintf(f, sizeof f, "r[%o]", k);
-            if (differ(f, u.r[k], c.o_r[k], u)) return false;
+            c.dbg_alu_index = k;
+            c.eval();
+            if (differ(f, u.r[k], c.dbg_alu_data, u)) return false;
         }
         if (differ("q", u.q, c.o_q, u)) return false;
+        c.dbg_alu_index = 16;
+        c.eval();
+        if (differ("q (read port)", u.q, c.dbg_alu_data, u)) return false;
+        c.dbg_alu_index = 17;
+        c.eval();
+        if (differ("read port index 17", 0, c.dbg_alu_data, u)) return false;
+        // The RAM file through the read port of the PS, at the address of
+        // the write of the microcycle.
+        if (u.writes & 1) {
+            c.ram_addr = uint32_t(u.ram_address);
+            c.eval();
+            if (differ("RAM file (read port)", u.ram_word, c.ram_rdata_ps, u)) return false;
+        }
         if (differ("dp", u.dp, c.o_dp, u)) return false;
         if (differ("sc", u.sc, c.o_sc, u)) return false;
         if (differ("fe", u.fe, c.o_fe, u)) return false;
@@ -571,6 +674,7 @@ struct Run {
     // One microcycle on both sides.
     End step(ks10_ucycle& u) {
         last_upc = u.upc;
+        const bool nxm_before = u.latches & 0100;
         int s = ks10_uop_step(m, &u);
         if (s == KS10_STOP) {
             char text[256];
@@ -588,6 +692,11 @@ struct Run {
             reason = "the core does not end the microcycle";
             return End::Differ;
         }
+        if (!clock_error.empty()) {
+            reason = "microcycle " + std::to_string(u.cycles) + ", " + clock_error;
+            kind = "clocks of the microcycle";
+            return End::Differ;
+        }
         if (nxm && !(core->o_scope & 04)) {
             char text[160];
             std::snprintf(text, sizeof text,
@@ -599,10 +708,13 @@ struct Run {
         }
         if (!in_scope(u)) {
             scope_bits = core->o_scope;
+            model_scope = (u.io || u.io_word || u.events || u.bus_req || u.device_writes ? 02u : 0u) |
+                          ((u.latches & 0100) && !nxm_before ? 04u : 0u);
             return End::Scope;
         }
         if (!compare(u)) return End::Differ;
         compared++;
+        if (long_word) g_long++;
         cov.runs[last_upc & 07777]++;
         if (words) count_word();
         if (u.sp > cov.max_sp) cov.max_sp = u.sp;
@@ -640,7 +752,7 @@ struct Run {
             if (ks10_uop_set_ram_file(m, a, c.ac[a]) != KS10_OK) return bad("set_ram_file");
             port([&](bool on) {
                 k.ram_we = on;
-                k.ram_waddr = a;
+                k.ram_addr = a;
                 k.ram_wdata = c.ac[a];
             });
         }
@@ -810,6 +922,14 @@ struct Uw {
 // without a stop of the model and in the scope of R1, or end the scope
 // with an expected scope bit. The microcode functions are those of
 // `Machine::step_word`.
+// The end of a run outside the scope with one of the scope bits of `mask`:
+// a scope bit 1 or 2 of the core counts only if the model has the same event
+// in that microcycle (Run::model_scope).
+bool scope_end(End e, unsigned bits, unsigned model, unsigned mask) {
+    unsigned hit = bits & mask;
+    return e == End::Scope && hit && (hit & 06u & ~model) == 0;
+}
+
 struct Directed {
     const char* name;
     std::vector<std::pair<uint32_t, u128>> words;
@@ -907,6 +1027,29 @@ std::vector<Directed> directed_cases() {
                       {4, Uw(4).f(FIELD(DEST), 3).w}}});
     }
 
+    // The long form (decision 26 of docs/pl-core.md): the D input and the
+    // RAMADR 7 read address take DP before the clock from its register.
+    // Word 0 loads 2901 register 1 with 000017,,000017 (DBM #). Word 1 (long)
+    // adds D and A with DEST/A, so DP before the clock is A (register 1)
+    // and the DBus is DP: register 2 gets twice register 1. Word 2 writes
+    // register 2 at RAM file address 17 (RAMADR 7 with DBM #). Word 3 (long)
+    // reads the RAM file at the address of DBM 4 (DP SWAP) with DEST/A and A
+    // register 1, address 17, and writes D OR A to register 4: 000037,,000037.
+    // The testbench checks the clocks of each microcycle (core_step).
+    v.push_back({"long form: D input from DP and RAMADR 7 with DP SWAP",
+                 {{0, Uw(1).f(FIELD(AD), 037).f(FIELD(RSRC), 7).f(FIELD(DEST), 1).f(FIELD(B), 1)
+                          .f(FIELD(CLKL), 1).f(FIELD(CLKR), 1).f(FIELD(DBUS), 3).f(FIELD(DBM), 7)
+                          .f(FIELD(NUM), 017).w},
+                  {1, Uw(2).f(FIELD(AD), 005).f(FIELD(RSRC), 5).f(FIELD(DEST), 0).f(FIELD(A), 1)
+                          .f(FIELD(B), 2).f(FIELD(CLKL), 1).f(FIELD(CLKR), 1).f(FIELD(DBUS), 1).w},
+                  {2, Uw(3).f(FIELD(AD), 034).f(FIELD(RSRC), 4).f(FIELD(A), 2).f(FIELD(DEST), 3)
+                          .f(FIELD(FMWRITE), 1).f(FIELD(RAMADR), 7).f(FIELD(DBUS), 1)
+                          .f(FIELD(DBM), 7).f(FIELD(NUM), 017).w},
+                  {3, Uw(4).f(FIELD(AD), 035).f(FIELD(RSRC), 5).f(FIELD(DEST), 0).f(FIELD(A), 1)
+                          .f(FIELD(B), 4).f(FIELD(CLKL), 1).f(FIELD(CLKR), 1).f(FIELD(RAMADR), 7)
+                          .f(FIELD(DBUS), 2).f(FIELD(DBM), 4).w},
+                  {4, Uw(4).f(FIELD(DEST), 3).w}}});
+
     // PF DISP (DBM input 0) without PAGING OK: from power on, the fill 0
     // has PAGE EN 0 and the fill a5a5a5a5a5 VMA PHYSICAL 1. The DBus goes
     // to an AC; the run stays in the scope of R1.
@@ -959,7 +1102,7 @@ int directed_main(uint64_t limit, uint32_t max_wait) {
         Run r(none, waits, max_wait, d.name, cov, &c);
         End e = r.fuzz(limit);
         compared += r.compared;
-        bool ok = d.expect_scope ? e == End::Scope && (r.scope_bits & d.expect_scope)
+        bool ok = d.expect_scope ? scope_end(e, r.scope_bits, r.model_scope, d.expect_scope)
                                  : e == End::Limit;
         if (!ok) {
             failed++;
@@ -969,8 +1112,8 @@ int directed_main(uint64_t limit, uint32_t max_wait) {
         }
     }
     std::printf("tb_ks10 directed fill %" PRIo64 " CYCLE_CLOCKS %d: %zu cases, %d fail; %" PRIu64
-                " microcycles compared\n",
-                FILL, KS10_CYCLE_CLOCKS, cases.size(), failed, compared);
+                " microcycles compared, %" PRIu64 " of the long form\n",
+                FILL, KS10_CYCLE_CLOCKS, cases.size(), failed, compared, g_long);
     return failed == 0 ? 0 : 1;
 }
 
@@ -1025,8 +1168,9 @@ int fuzz_main(const std::vector<uint64_t>& seeds, uint64_t limit, uint64_t min_c
             std::printf("fuzz coverage: %" PRIu64 " microcycles with %s\n", n, c.c_str());
     }
     std::printf("tb_ks10 fuzz fill %" PRIo64 " CYCLE_CLOCKS %d: %zu runs, %" PRIu64
-                " differ; %" PRIu64 " microcycles compared (longest run %" PRIu64 ")\n",
-                FILL, KS10_CYCLE_CLOCKS, seeds.size(), differed, compared, longest);
+                " differ; %" PRIu64 " microcycles compared (longest run %" PRIu64 "), %" PRIu64
+                " of the long form\n",
+                FILL, KS10_CYCLE_CLOCKS, seeds.size(), differed, compared, longest, g_long);
     if (compared < min_cycles) {
         std::printf("FAIL: %" PRIu64 " microcycles compared, fewer than --min-cycles %" PRIu64 "\n",
                     compared, min_cycles);
@@ -1051,6 +1195,7 @@ int main(int argc, char** argv) {
     uint64_t fuzz_seed = 1, fuzz_runs = 100, limit = 20000, min_cycles = 0;
     const char* seeds_path = nullptr;
     bool directed = false;
+    const char* long_path = nullptr;
     for (int i = 1; i < argc; i++) {
         if (!std::strcmp(argv[i], "--cases") && i + 1 < argc) cases_path = argv[++i];
         else if (!std::strcmp(argv[i], "--seed") && i + 1 < argc) seed = std::strtoull(argv[++i], nullptr, 0);
@@ -1072,13 +1217,28 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--min-cycles") && i + 1 < argc) min_cycles = std::strtoull(argv[++i], nullptr, 0);
         else if (!std::strcmp(argv[i], "--seeds") && i + 1 < argc) seeds_path = argv[++i];
         else if (!std::strcmp(argv[i], "--directed")) directed = true;
+        else if (!std::strcmp(argv[i], "--long-words") && i + 1 < argc) long_path = argv[++i];
         else if (argv[i][0] == '+') continue;  // Verilator arguments
         else {
             std::fprintf(stderr, "usage: tb_ks10 --cases FILE [--seed N] [--quick] [--case TEXT] [--max-wait N] [--coverage CRAM] [--expect-scope MASK] [--load-cram CRAM]\n"
                                  "       tb_ks10 --fuzz SEED [--runs N] [--limit N] [--min-cycles N] [--max-wait N] [--seeds FILE]\n"
-                                 "       tb_ks10 --directed [--limit N]\n");
+                                 "       tb_ks10 --directed [--limit N]\n"
+                                 "       tb_ks10 --long-words CRAM\n");
             return 2;
         }
+    }
+    if (long_path) {
+        // The words of a control RAM with the long form (decision 26).
+        Cram c = read_cram(long_path);
+        unsigned used = 0, longs = 0;
+        for (int a = 0; a < KS10_CRAM_WORDS; a++) {
+            u128 w = u128(c[2 * a]) << 64 | c[2 * a + 1];
+            if (w == 0) continue;
+            used++;
+            if (long_form(w)) longs++;
+        }
+        std::printf("%s: %u words that are not 0, %u of the long form\n", long_path, used, longs);
+        return 0;
     }
     if (directed) return directed_main(limit == 20000 ? 50 : limit, max_wait);
     if (fuzz) {
@@ -1116,17 +1276,18 @@ int main(int argc, char** argv) {
     std::vector<std::string> not_run;
     int unexpected = 0;  // --expect-scope: cases that did not end as expected
     // --expect-scope: a case must end outside the scope with a bit of the mask.
-    auto expected = [&](const std::string& name, End e, const std::string& why, unsigned bits) {
+    auto expected = [&](const std::string& name, End e, const std::string& why, unsigned bits,
+                        unsigned model) {
         runs++;
-        if (e == End::Scope && (bits & expect_mask)) {
+        if (scope_end(e, bits, model, expect_mask)) {
             passed++;
-            std::printf("SCOPE [%s] fill %" PRIo64 ": scope bits %02o: %s\n", name.c_str(), FILL,
-                        bits, why.c_str());
+            std::printf("SCOPE [%s] fill %" PRIo64 ": scope bits %02o, of the model %02o: %s\n",
+                        name.c_str(), FILL, bits, model, why.c_str());
         } else {
             unexpected++;
             std::printf("FAIL [%s] fill %" PRIo64 ": not the end outside the scope with scope bits %02o"
-                        " (end %d, scope bits %02o): %s\n",
-                        name.c_str(), FILL, expect_mask, int(e), bits, why.c_str());
+                        " (end %d, scope bits %02o, of the model %02o): %s\n",
+                        name.c_str(), FILL, expect_mask, int(e), bits, model, why.c_str());
         }
         std::fflush(stdout);
     };
@@ -1162,7 +1323,7 @@ int main(int argc, char** argv) {
         if (only && c.name.find(only) == std::string::npos) continue;
         Run r(cf, rng, max_wait, c.name, cov, cram);
         End e = r.single(c);
-        if (expect) expected(c.name, e, r.reason, r.scope_bits);
+        if (expect) expected(c.name, e, r.reason, r.scope_bits, r.model_scope);
         else report(c.name, e, r.reason);
         count(r);
     }
@@ -1174,11 +1335,11 @@ int main(int argc, char** argv) {
     if (coverage) print_coverage(coverage, cov);
     std::printf("tb_ks10 fill %" PRIo64 " CYCLE_CLOCKS %d seed %" PRIu64 "%s"
                 ": %d runs, %d %s, %d differ, %zu not run; %" PRIu64
-                " microcycles compared; memory: %" PRIu64 " reads, %" PRIu64 " writes, %" PRIu64
-                " wait clocks\n",
+                " microcycles compared, %" PRIu64 " of the long form; memory: %" PRIu64 " reads, %" PRIu64
+                " writes, %" PRIu64 " wait clocks\n",
                 FILL, KS10_CYCLE_CLOCKS, seed, load_path ? " (control RAM loaded)" : "", runs, passed,
                 expect ? "as expected" : "equal at each microcycle", differed + unexpected,
-                not_run.size(), microcycles, reads, writes, waits);
+                not_run.size(), microcycles, g_long, reads, writes, waits);
     // NOT RUN is not a pass (AGENTS.md: a skip is not a pass).
     return differed == 0 && unexpected == 0 && not_run.empty() ? 0 : 1;
 }
