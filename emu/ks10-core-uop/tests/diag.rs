@@ -163,7 +163,7 @@ fn one(
             if end != End::Done {
                 return Err(format!("{name}: {end:?}, not at test 9\n{out}"));
             }
-            if out.contains("ERROR") {
+            if has_error(&out) {
                 return Err(format!("{name}: an error message\n{out}"));
             }
             Ok(format!(
@@ -186,7 +186,7 @@ fn one(
             if end != End::Done {
                 return Err(format!("{name}: {end:?}\n{out}"));
             }
-            if out.contains("ERROR") {
+            if has_error(&out) {
                 return Err(format!("{name}: an error message\n{out}"));
             }
             Ok(format!(
@@ -195,6 +195,13 @@ fn one(
             ))
         }
     }
+}
+
+/// An error message in the CTY output. The help text of DSKDA has the
+/// word too: "^E PRINT ERROR PC AND TOTAL ERRORS" (DSKDAM.MAC).
+fn has_error(out: &str) -> bool {
+    out.replace("PRINT ERROR PC AND TOTAL ERRORS", "")
+        .contains("ERROR")
 }
 
 /// The answers to the questions of SUBSM.
@@ -365,4 +372,34 @@ fn smcpu_dec_v123() {
 fn smcpu_dec_v130() {
     let cram = env_file("KS10_UCODE_V130", "ks10.uld").and_then(|(p, u)| dec_cram(&p, &u));
     smcpu_dec("DEC microcode V130", cram);
+}
+
+/// DSKDA, the processor and memory reliability test, on the DEC
+/// microcode V117: under SUBSM, to the end of the first pass (DSKDA.TXT
+/// of the KLAD sources, 3.2 and 3.3). It is not in SMCPU.CMD. The right
+/// half switches are INHBLT (010000, DSKDAT.MAC): the BLT test waits for
+/// a tick of the 1 ms clock, then expects the next tick in a BLT of 2001
+/// (octal) words (DSKDAM.MAC, BLTTST). The device time of the model
+/// counts instructions, so no tick comes in an instruction.
+#[test]
+fn dskda_dec_v117() {
+    let cram = dir()
+        .ok_or_else(|| "KS10_DIAG_DIR is not set".to_string())
+        .and_then(|d| {
+            dec_cram(
+                &d.join("diagnostics..ks10.ram"),
+                &d.join("diagnostics..ks10.uld"),
+            )
+        });
+    let (Some(d), Ok(cram)) = (dir(), cram) else {
+        println!("SKIPPED: DSKDA: KS10_DIAG_DIR is not set");
+        return;
+    };
+    let jobs = [(
+        "DSKDA".to_string(),
+        How::Subsm("000000"),
+        "010000".to_string(),
+        1,
+    )];
+    run_jobs(Ucode::Dec(&cram), &d, &jobs);
 }

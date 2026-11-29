@@ -1672,6 +1672,22 @@ of the program, so it changes only if the program takes another path. Tests of t
 - With the V130 RAM file of KS10FPGA (bit 35 lost), DSKAA to DSKAH stop
   at the second instruction.
 
+DSKDA, the processor and memory reliability test, is not in SMCPU.CMD.
+`tests/diag.rs` runs it on V117 under SUBSM, to `END PASS 1.`
+(`DSKDA.TXT` of the KLAD sources, 3.2 and 3.3) **[measured]**
+2026-11-29:
+
+- With all switches 0, the pass ended with one error message:
+  "INTERRUPT DID NOT OCCUR DURING BLT". The test waits for a tick of
+  the 1 ms clock, enables its interrupt, and expects the next tick in a
+  BLT of 2001 (octal) words (`DSKDAM.MAC`, `BLTTST`). The device time of
+  the model counts instructions and runs the clock at instruction
+  boundaries, so no tick comes in an instruction.
+- With the right half switch `INHBLT` (010000, `DSKDAT.MAC`), which skips
+  that test, DSKDA printed `END PASS 1.` with no error message after
+  121372078 instructions. Its random instructions, arithmetic,
+  interrupt, NXM and memory tests passed.
+
 ## Field tables
 
 `spec/gen_microcode.py` takes from the assembly of `spec/micro.py`:
