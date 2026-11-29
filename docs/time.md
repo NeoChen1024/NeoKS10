@@ -171,8 +171,6 @@ model at each instruction use that time on both sides.
 3. The form of the records: a record of today has the rate; a record of
    the new form has `tick_ns`. Old records then need a
    conversion or the old time base.
-4. The default mode of the PL for daily use: the wall clock without a
-   governor (fast, as the ITS build needs), or with one.
 
 ## Points decided
 
@@ -184,6 +182,9 @@ Design decisions of 2026-11-29:
    the KS10 memory ("Memory in device time").
 3. The work on the model and `ks10-machine` follows the merge of the
    branch of the DEC microcode.
+4. The PL runs daily use with the wall clock and no governor: the guest
+   gets the full speed of the core, as the ITS build needs. The
+   governor is an option.
 
 ## Work
 
