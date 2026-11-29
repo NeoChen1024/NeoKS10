@@ -24,7 +24,7 @@
 //!   (docs/csl-registers.md, U3).
 //! - While the KS10 clock is stopped, the devices of the KS10 get their
 //!   time from the board (`Ks10::idle_to`), and INT 10 waits in E171
-//!   (docs/console-interface.md).
+//!   (docs/csl-model.md).
 //!
 //! A function or a register that the model does not have stops the run.
 

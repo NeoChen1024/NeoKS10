@@ -15,7 +15,7 @@
 //!   cleared word 32. The 8080 program deposits each character in word 32
 //!   and does not wait for the KS10 to take the one before (hcore.m80,
 //!   `TENCHR`), so input without this wait loses characters, on the board
-//!   as in the model (docs/console-interface.md). There is no other wait:
+//!   as in the model (docs/csl-model.md). There is no other wait:
 //!   the line gives the speed.
 //!
 //! The waits are a choice of the tests, not a part of the board: the board

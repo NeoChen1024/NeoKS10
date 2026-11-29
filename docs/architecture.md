@@ -89,7 +89,7 @@ PS to the region").
 | Software processor | `emu/ks10-core-soft` | The interpreter of the full instruction set ([`emulator.md`](emulator.md), "Processor model") |
 | Microcode-level model | `emu/ks10-core-uop` | The data path and the assembled ITS microcode, or a DEC microcode that the console loads ([`microcode-model.md`](microcode-model.md)) |
 | C interface | `emu/ks10-capi` | A static library of the microcode-level model, for the co-simulation and the PL bridge |
-| CSL board model | `emu/ks10-csl` | For tests only: a model of the CSL board that runs the DEC console program. With `ks10-core-uop`, it boots ITS from the disk to `IN OPERATION` ([`console-interface.md`](console-interface.md)) |
+| CSL board model | `emu/ks10-csl` | For tests only: a model of the CSL board that runs the DEC console program. With `ks10-core-uop`, it boots ITS from the disk to `IN OPERATION` ([`csl-model.md`](csl-model.md)) |
 | PL access | `emu/plio` | The access of the PS to the PL on Linux: the register window, the reserved memory region and the width of the HP ports |
 | Memory path test | `emu/memprobe`, `rtl/memprobe/` | The program and the logic of the memory path test ([`mem-path-experiment.md`](mem-path-experiment.md)) |
 | Emulator program | `emu/neoks10` | Configuration, operator console, control socket, scripts, the host side of the devices and the creation of new images ([`emulator.md`](emulator.md)) |
@@ -183,7 +183,8 @@ decisions.
 | [`pl-core.md`](pl-core.md) | The first core in the PL and its interface to `neoks10` |
 | [`memory-word.md`](memory-word.md) | The storage word in the PS memory, the ECC of the KS10 and the watch registers |
 | [`checkpoint.md`](checkpoint.md) | Checkpoints: contents, loading, test items |
-| [`console-interface.md`](console-interface.md) | The effects of the high-level console, against the DEC 8080 program, and the model of the CSL board |
+| [`console-interface.md`](console-interface.md) | The effects of the high-level console, against the DEC 8080 program, and the plan of their comparison |
+| [`csl-model.md`](csl-model.md) | The model of the CSL board (`emu/ks10-csl`), for tests only: the 8080 program, the model, the results |
 
 **Proposals.** These documents are partly decided.
 

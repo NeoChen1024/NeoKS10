@@ -26,8 +26,7 @@ The document has five parts:
   its reason. The other parts refer to the numbers.
 
 For tests only, `emu/ks10-csl` runs the DEC 8080 console program on the
-model ([`console-interface.md`](console-interface.md),
-[`emulator.md`](emulator.md)).
+model ([`csl-model.md`](csl-model.md)).
 
 ## The microcode of the ITS build
 
@@ -1210,7 +1209,7 @@ time base. Until it is made, this section gives the time base.
   function.
 - The model of the CSL board (`emu/ks10-csl`) calls `idle`, because the
   8080 starts the disk transfers of the boot before the KS10 clock runs
-  ([`console-interface.md`](console-interface.md)). With `csl_model`,
+  ([`csl-model.md`](csl-model.md), decision 3). With `csl_model`,
   the 8080 program serves the CTY, and the CTY service of the model does
   not run.
 

@@ -11,8 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-# The 8080 of the board (docs/console-interface.md, design decision
-# 2026-11-28).
+# The 8080 of the board (docs/csl-model.md, design decision 2).
 x80-core = "0.1.0"
 ks10-core-uop = { path = "../ks10-core-uop" }
 ks10-machine = { path = "../ks10-machine" }

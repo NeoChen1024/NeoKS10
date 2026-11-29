@@ -1,8 +1,8 @@
 //! The CSL board: the 8080, its ROM and RAM, the two 8251 USARTs, and the
 //! I/O ports that go to the KS10.
 //!
-//! The 8080 is the crate `x80-core` (design decision 2026-11-28,
-//! docs/console-interface.md). Time counts in 8080 states.
+//! The 8080 is the crate `x80-core` (docs/csl-model.md, design decision
+//! 2). Time counts in 8080 states.
 //!
 //! The ports of the KS10 go to `ks10::Interface`, and through it to a
 //! `Ks10`. Each write to them goes into a log for the tests. A port, an

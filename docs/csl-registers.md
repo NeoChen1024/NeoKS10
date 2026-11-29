@@ -10,7 +10,7 @@ the Intel data sheets has **[manual]** with a page of 98-153B (Intel
 statements from data sheets are not in a source of this project. Each
 of them points to U9 in "Items that the drawings do not settle". The
 model in `emu/ks10-csl/src/ks10.rs` uses these tables;
-[`console-interface.md`](console-interface.md) gives the model, and
+[`csl-model.md`](csl-model.md) gives the model, and
 [`unknowns.md`](unknowns.md) the open items.
 
 Read on 2026-11-28 from renders of the PDF at 220 to 600 dpi.

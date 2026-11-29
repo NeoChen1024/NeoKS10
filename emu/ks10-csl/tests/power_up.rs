@@ -96,7 +96,7 @@ fn writes(c: &Csl<Detached>) -> Vec<(u8, u8)> {
 }
 
 /// A character time for the second run: about one character of 11 bits
-/// at 9600 baud with an 8080 state of 610 ns (docs/console-interface.md).
+/// at 9600 baud with an 8080 state of 610 ns (docs/csl-model.md).
 /// An example for the test: the baud rate of the board is open
 /// (docs/unknowns.md).
 const SLOW: u64 = 1877;
