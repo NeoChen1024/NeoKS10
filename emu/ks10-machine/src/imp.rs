@@ -13,6 +13,7 @@
 
 use crate::devregs::{Instance, lhdh as l};
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Imp {
     pub inst: Instance,
     /// The program bits of the two CSRs (IE, A17, A16, and SE and HRC on

@@ -49,6 +49,8 @@ source.
    - `spec/regmap.*` is the only definition of the PS/PL interface.
    - `spec/capi.*` is the only definition of the C interface of the
      microcode-level model.
+   - `spec/state.*` is the only list of the processor state of a
+     checkpoint.
    - `spec/impldef.*` is the only list of the behaviours in which the
      implementations differ, with the choice of each core
      (`docs/conformance.md` gives the levels A, B and C).
@@ -93,7 +95,7 @@ Each statement about the machine in `docs/` or in a code comment has a mark.
 
 | Path | Contents |
 |---|---|
-| `spec/` | Instruction table, register map (`regmap.toml`), the C interface (`capi.toml`), the implementation differences (`impldef.toml`), and their generators. `micro.py` is the microcode assembler |
+| `spec/` | Instruction table, register map (`regmap.toml`), the C interface (`capi.toml`), the implementation differences (`impldef.toml`), the processor state of a checkpoint (`state.toml`), and their generators. `micro.py` is the microcode assembler |
 | `emu/` | The Rust workspace: emulator, software processor, image tools. `pdp10` has the word type, the instruction tables and the implementation differences from `spec/`. `ks10-machine` is the machine around the processor: the memory size, the Unibus adapters, the devices, the 8080 console and boot commands. `ks10-core-soft` is the software processor. `ks10-core-uop` is the microcode-level model. `ks10-capi` is its C interface, a static library. `ks10-csl` is the CSL board with the DEC 8080 console program, for tests only. `plio` is the access to the PL. `memprobe` is the program of the memory path test. `neoks10` is the program `neoks10`: configuration, operator console, control socket, scripts |
 | `rtl/` | SystemVerilog: core, memory bridge, panel. `rtl/memprobe/` is the test design of the memory path. `rtl/gen/` has generated files |
 | `tb/` | Verilator co-simulation, mutation scripts (`mutate.py`), SymbiYosys proofs. `tb/memprobe/` tests `rtl/memprobe/`. `tb/capi/` is a C++ caller of the C interface. `tb/gen/` has generated files |
@@ -117,7 +119,8 @@ directory that `.gitignore` excludes.
 field definitions of the ITS microcode, and `emu/ks10-core-uop/src/ucode.rs`
 from the microcode that `spec/micro.py` assembles. It writes
 `tb/gen/ks10_capi.h` and `emu/ks10-capi/src/capi.rs` from `spec/capi.toml`,
-and `docs/impldef.md` from `spec/impldef.toml`.
+`docs/impldef.md` from `spec/impldef.toml`, and
+`emu/ks10-machine/src/state.rs` and `docs/state.md` from `spec/state.toml`.
 It also writes `docs/console.md` from the command table
 of `emu/neoks10`. These files are in git, so that a build does not need
 the generators. Do not edit them. If they are not current, `make check`
@@ -158,7 +161,7 @@ fails.
   build of the test programs. It continues after a failure and prints the
   output of each job together. A commit message can name it in place of
   these four rows. `make diag` and `make its-boot` are also `diag-soft`,
-  `diag-uop`, `its-boot-soft` and `its-boot-neoks10`.
+  `diag-uop`, `its-boot-soft`, `its-boot-neoks10` and `its-checkpoint`.
 - `make mips KS10_ITS_DISK=<rp0.dsk>` runs the fixed workload of
   `tests/mips/` three times and prints the rate of the soft core in
   MIPS. `MIPS_CPU=uop` measures the microcode-level model. Give its

@@ -37,7 +37,7 @@ pub const OUTPUT_DELAY: u64 = 1000;
 /// same estimate.
 pub const INPUT_GAP: u64 = 1000;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Console {
     /// Characters from the host that the 8080 has not yet given to the
     /// KS10.

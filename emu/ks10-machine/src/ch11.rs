@@ -28,6 +28,7 @@ pub const XMT_TIME: u64 = 1000;
 /// The words of the hardware buffers: 512 bytes of data and 3 more.
 const BUFFER: usize = 256 + 3;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Ch11 {
     pub inst: Instance,
     /// The host number (ITS config.202: MYCHAD).

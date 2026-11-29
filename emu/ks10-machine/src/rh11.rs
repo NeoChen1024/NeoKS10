@@ -52,6 +52,7 @@ const SECTORS: u32 = rp06::CYLINDERS * rp06::TRACKS * rp06::SECTORS;
 pub const IMAGE_BYTES: u64 = SECTORS as u64 * WORDS as u64 * 8;
 
 /// One RP06 drive.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Rp06 {
     /// The function and GO of CS1 (bits 0 to 5).
     pub cmd: u16,
@@ -67,6 +68,7 @@ pub struct Rp06 {
     pub vv: bool,
     /// A positioning command is running (PIP).
     pub pip: bool,
+    #[serde(skip)]
     pub file: Option<File>,
     pub read_only: bool,
     /// The number of the last command that waits for an event; an event
@@ -192,6 +194,7 @@ impl Default for Rp06 {
 }
 
 /// The RH11 controller.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Rh11 {
     pub inst: Instance,
     /// The controller bits of CS1: TRE, MCPE, A17, A16, RDY, IE.

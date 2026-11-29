@@ -65,7 +65,9 @@ const MARK: u32 = 0;
 const MAX_RECORD: u32 = 0o777777;
 
 /// One TU45 transport with its tape image.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Transport {
+    #[serde(skip)]
     pub file: Option<File>,
     pub read_only: bool,
     /// The byte position in the image.
@@ -181,6 +183,7 @@ enum Rec {
 }
 
 /// The RH11 controller with its TM03 formatter.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Tm03 {
     pub inst: Instance,
     /// The controller bits of CS1: TRE, MCPE, A17, A16, RDY, IE.

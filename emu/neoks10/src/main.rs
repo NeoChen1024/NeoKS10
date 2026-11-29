@@ -1,5 +1,6 @@
 //! The program `neoks10` (docs/emulator.md, "Command line").
 
+mod checkpoint;
 mod cmd;
 mod config;
 mod control;
@@ -21,6 +22,7 @@ const USAGE: &str = "\
 usage: neoks10 run [CONFIG] [--control PATH | --no-control] [--record FILE]
                    [--replay FILE] [--script FILE] [--pace normal|fast|realtime]
                    [--no-idle] [--cpu soft|uop] [--mips N] [--stats]
+                   [--checkpoint FILE]
        neoks10 console [--control PATH]
        neoks10 ctl [--control PATH] [--json] COMMAND...
        neoks10 help [--markdown]
@@ -42,6 +44,10 @@ instructions for each µs of virtual time (default 1, at most 3 decimals,
 up to 1000): it sets the rate of the clock in `fast` and `realtime`, and of
 the idle passes in `normal`. Both override `[machine]` of CONFIG. A replay
 takes both from its record.
+`--checkpoint FILE` starts the run from a checkpoint (`checkpoint save`):
+it takes the images, the rate and the state from it, so CONFIG and the
+options must not give images, a boot or a rate. A writable image runs on
+a working copy FILE.diskN.run, made again at each load.
 `image create` makes a new empty image; the file must not exist.";
 
 fn main() {
@@ -88,6 +94,7 @@ struct RunArgs {
     no_control: bool,
     script: Option<PathBuf>,
     stats: bool,
+    checkpoint: Option<PathBuf>,
 }
 
 fn run_args(args: &[String]) -> Result<RunArgs, String> {
@@ -103,6 +110,7 @@ fn run_args(args: &[String]) -> Result<RunArgs, String> {
         no_control: false,
         script: None,
         stats: false,
+        checkpoint: None,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -129,6 +137,7 @@ fn run_args(args: &[String]) -> Result<RunArgs, String> {
             "--control" => r.control = Some(value("--control")?),
             "--no-control" => r.no_control = true,
             "--script" => r.script = Some(value("--script")?),
+            "--checkpoint" => r.checkpoint = Some(value("--checkpoint")?),
             "--trace" => {
                 return Err(format!("{a} is not in this version yet"));
             }
@@ -217,6 +226,17 @@ fn run(args: &[String]) -> Result<i32, String> {
     if !e.replaying() {
         let kind = a.cpu.or(cfg.machine.cpu).unwrap_or_default();
         e.input(Input::Cpu(kind))?;
+        if let Some(p) = &a.checkpoint {
+            if a.per_ms.or(cfg.machine.instructions_per_ms).is_some()
+                || !cfg.disk.is_empty()
+                || !cfg.tape.is_empty()
+                || cfg.boot.is_some()
+            {
+                return Err("--checkpoint takes the images, the boot and the rate from the checkpoint; the configuration and the options must not give them".into());
+            }
+            let path = std::path::absolute(p).map_err(|x| x.to_string())?;
+            e.input(Input::Load { path, sha256: None })?;
+        }
         if let Some(n) = a.per_ms.or(cfg.machine.instructions_per_ms) {
             e.input(Input::Rate { per_ms: n })?;
         }

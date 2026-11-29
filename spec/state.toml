@@ -1,0 +1,186 @@
+# The processor state of a checkpoint (docs/checkpoint.md). This file is
+# the only list of it (AGENTS.md, "Sources of truth"). spec/gen_state.py
+# checks it and writes the Rust form (emu/ks10-machine/src/state.rs) and
+# docs/state.md.
+#
+# The list has the state that each processor of this project has at an
+# instruction boundary, with the meaning that the ITS microcode gives it.
+# It has no state of one implementation: not the page table of the pager,
+# not the cache directory, not a register of the data path that the
+# microcode does not keep between instructions (docs/checkpoint.md,
+# "Contents").
+#
+# field:
+#   name    lower case, digits and "_"
+#   kind    "word" (36 bits), "half" (18 bits), "bits" (an unsigned
+#           number of `width` bits), "flag" (one bit), "count" (a 64-bit
+#           count of the host, not a guest value)
+#   width   for "bits": 1 to 16
+#   count   the number of values (default 1)
+#   doc     the meaning
+#   source  where the ITS microcode keeps it, with an evidence mark
+#
+# The state hash: FNV-1a 64 (the offset basis and prime of
+# `algorithm`) over the bytes of each value in the order of this file,
+# each value as 8 bytes, least significant first, then over each word of
+# the memory in the same form. A checkpoint and a test item give it
+# (docs/checkpoint.md, "A test item").
+
+[hash]
+algorithm = "fnv-1a-64"
+offset_basis = 0xcbf29ce484222325
+prime = 0x00000100000001b3
+
+[[field]]
+name = "ac"
+kind = "word"
+count = 128
+doc = "The accumulators of the 8 AC blocks: AC k of block b is value 16 b + k."
+source = "[microcode] ks10.47, the RAM file locations 0 to 177 (the AC blocks)"
+
+[[field]]
+name = "pc"
+kind = "half"
+doc = "The PC of the next instruction."
+source = "[microcode] ks10.47, the 2901 register PC"
+
+[[field]]
+name = "flags"
+kind = "half"
+doc = "The left half of a PC word: the program flags in bits 0 to 12."
+source = "[microcode] ks10.47, DBUS/PC FLAGS (\"PC FLAGS IN LEFT HALF\"), SPEC/FLAGS; [manual] M8620-0-DPE9 rev A1, E209, E210, E305 (the flag register)"
+
+[[field]]
+name = "oneproc"
+kind = "bits"
+width = 2
+doc = "The one-proceed state: 0 off, 1 armed by JRSTF (the next instruction runs), 2 running (trap before the next instruction)."
+source = "[microcode] ks10.47, FLG.1PROC and FLG.2PROC; simple.42 uses them"
+
+[[field]]
+name = "apr_enables"
+kind = "bits"
+width = 8
+doc = "The enables of the APR flags (RDAPR bits 6 to 13)."
+source = "[microcode] inout.50, WRAPR"
+
+[[field]]
+name = "apr_flags"
+kind = "bits"
+width = 8
+doc = "The APR flags (RDAPR bits 24 to 31)."
+source = "[microcode] inout.50, WRAPR, RDAPR"
+
+[[field]]
+name = "apr_level"
+kind = "bits"
+width = 3
+doc = "The PI level of the APR interrupt (RDAPR bits 33 to 35)."
+source = "[microcode] inout.50, WRAPR"
+
+[[field]]
+name = "pi_on"
+kind = "flag"
+doc = "The PI system is on (RDPI bit 28)."
+source = "[microcode] inout.50, WRPI, RDPI"
+
+[[field]]
+name = "pi_active"
+kind = "bits"
+width = 7
+doc = "The active PI levels (RDPI bits 29 to 35; bit 7 - n is level n)."
+source = "[microcode] inout.50, WRPI, RDPI"
+
+[[field]]
+name = "pi_requested"
+kind = "bits"
+width = 7
+doc = "The program requests of WRPI (RDPI bits 11 to 17; bit 7 - n is level n)."
+source = "[microcode] inout.50, WRPI, RDPI"
+
+[[field]]
+name = "pi_in_progress"
+kind = "bits"
+width = 7
+doc = "The PI levels in progress (RDPI bits 21 to 27; bit 7 - n is level n)."
+source = "[microcode] inout.50, WRPI, RDPI"
+
+[[field]]
+name = "paging"
+kind = "flag"
+doc = "The pager and the traps are enabled."
+source = "[microcode] ks10.47, WORK[APR] bits 2.5 and 2.4 (WREBR)"
+
+[[field]]
+name = "ebr"
+kind = "word"
+doc = "The EBR as the microcode keeps it (the WREBR operand shifted left 9 places)."
+source = "[microcode] ks10.47, WORK[EBR] (location 10); inout.50, WREBR"
+
+[[field]]
+name = "ubr"
+kind = "word"
+doc = "The UBR: the current AC block in bits 6 to 8, the previous block in bits 9 to 11, the UPT address in bits 16 to 35."
+source = "[microcode] ks10.47, WORK[UBR] (location 11); inout.50, WRUBR"
+
+[[field]]
+name = "dbr"
+kind = "word"
+count = 4
+doc = "The ITS page table pointers DBR1 to DBR4."
+source = "[microcode] ks10.47, WORK[DBR1] to WORK[DBR4] (locations 215 to 220); inout.50, LDBRn"
+
+[[field]]
+name = "hsb"
+kind = "word"
+doc = "The address of the halt status block."
+source = "[microcode] ks10.47, WORK[HSBADR] (location 227); inout.50, WRHSB"
+
+[[field]]
+name = "pcst"
+kind = "word"
+doc = "The AOBJN pointer of the PC sample table."
+source = "[microcode] ks10.47, WORK[PCST] (location 233)"
+
+[[field]]
+name = "time"
+kind = "word"
+count = 2
+doc = "The time base without the hardware part: the high and the low 36 bits."
+source = "[microcode] ks10.47, WORK[TIME0] and WORK[TIME1] (locations 300 and 301)"
+
+[[field]]
+name = "period"
+kind = "word"
+doc = "The interval of the interval timer."
+source = "[microcode] ks10.47, WORK[PERIOD] (location 302)"
+
+[[field]]
+name = "ttg"
+kind = "word"
+doc = "The time to go to the next interval interrupt."
+source = "[microcode] ks10.47, WORK[TTG] (location 303)"
+
+[[field]]
+name = "quantum"
+kind = "word"
+doc = "The ITS quantum counter."
+source = "[microcode] ks10.47, WORK[QUAN] (location 304)"
+
+[[field]]
+name = "count"
+kind = "count"
+doc = "The instructions done: the device time of the processor."
+source = "[estimate] the time base of the emulators (docs/emulator.md, \"Time\"), not a microcode value"
+
+[[field]]
+name = "last_tick"
+kind = "count"
+doc = "The count of the last tick of the 1 ms clock."
+source = "[estimate] the time base of the emulators (docs/emulator.md, \"Time\")"
+
+[[field]]
+name = "per_ms"
+kind = "count"
+doc = "Instructions in one millisecond of the 1 ms clock."
+source = "[estimate] the rate of virtual time (docs/emulator.md, \"Time\")"

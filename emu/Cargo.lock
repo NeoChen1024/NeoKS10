@@ -228,6 +228,8 @@ name = "ks10-machine"
 version = "0.1.0"
 dependencies = [
  "pdp10",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

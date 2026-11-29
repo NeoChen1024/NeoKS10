@@ -178,7 +178,7 @@ def render_rust(data: dict) -> str:
         out.append("")
     out.append("/// A device of the configuration: adapter, base address, vector and")
     out.append("/// the bus request level.")
-    out.append("#[derive(Clone, Copy, Debug, PartialEq, Eq)]")
+    out.append("#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]")
     out.append("pub struct Instance {")
     out.append("    pub adapter: u32,")
     out.append("    pub base: u32,")

@@ -31,7 +31,7 @@ pub const CHAR_TIME: u64 = 1000;
 const SILO: usize = 64;
 const ALARM: usize = 16;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Line {
     /// Characters from the host, not yet in the silo.
     pub input: VecDeque<u8>,
@@ -49,6 +49,7 @@ pub struct Line {
     pub hold: bool,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Dz11 {
     pub inst: Instance,
     pub csr: u16,

@@ -757,7 +757,7 @@ pub mod lhdh {
 
 /// A device of the configuration: adapter, base address, vector and
 /// the bus request level.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Instance {
     pub adapter: u32,
     pub base: u32,

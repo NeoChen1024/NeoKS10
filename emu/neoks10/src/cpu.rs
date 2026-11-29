@@ -5,6 +5,7 @@
 use ks10_machine::boot::{self, BootError};
 use ks10_machine::console::Console;
 use ks10_machine::debug::{Debug, Hit};
+use ks10_machine::state::ProcState;
 use ks10_machine::unibus::Io;
 use pdp10::{Half, W36};
 use serde::{Deserialize, Serialize};
@@ -39,6 +40,8 @@ impl Kind {
 /// longest instruction of the ITS boot is a BLT that clears memory: about
 /// 1.05 million microcycles (`ks10-core-uop/tests/its_boot.rs`).
 const STALL_CYCLES: u64 = 10_000_000;
+
+const UOP_CHECKPOINT: &str = "the microcode-level model has no checkpoints yet; use --cpu soft";
 
 pub enum Cpu {
     Soft(Box<ks10_core_soft::Machine>),
@@ -96,6 +99,30 @@ impl Cpu {
         match self {
             Cpu::Soft(m) => &m.io,
             Cpu::Uop(m) => &m.io,
+        }
+    }
+
+    /// The state of a checkpoint (docs/checkpoint.md): the processor, the
+    /// memory, the console and the devices. Only the software processor
+    /// has it now.
+    pub fn machine_state(&self) -> Result<(ProcState, &[W36], &Console, &Io), String> {
+        match self {
+            Cpu::Soft(m) => Ok((m.processor_state(), &m.mem, &m.console, &m.io)),
+            Cpu::Uop(_) => Err(UOP_CHECKPOINT.into()),
+        }
+    }
+
+    /// Set the state of a checkpoint; the images are not in it.
+    pub fn set_machine_state(
+        &mut self,
+        s: &ProcState,
+        mem: &[W36],
+        console: Console,
+        io: Io,
+    ) -> Result<(), String> {
+        match self {
+            Cpu::Soft(m) => m.set_machine_state(s, mem, console, io),
+            Cpu::Uop(_) => Err(UOP_CHECKPOINT.into()),
         }
     }
 

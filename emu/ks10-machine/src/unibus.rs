@@ -27,9 +27,10 @@ use crate::rh11::Rh11;
 use crate::tm03::Tm03;
 
 /// One Unibus adapter.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Uba {
     /// The paging RAM entries as written (`devregs::uba::page::W_*`).
+    #[serde(with = "crate::array64")]
     pub page: [u64; 64],
     /// The status bits that the program sets or that the adapter latches
     /// (not HIG and LOW, which come from the devices).
@@ -80,7 +81,7 @@ impl Uba {
 }
 
 /// A device event, due at an instruction count.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Event {
     /// Disk drive `unit` finishes the command with this number.
     Disk(u8, u32),
@@ -101,6 +102,7 @@ pub fn level_bit(n: u8) -> u8 {
 }
 
 /// The I/O bus: adapters 1 and 3 (index 0 and 2 are not present).
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Io {
     pub uba: [Uba; 4],
     pub disk: Rh11,
@@ -117,7 +119,7 @@ pub struct Io {
 /// The memory status register of the memory controller **[manual]**
 /// (EK-OKS10-TM-002 5.7.8 and figure 5-30; M8618-0-MMC3, MMC4, MMC5, MMC8).
 /// The model has no memory errors, so HOLD, BAD DATA and REF ERR are 0.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MemStatus {
     /// PAR ERR: a write loads it from its bit.
     pub par: bool,

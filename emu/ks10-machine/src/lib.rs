@@ -12,6 +12,23 @@
 //!   file of the DEC diagnostics.
 
 pub mod boot;
+
+/// A `[u64; 64]` as a sequence in the serialized form (serde has arrays
+/// of up to 32 values).
+mod array64 {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(a: &[u64; 64], s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(a.iter())
+    }
+
+    pub fn deserialize<'d, D: Deserializer<'d>>(d: D) -> Result<[u64; 64], D::Error> {
+        let v = Vec::<u64>::deserialize(d)?;
+        let n = v.len();
+        v.try_into()
+            .map_err(|_| serde::de::Error::custom(format!("{n} values, 64 expected")))
+    }
+}
 pub mod ch11;
 pub mod console;
 pub mod debug;
@@ -22,6 +39,8 @@ pub mod dz11;
 pub mod imp;
 pub mod rh11;
 pub mod sav;
+#[rustfmt::skip]
+pub mod state;
 pub mod tm03;
 pub mod unibus;
 

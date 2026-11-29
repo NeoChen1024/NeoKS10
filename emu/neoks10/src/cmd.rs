@@ -85,6 +85,7 @@ pub enum Id {
     ShowDevices,
     RecordMark,
     ScriptRun,
+    CheckpointSave,
     ScriptStop,
     ScriptShow,
     DzShow,
@@ -106,6 +107,7 @@ use Tok::*;
 const DISK_FILES: &[&str] = &["dsk"];
 const TAPE_FILES: &[&str] = &["tape", "tap"];
 const SCRIPT_FILES: &[&str] = &["script"];
+const CHECKPOINT_FILES: &[&str] = &["ckpt"];
 
 pub const SPECS: &[Spec] = &[
     Spec {
@@ -297,6 +299,12 @@ pub const SPECS: &[Spec] = &[
         halted: false,
     },
     Spec {
+        id: Id::CheckpointSave,
+        toks: &[Lit("checkpoint"), Lit("save"), File(CHECKPOINT_FILES)],
+        help: "Write the state of the machine and copies of its images (FILE.disk0, ...); the guest goes on",
+        halted: false,
+    },
+    Spec {
         id: Id::ScriptRun,
         toks: &[Lit("script"), Lit("run"), File(SCRIPT_FILES)],
         help: "Run a script file; the guest goes on",
@@ -350,6 +358,7 @@ pub const SPECS: &[Spec] = &[
 pub const NOUNS: &[(&str, &str)] = &[
     ("boot", "Boot from a disk or a tape"),
     ("break", "The breakpoint: set, clear"),
+    ("checkpoint", "Save the state of the machine"),
     (
         "cpu",
         "The processor: show, halt, continue, step, start, stop-at",
@@ -436,6 +445,7 @@ pub enum Command {
     ShowDevices,
     RecordMark(String),
     ScriptRun(String),
+    CheckpointSave(String),
     ScriptStop,
     ScriptShow,
     DzShow,
@@ -928,6 +938,7 @@ fn build(id: Id, v: Vec<Val>) -> Result<Command, String> {
         Id::ShowDevices => Command::ShowDevices,
         Id::RecordMark => Command::RecordMark(text()),
         Id::ScriptRun => Command::ScriptRun(path()),
+        Id::CheckpointSave => Command::CheckpointSave(path()),
         Id::ScriptStop => Command::ScriptStop,
         Id::ScriptShow => Command::ScriptShow,
         Id::DzShow => Command::DzShow,

@@ -6,7 +6,7 @@ CARGO     ?= cargo
 VERILATOR ?= verilator
 NICE      ?= nice -n 19
 
-.PHONY: gen check check-gen check-py check-rust check-rtl check-capi check-oracle cosim formal mutate synth cross references its-boot its-boot-soft its-boot-neoks10 mips its-build microcode microcode-test diag diag-soft diag-uop csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
+.PHONY: gen check check-gen check-py check-rust check-rtl check-capi check-oracle cosim formal mutate synth cross references its-boot its-boot-soft its-boot-neoks10 its-checkpoint mips its-build microcode microcode-test diag diag-soft diag-uop csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
 
 # The targets that need these give them to cargo themselves. Without this,
 # a variable on the command line reaches every recipe, and `cargo test` of
@@ -30,6 +30,7 @@ gen:
 	$(PYTHON) spec/gen_microcode.py --its $(ITS_TREE)
 	$(PYTHON) spec/gen_capi.py
 	$(PYTHON) spec/gen_impldef.py
+	$(PYTHON) spec/gen_state.py
 	cd emu && $(CARGO) run -q --locked -p neoks10 -- help --markdown > ../docs/console.md
 
 # Format, lint, unit tests, a check that the generated files are current,
@@ -46,6 +47,7 @@ check-gen:
 	$(PYTHON) spec/gen_microcode.py --check --its $(ITS_TREE)
 	$(PYTHON) spec/gen_capi.py --check
 	$(PYTHON) spec/gen_impldef.py --check
+	$(PYTHON) spec/gen_state.py --check
 	cd emu && $(CARGO) run -q --locked -p neoks10 -- help --markdown | diff -u ../docs/console.md -
 
 check-py:
@@ -172,7 +174,7 @@ cross:
 #    the record on a fresh copy must give the same CTY output.
 ITS_BOOT_DIR = $(abspath $(BUILD_DIR))/its-boot
 NEOKS10 = $(CURDIR)/emu/target/release/neoks10
-its-boot: its-boot-soft its-boot-neoks10
+its-boot: its-boot-soft its-boot-neoks10 its-checkpoint
 
 its-boot-soft:
 	@test -n "$(KS10_ITS_DISK)" || { echo "its-boot: KS10_ITS_DISK must name rp0.dsk of the ITS build" >&2; exit 2; }
@@ -196,6 +198,31 @@ its-boot-neoks10:
 	done
 	rm -f $(ITS_BOOT_DIR)/rp0.start $(ITS_BOOT_DIR)/rp0.dsk
 	@echo "its-boot: ITS booted on soft and uop, listed SYS;, and each replay gave the same output"
+
+# A checkpoint of the software processor (docs/emulator.md,
+# "Checkpoints"): run A saves one when ITS is up and goes on; run B loads
+# it and does the same steps; a replay of the record of B repeats B. The
+# CTY output, the state hash at the end and the disk at the end must be
+# those of run A.
+ITS_CKPT_DIR = $(abspath $(BUILD_DIR))/its-checkpoint
+its-checkpoint:
+	@test -n "$(KS10_ITS_DISK)" || { echo "its-checkpoint: KS10_ITS_DISK must name rp0.dsk of the ITS build" >&2; exit 2; }
+	cd emu && $(NICE) $(CARGO) build --locked --release -p neoks10
+	rm -rf $(ITS_CKPT_DIR) && mkdir -p $(ITS_CKPT_DIR)
+	cp tests/its-boot/its.toml tests/its-boot/checkpoint-save.script tests/its-boot/checkpoint-load.script $(ITS_CKPT_DIR)/
+	cp "$(KS10_ITS_DISK)" $(ITS_CKPT_DIR)/rp0.dsk
+	cd $(ITS_CKPT_DIR) && \
+	    $(NICE) $(NEOKS10) run its.toml --no-control --script checkpoint-save.script < /dev/null > a.out && \
+	    $(NICE) $(NEOKS10) run --no-control --checkpoint mid.ckpt --script checkpoint-load.script \
+	        --record b.rec < /dev/null > b.out && \
+	    $(NICE) $(NEOKS10) run --no-control --replay b.rec < /dev/null > c.out && \
+	    grep -q "FREE BLOCKS" a.out && cmp a.out b.out && cmp a.out c.out && \
+	    sed -n 2p a-end.ckpt | grep -o '"state_hash":"[0-9a-f]*"' > a.hash && \
+	    sed -n 2p b-end.ckpt | grep -o '"state_hash":"[0-9a-f]*"' > b.hash && \
+	    test -s a.hash && cmp a.hash b.hash && cmp a-end.ckpt.disk0 b-end.ckpt.disk0 || \
+	    { echo "its-checkpoint: the run from the checkpoint differs" >&2; exit 1; }
+	rm -f $(ITS_CKPT_DIR)/*.disk0 $(ITS_CKPT_DIR)/*.run $(ITS_CKPT_DIR)/rp0.dsk
+	@echo "its-checkpoint: a run from a checkpoint and its replay gave the output, the state hash and the disk of the saved run"
 
 # The speed of a processor: neoks10 runs the fixed workload of
 # tests/mips/mips.script three times on fresh copies of the disk image of

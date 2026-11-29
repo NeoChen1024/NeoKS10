@@ -19,6 +19,7 @@ use pdp10::{Half, W36};
 use ks10_machine::MEMORY_WORDS;
 use ks10_machine::console::Console;
 use ks10_machine::debug::{Debug, Hit};
+use ks10_machine::state::ProcState;
 use ks10_machine::unibus::Io;
 
 use crate::apr::{Apr, Pi, flag};
@@ -289,6 +290,119 @@ impl Machine {
     /// "[ARX]_[ARX]+[UBR]").
     pub fn upt_addr(&self, offset: u32) -> u32 {
         phys(self.ubr, offset)
+    }
+
+    /// The processor state of a checkpoint (spec/state.toml). The
+    /// processor must be at an instruction boundary: no XCTR in progress.
+    pub fn processor_state(&self) -> ProcState {
+        debug_assert_eq!(self.pxct, 0, "a state between two instructions");
+        let mut blocks = self.blocks;
+        blocks[usize::from(self.cur_block)] = self.ac;
+        let t = &self.timer;
+        ProcState {
+            ac: blocks.iter().flatten().copied().collect(),
+            pc: self.pc,
+            flags: Half::wrap(u64::from(self.flags.0)),
+            oneproc: match self.oneproc {
+                OneProc::Off => 0,
+                OneProc::Armed => 1,
+                OneProc::Running => 2,
+            },
+            apr_enables: self.apr.enabled,
+            apr_flags: self.apr.flags,
+            apr_level: self.apr.level,
+            pi_on: self.pi.on,
+            pi_active: self.pi.active,
+            pi_requested: self.pi.requested,
+            pi_in_progress: self.pi.in_progress,
+            paging: self.paging,
+            ebr: self.ebr,
+            ubr: self.ubr,
+            dbr: self.dbr.to_vec(),
+            hsb: self.hsb,
+            pcst: self.pcst,
+            time: vec![t.time0, t.time1],
+            period: t.period,
+            ttg: t.ttg,
+            quantum: t.quan,
+            count: self.count,
+            last_tick: t.last_tick,
+            per_ms: t.per_ms,
+        }
+    }
+
+    /// Set the processor state of a checkpoint. The page table of the
+    /// pager is cleared; the run fills it again (docs/checkpoint.md,
+    /// "Contents").
+    pub fn set_processor_state(&mut self, s: &ProcState) -> Result<(), String> {
+        s.check()?;
+        if s.per_ms == 0 {
+            return Err("per_ms: 0".into());
+        }
+        for (b, block) in self.blocks.iter_mut().enumerate() {
+            block.copy_from_slice(&s.ac[16 * b..16 * b + 16]);
+        }
+        self.cur_block = s.ubr.field(6, 8) as u8;
+        self.ac = self.blocks[usize::from(self.cur_block)];
+        self.pc = s.pc;
+        self.flags = Flags(s.flags.get() as u32);
+        self.oneproc = match s.oneproc {
+            0 => OneProc::Off,
+            1 => OneProc::Armed,
+            2 => OneProc::Running,
+            n => return Err(format!("oneproc: {n} is not a state")),
+        };
+        self.apr = Apr {
+            enabled: s.apr_enables,
+            flags: s.apr_flags,
+            level: s.apr_level,
+        };
+        self.pi = Pi {
+            on: s.pi_on,
+            active: s.pi_active,
+            requested: s.pi_requested,
+            in_progress: s.pi_in_progress,
+        };
+        self.paging = s.paging;
+        self.ebr = s.ebr;
+        self.ubr = s.ubr;
+        self.dbr.copy_from_slice(&s.dbr);
+        self.hsb = s.hsb;
+        self.pcst = s.pcst;
+        self.pxct = 0;
+        let t = &mut self.timer;
+        (t.time0, t.time1) = (s.time[0], s.time[1]);
+        (t.period, t.ttg, t.quan) = (s.period, s.ttg, s.quantum);
+        (t.last_tick, t.per_ms) = (s.last_tick, s.per_ms);
+        self.count = s.count;
+        self.pager.clear_all();
+        self.wake();
+        Ok(())
+    }
+
+    /// Set the state of a checkpoint: the processor, the memory, the
+    /// console and the devices. The images of the devices are not in it:
+    /// the caller puts them into the drives afterwards.
+    pub fn set_machine_state(
+        &mut self,
+        s: &ProcState,
+        mem: &[W36],
+        console: Console,
+        io: Io,
+    ) -> Result<(), String> {
+        if mem.len() != self.mem.len() {
+            return Err(format!(
+                "{} words of memory; this machine has {}",
+                mem.len(),
+                self.mem.len()
+            ));
+        }
+        self.set_processor_state(s)?;
+        self.mem.copy_from_slice(mem);
+        self.console = console;
+        self.io = io;
+        self.wake();
+        Ok(())
     }
 
     /// LOAD AC BLOCKS: make the block in UBR bits 6 to 8 current.
@@ -1048,6 +1162,95 @@ mod tests {
 
     fn put(m: &mut Machine, a: u32, w: u64) {
         m.mem[a as usize] = W36::wrap(w);
+    }
+
+    /// A processor state with a different value in each field, each in
+    /// its range.
+    fn odd_state() -> ProcState {
+        let w = |v: u64| W36::wrap(v);
+        ProcState {
+            ac: (0..128).map(|i| w(0o1000 + i)).collect(),
+            pc: Half::wrap(0o1234),
+            flags: Half::wrap(u64::from(Flags::CRY0 | Flags::USER | Flags::TRAP1)),
+            oneproc: 2,
+            apr_enables: 0o21,
+            apr_flags: 0o44,
+            apr_level: 5,
+            pi_on: true,
+            pi_active: 0o101,
+            pi_requested: 0o2,
+            pi_in_progress: 0o40,
+            paging: true,
+            ebr: w(0o400000_001000),
+            ubr: w(0o002400_003000), // current block 2, previous block 4
+            dbr: vec![w(0o11), w(0o22), w(0o33), w(0o44)],
+            hsb: w(0o376000),
+            pcst: w(0o777770_000500),
+            time: vec![w(1), w(0o123456_701234)],
+            period: w(0o10000),
+            ttg: w(0o7000),
+            quantum: w(0o55),
+            count: 98765,
+            last_tick: 98000,
+            per_ms: 4321,
+        }
+    }
+
+    // A state that is set comes back the same: each field of
+    // spec/state.toml goes into the processor and out again.
+    #[test]
+    fn the_processor_state_comes_back() {
+        let s = odd_state();
+        let mut m = Machine::new();
+        m.set_processor_state(&s).unwrap();
+        assert_eq!(m.cur_block, 2);
+        assert_eq!(m.ac[0], W36::wrap(0o1040), "AC 0 of block 2");
+        assert_eq!(m.processor_state(), s);
+        let mut bad = s.clone();
+        bad.apr_level = 8;
+        assert!(m.set_processor_state(&bad).is_err());
+        bad = s.clone();
+        bad.oneproc = 3;
+        assert!(m.set_processor_state(&bad).is_err());
+    }
+
+    // A machine that loads the state and the memory of another machine
+    // runs on as the other machine: the same state hash after both run
+    // further. The program uses paging, a second AC block and the
+    // interval timer.
+    #[test]
+    fn a_loaded_state_runs_on_as_the_original() {
+        let mut a = paged();
+        a.ubr = W36::wrap(0o001000_000000); // current block 1
+        a.load_ac_blocks();
+        put(&mut a, 0o1000, 0o350000_001500); // AOS 1500
+        put(&mut a, 0o1001, 0o271040_000003); // ADDI 1,3
+        put(&mut a, 0o1002, 0o254000_001000); // JRST 1000
+        a.timer.period = W36::wrap(0o1000);
+        a.timer.ttg = W36::wrap(0o1000);
+        for _ in 0..5000 {
+            a.step().unwrap();
+        }
+        // The machine that loads ran before with another page table: the
+        // load clears what its pager keeps (ITS page 0 at physical 4000).
+        let mut b = paged();
+        b.mem[0o100] = W36::from_halves(Half::wrap(0o600002), Half::ZERO);
+        put(&mut b, 0o5000, 0o254000_001000); // JRST 1000
+        for _ in 0..10 {
+            b.step().unwrap();
+        }
+        b.mem.copy_from_slice(&a.mem);
+        b.set_processor_state(&a.processor_state()).unwrap();
+        for _ in 0..7000 {
+            a.step().unwrap();
+            b.step().unwrap();
+        }
+        let (sa, sb) = (a.processor_state(), b.processor_state());
+        assert_eq!(sa, sb);
+        assert_eq!(sa.hash(&a.mem), sb.hash(&b.mem));
+        assert_eq!(sa.count, 12000);
+        assert_eq!(a.mem[0o1500], W36::wrap(4000), "AOS ran 4000 times");
+        assert_eq!(sa.ac[16 + 1], W36::wrap(3 * 4000), "AC 1 of block 1");
     }
 
     // itspag.98, PFTRAP: page fail word at EPT+440, the PC word at 441,

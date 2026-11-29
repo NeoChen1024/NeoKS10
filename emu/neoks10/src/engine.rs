@@ -21,6 +21,7 @@ use pdp10::W36;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::checkpoint;
 use crate::cmd::{Command, Space, Units};
 use crate::cpu::{self, Cpu};
 use crate::dz;
@@ -105,6 +106,15 @@ pub enum Input {
     /// instruction.
     Rate {
         per_ms: u64,
+    },
+    /// Load a checkpoint (`run --checkpoint`), after `Input::Cpu` and
+    /// before the other inputs. It sets the rate, the images and the
+    /// state of the run (docs/emulator.md, "Checkpoints").
+    Load {
+        path: PathBuf,
+        /// The SHA-256 of the checkpoint file; a record has it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sha256: Option<String>,
     },
 }
 
@@ -300,6 +310,9 @@ pub struct Engine {
     skipped: u64,
     /// An input other than `Input::Cpu` came: the processor stays.
     configured: bool,
+    /// The instruction count at the start of the run: that of the
+    /// checkpoint, if one was loaded.
+    first_count: u64,
     pub quit: bool,
     /// The exit status of `run`: 1 after a script error.
     pub exit: i32,
@@ -335,7 +348,7 @@ impl Engine {
                 let line = line.map_err(|e| format!("{}: {e}", p.display()))?;
                 let mut s: Stamped = serde_json::from_str(&line)
                     .map_err(|e| format!("{}:{}: {e}", p.display(), n + 1))?;
-                if let Input::Attach { path, .. } = &mut s.input
+                if let Input::Attach { path, .. } | Input::Load { path, .. } = &mut s.input
                     && path.is_relative()
                 {
                     *path = p.parent().unwrap_or(Path::new("")).join(&*path);
@@ -363,6 +376,7 @@ impl Engine {
             answers: VecDeque::new(),
             skipped: 0,
             configured: false,
+            first_count: 0,
             quit: false,
             exit: 0,
         })
@@ -414,14 +428,18 @@ impl Engine {
     pub fn input(&mut self, i: Input) -> Result<String, String> {
         if let Some(w) = &mut self.record {
             let mut input = i.clone();
-            if let Input::Attach {
-                path,
-                sha256,
-                create,
-                ..
-            } = &mut input
-            {
-                if !*create {
+            let target = match &mut input {
+                Input::Attach {
+                    path,
+                    sha256,
+                    create,
+                    ..
+                } => Some((path, sha256, *create)),
+                Input::Load { path, sha256 } => Some((path, sha256, false)),
+                _ => None,
+            };
+            if let Some((path, sha256, create)) = target {
+                if !create {
                     *sha256 = Some(sha256_file(path)?);
                 }
                 let base = self.opts.record.as_deref().and_then(Path::parent);
@@ -454,6 +472,7 @@ impl Engine {
     fn apply(&mut self, i: Input) -> Result<String, String> {
         // An input can change the state of the devices or of the 8080.
         self.m.wake();
+        let first = !self.configured;
         self.configured |= !matches!(i, Input::Cpu(_));
         // An input that starts or stops the processor ends a stop of the
         // operator: `cpu continue` after it is the 8080 CO again.
@@ -571,6 +590,12 @@ impl Engine {
                 self.m.set_per_ms(per_ms);
                 Ok(format!("{per_ms} instructions for each ms"))
             }
+            Input::Load { path, .. } => {
+                if !first {
+                    return Err("a checkpoint is loaded before the other inputs".into());
+                }
+                self.load(&path)
+            }
             Input::DzConnect(l) | Input::DzHangup(l) if l >= 8 => {
                 Err(format!("dz line {l}: no such line"))
             }
@@ -668,6 +693,97 @@ impl Engine {
         Ok(format!(
             "watch: {}",
             watch_text(Watch { addr, read, write })
+        ))
+    }
+
+    /// `checkpoint save FILE`: the state at this instruction boundary.
+    fn checkpoint_save(&mut self, file: &Path) -> Result<String, String> {
+        let (processor, mem, console, io) = self.m.machine_state()?;
+        let mut images = Vec::new();
+        for (k, kind) in [Kind::Disk, Kind::Tape].into_iter().enumerate() {
+            for (unit, img) in self.images[k].iter().enumerate() {
+                if let Some((path, ro)) = img {
+                    images.push((kind, unit, path.as_path(), *ro));
+                }
+            }
+        }
+        let count = processor.count;
+        let hash = checkpoint::save(
+            file,
+            &checkpoint::Save {
+                cpu: self.m.kind(),
+                running: self.running,
+                processor,
+                mem,
+                console,
+                io,
+                images,
+            },
+        )?;
+        Ok(format!(
+            "{}: instruction {count}, state hash {}",
+            file.display(),
+            checkpoint::hash_text(hash)
+        ))
+    }
+
+    /// `Input::Load`: set the state of the checkpoint `file`.
+    fn load(&mut self, file: &Path) -> Result<String, String> {
+        let c = checkpoint::read(file)?;
+        let h = &c.header;
+        let mut files = Vec::new();
+        for m in &h.media {
+            if m.unit >= 8 {
+                return Err(format!("{}: unit {}: no such unit", file.display(), m.unit));
+            }
+            let present = match m.kind {
+                Kind::Disk => c.io.disk.drives[m.unit].is_some(),
+                Kind::Tape => true,
+            };
+            if !present {
+                return Err(format!(
+                    "{}: disk {}: an image without a drive",
+                    file.display(),
+                    m.unit
+                ));
+            }
+            files.push((m.clone(), checkpoint::open_medium(file, m)?));
+        }
+        if c.io.disk.drives.iter().enumerate().any(|(u, d)| {
+            d.is_some() && !h.media.iter().any(|m| m.kind == Kind::Disk && m.unit == u)
+        }) {
+            return Err(format!("{}: a disk drive without an image", file.display()));
+        }
+        self.m
+            .set_machine_state(&h.processor, &c.mem, c.console, c.io)?;
+        self.images = Default::default();
+        for (m, (path, f)) in files {
+            match m.kind {
+                Kind::Disk => {
+                    if let Some(d) = &mut self.m.io().disk.drives[m.unit] {
+                        d.file = Some(f);
+                    }
+                }
+                Kind::Tape => self.m.io().tape.slaves[m.unit].file = Some(f),
+            }
+            self.images[kind_index(m.kind)][m.unit] = Some((path, m.read_only));
+        }
+        // The CTY output of the checkpoint goes to the subscribers as new
+        // output: before the output of the run, also to a subscriber that
+        // came before the load (a replay).
+        self.sent = 0;
+        self.first_count = self.m.count();
+        if h.running {
+            self.start_running();
+        } else {
+            self.running = false;
+            self.stopped = Some("stopped in the checkpoint".into());
+        }
+        Ok(format!(
+            "{}: instruction {}, state hash {}",
+            file.display(),
+            h.processor.count,
+            h.state_hash
         ))
     }
 
@@ -880,6 +996,7 @@ impl Engine {
             },
             Command::RecordMark(t) => r(self.input(Input::Mark(t))),
             Command::ScriptRun(p) => r(self.load_script(&p)),
+            Command::CheckpointSave(p) => r(self.checkpoint_save(Path::new(&p))),
             Command::ScriptStop => match self.script.take() {
                 Some(s) => Reply::ok(format!("{}: stopped", s.s.name), Value::Null),
                 None => Reply::err("no script runs"),
@@ -1374,8 +1491,9 @@ impl Engine {
     /// with the processor stopped.
     /// The instructions that the processor did, and the idle passes of
     /// them that the engine did at once (`Machine::step_idle`).
+    /// The instructions of this run and the idle passes done at once.
     pub fn counts(&self) -> (u64, u64) {
-        (self.m.count(), self.skipped)
+        (self.m.count() - self.first_count, self.skipped)
     }
 
     pub fn serve(&mut self, rx: &Receiver<Request>) {
@@ -1425,8 +1543,14 @@ impl Engine {
                     self.quit = true;
                     return;
                 }
+                let load = matches!(s.input, Input::Load { .. });
                 if let Err(e) = self.apply(s.input) {
                     self.notice(format!("neoks10: replay: {e}"));
+                    if load {
+                        self.exit = 1;
+                        self.quit = true;
+                        return;
+                    }
                 }
             }
             self.script_tick();
@@ -1558,11 +1682,15 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
 /// For an `Attach` of a replay: the image must have the SHA-256 of the
 /// record, if the record has one.
 fn check_image(i: &Input) -> Result<(), String> {
-    let Input::Attach {
+    let (Input::Attach {
         path,
         sha256: Some(want),
         ..
-    } = i
+    }
+    | Input::Load {
+        path,
+        sha256: Some(want),
+    }) = i
     else {
         return Ok(());
     };
@@ -1623,6 +1751,7 @@ fn changes_guest(c: &Command) -> bool {
             | Command::BreakClear
             | Command::WatchSet { .. }
             | Command::WatchClear
+            | Command::CheckpointSave(_)
     )
 }
 
@@ -1795,6 +1924,269 @@ mod tests {
         run_to_stop(&mut b);
         assert_eq!((b.m.count(), b.m.phys_read(0o32)), (count, w32));
         assert_eq!(b.stopped.as_deref(), Some("halted by the operator"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn state_hash(e: &Engine) -> u64 {
+        let (p, mem, _, _) = e.m.machine_state().unwrap();
+        p.hash(mem)
+    }
+
+    /// A run of the program of `record_and_replay` with a read-only tape
+    /// on unit 0 and a writable tape on unit 1, saved in `dir/a.ckpt`
+    /// after 3000 instructions and two keys. Returns the engine.
+    fn saved_run(dir: &Path) -> Engine {
+        std::fs::write(dir.join("ro.tape"), [1u8, 2, 3, 4]).unwrap();
+        std::fs::write(dir.join("rw.tape"), [5u8; 16]).unwrap();
+        let mut a = Engine::new(options(None, None)).unwrap();
+        a.input(Input::Cpu(cpu::Kind::Soft)).unwrap();
+        for (unit, name, read_only) in [(0, "ro.tape", true), (1, "rw.tape", false)] {
+            a.input(Input::Attach {
+                kind: Kind::Tape,
+                unit,
+                path: dir.join(name),
+                read_only,
+                create: false,
+                sha256: None,
+            })
+            .unwrap();
+        }
+        a.m.io().tape.slaves[1].pos = 8;
+        a.input(Input::Deposit {
+            space: Space::Phys,
+            addr: 0o1000,
+            word: 0o254000_001000,
+        })
+        .unwrap();
+        a.input(Input::Start {
+            space: Space::Phys,
+            addr: 0o1000,
+        })
+        .unwrap();
+        for _ in 0..2 {
+            for _ in 0..1500 {
+                a.m.step().unwrap();
+            }
+            a.input(Input::Cty(b"x".to_vec())).unwrap();
+        }
+        // CTY output of the guest before the checkpoint.
+        a.m.soft().console.output.extend_from_slice(b"old");
+        let r = cmd(
+            &mut a,
+            &format!("checkpoint save {}", dir.join("a.ckpt").display()),
+        );
+        assert!(r.ok, "{}", r.text);
+        a
+    }
+
+    /// A new engine that loads `file`.
+    fn loaded(file: &Path, record: Option<PathBuf>) -> Result<Engine, String> {
+        let mut b = Engine::new(options(record, None)).unwrap();
+        b.input(Input::Cpu(cpu::Kind::Soft))?;
+        b.input(Input::Load {
+            path: file.to_path_buf(),
+            sha256: None,
+        })?;
+        Ok(b)
+    }
+
+    fn test_dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("neoks10-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    // A machine that loads a checkpoint runs on as the machine that saved
+    // it: the same state hash after 5000 more instructions and a key, the
+    // images on the copies, a working copy for the writable tape, the
+    // position of the tape, and the CTY output of the checkpoint first.
+    #[test]
+    fn a_loaded_checkpoint_runs_on_as_the_saved_run() {
+        let dir = test_dir("ckpt");
+        let mut a = saved_run(&dir);
+        let mut b = loaded(&dir.join("a.ckpt"), None).unwrap();
+        assert_eq!(b.m.count(), 3000);
+        assert!(b.running);
+        assert_eq!(state_hash(&a), state_hash(&b));
+        for e in [&mut a, &mut b] {
+            for _ in 0..2000 {
+                e.m.step().unwrap();
+            }
+            e.input(Input::Cty(b"y".to_vec())).unwrap();
+            for _ in 0..3000 {
+                e.m.step().unwrap();
+            }
+        }
+        assert_eq!(state_hash(&a), state_hash(&b));
+        assert_ne!(b.m.soft().mem[0o32], W36::ZERO, "the 8080 gave a key");
+        assert_eq!(b.m.io().tape.slaves[1].pos, 8);
+        assert!(
+            b.m.io()
+                .tape
+                .slaves
+                .iter()
+                .take(2)
+                .all(|t| t.file.is_some())
+        );
+        assert_eq!(
+            b.images[1][0],
+            Some((dir.join("a.ckpt.tape0"), true)),
+            "the copy of a read-only image"
+        );
+        assert_eq!(b.images[1][1], Some((dir.join("a.ckpt.tape1.run"), false)));
+        assert_eq!(std::fs::read(dir.join("a.ckpt.tape1")).unwrap(), [5u8; 16]);
+        assert_eq!(b.counts().0, 5000, "the statistics count from the load");
+        // A subscriber of the saved run, one that comes after the load,
+        // and one that came before it get the same output.
+        let (tx, rx) = std::sync::mpsc::channel();
+        a.request(Request::Subscribe(tx));
+        let (tb, rb) = std::sync::mpsc::channel();
+        b.request(Request::Subscribe(tb));
+        for e in [&mut a, &mut b] {
+            e.m.soft().console.output.extend_from_slice(b"new");
+            e.distribute();
+        }
+        let mut c = Engine::new(options(None, None)).unwrap();
+        let (tc, rc) = std::sync::mpsc::channel();
+        c.request(Request::Subscribe(tc));
+        c.input(Input::Cpu(cpu::Kind::Soft)).unwrap();
+        c.input(Input::Load {
+            path: dir.join("a.ckpt"),
+            sha256: None,
+        })
+        .unwrap();
+        for _ in 0..2000 {
+            c.m.step().unwrap();
+        }
+        c.input(Input::Cty(b"y".to_vec())).unwrap();
+        for _ in 0..3000 {
+            c.m.step().unwrap();
+        }
+        c.m.soft().console.output.extend_from_slice(b"new");
+        c.distribute();
+        let all = |r: std::sync::mpsc::Receiver<Out>| {
+            r.try_iter()
+                .flat_map(|o| match o {
+                    Out::Cty(b) => b,
+                    _ => Vec::new(),
+                })
+                .collect::<Vec<u8>>()
+        };
+        assert_eq!(all(rx), b"oldnew");
+        assert_eq!(all(rb), b"oldnew");
+        assert_eq!(all(rc), b"oldnew");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // A save writes no file over; a load refuses a checkpoint after
+    // another input, a damaged file, a changed copy of an image, and a
+    // load into the microcode-level model.
+    #[test]
+    fn checkpoints_refuse_what_they_cannot_repeat() {
+        let dir = test_dir("ckpt-bad");
+        let mut a = saved_run(&dir);
+        let file = dir.join("a.ckpt");
+        let before = std::fs::read(&file).unwrap();
+        let again = cmd(&mut a, &format!("checkpoint save {}", file.display()));
+        assert!(!again.ok && again.text.contains("exists"), "{}", again.text);
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        // A copy of an image is not written over either.
+        std::fs::write(dir.join("b.ckpt.tape1"), b"keep").unwrap();
+        let copy = cmd(
+            &mut a,
+            &format!("checkpoint save {}", dir.join("b.ckpt").display()),
+        );
+        assert!(
+            !copy.ok && copy.text.contains("b.ckpt.tape1"),
+            "{}",
+            copy.text
+        );
+        assert_eq!(std::fs::read(dir.join("b.ckpt.tape1")).unwrap(), b"keep");
+        assert!(!dir.join("b.ckpt").exists() && !dir.join("b.ckpt.tape0").exists());
+        let mut b = Engine::new(options(None, None)).unwrap();
+        b.input(Input::Cpu(cpu::Kind::Soft)).unwrap();
+        b.input(Input::Mark("x".into())).unwrap();
+        let late = b.input(Input::Load {
+            path: file.clone(),
+            sha256: None,
+        });
+        assert!(late.unwrap_err().contains("before the other inputs"));
+        let mut u = Engine::new(options(None, None)).unwrap();
+        u.input(Input::Cpu(cpu::Kind::Uop)).unwrap();
+        let uop = u.input(Input::Load {
+            path: file.clone(),
+            sha256: None,
+        });
+        assert!(uop.unwrap_err().contains("microcode-level model"));
+        // A changed bit of memory word 0 (after the two lines), and a
+        // word of more than 36 bits (the high byte of the last word).
+        let start = 1 + before
+            .iter()
+            .enumerate()
+            .filter(|&(_, &c)| c == b'\n')
+            .nth(1)
+            .unwrap()
+            .0;
+        let damaged = dir.join("damaged.ckpt");
+        let mut bad = before.clone();
+        bad[start] ^= 1;
+        std::fs::write(&damaged, &bad).unwrap();
+        assert!(loaded(&damaged, None).err().unwrap().contains("state hash"));
+        let mut big = before.clone();
+        *big.last_mut().unwrap() = 0x10;
+        std::fs::write(&damaged, &big).unwrap();
+        assert!(loaded(&damaged, None).err().unwrap().contains("36 bits"));
+        // A checkpoint of a halted machine loads halted.
+        a.input(Input::Halt).unwrap();
+        let halted = dir.join("h.ckpt");
+        assert!(cmd(&mut a, &format!("checkpoint save {}", halted.display())).ok);
+        assert!(!loaded(&halted, None).unwrap().running);
+        std::fs::write(dir.join("a.ckpt.tape0"), [9u8; 4]).unwrap();
+        assert!(loaded(&file, None).err().unwrap().contains("changed"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // A record of a run from a checkpoint has the load as its first input
+    // (with the SHA-256 of the file); its replay loads the checkpoint
+    // again and ends with the state of the run.
+    #[test]
+    fn a_run_from_a_checkpoint_replays() {
+        let dir = test_dir("ckpt-rec");
+        drop(saved_run(&dir));
+        let rec = dir.join("b.rec");
+        let mut b = loaded(&dir.join("a.ckpt"), Some(rec.clone())).unwrap();
+        for _ in 0..1000 {
+            b.m.step().unwrap();
+        }
+        b.input(Input::Cty(b"z".to_vec())).unwrap();
+        for _ in 0..4000 {
+            b.m.step().unwrap();
+        }
+        b.input(Input::Halt).unwrap();
+        let (count, hash) = (b.m.count(), state_hash(&b));
+        drop(b);
+        let text = std::fs::read_to_string(&rec).unwrap();
+        assert!(text.contains("\"path\":\"a.ckpt\""), "{text}");
+        assert!(text.contains(&sha256_file(&dir.join("a.ckpt")).unwrap()));
+        let mut c = Engine::new(options(None, Some(rec))).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<Request>();
+        drop(tx);
+        c.serve(&rx);
+        assert_eq!((c.m.count(), state_hash(&c)), (count, hash));
+        // A load that fails ends the replay.
+        let lost = dir.join("lost.rec");
+        std::fs::write(
+            &lost,
+            "{\"count\":0,\"input\":{\"cpu\":\"soft\"}}\n{\"count\":0,\"input\":{\"load\":{\"path\":\"missing.ckpt\"}}}\n{\"count\":0,\"input\":{\"deposit\":{\"space\":\"phys\",\"addr\":512,\"word\":1}}}\n",
+        )
+        .unwrap();
+        let mut d = Engine::new(options(None, Some(lost))).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<Request>();
+        drop(tx);
+        d.serve(&rx);
+        assert_eq!(d.exit, 1);
+        assert_eq!(d.m.phys_read(0o1000), Some(W36::ZERO), "no input after it");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

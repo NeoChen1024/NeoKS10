@@ -1,0 +1,19 @@
+# `make its-checkpoint`, first run: boot ITS as boot.script does, save a
+# checkpoint when ITS is up, then log in, list SYS; and save the state at
+# the end.
+boot disk
+expect DSKDMP
+send "its\r"
+expect its
+send "\eg"
+expect "IN OPERATION" --steps 400000000
+expect DELRNM --steps 400000000
+checkpoint save mid.ckpt
+send "\x1a"
+expect Fair
+send ":login neoks\r"
+expect "LOGIN  NEOKS"
+send ":listf sys;\r"
+expect "FREE BLOCKS"
+checkpoint save a-end.ckpt
+quit

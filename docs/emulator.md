@@ -687,6 +687,79 @@ once and is then removed. `cpu show` lists the conditions.
 MIPS before the stop conditions (commit bd870e6), 26.38 to 28.62 MIPS
 after, with no condition set, and the same count of instructions.
 
+### Checkpoints
+
+A checkpoint is the state of the machine at an instruction boundary
+([`checkpoint.md`](checkpoint.md) gives the design and its uses). The
+software processor has them now. The microcode-level model gets them
+after open item 1 of `checkpoint.md` has an answer.
+
+| Command | Effect |
+|---|---|
+| `checkpoint save FILE` | Writes FILE and a copy of each image. The guest goes on |
+| `neoks10 run --checkpoint FILE` | Starts the run from FILE |
+
+**The file** has three parts:
+
+1. the line `neoks10 checkpoint`;
+2. one line of JSON: the format version, the SHA-256 of
+   `spec/state.toml`, the processor that made it, whether the processor
+   runs, the state hash, the processor state of
+   [`state.md`](state.md), the state of the console and of each device,
+   and the list of the images;
+3. the memory, each word as 8 bytes, least significant first (as in a
+   disk image).
+
+The memory of 512 Ki words thus takes 4 MiB. Design decision 2026-11-29:
+no compression, so the file needs no new crate. The commit of the
+emulator is not in the header, because the build has no such value. The
+format version and the SHA-256 of `spec/state.toml` identify the form.
+
+**Images.** `checkpoint save` copies each attached image to
+`FILE.disk0`, `FILE.tape2` and so on, and puts the SHA-256 of each copy
+into the header (design decision 2026-11-29: a copy at each save, open
+item 3 of `checkpoint.md`). The devices write the images directly, so the
+image on the host is that of the boundary. A save writes no file over:
+if FILE or a copy exists, the save stops before it writes.
+
+**A load** reads FILE and checks it:
+
+- If the format version or the SHA-256 of `spec/state.toml` differs, the
+  load stops. The checkpoint must then be made again from its recipe.
+- If the state hash of the file or the SHA-256 of a copy differs, the
+  load stops.
+- A read-only image runs on its copy. A writable image runs on a new
+  working copy `FILE.disk0.run`, made again at each load. Thus a run
+  never changes the checkpoint, and each load starts from the same
+  state.
+- The page table of the pager is cleared. The run fills it again.
+- The CTY output of the checkpoint goes to the terminal or to stdout
+  first, as for a terminal that comes late.
+- `run --stats` counts the instructions from the point of the checkpoint.
+
+`run --checkpoint` takes the images, the boot and the rate from the
+checkpoint. If the configuration or the options give one of them, `run`
+stops with an error. The DZ11 lines and the control socket of the
+configuration work as in other runs. The connections of the host are not
+in a checkpoint: after the load, no DZ11 line has a connection, and the
+state of each line in the guest is that of the checkpoint.
+
+**Record and replay.** The load is the first input of a record after
+the processor (`--cpu`), with the path of FILE relative to the record and its
+SHA-256. A replay loads FILE again. If FILE differs or the load fails,
+the replay stops with exit status 1. `checkpoint save` is not an input:
+it is possible in a replay, so a replay can make checkpoints of a
+recorded run at any instruction count.
+
+**Not in a checkpoint**: the stop conditions of the operator ("Debug
+stops"), the record, a script, and the connections of the host.
+
+`make its-checkpoint` (part of `make its-boot`) boots ITS and saves a
+checkpoint when ITS is up. A second run loads it and does the same
+steps, and a replay repeats the second run. The CTY output, the state
+hash at the end and the disk image at the end must be those of the first
+run.
+
 ### Scripts
 
 A script file has operator commands, one for each line. A line that

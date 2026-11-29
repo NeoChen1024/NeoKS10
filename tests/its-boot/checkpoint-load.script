@@ -1,0 +1,10 @@
+# `make its-checkpoint`, second run: from the checkpoint of
+# checkpoint-save.script, the same steps after it.
+send "\x1a"
+expect Fair
+send ":login neoks\r"
+expect "LOGIN  NEOKS"
+send ":listf sys;\r"
+expect "FREE BLOCKS"
+checkpoint save b-end.ckpt
+quit
