@@ -107,7 +107,7 @@ fn twin(a: &Machine, disk: &Path, k: usize) -> (Machine, PathBuf) {
         .iter_mut()
         .for_each(|s| *s = (next(&mut x) & 0o3777) as u16);
     b.sp = (next(&mut x) & 0o17) as u8;
-    b.set_processor_state(&a.processor_state().unwrap())
+    b.set_processor_state(&a.processor_state().unwrap(), true)
         .unwrap();
     (b, copy)
 }
@@ -292,7 +292,7 @@ fn reset_machine() -> Machine {
 fn the_processor_state_of_the_model_comes_back() {
     let s = odd_state();
     let mut m = reset_machine();
-    m.set_processor_state(&s).unwrap();
+    m.set_processor_state(&s, true).unwrap();
     assert_eq!((m.cur_block, m.prev_block), (2, 4));
     assert!(m.one_ms, "the tick of count 98600 is due");
     assert_eq!(m.processor_state().unwrap(), s);
@@ -303,9 +303,9 @@ fn the_processor_state_of_the_model_comes_back() {
     assert_eq!(m.pi.get(), !t0 & 0o777777_777777);
     let mut bad = s.clone();
     bad.apr_level = 8;
-    assert!(reset_machine().set_processor_state(&bad).is_err());
+    assert!(reset_machine().set_processor_state(&bad, true).is_err());
     assert!(
-        machine(FILLS[0]).set_processor_state(&s).is_err(),
+        machine(FILLS[0]).set_processor_state(&s, true).is_err(),
         "not in the halt loop"
     );
 }
@@ -319,16 +319,16 @@ fn a_due_trap_comes_before_the_next_instruction() {
     let nicond = common::label("NICOND");
     let mut s = odd_state();
     let mut m = reset_machine();
-    m.set_processor_state(&s).unwrap();
+    m.set_processor_state(&s, true).unwrap();
     assert_eq!(m.upc, nicond | 0o3, "TRAP 1");
     assert!(m.trap_cycle);
     s.flags = pdp10::Half::wrap(0o210000 | 0o600);
     let mut m = reset_machine();
-    m.set_processor_state(&s).unwrap();
+    m.set_processor_state(&s, true).unwrap();
     assert_eq!(m.upc, nicond | 0o1, "TRAP 1 and TRAP 2");
     s.flags = pdp10::Half::wrap(0o210000);
     let mut m = reset_machine();
-    m.set_processor_state(&s).unwrap();
+    m.set_processor_state(&s, true).unwrap();
     assert_eq!(m.upc, common::label("START"));
     assert_eq!(common::label("START"), nicond | 0o7);
     assert!(!m.trap_cycle);
@@ -336,6 +336,6 @@ fn a_due_trap_comes_before_the_next_instruction() {
     s.flags = pdp10::Half::wrap(0o210000 | 0o200);
     s.paging = false;
     let mut m = reset_machine();
-    m.set_processor_state(&s).unwrap();
+    m.set_processor_state(&s, true).unwrap();
     assert_eq!(m.upc, common::label("START"));
 }

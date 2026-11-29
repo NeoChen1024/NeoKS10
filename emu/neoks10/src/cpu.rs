@@ -41,8 +41,6 @@ impl Kind {
 /// 1.05 million microcycles (`ks10-core-uop/tests/its_boot.rs`).
 const STALL_CYCLES: u64 = 10_000_000;
 
-const UOP_CHECKPOINT: &str = "the microcode-level model has no checkpoints yet; use --cpu soft";
-
 pub enum Cpu {
     Soft(Box<ks10_core_soft::Machine>),
     Uop(Box<ks10_core_uop::machine::Machine>),
@@ -52,9 +50,19 @@ impl Cpu {
     pub fn new(kind: Kind) -> Cpu {
         match kind {
             Kind::Soft => Cpu::Soft(Box::new(ks10_core_soft::Machine::new())),
-            Kind::Uop => Cpu::Uop(Box::new(ks10_core_uop::machine::Machine::its(
-                ks10_core_uop::alu::W40::ZERO,
-            ))),
+            // The control RAM has the ITS microcode from the start. The
+            // 8080 resets the machine at power up (hcore.m80, PWRUP: MRINT,
+            // "DOES RESET AND SETS DEFAULT PARITY & TRAPS") **[its]**: the
+            // microcode reaches the halt loop, and the 1 ms clock, the cache
+            // and the traps are on, as on the software processor. An error
+            // of the reset comes with the next step.
+            Kind::Uop => {
+                let mut m = Box::new(ks10_core_uop::machine::Machine::its(
+                    ks10_core_uop::alu::W40::ZERO,
+                ));
+                boot::Processor::master_reset(&mut *m);
+                Cpu::Uop(m)
+            }
         }
     }
 
@@ -103,26 +111,42 @@ impl Cpu {
     }
 
     /// The state of a checkpoint (docs/checkpoint.md): the processor, the
-    /// memory, the console and the devices. Only the software processor
-    /// has it now.
+    /// memory, the console and the devices. The model must be at an
+    /// instruction boundary or in the halt loop.
     pub fn machine_state(&self) -> Result<(ProcState, &[W36], &Console, &Io), String> {
         match self {
             Cpu::Soft(m) => Ok((m.processor_state(), &m.mem, &m.console, &m.io)),
-            Cpu::Uop(_) => Err(UOP_CHECKPOINT.into()),
+            Cpu::Uop(m) => Ok((m.processor_state()?, &m.memory, &m.cty, &m.io)),
         }
     }
 
-    /// Set the state of a checkpoint; the images are not in it.
+    /// Set the state of a checkpoint; the images are not in it. A new model
+    /// is in the halt loop after the reset of `Cpu::new`, with the
+    /// constants of the microcode; it stays there if the processor did
+    /// not run (`running`).
     pub fn set_machine_state(
         &mut self,
         s: &ProcState,
         mem: &[W36],
         console: Console,
         io: Io,
+        running: bool,
     ) -> Result<(), String> {
         match self {
             Cpu::Soft(m) => m.set_machine_state(s, mem, console, io),
-            Cpu::Uop(_) => Err(UOP_CHECKPOINT.into()),
+            Cpu::Uop(m) => {
+                if mem.len() != m.memory.len() {
+                    return Err(format!(
+                        "{} words of memory; this machine has {}",
+                        mem.len(),
+                        m.memory.len()
+                    ));
+                }
+                m.memory.copy_from_slice(mem);
+                m.cty = console;
+                m.io = io;
+                m.set_processor_state(s, running)
+            }
         }
     }
 
@@ -403,6 +427,13 @@ impl Cpu {
         match self {
             Cpu::Soft(m) => m,
             Cpu::Uop(_) => panic!("the test needs the software processor"),
+        }
+    }
+
+    pub fn uop_ref(&self) -> &ks10_core_uop::machine::Machine {
+        match self {
+            Cpu::Uop(m) => m,
+            Cpu::Soft(_) => panic!("the test needs the microcode-level model"),
         }
     }
 

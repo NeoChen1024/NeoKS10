@@ -199,30 +199,14 @@ its-boot-neoks10:
 	rm -f $(ITS_BOOT_DIR)/rp0.start $(ITS_BOOT_DIR)/rp0.dsk
 	@echo "its-boot: ITS booted on soft and uop, listed SYS;, and each replay gave the same output"
 
-# A checkpoint of the software processor (docs/emulator.md,
-# "Checkpoints"): run A saves one when ITS is up and goes on; run B loads
-# it and does the same steps; a replay of the record of B repeats B. The
-# CTY output, the state hash at the end and the disk at the end must be
-# those of run A.
+# Checkpoints of both processors (docs/emulator.md, "Checkpoints"):
+# tests/its-boot/checkpoint.sh saves one on each processor when ITS is up,
+# loads each on both processors, and replays each of these runs.
 ITS_CKPT_DIR = $(abspath $(BUILD_DIR))/its-checkpoint
 its-checkpoint:
 	@test -n "$(KS10_ITS_DISK)" || { echo "its-checkpoint: KS10_ITS_DISK must name rp0.dsk of the ITS build" >&2; exit 2; }
 	cd emu && $(NICE) $(CARGO) build --locked --release -p neoks10
-	rm -rf $(ITS_CKPT_DIR) && mkdir -p $(ITS_CKPT_DIR)
-	cp tests/its-boot/its.toml tests/its-boot/checkpoint-save.script tests/its-boot/checkpoint-load.script $(ITS_CKPT_DIR)/
-	cp "$(KS10_ITS_DISK)" $(ITS_CKPT_DIR)/rp0.dsk
-	cd $(ITS_CKPT_DIR) && \
-	    $(NICE) $(NEOKS10) run its.toml --no-control --script checkpoint-save.script < /dev/null > a.out && \
-	    $(NICE) $(NEOKS10) run --no-control --checkpoint mid.ckpt --script checkpoint-load.script \
-	        --record b.rec < /dev/null > b.out && \
-	    $(NICE) $(NEOKS10) run --no-control --replay b.rec < /dev/null > c.out && \
-	    grep -q "FREE BLOCKS" a.out && cmp a.out b.out && cmp a.out c.out && \
-	    sed -n 2p a-end.ckpt | grep -o '"state_hash":"[0-9a-f]*"' > a.hash && \
-	    sed -n 2p b-end.ckpt | grep -o '"state_hash":"[0-9a-f]*"' > b.hash && \
-	    test -s a.hash && cmp a.hash b.hash && cmp a-end.ckpt.disk0 b-end.ckpt.disk0 || \
-	    { echo "its-checkpoint: the run from the checkpoint differs" >&2; exit 1; }
-	rm -f $(ITS_CKPT_DIR)/*.disk0 $(ITS_CKPT_DIR)/*.run $(ITS_CKPT_DIR)/rp0.dsk
-	@echo "its-checkpoint: a run from a checkpoint and its replay gave the output, the state hash and the disk of the saved run"
+	$(NICE) sh tests/its-boot/checkpoint.sh $(NEOKS10) "$(abspath $(KS10_ITS_DISK))" $(ITS_CKPT_DIR)
 
 # The speed of a processor: neoks10 runs the fixed workload of
 # tests/mips/mips.script three times on fresh copies of the disk image of

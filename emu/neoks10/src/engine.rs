@@ -755,7 +755,7 @@ impl Engine {
             return Err(format!("{}: a disk drive without an image", file.display()));
         }
         self.m
-            .set_machine_state(&h.processor, &c.mem, c.console, c.io)?;
+            .set_machine_state(&h.processor, &c.mem, c.console, c.io, h.running)?;
         self.images = Default::default();
         for (m, (path, f)) in files {
             match m.kind {
@@ -1934,12 +1934,16 @@ mod tests {
 
     /// A run of the program of `record_and_replay` with a read-only tape
     /// on unit 0 and a writable tape on unit 1, saved in `dir/a.ckpt`
-    /// after 3000 instructions and two keys. Returns the engine.
-    fn saved_run(dir: &Path) -> Engine {
+    /// after 3000 instructions and two keys, on the processor `kind`, at
+    /// the rate `per_ms` if given. Returns the engine.
+    fn saved_run_on(dir: &Path, kind: cpu::Kind, per_ms: Option<u64>) -> Engine {
         std::fs::write(dir.join("ro.tape"), [1u8, 2, 3, 4]).unwrap();
         std::fs::write(dir.join("rw.tape"), [5u8; 16]).unwrap();
         let mut a = Engine::new(options(None, None)).unwrap();
-        a.input(Input::Cpu(cpu::Kind::Soft)).unwrap();
+        a.input(Input::Cpu(kind)).unwrap();
+        if let Some(per_ms) = per_ms {
+            a.input(Input::Rate { per_ms }).unwrap();
+        }
         for (unit, name, read_only) in [(0, "ro.tape", true), (1, "rw.tape", false)] {
             a.input(Input::Attach {
                 kind: Kind::Tape,
@@ -1970,7 +1974,7 @@ mod tests {
             a.input(Input::Cty(b"x".to_vec())).unwrap();
         }
         // CTY output of the guest before the checkpoint.
-        a.m.soft().console.output.extend_from_slice(b"old");
+        a.m.console_mut().output.extend_from_slice(b"old");
         let r = cmd(
             &mut a,
             &format!("checkpoint save {}", dir.join("a.ckpt").display()),
@@ -1979,10 +1983,19 @@ mod tests {
         a
     }
 
+    fn saved_run(dir: &Path) -> Engine {
+        saved_run_on(dir, cpu::Kind::Soft, None)
+    }
+
     /// A new engine that loads `file`.
     fn loaded(file: &Path, record: Option<PathBuf>) -> Result<Engine, String> {
+        loaded_on(file, cpu::Kind::Soft, record)
+    }
+
+    /// A new engine with the processor `kind` that loads `file`.
+    fn loaded_on(file: &Path, kind: cpu::Kind, record: Option<PathBuf>) -> Result<Engine, String> {
         let mut b = Engine::new(options(record, None)).unwrap();
-        b.input(Input::Cpu(cpu::Kind::Soft))?;
+        b.input(Input::Cpu(kind))?;
         b.input(Input::Load {
             path: file.to_path_buf(),
             sha256: None,
@@ -2079,9 +2092,106 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    // A new model has the reset of the 8080 at power up (hcore.m80,
+    // PWRUP: MRINT): its 1 ms clock runs, as that of the software
+    // processor. 3000 instructions at the default rate of 1000 for each
+    // ms give 2 or 3 ticks; TOCK adds 10000 (octal) to TIME1 for each
+    // (inout, TOCK: "2^12 UNITS PER MS").
+    #[test]
+    fn a_new_model_has_the_1ms_clock() {
+        for kind in [cpu::Kind::Soft, cpu::Kind::Uop] {
+            let mut e = Engine::new(options(None, None)).unwrap();
+            e.input(Input::Cpu(kind)).unwrap();
+            e.input(Input::Deposit {
+                space: Space::Phys,
+                addr: 0o1000,
+                word: 0o254000_001000,
+            })
+            .unwrap();
+            e.input(Input::Start {
+                space: Space::Phys,
+                addr: 0o1000,
+            })
+            .unwrap();
+            for _ in 0..3000 {
+                e.m.step().unwrap();
+            }
+            let time = e.m.machine_state().unwrap().0.time[1].get();
+            assert!(
+                [2, 3].contains(&(time / 0o10000)) && time.is_multiple_of(0o10000),
+                "{}: TIME1 {time:o}",
+                kind.name()
+            );
+        }
+    }
+
+    /// Run `e` for `n` instructions, a key, and `n` more.
+    fn run_on(e: &mut Engine, n: u64) {
+        for _ in 0..n {
+            e.m.step().unwrap();
+        }
+        e.input(Input::Cty(b"y".to_vec())).unwrap();
+        for _ in 0..n {
+            e.m.step().unwrap();
+        }
+    }
+
+    // A checkpoint of either processor loads into either processor with
+    // the same state, and the run goes on as on the processor that saved
+    // it: the same state hash after more instructions and a key. A
+    // checkpoint of a halted processor loads halted, and continues with
+    // `Input::Continue` as the halted processor does. The two processors
+    // take a 1 ms tick at different instructions (docs/microcode-model.md,
+    // "Time and the boot of ITS"), so a run from the other processor has
+    // the highest rate: no tick comes in it.
+    #[test]
+    fn checkpoints_load_into_each_processor() {
+        use cpu::Kind::{Soft, Uop};
+        for (from, to) in [(Soft, Soft), (Soft, Uop), (Uop, Soft), (Uop, Uop)] {
+            let what = format!("{} to {}", from.name(), to.name());
+            let dir = test_dir(&format!("ckpt-{}-{}", from.name(), to.name()));
+            let rate = (from != to).then_some(MAX_PER_MS);
+            let mut a = saved_run_on(&dir, from, rate);
+            let mut b = loaded_on(&dir.join("a.ckpt"), to, None).unwrap();
+            assert_eq!(b.m.kind(), to);
+            assert_eq!(
+                a.m.machine_state().unwrap().0,
+                b.m.machine_state().unwrap().0,
+                "{what}: at the load"
+            );
+            assert_eq!(state_hash(&a), state_hash(&b), "{what}: at the load");
+            assert_eq!(
+                b.m.console().output,
+                a.m.console().output,
+                "{what}: the CTY output"
+            );
+            run_on(&mut a, 2500);
+            run_on(&mut b, 2500);
+            assert_eq!(state_hash(&a), state_hash(&b), "{what}: after the run");
+            assert_ne!(b.m.phys_read(0o32), Some(W36::ZERO), "{what}: a key");
+            assert_eq!(b.m.io().tape.slaves[1].pos, 8, "{what}");
+            // Halted.
+            a.input(Input::Halt).unwrap();
+            let h = dir.join("h.ckpt");
+            let r = cmd(&mut a, &format!("checkpoint save {}", h.display()));
+            assert!(r.ok, "{what}: {}", r.text);
+            let mut c = loaded_on(&h, to, None).unwrap();
+            assert!(!c.running, "{what}: halted");
+            if to == Uop {
+                assert!(c.m.uop_ref().csl.halt_loop, "{what}: in the halt loop");
+            }
+            assert_eq!(state_hash(&a), state_hash(&c), "{what}: halted");
+            for e in [&mut a, &mut c] {
+                e.input(Input::Continue).unwrap();
+                run_on(e, 1000);
+            }
+            assert_eq!(state_hash(&a), state_hash(&c), "{what}: after CO");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
     // A save writes no file over; a load refuses a checkpoint after
-    // another input, a damaged file, a changed copy of an image, and a
-    // load into the microcode-level model.
+    // another input, a damaged file and a changed copy of an image.
     #[test]
     fn checkpoints_refuse_what_they_cannot_repeat() {
         let dir = test_dir("ckpt-bad");
@@ -2112,13 +2222,6 @@ mod tests {
             sha256: None,
         });
         assert!(late.unwrap_err().contains("before the other inputs"));
-        let mut u = Engine::new(options(None, None)).unwrap();
-        u.input(Input::Cpu(cpu::Kind::Uop)).unwrap();
-        let uop = u.input(Input::Load {
-            path: file.clone(),
-            sha256: None,
-        });
-        assert!(uop.unwrap_err().contains("microcode-level model"));
         // A changed bit of memory word 0 (after the two lines), and a
         // word of more than 36 bits (the high byte of the last word).
         let start = 1 + before

@@ -306,8 +306,11 @@ Processor back ends (`run --cpu`, `[machine] cpu`):
 With `uop`, the operator commands of the processor are 8080 commands
 **[its]** (`cmds.m80`). `cpu halt` is HA (HACMD), `cpu continue` is CO
 (COCMD), `cpu step` in the halt loop is SI (SICMD), and `cpu start` is
-HA and ST. The model is halted when the microcode is in the halt loop
-and CONTINUE is 0. Its examine and deposit take physical addresses
+HA and ST. A new model gets the reset of the 8080 at power up
+(hcore.m80, `PWRUP`: `MRINT`) **[its]**, because its control RAM has the
+microcode from the start: the microcode is in the halt loop, and the
+1 ms clock, the cache and the traps are on. The model is halted when the
+microcode is in the halt loop and CONTINUE is 0. Its examine and deposit take physical addresses
 only: the model has no lookup of the page table for the operator.
 
 A record starts with the processor (`cpu`), so a replay uses the
@@ -690,11 +693,24 @@ after, with no condition set, and the same count of instructions.
 ### Checkpoints
 
 A checkpoint is the state of the machine at an instruction boundary
-([`checkpoint.md`](checkpoint.md) gives the design and its uses). The
-software processor has them now. The microcode-level model can start
-from the state of a checkpoint ([`microcode-model.md`](microcode-model.md),
-"Start at an instruction boundary"); `neoks10` does not load a checkpoint
-into it yet.
+([`checkpoint.md`](checkpoint.md) gives the design and its uses). Both
+processors make and load them. A checkpoint of one processor loads into
+the other one: the file has only the state of `spec/state.toml`, which
+both have.
+
+- The microcode-level model makes a checkpoint at an instruction
+  boundary or in the halt loop. A stop at a breakpoint on a physical
+  address is in the middle of an instruction, so a save there stops with
+  an error.
+- A load into the model starts it as
+  [`microcode-model.md`](microcode-model.md), "Start at an instruction
+  boundary", gives. If the processor did not run, the model stays in the
+  halt loop, and `cpu continue` continues at PC.
+- The two processors take a 1 ms tick at different instructions
+  ([`microcode-model.md`](microcode-model.md), "Time and the boot of
+  ITS"). A run that loads the checkpoint of the other processor thus
+  goes on with the same guest program, but its state is not that of a
+  run on the processor that saved it.
 
 | Command | Effect |
 |---|---|
@@ -756,11 +772,19 @@ recorded run at any instruction count.
 **Not in a checkpoint**: the stop conditions of the operator ("Debug
 stops"), the record, a script, and the connections of the host.
 
-`make its-checkpoint` (part of `make its-boot`) boots ITS and saves a
-checkpoint when ITS is up. A second run loads it and does the same
-steps, and a replay repeats the second run. The CTY output, the state
-hash at the end and the disk image at the end must be those of the first
-run.
+`make its-checkpoint` (part of `make its-boot`,
+`tests/its-boot/checkpoint.sh`) boots ITS on each processor and saves a
+checkpoint when ITS is up. Each checkpoint loads into each processor,
+the run does the same steps, and a replay repeats that run. Each run
+must list `SYS;` with the CTY output of the first run. If the processor
+is the same, the state hash and the disk image at the end must also be
+those of the first run.
+
+**[measured]** 2026-11-29, `make its-checkpoint`: the four pairs list
+`SYS;` with the CTY output of the first runs. The runs on the software
+processor end at instruction 137369699 and those on the model at
+137370648. A likely reason is the tick: the CTY output that a step of the
+script waits for comes at another instruction **[estimate]**.
 
 ### Scripts
 

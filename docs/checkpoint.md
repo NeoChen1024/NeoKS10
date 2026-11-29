@@ -1,8 +1,8 @@
 # Checkpoints
 
-This document is the design of the checkpoints. The software processor
-has them ([`emulator.md`](emulator.md), "Checkpoints"). The other parts
-are later work.
+This document is the design of the checkpoints. Both processors in
+software have them ([`emulator.md`](emulator.md), "Checkpoints"). The
+other parts are later work.
 
 A checkpoint is the state of the machine at one instruction boundary. A
 processor that loads it continues the run from that point. The run needs
@@ -113,7 +113,7 @@ A test item or a benchmark item is:
 | Processor | How |
 |---|---|
 | `ks10-core-soft` | It sets its state from the checkpoint (built) |
-| `ks10-core-uop` | It sets the machine state, and puts the microcode at the NICOND dispatch, before the fetch of the next instruction (built in the model; [`microcode-model.md`](microcode-model.md), "Start at an instruction boundary") |
+| `ks10-core-uop` | It sets the machine state, and puts the microcode at the NICOND dispatch, before the fetch of the next instruction (built; [`microcode-model.md`](microcode-model.md), "Start at an instruction boundary") |
 | A core in the simulation | Through the C interface of the model and the same state list |
 | A core on the board | Through the console registers. The PS writes the memory directly |
 

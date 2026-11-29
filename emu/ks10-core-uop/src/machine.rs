@@ -2082,9 +2082,10 @@ impl Machine {
     /// where the ITS microcode keeps it; `spec/state.toml` gives them. A
     /// 1 ms tick that the microcode has not taken yet (the 1 ms flag is
     /// set) is a tick that is due: `last_tick` is that of the tick
-    /// before.
+    /// before. In the halt loop the state is that of the halt: the 2901
+    /// register PC holds the address at which CONT fetches (inout, CONT).
     pub fn processor_state(&self) -> Result<ProcState, String> {
-        if !self.at_boundary {
+        if !self.at_boundary && !self.csl.halt_loop {
             return Err("the model is not at an instruction boundary".into());
         }
         let apr = self.work("APR");
@@ -2140,8 +2141,9 @@ impl Machine {
     /// (simple, `NICOND`); the normal case is `START`, which fetches the
     /// instruction at PC. A 1 ms tick that is due comes as at the end of a
     /// `NICOND` word. The page table and the cache directory have no valid
-    /// entry.
-    pub fn set_processor_state(&mut self, s: &ProcState) -> Result<(), String> {
+    /// entry. If `running` is false, the microcode stays in the halt loop:
+    /// the console command CO then continues at PC (inout, CONT).
+    pub fn set_processor_state(&mut self, s: &ProcState, running: bool) -> Result<(), String> {
         s.check()?;
         if s.per_ms == 0 {
             return Err("per_ms: 0".into());
@@ -2229,14 +2231,18 @@ impl Machine {
             self.millisecond();
         }
         self.one_ms_sync = self.one_ms;
+        self.record = None;
+        self.record_due = false;
+        if !running {
+            self.at_boundary = false;
+            return Ok(());
+        }
         let c = &mut self.csl;
         (c.run, c.cont, c.execute, c.halt_loop) = (true, false, false, false);
         self.memory_cycle = false;
         self.pxct = Pxct::default();
         self.trap_cycle = self.nicond() < 4;
         self.upc = nicond_tag | self.nicond();
-        self.record = None;
-        self.record_due = false;
         self.at_boundary = true;
         self.writes = 0;
         self.write_hash = record::HASH_START;
