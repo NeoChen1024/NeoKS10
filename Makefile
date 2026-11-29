@@ -376,11 +376,13 @@ synth-memprobe:
 
 # Vivado builds of the system of step R1c (fpga/ks10, docs/pl-core.md): one
 # build for each value of CYCLE_CLOCKS in KS10_SYNTH_CLOCKS and each fill in
-# KS10_SYNTH_FILLS, into build/fpga/ks10-c<CYCLE_CLOCKS>-f<FILL>/. A build
-# that misses timing has no bitstream; the loop goes on, and the target
-# fails at the end. Read timing.rpt, exceptions.rpt and state_cells.txt of
+# KS10_SYNTH_FILLS, into build/fpga/ks10-c<CYCLE_CLOCKS>-f<FILL>/. The
+# default is the CYCLE_CLOCKS of the board build (decision 25); the other
+# values (KS10_SYNTH_CLOCKS="2 4") are measurements. A build that misses
+# timing has no bitstream; the loop goes on, and the target fails at the
+# end. Read timing.rpt, paths_ps.rpt, exceptions.rpt and state_cells.txt of
 # each build.
-KS10_SYNTH_CLOCKS ?= 4 3 2
+KS10_SYNTH_CLOCKS ?= 3
 KS10_SYNTH_FILLS ?= 0000000000 a5a5a5a5a5
 synth-ks10:
 	@fail=0; for n in $(KS10_SYNTH_CLOCKS); do for f in $(KS10_SYNTH_FILLS); do \

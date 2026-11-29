@@ -179,10 +179,10 @@ Design decisions of 2026-11-29.
      (`early_ok`).
    - Reason: the core gives the results of the model for each microword
      (decision 12), not only for the words of the ITS microcode. The
-     cost is a second 40-bit function without the shift mixers. It puts
-     two sums in series on the paths of the D input and of the `RAMADR`
-     7 address **[estimate]** (basis: the paths of "Timing experiment").
-     Step R4 measures it ("Open items").
+     cost is a second 40-bit function without the shift mixers. Its sum
+     and the sum of the D input were in series on the paths of the D
+     input and of the `RAMADR` 7 address; the long form of decision 26
+     removes this series.
 6. **The devices stay on the PS.** An I/O cycle stops the core. The PS
    computes the answer with the code of `ks10-machine`, and the core
    continues. The bus timing (I/O BUSY, data cycle, I/O LATCH) runs in
@@ -272,8 +272,8 @@ Design decisions of 2026-11-29.
 13. **A microcycle is `CYCLE_CLOCKS` clocks, a parameter of the core.**
     The core uses 3 clocks (30 ns) in steps R1 to R3. Step R4 synthesizes
     the whole core with 2 clocks (20 ns) and keeps 2 if it meets timing.
-    The synthesis of step R1c misses 3 clocks; the board build of R1c
-    uses 4 (decision 25).
+    With the long form of decision 26, the system of step R1c meets
+    timing with 3 clocks and misses 2 (decision 25).
     Reasons:
     - The timing experiment gives 19.1 ns for the longest path at 2
       clocks, with a slack of 0.18 ns ("Timing experiment").
@@ -356,8 +356,10 @@ Design decisions of 2026-11-29.
     - an index port for the 2901 registers and Q (the third read address of
       the RAM32M);
     - an index port for the stack (a multiplexer of the 16 places);
-    - a read of the RAM file at the write address, the second read port of
-      the dual-port LUTRAM; the read of the core keeps its own address;
+    - a read port of the RAM file with its own address from registers of
+      the register block (revised 2026-11-30); the read of the core and
+      the write keep their addresses. So no path from the state of the
+      core reaches the read data of the PS through an address;
     - reads of port B of the control RAM and of the dispatch ROM.
     While the core is stopped, the microinstruction register reloads from
     the control RAM only after CYCLE_CLOCKS - 1 clocks without a
@@ -381,16 +383,65 @@ Design decisions of 2026-11-29.
       CAUSE SCOPE.
     - The halt rule of a run is "HALT LOOP goes from 0 to 1 in the
       microcycle". The register block and the program use the same rule.
-25. **The board build of step R1c uses 4 clocks for each microcycle.**
-    With 3 clocks, the routed design misses timing by 1.35 ns ("Step R1c",
-    "Timing"). The longest path has three sums in series: the copy of the
-    2901 function with D = 0 (decision 5) gives the DBM word of the
-    `RAMADR` 7 address, the RAM file gives the D input of the second 2901
-    function, and SCAD gives the dispatch of the next address. Reason: the
-    check on the board needs a bitstream that meets timing; the state at
-    the end of a microcycle does not depend on the number of clocks
-    (decision 13). Step R4 restructures the path (decision 12 permits it)
-    and measures 3 and 2 clocks again.
+25. **The board build of step R1c uses 3 clocks for each microcycle**
+    (revised 2026-11-30). With the long form of decision 26, the routed
+    system meets timing with 3 clocks for both fills, and misses 2 clocks
+    by 2.02 to 2.31 ns ("Step R1c", "Timing"). The longest path of the
+    core now has two sums in series: the RAM file gives the D input of the
+    2901 function, and SCAD of its DP gives the dispatch of the next
+    address.
+    Reason: the board check needs a bitstream that meets timing, and the
+    state at the end of a microcycle does not depend on the number of
+    clocks (decision 13). Before the long form, the same design missed 3
+    clocks by 2.65 ns on a path of three sums (the copy of the 2901
+    function with D = 0, the RAM file through the `RAMADR` 7 address, the
+    D input and SCAD). Step R4 restructures the path of two sums for 2
+    clocks (decision 12 permits it).
+26. **A word that needs DP before the clock in the D input or in the RAM
+    file read takes the long form** (2026-11-30). A register (`dp_q` of
+    `ks10_core`) takes Y with D = 0, the byte insertion bits of decision
+    5 and SCAD of it. The D input of the 2901 function and the read
+    address of `RAMADR` 7 take them from this register. All other users
+    (the RAM file write, its write address, IR, XR, SPEC/FLAGS) take them
+    from the unit in the same microcycle. A word of the long form takes
+    2 × CYCLE_CLOCKS clocks, and the register loads after the first
+    CYCLE_CLOCKS (`early_load` of `ks10_seq`). The rule takes the fields
+    of the word only:
+    - the D input takes DP or a DBM input of DP (`DBUS` 1, or `DBUS` 3
+      with `DBM` 0 to 4), and a source of the 2901 function uses D; or
+    - `RAMADR` 7 takes a DBM input of DP, the DBus can take the RAM file
+      (`DBUS` 2, or 3 with FORCE RAMFILE), and the DBus goes to the D
+      input, a RAM file write (FMWRITE, MEM, SPEC/MEM WAIT, SPEC/MEM CLR),
+      IR or XR.
+    Reasons:
+    - No path has the sum with D = 0 and the sum with D in series. Each
+      path from the register to the state, and from the state to the
+      register, has CYCLE_CLOCKS clocks, so the multicycle constraint of
+      decision 13 stays one rule.
+    - The state at the end of each microcycle, the ticks and the count of
+      microcycles do not change (decision 12). The co-simulation checks
+      the clocks of each microcycle and the clock of the load against
+      the rule.
+    - Few words need it. The rule selects 92 words in each of these
+      control RAMs **[measured]** 2026-11-30 (`tb_ks10 --long-words`):
+      the ITS microcode (1980 words that are not 0), the DEC microcode
+      V117 of the diagnostic tape (2010), V123 of the microcode tape
+      (2023) and V130 of its listing in KS10FPGA (2024). In the
+      single-instruction cases of the co-simulation, 1049 of 322 899
+      microcycles have the long form (0.32 %) **[measured]**.
+27. **The sequencer takes the decisions of a word in registers at the
+    step** (2026-11-30). The read, the write and the long form of the
+    word load into registers of `ks10_seq` in the clock of `step`. The
+    clock enable, the memory request and the load of decision 26 come
+    from these registers. Reasons:
+    - The decisions depend only on the state, which does not change in a
+      microcycle: MB loads at the read, and they do not depend on MB.
+    - The paths from the state of the core into the register block, the
+      guest memory and the signature then start at registers. Each has
+      one clock without a timing exception; before, the path from the
+      control RAM through the write decision and the clock enable into
+      the register block missed one clock by 1.02 ns with 3 clocks
+      **[measured]** 2026-11-30.
 
 ## Microcycle
 
@@ -549,7 +600,7 @@ for the testbench, from the same assembly.
 |---|---|---|---|
 | Control RAM | 2048 × 108 bits (93 bits carried, `CRAM_CARRIED`) | Block RAM, 6 RAMB36 (2 Ki × 18 each) | Port B for the PS |
 | Dispatch ROM | 512 × 36 bits | 1 RAMB18 | Contents in the bitstream |
-| RAM file | 1024 × 36 bits | Distributed RAM, dual port | The second read port is for the PS, at the write address (decision 22) |
+| RAM file | 1024 × 36 bits | Distributed RAM, one write port and two read ports | One read port is for the core, one for the PS (decision 22). The read address and the write address of the core differ only for `RAMADR` 7 (decision 26) |
 | Page table | 512 × 15 bits | 1 RAMB18 | Read address at the VMA load |
 | Cache directory | 512 × 11 bits | 1 RAMB18 | The same |
 | 2901 registers | 16 × 40 bits | Distributed RAM (RAM32M), 3 read ports | A, B and a port for the PS |
@@ -1017,7 +1068,8 @@ an answer without data (CAUSE SCOPE), the halt rule (HALT), RUN_LIMIT
 (LIMIT), and HALT_NOW or CTRL.STOP at a SPEC/NICOND word or in the halt
 loop (OPERATOR). Without a condition, the next microcycle starts in that
 clock. So a microcycle of a run takes CYCLE_CLOCKS + 1 clocks plus the
-memory clocks.
+memory clocks, and a word of the long form 2 × CYCLE_CLOCKS + 1 clocks
+(decision 26).
 
 **The program `ks10-pl`** (`emu/ks10-pl`) has these commands:
 
@@ -1046,10 +1098,62 @@ sequence for each fill **[measured]** 2026-11-29: no case leaves the scope
 of R1, and the model does not stop. Pass `step` takes 55 827
 microcycles after the 642 microcycles of the power-up.
 
-**On the board.** Not run yet. Each session starts with a new load of the
-bitstream: first `info`, `rom` and `cases`, then `cases --load-cram`, and
-one session for each scope case. The output of each session must be the
-text of the same session of `make cosim-sys`.
+**Host results** **[measured]** 2026-11-30, the RTL of the board build:
+
+- `make cosim`: `tb_ks10` with CYCLE_CLOCKS 1 to 4 and both fills, seeds
+  1 to 3: each run has 416 runs equal at each microcycle, 322 899
+  microcycles, 1049 of them of the long form; the same after a load of
+  the control RAM through the port. The directed cases: 11 in each build,
+  10 microcycles of the long form. Random microwords: 800 runs in each
+  build and set, no difference (fill 0, seeds 1 to 800: 1 461 433
+  microcycles, 79 435 of the long form). Each microcycle takes the
+  clocks of decision 26. Then the quick system runs: the selftest of
+  `tb_ks10_sys` (246 checks, 2 seeds) and the sessions of `ks10-pl`, in
+  each of the 6 builds.
+- `make cosim-sys`: 18 sessions (CYCLE_CLOCKS 2, 3 and 4, both fills, 0
+  and 5 wait clocks, and after a load of the control RAM), each 830
+  cases equal (both passes of 415 cases), none NOT RUN.
+- `make formal MODULE=ks10_regs`: prove PASS, cover PASS.
+
+**Timing** **[measured]** 2026-11-30. Method: `make synth` and `make
+synth-ks10 KS10_SYNTH_CLOCKS="2 4"`, Vivado 2025.2.1, `xc7z020clg400-1`,
+routed; the slacks of `timing.rpt`; the core path is the worst path
+between two cells of the multicycle set STATE (`report_timing` on the
+routed design); the paths into the register block, the signature and the
+guest memory are in `paths_ps.rpt`.
+
+| CYCLE_CLOCKS, fill | Setup slack | Hold slack | Worst path | Core path (slack) | Into the PS side (slack) |
+|---|---|---|---|---|---|
+| 3, 0 | +0.578 ns | +0.035 ns | Write beat of the register block to a RAM file write enable, 8.88 ns | 28.21 ns (+1.19 ns) | +1.44 ns |
+| 3, a5a5a5a5a5 | +0.623 ns | +0.036 ns | Write beat of the register block to the read register, 9.32 ns | 27.75 ns (+1.58 ns) | +1.53 ns |
+| 4, 0 | +0.463 ns | +0.033 ns | Write beat to a RAM file write enable, 8.90 ns | 32.15 ns (+7.10 ns) | +1.68 ns |
+| 4, a5a5a5a5a5 | +0.176 ns | +0.036 ns | Write beat to a RAM file write enable, 9.20 ns | 32.85 ns (+6.55 ns) | +1.34 ns |
+| 2, 0 | −2.313 ns | +0.084 ns | Core path | 21.61 ns (−2.31 ns) | −0.62 ns |
+| 2, a5a5a5a5a5 | −2.018 ns | +0.034 ns | Core path | 21.42 ns (−2.02 ns) | −0.38 ns |
+
+- With 3 clocks, the core path runs from the control RAM through the RAM
+  file address, the RAM file, the DBus, the D input, the 40-bit sum, SCAD
+  and the SCAD 00 dispatch to the address of the control RAM: two sums.
+- The register of the long form: 7.0 ns from the sequencer to its clock
+  enable (one clock), and 25.0 ns from it to the control RAM address
+  (3 clocks), in the build with 3 clocks and fill 0.
+- With 2 clocks, the paths into the signature and the trace also miss
+  one clock by up to 0.62 ns.
+- `exceptions.rpt` has only the multicycle paths of decision 13 (STATE
+  to STATE, to the counts and to the write data of the guest memory).
+- Before the changes of decisions 22, 26 and 27, the same system missed
+  timing with 2, 3 and 4 clocks: the PS read of the RAM file at the write
+  address was timed as one clock from the control RAM (−8.8 to −13 ns).
+- Resources (3 clocks, fill 0): 5497 LUTs (1636 of them distributed RAM),
+  10.3 % of the part.
+
+**On the board.** Not run yet. The bitstream is
+`build/fpga/ks10-c3-f0000000000/ks10-c3-f0000000000.bit` of `make synth`.
+Each session starts with a new load of the bitstream: first `info`,
+`rom` and `cases`, then `cases --load-cram`, and one session for each
+scope case. The output of each session must be the text of the same
+session of `make cosim-sys` (`build/tb/ks10/sys-c3_f0000000000-w0.txt`
+and `-load.txt`).
 
 ## Plan
 
@@ -1068,18 +1172,16 @@ text of the same session of `make cosim-sys`.
 ## Open items
 
 - Whether the whole core meets timing with a microcycle of 2 clocks
-  (decision 13). Step R4 decides it. The copy of the 2901 function with
-  D = 0 (decision 5) puts two sums in series on the paths of the D input
-  and of the `RAMADR` 7 address. In the ITS microcode, no word uses
-  these paths with a sum **[measured]** (2026-11-29, the scan of
-  `rtl/gen/ks10_cram.mem` in step R1: DP into D only with `DEST/A`, with
-  a function that does not depend on D, or in the byte loop of DBM; DBM
-  # with `RAMADR` 7). If the paths are too long, such a word can take
-  more clocks, as a wait for memory does.
+  (decision 13). Step R4 decides it. The system of step R1c misses 2
+  clocks by 2.02 to 2.31 ns on the path of two sums of decision 25
+  **[measured]** ("Step R1c", "Timing"). Candidates: the next address for
+  each value of the SCAD 00 dispatch and the skip, with a late selection
+  ("Timing experiment").
 - A formal proof of the stack of the CRA ("Verification"). Step R1 has
   none.
-- The path of three sums of decision 25 misses 3 clocks by 1.35 ns
-  **[measured]** ("Step R1c"). Step R4 restructures it.
+- The share of the microcycles of the long form (decision 26) in the
+  ITS boot is not measured. In the single-instruction cases it is
+  0.32 %.
 - `ks10_seq` has one clock without a microcycle between two microcycles
   of a run: a microcycle takes CYCLE_CLOCKS + 1 clocks plus the memory
   clocks. Microcycles without that clock are a change of step R4.

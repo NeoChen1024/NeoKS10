@@ -23,6 +23,15 @@
 //   the model stops for the others. The byte insertion of DBM input 3 takes
 //   0 for the other bits (`dp_ins`).
 // No input depends on F, so the netlist has no loop.
+//
+// The unit gives each word twice (decision 26 of docs/pl-core.md). `dbm_word`
+// and `dbus` take DP before the clock from the 2901 unit in the same
+// microcycle: they go to the RAM file write (data and address), IR, XR and
+// SPEC/FLAGS. `dbm_rd` and `dbus_d` take it from the register of ks10_core
+// (`dp_q`, `dp_ins_q`, `scad_q`): they go to the read address of the RAM
+// file (RAMADR 7) and to the D input of the 2901 unit. A word that needs
+// DP before the clock there has the long form, and the register loads in
+// its middle; in the other words, nothing that they give depends on it.
 module ks10_dbus
   import ks10_core_pkg::*;
 (
@@ -34,14 +43,19 @@ module ks10_dbus
     input  logic [35:0] dp_e,
     input  logic [35:0] dp_ins,         // the bits of DP that the byte insertion keeps
     input  logic [9:0]  scad_e,
-    input  logic [35:0] ram_word,       // the RAM file at the RAM file address
+    input  logic [35:0] dp_q,           // the same three from the register
+    input  logic [35:0] dp_ins_q,
+    input  logic [9:0]  scad_q,
+    input  logic [35:0] ram_word,       // the RAM file at the read address
     input  logic [35:0] pc_flags_word,  // DBus input 0
     input  logic [17:0] apr_right,      // DBM input 0, DEC bits 18-35
     input  logic [9:0]  msec_count,     // [manual] DPMC MSEC COUNT 11:2 (DEC 24-33)
     input  logic [35:0] vma_word,       // DBM input 5: VMA flags,,VMA
     input  logic [35:0] mb,
     output logic [35:0] dbm_word,
-    output logic [35:0] dbus
+    output logic [35:0] dbus,
+    output logic [35:0] dbm_rd,
+    output logic [35:0] dbus_d
 );
   function automatic logic [35:0] dbm(input logic [2:0] sel, input logic [2:0] low,
                                       input logic [17:0] n, input logic [35:0] dp,
@@ -97,4 +111,7 @@ module ks10_dbus
   assign dbm_word = dbm(dbm_sel, spec_low, num, dp_e, dp_ins, scad_e, apr_right, msec_count,
                         vma_word, mb);
   assign dbus = mix(dbus_sel, force_ramfile, dp_e, dbm_word, ram_word, pc_flags_word);
+  assign dbm_rd = dbm(dbm_sel, spec_low, num, dp_q, dp_ins_q, scad_q, apr_right, msec_count,
+                      vma_word, mb);
+  assign dbus_d = mix(dbus_sel, force_ramfile, dp_q, dbm_rd, ram_word, pc_flags_word);
 endmodule

@@ -215,8 +215,13 @@ fails.
   `rtl/ks10/<file>.sv`, for example `memprobe_gen` or `ks10_alu`.
 - `make synth` builds `fpga/memprobe` and `fpga/ks10`; `make
   synth-memprobe` and `make synth-ks10` build one of them. `make
-  synth-ks10` builds each value of `KS10_SYNTH_CLOCKS` with each fill of
-  `KS10_SYNTH_FILLS` into `build/fpga/ks10-c<n>-f<fill>/`.
+  synth-ks10` builds each value of `KS10_SYNTH_CLOCKS` (default: the
+  value of the board build) with each fill of `KS10_SYNTH_FILLS` into
+  `build/fpga/ks10-c<n>-f<fill>/`. Read `timing.rpt` and `paths_ps.rpt`
+  there.
+- `tb_ks10 --long-words <cram>` counts the words of the long form in a
+  control RAM file. `cargo run --example cram_mem -p ks10-core-uop --
+  <file>` writes a listing or a RAM file in that form.
 - `make synth-ks10-path` builds the timing experiment of the microcycle
   (`fpga/ks10-path/`) for each value of `PATH_CLOCKS` (default `2 1`),
   to the routed design. Read `build/fpga/ks10-path-<n>/timing.rpt`.

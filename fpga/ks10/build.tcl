@@ -26,24 +26,22 @@ read_xdc $xdc
 # The same holds for these paths from STATE:
 #   - to the counts and NICOND of the sequencer, which load only at the end;
 #   - to the write data of the guest memory, which it takes in the last
-#     clock of the microcycle;
-#   - to the read register of the register block (rmux): the PS reads the
-#     state only while the core is stopped; while it runs, the value of a
-#     read is not defined (spec/regmap.toml, note "Writes while the core
-#     runs").
+#     clock of the microcycle.
 # All other paths keep one clock: the sequencer (busy, the count, idle),
 # the memory request, the answers of the memory, the register block and the
-# signature.
+# signature. In particular, each path from the core into the register block
+# and into the signature starts at a register, a block RAM output or a
+# LUTRAM cell, and has no exception: the read ports of the PS take their
+# addresses from registers of the register block (decision 22).
 set state [get_cells -hierarchical -filter {IS_SEQUENTIAL && NAME =~ sys/core/* && NAME !~ sys/core/i_seq/*}]
 set seq_end [get_cells -hierarchical -filter {IS_SEQUENTIAL && (NAME =~ sys/core/i_seq/cycles_reg* || NAME =~ sys/core/i_seq/ticks_reg* || NAME =~ sys/core/i_seq/instructions_reg* || NAME =~ sys/core/i_seq/nicond_q_reg*)}]
 set mem_wd [get_cells -hierarchical -filter {IS_SEQUENTIAL && NAME =~ sys/mem/wd_q_reg*}]
-set rmux [get_cells -hierarchical -filter {IS_SEQUENTIAL && NAME =~ sys/regs/rmux_reg*}]
 
 set f [open state_cells.txt w]
 foreach c [lsort [get_property NAME $state]] { puts $f $c }
 close $f
-puts "exception sets: STATE [llength $state], sequencer counts [llength $seq_end], memory write data [llength $mem_wd], read register [llength $rmux]"
-if {[llength $state] == 0 || [llength $seq_end] == 0 || [llength $mem_wd] == 0 || [llength $rmux] == 0} {
+puts "exception sets: STATE [llength $state], sequencer counts [llength $seq_end], memory write data [llength $mem_wd]"
+if {[llength $state] == 0 || [llength $seq_end] == 0 || [llength $mem_wd] == 0} {
     puts "ERROR: an exception set is empty"
     exit 1
 }
@@ -56,14 +54,14 @@ foreach c [get_property NAME $state] {
 
 if {$cycle_clocks > 1} {
     set hold [expr {$cycle_clocks - 1}]
-    foreach to [list $state $seq_end $mem_wd $rmux] {
+    foreach to [list $state $seq_end $mem_wd] {
         set_multicycle_path $cycle_clocks -setup -from $state -to $to
         set_multicycle_path $hold -hold -from $state -to $to
     }
 }
 
-# The core has paths of about 30 ns through three sums (docs/pl-core.md,
-# step R1c): the directives give place and route more effort for them.
+# The core has paths of about 28 ns through two sums (docs/pl-core.md,
+# decision 25): the directives give place and route more effort for them.
 opt_design -directive Explore
 place_design -directive ExtraTimingOpt
 phys_opt_design -directive AggressiveExplore
@@ -74,9 +72,14 @@ if {[get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]] < 0} {
 report_timing_summary -max_paths 20 -file timing.rpt
 report_timing -max_paths 20 -nworst 1 -path_type full -file paths.rpt
 report_exceptions -file exceptions.rpt
+# The paths from the core into the register block, the signature and the
+# guest memory: each has one clock (see above).
+set ps_cells [get_cells -hierarchical -filter {IS_SEQUENTIAL && (NAME =~ sys/regs/* || NAME =~ sys/sig/* || NAME =~ sys/mem/*)}]
+report_timing -from $state -to $ps_cells -max_paths 10 -nworst 1 -path_type full -file paths_ps.rpt
 report_utilization -file utilization.rpt
 report_utilization -hierarchical -file utilization_hier.rpt
 report_ram_utilization -file ram.rpt
 report_methodology -file methodology.rpt
 report_drc -file drc.rpt
+write_checkpoint -force routed.dcp
 write_bitstream -force ks10.bit

@@ -492,9 +492,11 @@ struct Selftest {
         expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_SCOPE, "MOVE 1,40000: CAUSE SCOPE");
         expect(FIELD(STATUS, SCOPE) == 040, "MOVE 1,40000: SCOPE bit 5 only");
         expect(FIELD(STATUS, NXM) == 0, "MOVE 1,40000: no NXM");
-        // The next run starts without the scope bits: JRST . again, 5
-        // microcycles, CAUSE LIMIT.
+        // The next run starts without the scope bits: JRST . at the code and
+        // at the word after it (the MOVE goes on there), 5 microcycles,
+        // CAUSE LIMIT.
         wr_word(KS10_GUEST_OFFSET, uint32_t(cf.code), (0254ull << 27) | cf.code);
+        wr_word(KS10_GUEST_OFFSET, uint32_t(cf.code) + 1, (0254ull << 27) | (cf.code + 1));
         m.write(KS10_ALU_REGS_OFFSET + 8 * uint32_t(cf.pc), {uint32_t(pc), uint32_t(pc >> 32)});
         m.wr(R(RUN_LIMIT), 5);
         m.wr(R(CTRL), KS10_CTRL_RUN_MASK);

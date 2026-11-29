@@ -222,11 +222,11 @@ then, the model takes each value as a parameter, or stops.
   microcycle of 2 clocks of 100 MHz. The path alone has a slack of
   0.18 ns at 2 clocks; the core uses 3 clocks until step R4
   ([`pl-core.md`](pl-core.md), decision 13, "Timing experiment"). Since
-  step R1b, the copy of the 2901 function with D = 0 puts two sums in
-  series on the paths of the D input and of the `RAMADR` 7 address
-  (decision 5). The system of step R1c misses 3 clocks by 1.35 ns on
-  such a path **[measured]**; its board build uses 4 clocks
-  ([`pl-core.md`](pl-core.md), decision 25, "Step R1c").
+  step R1c, the long form of decision 26 keeps the copy of the 2901
+  function with D = 0 out of the paths of the D input. The system of
+  step R1c meets timing with 3 clocks and misses 2 clocks by 2.02 to
+  2.31 ns **[measured]**; its board build uses 3 clocks
+  ([`pl-core.md`](pl-core.md), decisions 25 and 26, "Step R1c").
 - **Design open.** The read of the control RAM in the clock of a write of
   the PS to the same word: Verilator does not model it. The design does
   not use the value ([`pl-core.md`](pl-core.md), decision 22); the run

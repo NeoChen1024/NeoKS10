@@ -7,11 +7,26 @@
 // the core loads then. The state at the end of a microcycle does not depend
 // on CYCLE_CLOCKS or on the wait clocks.
 //
+// A word of the long form (`long_word`, decision 26 of docs/pl-core.md)
+// takes 2 * CYCLE_CLOCKS clocks: `early_load` is 1 in clock CYCLE_CLOCKS,
+// and the register of DP before the clock (ks10_core) loads then. So each
+// path from the state to that register, and from it to the state, has
+// CYCLE_CLOCKS clocks. The counts do not change.
+//
 // Memory is a request/response port. A read of this word goes out at the
 // start of the microcycle; MB takes the word at the response, and the
 // microcycle then takes its CYCLE_CLOCKS clocks, so that the paths from MB
 // have the same clocks as the others. A write goes out in the last clock,
 // with DP of the word; `ce` waits for its response.
+//
+// The decisions of the word (read, write, long form) depend only on the
+// state, which does not change in a microcycle (MB loads only at the read,
+// and they do not depend on MB). Registers take them in the clock of
+// `step`, so `ce`, the memory request and `early_load` come from registers:
+// the paths from the state of the core into the register block, the guest
+// memory and the signature (through `ce` and the request) are short, and
+// each has one clock without a timing exception (docs/pl-core.md, step
+// R1c, "Timing").
 //
 // `settled` is 1 once CYCLE_CLOCKS - 1 clocks without a microcycle passed
 // after the end of the last one: from then on, the state that loaded at
@@ -30,7 +45,9 @@ module ks10_seq #(
     input  logic        mem_ack,    // the memory answers the request
     input  logic [1:0]  t,          // the T field
     input  logic        nicond,     // SPEC/NICOND, not a page fail
+    input  logic        long_word,  // the word has the long form
     output logic        ce,
+    output logic        early_load,
     output logic        busy = 1'b0,  // a microcycle is in progress
     output logic        settled,
     output logic        nicond_q = 1'b0,
@@ -41,7 +58,7 @@ module ks10_seq #(
     output logic [63:0] ticks = '0,
     output logic [63:0] instructions = '0
 );
-  localparam int CW = CYCLE_CLOCKS > 1 ? $clog2(CYCLE_CLOCKS) : 1;
+  localparam int CW = $clog2(2 * CYCLE_CLOCKS);
   logic [CW-1:0] count = '0;
   localparam int IW = $clog2(CYCLE_CLOCKS) + 1;
   logic [IW-1:0] idle = IW'(CYCLE_CLOCKS - 1);
@@ -51,15 +68,17 @@ module ks10_seq #(
     if (ce) idle <= '0;
     else if (!busy && !settled) idle <= idle + IW'(1);
   end
-  logic read_done = 1'b0;
+  logic read_done = 1'b0, rq = 1'b0, wq = 1'b0, lq = 1'b0;
 
   logic reading, last;
-  assign reading = busy & mem_read & ~read_done;
-  assign last = busy & ~reading && count == CW'(CYCLE_CLOCKS - 1);
-  assign mem_req = reading | (last & mem_write);
-  assign mem_we = last & mem_write;
+  assign reading = busy & rq & ~read_done;
+  assign last = busy & ~reading && count == (lq ? CW'(2 * CYCLE_CLOCKS - 1)
+                                               : CW'(CYCLE_CLOCKS - 1));
+  assign early_load = busy & ~reading & lq && count == CW'(CYCLE_CLOCKS - 1);
+  assign mem_req = reading | (last & wq);
+  assign mem_we = last & wq;
   assign mb_load = reading & mem_ack;
-  assign ce = last & (~mem_write | mem_ack);
+  assign ce = last & (~wq | mem_ack);
 
   always_ff @(posedge clk) begin
     if (!busy) begin
@@ -67,6 +86,9 @@ module ks10_seq #(
         busy <= 1'b1;
         count <= '0;
         read_done <= 1'b0;
+        rq <= mem_read;
+        wq <= mem_write;
+        lq <= long_word;
       end
     end else if (reading) begin
       if (mem_ack) read_done <= 1'b1;

@@ -86,6 +86,7 @@ module ks10_sys #(
   /* verilator lint_off UNUSEDSIGNAL */
   logic [20:0] regs_dbg;  // for the formal proof of ks10_regs only
   logic [114:0] regs_dbg_axi;
+  logic early_load;  // for the co-simulation of the core only
   /* verilator lint_on UNUSEDSIGNAL */
 
   (* keep_hierarchy = "yes" *)
@@ -257,7 +258,8 @@ module ks10_sys #(
       .o_csl(csl),
       .o_latches(latches),
       .o_e603(e603),
-      .o_scope(scope)
+      .o_scope(scope),
+      .o_early_load(early_load)
   );
 
   (* keep_hierarchy = "yes" *)

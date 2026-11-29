@@ -104,7 +104,10 @@ module ks10_core
     output logic [4:0]   o_e603,
     // The microcycle left the scope of R1 (bit 0 paging, 1 I/O, 2 a
     // nonexistent address, 3 the doorbell, 4 PF DISP with paging).
-    output logic [4:0]   o_scope = '0
+    output logic [4:0]   o_scope = '0,
+    // The load of the register of the long form (decision 26), for the
+    // check of its clock in the co-simulation (tb/ks10/tb_ks10.cpp).
+    output logic         o_early_load
 );
   localparam logic P = FILL != 40'h0;
 
@@ -147,7 +150,7 @@ module ks10_core
   /* verilator lint_on UNUSEDSIGNAL */
   logic [39:0] f, y, d;
   logic early_ok, carry_out, carry_02, flag_qr_37;
-  logic [35:0] dp_e, dp_ins, dp_l, dbus, dbm_word, ram_rdata;
+  logic [35:0] dp_e, dp_ins, dp_l, dbus, dbm_word, ram_rdata, dbus_d, dbm_rd;
   logic [9:0] ram_address;
 
   assign fe_sign = fe[9];
@@ -224,7 +227,40 @@ module ks10_core
   assign dp_e = y0[37:2];
   assign dp_ins = early_ok ? dp_e : 36'h0;
   assign dp_l = y[37:2];
-  assign d = d_input(dbus);
+  assign d = d_input(dbus_d);
+
+  // ---- The long form (decision 26 of docs/pl-core.md). The D input of the
+  // 2901 unit and the read address of the RAM file (RAMADR 7) take DP
+  // before the clock, and SCAD of it, from a register (`dp_q`). A word that
+  // needs it there has the long form: 2 * CYCLE_CLOCKS clocks, and the
+  // register loads after the first CYCLE_CLOCKS (ks10_seq, `early_load`).
+  // So no path has the sum of the 2901 unit with D = 0 and the sum with D in
+  // series. A word needs the register if the D input takes DP or a DBM
+  // input of it (DBM 0 to 4: SCAD, BYTES, EXP, the byte insertion, DP
+  // SWAP), or if the RAMADR 7 address takes such a DBM input and the DBus
+  // takes the RAM file (DBUS 2, or 3 with FORCE RAMFILE) for the D input,
+  // a RAM file write, IR or XR. The decision takes the fields of the word
+  // only, so a few words take the long form without the need.
+  logic long_word, early_load, d_used, dbus_used, dbm_dp, early_ok_q = 1'b0;
+  logic [35:0] dp_q = '0, dp_ins_q;
+  logic [9:0] scad_q = '0;
+  assign dbm_dp = dbm_sel <= 3'd4;
+  assign d_used = u_lsrc(mir) >= 3'd5 || u_rsrc(mir) >= 3'd5;
+  // The RAM file writes at FMWRITE, and in a word with MEM, SPEC/MEM WAIT or
+  // SPEC/MEM CLR (RAMFILE WRITE, ks10_mem).
+  assign dbus_used = d_used || u_fmwrite(mir) == 1'b1 || u_mem(mir) == 1'b1
+      || (spec_en[1:0] != 2'd0 && spec_low == 3'd7) || ir_load || xr_load;
+  assign long_word = (d_used && (dbus_sel == 2'd1 || (dbus_sel == 2'd3 && dbm_dp)))
+      || (ramadr == 3'd7 && dbm_dp && dbus_sel[1] && dbus_used);
+  always_ff @(posedge clk) begin
+    if (early_load) begin
+      dp_q <= dp_e;
+      early_ok_q <= early_ok;
+      scad_q <= scad_e;
+    end
+  end
+  assign dp_ins_q = early_ok_q ? dp_q : 36'h0;
+  assign o_early_load = early_load;
 
   ks10_scad #(
       .SC_INIT({10{P}}),
@@ -401,6 +437,7 @@ module ks10_core
       .acalu(u_acalu(mir)),
       .acn(u_acn(mir)),
       .dbm(dbm_word),
+      .dbm_rd,
       .ac,
       .xr,
       .xr_prev,
@@ -431,6 +468,9 @@ module ks10_core
       .dp_e,
       .dp_ins,
       .scad_e,
+      .dp_q,
+      .dp_ins_q,
+      .scad_q,
       .ram_word(ram_rdata),
       .pc_flags_word,
       .apr_right,
@@ -438,7 +478,9 @@ module ks10_core
       .vma_word,
       .mb,
       .dbm_word,
-      .dbus
+      .dbus,
+      .dbm_rd,
+      .dbus_d
   );
 
   // The microsequencer. The bus of the I/O cycles stays at its power-on
@@ -505,7 +547,9 @@ module ks10_core
       .mem_ack,
       .t(u_t(mir)),
       .nicond(nicond_word & ~page_fail),
+      .long_word,
       .ce,
+      .early_load,
       .busy,
       .settled(o_settled),
       .nicond_q(o_nicond),
