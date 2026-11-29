@@ -1180,8 +1180,8 @@ run in step. `emu/ks10-core-soft` does not run the microcode, and the
 microcode can have behaviour that is not intended. So the instruction
 semantics of `emu/ks10-core-soft` do not follow each detail of the model.
 Each processor boots ITS in its own test. The single-instruction test
-compares them at each instruction, with the cases of
-[`impldef.md`](impldef.md) ("Single instructions").
+compares them at each instruction ("Single instructions" above), with
+the cases of [`impldef.md`](impldef.md).
 
 The time base ([`time.md`](time.md), "Points decided", gives the
 decided change of the time base; until it is made, this is the time
@@ -1453,35 +1453,6 @@ builds and runs, links the static library and runs the program of
 same records. A mutant of the library that adds 1 to the PC of the
 record fails it.
 
-## DEC diagnostics on the model
-
-`emu/ks10-core-uop/tests/diag.rs` runs the programs of SMCPU.CMD on the
-model, with the switches and pass criteria of `emu/ks10-core-soft`
-([`emulator.md`](emulator.md), "Diagnostics"). The diagnostics are
-recorded data of the machine (rank 2), so they check the microcode paths
-and the data path without `emu/ks10-core-soft`. `make diag` runs them.
-A program that reaches a function that the model does not have is
-PENDING: it is neither a pass nor a failure.
-
-**[measured]** 2026-11-27, the ITS listing 262:
-
-- Pass: DSKAA to DSKAH (PASCNT), DSKAI to DSKAM, DSKCA to DSKCF and
-  DSKBA ("END PASS n."). Under SUBSM, the instruction counts equal those
-  of `emu/ks10-core-soft`.
-- DSKCG runs tests 1 to 8 without an error, with the fixture of
-  `emu/ks10-core-soft`, to the start of test 9 (035223). The model counts
-  1 706 706 instructions and `emu/ks10-core-soft` 1 706 705. The model
-  also counts the JRST with which the console starts the program.
-- Not run: DSKEA and DSKEC, for the reasons of `emu/ks10-core-soft`. On
-  the DEC microcode they pass ("DEC microcode").
-- Not run: DSKEB. Its cache tests tell a hit from a miss by time: RDTIME
-  before and after a page of JFCLs, against a threshold in ticks of the
-  4 MHz clock (DSKEBM.MAC, `PHYCHK`, `CACCHK`). The time base of the
-  model counts instructions, so a page takes the same time with and
-  without hits. **[measured]** 2026-11-28: under SUBSM with the switches
-  000100, the model fails the first cache test, "PHYSICAL EXEC CACHE
-  CHECK, CACHE HITS WHEN MISSES EXPECTED".
-
 ## DEC microcode
 
 Design decision 2026-11-29: the project does not exclude systems other
@@ -1528,6 +1499,9 @@ table with the KI and KL paging of the DEC microcode.
 | V117, 12 January 1979 | `KS10.RAM` and `KS10.MCR` (same tape as the diagnostics) | `ks_diag_gs.tap.bz2` (`third-party.lock`), files `diagnostics..ks10.*` |
 | V123 | `KS10.RAM` and `KS10.ULD` | `bb-m917a-bk_t1020_ks_mcrd_v123.tap.bz2` (`third-party.lock`); `make diag` extracts it |
 | V130, 7 January 1986 | `ks10.mcr` and `ks10.uld` | KS10FPGA, `microcode/V130/`, commit 5090e7a1 |
+
+The KS10 microcode listings of DEC are on bitsavers too
+(`pdf/dec/pdp10/KS10/`). `third-party.lock` does not list them.
 
 The tape of V123 has no listing. Its load file gives the version:
 `FIELD MICROCODE VERSION`, `UCV=123` **[microcode]**.
@@ -1649,58 +1623,11 @@ The model keeps a count of the words that differ, at each CRAM write. These func
   the ITS null job. With another microcode, only the loops of "Loops at
   once" go at once.
 
-### DEC diagnostics on the DEC microcode
+### DEC diagnostics
 
-`emu/ks10-core-uop/tests/diag.rs` runs SMCPU.CMD on V117, V123 and V130, with
-the pass criteria of "DEC diagnostics on the model". The differences:
-
-- SUBSM gets the left half switches 0. Paging and traps are on, as on a
-  DEC system (`DSKAM.TXT`, section 4.0).
-- DSKCG, DSKEA and DSKEC run under SUBSM to the end of a pass. DSKCG
-  needs no fixture.
-- A halt is HALT LOOP after the microcode cleared CONTINUE: the tag
-  `HALTLP` is a symbol of the ITS microcode.
-- DSKEB is not run, for the reason of "DEC diagnostics on the model".
-
-**[measured]** 2026-11-29, instructions to the pass criterion:
-
-| Program | V117 and V123 | V130 |
-|---|---|---|
-| DSKAA to DSKAG (64 passes) | 34763 to 121483 | 34763 to 121483 |
-| DSKAH (8 passes) | 223427 | 223907 |
-| DSKAI to DSKAM, DSKCA to DSKCE (`END PASS 64.`) | 2150537 to 2382973 | 2256509 to 2489014 |
-| DSKCF (`END PASS 64.`) | 5334073 | 5583948 |
-| DSKCG (`END PASS 64.`) | 24842132 | 25144333 |
-| DSKBA (`END PASS 1.`) | 10350184 | 10551937 |
-| DSKEA (`END PASS 1.`) | 4083055 | 4304369 |
-| DSKEC (`END PASS 1.`) | 1232824 | 1340909 |
-
-All 23 programs pass on the three microcodes. V117 and V123 give the
-same count for each program. The count is the number of instructions
-of the program, so it changes only if the program takes another path. Tests of the test, 2026-11-29:
-
-- Without the page fail of a write test to a page that is not writable
-  (`Machine::page_fails`, DPM6 E41), DSKEC printed an error message on
-  V117. With the same change, all programs of the ITS microcode passed:
-  with `INHPAG`, they do not use paging.
-- With the V130 RAM file of KS10FPGA (bit 35 lost), DSKAA to DSKAH stop
-  at the second instruction.
-
-DSKDA, the processor and memory reliability test, is not in SMCPU.CMD.
-`tests/diag.rs` runs it on V117 under SUBSM, to `END PASS 1.`
-(`DSKDA.TXT` of the KLAD sources, 3.2 and 3.3) **[measured]**
-2026-11-29:
-
-- With all switches 0, the pass ended with one error message:
-  "INTERRUPT DID NOT OCCUR DURING BLT". The test waits for a tick of
-  the 1 ms clock, enables its interrupt, and expects the next tick in a
-  BLT of 2001 (octal) words (`DSKDAM.MAC`, `BLTTST`). The device time of
-  the model counts instructions and runs the clock at instruction
-  boundaries, so no tick comes in an instruction.
-- With the right half switch `INHBLT` (010000, `DSKDAT.MAC`), which skips
-  that test, DSKDA printed `END PASS 1.` with no error message after
-  121372078 instructions. Its random instructions, arithmetic,
-  interrupt, NXM and memory tests passed.
+[`verification.md`](verification.md), "Diagnostics", gives the runs of
+the DEC diagnostics on the model, with the ITS microcode and with the
+DEC microcodes.
 
 ## Field tables
 

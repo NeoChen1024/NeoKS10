@@ -97,7 +97,7 @@ PS to the region").
 | Memory bridge | Not built | In SystemVerilog: the cache, the write queue and the AXI master to the PS memory |
 | Panel | Not built | In SystemVerilog: the lamp brightness and the HDMI signal |
 | Pipelined core | Not built | In SystemVerilog: a PDP-10 of its own design that runs ITS. It follows levels A and B of [`conformance.md`](conformance.md), not the microcode steps |
-| Differential tests | `emu/ks10-core-soft/tests/oracle.rs`, `oracle/` | Rust tests that run random single instructions on `ks10-core-soft` and on SIMH `pdp10-ks` and KLH10, and compare the results. `oracle/` has the pinned commits and the trace patches ([`emulator.md`](emulator.md), "Differential runs") |
+| Differential tests | `emu/ks10-core-soft/tests/oracle.rs`, `oracle/` | Rust tests that run random single instructions on `ks10-core-soft` and on SIMH `pdp10-ks` and KLH10, and compare the results. `oracle/` has the pinned commits and the trace patches ([`verification.md`](verification.md), "Differential runs") |
 | Test tools | `tb/` | Verilator co-simulation, mutation, SymbiYosys proofs, the cache model and the C caller of the C interface |
 
 ## Target
@@ -137,10 +137,10 @@ each comparison is in [`conformance.md`](conformance.md), "Comparisons".
    program ([`console-interface.md`](console-interface.md),
    "Comparison").
 
-The tests, the differential runs and the diagnostics are in
-[`emulator.md`](emulator.md) ("Tests", "Differential runs" and
-"Diagnostics"). [`AGENTS.md`](../AGENTS.md), "Build and verification",
-gives when each test runs.
+The tests, the differential runs and the diagnostics, with the current
+result of each, are in [`verification.md`](verification.md).
+[`AGENTS.md`](../AGENTS.md), "Build and verification", gives when each
+test runs.
 
 ## Plan
 
@@ -177,7 +177,7 @@ decisions.
 |---|---|
 | [`architecture.md`](architecture.md) | This map: parts, design decisions, components, target, verification, plan |
 | [`conformance.md`](conformance.md) | The contract of each core: levels A, B and C, and the comparisons |
-| [`emulator.md`](emulator.md) | The program `neoks10` and the Rust workspace: the machine, the devices, time, the console, checkpoints, scripts, the tests |
+| [`emulator.md`](emulator.md) | The program `neoks10` and the Rust workspace: the machine, the devices, time, the console, checkpoints, scripts |
 | [`microcode-model.md`](microcode-model.md) | The microcode-level model `ks10-core-uop`: the microcode of the ITS build, the data path, the DEC microcodes |
 | [`pl-core.md`](pl-core.md) | The first core in the PL and its interface to `neoks10` |
 | [`memory-word.md`](memory-word.md) | The storage word in the PS memory, the ECC of the KS10 and the watch registers |
@@ -196,6 +196,7 @@ decisions.
 | Document | Contents |
 |---|---|
 | [`csl-registers.md`](csl-registers.md) | The registers and the wiring of the CSL board, from MP00540 |
+| [`verification.md`](verification.md) | How each part is tested: the reference implementations, the tests, the differential runs, the DEC diagnostics, and the current result of each |
 | [`mem-path-experiment.md`](mem-path-experiment.md) | The plan and the results of the PS/PL memory path experiment. The data files are in `docs/data/` |
 
 **Lists.**

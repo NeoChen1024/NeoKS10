@@ -29,7 +29,8 @@ contract of [`docs/conformance.md`](docs/conformance.md).
   later goals.
 - The DEC memory and device diagnostics run on the model. They find open
   errors in the device model
-  ([`docs/emulator.md`](docs/emulator.md), "Diagnostics").
+  ([`docs/verification.md`](docs/verification.md), "Second round: memory
+  and device diagnostics").
 - The memory path between the FPGA and the ARM memory is measured on the
   board ([`docs/mem-path-experiment.md`](docs/mem-path-experiment.md)).
 - The first core in the FPGA has the data path, the microsequencer and a

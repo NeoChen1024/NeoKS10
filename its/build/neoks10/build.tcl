@@ -29,8 +29,8 @@ if [info exists env(NEOKS10_CPU)] {
 }
 set control "$out/neoks10.sock"
 # Instructions for each µs of virtual time: about the rate of SIMH and of
-# the soft core (docs/emulator.md, `make mips`). At 1, the guest is too
-# slow for the CPU time limits of the build.
+# the soft core (docs/verification.md, "Tests", `make mips`). At 1, the
+# guest is too slow for the CPU time limits of the build.
 set mips 30
 if [info exists env(NEOKS10_MIPS)] {
     set mips $env(NEOKS10_MIPS)

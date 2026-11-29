@@ -1,4 +1,4 @@
-//! The DEC KS10 diagnostics that run alone (docs/emulator.md,
+//! The DEC KS10 diagnostics that run alone (docs/verification.md,
 //! "Diagnostics"). The programs are third-party files and are not in git:
 //! the test runs only if KS10_DIAG_DIR names a directory with the .SAV
 //! files (5-byte words, as t10backup extracts them, with the names

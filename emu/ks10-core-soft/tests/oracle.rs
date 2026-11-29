@@ -1,5 +1,5 @@
 //! The random differential run against the reference emulator
-//! (docs/emulator.md, "Differential runs").
+//! (docs/verification.md, "Differential runs").
 //!
 //! The reference emulators have the trace hooks of oracle/ (`make oracle`
 //! builds them). KS10_ORACLE names the `pdp10-ks` program of SIMH, and
@@ -15,7 +15,7 @@
 //!
 //! There is no paging and no interrupt. E is a direct address (no index,
 //! no indirect) outside the code. The generator and `plan` decide from the
-//! inputs only, before either emulator runs (docs/emulator.md,
+//! inputs only, before either emulator runs (docs/verification.md,
 //! "Differential runs", has the coverage). `plan` takes the skips and the
 //! masks of each emulator from spec/impldef.toml (`pdp10::impldef`).
 

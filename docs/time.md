@@ -20,7 +20,7 @@ count of nanoseconds. The processor, the 1 ms clock of the APR, the
 - The DEC diagnostic DSKDA expects a tick of the 1 ms clock inside one
   BLT of 2001 (octal) words. The model gives none, so DSKDA needs the
   switch INHBLT **[measured]** (2026-11-29, `emu/ks10-core-uop`
-  `tests/diag.rs`; [`microcode-model.md`](microcode-model.md), "DEC
+  `tests/diag.rs`; [`verification.md`](verification.md), "DEC
   diagnostics on the DEC microcode").
 - The instruction count has no relation to the time of the KS10. The
   KS10 takes about 3.1 µs for each instruction of the ITS boot, not 1 µs

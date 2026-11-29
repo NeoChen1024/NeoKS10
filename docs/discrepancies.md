@@ -12,7 +12,7 @@ case gives both statements and the source that the project uses.
   1729 decimal = 3301 octal).
 - **[emulator]** sims `pdp10-ks` (commit 9556eca0, `set cpu its`): the title
   of the diagnostic `DSKCA` gave `CPU#=4097, MCV=416, MCO=570` on 2026-11-26
-  (docs/emulator.md, section "Diagnostics").
+  (docs/verification.md, section "Diagnostics").
 
 The project uses the microcode: `APRID` gives 020406,,003301.
 

@@ -1,5 +1,5 @@
 //! The implementation differences of `spec/impldef.toml` for the
-//! differential runs (docs/conformance.md, "Masks of the differential
+//! differential runs (docs/verification.md, "Masks of the differential
 //! runs").
 //!
 //! [`CASES`] comes from the table through `make gen`. This module has the

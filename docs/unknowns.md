@@ -65,7 +65,7 @@ kinds:
 
 ## Instructions that the differential run does not check
 
-The differential run (docs/emulator.md, "Differential runs") does not
+The differential run (docs/verification.md, "Differential runs") does not
 compare these with a reference emulator, or the two reference emulators
 disagree:
 
@@ -107,7 +107,8 @@ schematics (MP00540):
   `%PFNXI`), as `emu/ks10-core-soft` does. DSUBA test 10 writes to a
   register with no device. It expects both TIMOUT and NED in the status
   of the adapter ("TIMOUT AND NED DID NOT BOTH SET ON WRITING TO A
-  NON-EXISTENT DEVICE", [`emulator.md`](emulator.md), "Diagnostics").
+  NON-EXISTENT DEVICE", [`verification.md`](verification.md), "Second
+  round: memory and device diagnostics").
   This gives the effect of a write. The time of the time-out and the
   effect of a read are still not known.
 - **Answer not found.** The time from the command/address of a status read to its data cycle.

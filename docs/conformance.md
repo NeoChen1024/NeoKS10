@@ -31,8 +31,8 @@ cases:
   `.SET/1PROC=1`) **[microcode]**, and `XCTR` (ksdefs, opcode 103)
   **[its]**.
 - The values that the DEC diagnostics check
-  ([`emulator.md`](emulator.md), "Diagnostics", lists the diagnostics
-  that apply).
+  ([`verification.md`](verification.md), "Diagnostics", lists the
+  diagnostics that apply).
 - Self-modifying code, and instructions that run in the ACs.
 - The order of a page failure and a change of the flags that a program can
   see. At AREAD, before the instruction runs, the microcode checks the
@@ -125,38 +125,9 @@ for its restart.
   Each difference between them is a case of level B in
   [`impldef.md`](impldef.md), or an item of level C.
 - The masks of each comparison come from `spec/impldef.toml` through a
-  generator. A mask written by hand is not permitted ("Masks of the
-  differential runs").
-
-### Masks of the differential runs
-
-`spec/gen_impldef.py` writes the processor cases of the table into
-`emu/pdp10/src/impldef/table.rs`. `pdp10::impldef` has one Rust function
-for each predicate of the table, with its own tests. Each run uses them
-in this way:
-
-- The runs against SIMH and KLH10 (`emu/ks10-core-soft/tests/oracle.rs`)
-  do not compare a case with the value `skip`. For a case with `mask`,
-  they leave out its flags in each PC word.
-- The single-instruction test of `ks10-core-uop` against
-  `ks10-core-soft` (`emu/ks10-core-uop/tests/instructions.rs`) leaves out
-  the flags of each case with `mask`.
-- If a case with `not-generated` matches an instruction of a run, the run
-  fails: the table is wrong. A mask of a field that the run cannot leave
-  out also fails the run.
-- A predicate that needs a run, not the operands (`page_fail`,
-  `unnormalized_operand`), does not match. Such a case has the value
-  `not-generated` in each run.
-
-These limits of the case generators are not cases of the table. They
-belong to the coverage of each run ([`emulator.md`](emulator.md),
-"Differential runs"):
-
-- no jumps, I/O or EXTEND, normalized operands only, exponent differences
-  of 60 or less in the runs against SIMH and KLH10;
-- no E in the halt status block (500 to 520). This hides a difference
-  with no case yet: `emu/ks10-core-soft` writes the block at a HALT, and
-  KLH10 does not.
+  generator (`pdp10::impldef`). A mask written by hand is not permitted
+  ([`verification.md`](verification.md), "Masks of the differential
+  runs").
 
 ## A test on a real KS10
 

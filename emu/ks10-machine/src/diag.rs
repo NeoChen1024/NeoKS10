@@ -1,4 +1,4 @@
-//! The DEC KS10 diagnostics (docs/emulator.md, "Diagnostics"): the
+//! The DEC KS10 diagnostics (docs/verification.md, "Diagnostics"): the
 //! programs of the run file SMCPU.CMD and how each processor runs them.
 //!
 //! The programs are third-party files and are not in git. `make diag`

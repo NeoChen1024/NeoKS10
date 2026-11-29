@@ -150,7 +150,7 @@ mod tests {
         // IMUL -2^35 squared: the product of MULSUB is negative, as for
         // MUL (MUL, "TRIED TO SQUARE 1B0?"), so IMUL2 and IMUL3 give
         // [MAG].EQV.Q = 400000,,0 and Overflow. SIMH gives the same
-        // (docs/emulator.md, "Differential runs").
+        // (docs/verification.md, "Differential runs").
         let (w, _, f) = run(0o220, 1 << 35, 0, 1 << 35);
         assert_eq!((w, f.has(Flags::AROV)), (1 << 35, true));
         // MUL 2^35-1 squared = 2^70 - 2^36 + 1.
