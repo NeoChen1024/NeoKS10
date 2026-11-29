@@ -1115,17 +1115,19 @@ microcycles after the 642 microcycles of the power-up.
   cases equal (both passes of 415 cases), none NOT RUN.
 - `make formal MODULE=ks10_regs`: prove PASS, cover PASS.
 
-**Timing** **[measured]** 2026-11-30. Method: `make synth` and `make
-synth-ks10 KS10_SYNTH_CLOCKS="2 4"`, Vivado 2025.2.1, `xc7z020clg400-1`,
-routed; the slacks of `timing.rpt`; the core path is the worst path
+**Timing** **[measured]** 2026-11-30. Method: `make synth-ks10` with
+`KS10_SYNTH_CLOCKS` 3, 2 and 4, Vivado 2025.2.1, `xc7z020clg400-1`,
+routed; the builds with 3 clocks are of commit a6484cb with no changes,
+so `BUILD` identifies them; the others are of the same RTL before that
+commit. The slacks are those of `timing.rpt`; the core path is the worst path
 between two cells of the multicycle set STATE (`report_timing` on the
 routed design); the paths into the register block, the signature and the
 guest memory are in `paths_ps.rpt`.
 
 | CYCLE_CLOCKS, fill | Setup slack | Hold slack | Worst path | Core path (slack) | Into the PS side (slack) |
 |---|---|---|---|---|---|
-| 3, 0 | +0.578 ns | +0.035 ns | Write beat of the register block to a RAM file write enable, 8.88 ns | 28.21 ns (+1.19 ns) | +1.44 ns |
-| 3, a5a5a5a5a5 | +0.623 ns | +0.036 ns | Write beat of the register block to the read register, 9.32 ns | 27.75 ns (+1.58 ns) | +1.53 ns |
+| 3, 0 | +0.689 ns | +0.036 ns | PL reset to a register of the run control, 8.77 ns | 28.38 ns (+1.04 ns) | +1.17 ns |
+| 3, a5a5a5a5a5 | +0.277 ns | +0.036 ns | Write beat of the register block to the read register, 9.74 ns | 28.47 ns (+0.86 ns) | +1.18 ns |
 | 4, 0 | +0.463 ns | +0.033 ns | Write beat to a RAM file write enable, 8.90 ns | 32.15 ns (+7.10 ns) | +1.68 ns |
 | 4, a5a5a5a5a5 | +0.176 ns | +0.036 ns | Write beat to a RAM file write enable, 9.20 ns | 32.85 ns (+6.55 ns) | +1.34 ns |
 | 2, 0 | −2.313 ns | +0.084 ns | Core path | 21.61 ns (−2.31 ns) | −0.62 ns |
@@ -1134,7 +1136,7 @@ guest memory are in `paths_ps.rpt`.
 - With 3 clocks, the core path runs from the control RAM through the RAM
   file address, the RAM file, the DBus, the D input, the 40-bit sum, SCAD
   and the SCAD 00 dispatch to the address of the control RAM: two sums.
-- The register of the long form: 7.0 ns from the sequencer to its clock
+- The register of the long form: 6.2 ns from the sequencer to its clock
   enable (one clock), and 25.0 ns from it to the control RAM address
   (3 clocks), in the build with 3 clocks and fill 0.
 - With 2 clocks, the paths into the signature and the trace also miss
@@ -1144,7 +1146,7 @@ guest memory are in `paths_ps.rpt`.
 - Before the changes of decisions 22, 26 and 27, the same system missed
   timing with 2, 3 and 4 clocks: the PS read of the RAM file at the write
   address was timed as one clock from the control RAM (−8.8 to −13 ns).
-- Resources (3 clocks, fill 0): 5497 LUTs (1636 of them distributed RAM),
+- Resources (3 clocks, fill 0): 5496 LUTs (1636 of them distributed RAM),
   10.3 % of the part.
 
 **On the board.** Not run yet. The bitstream is
