@@ -357,9 +357,9 @@ stack holds at most 5 places ([`pl-core.md`](pl-core.md), "Step R1").
 The microcode-level model uses the microcode and the schematics (rank
 1). `emu/ks10-core-soft` follows the PRM, as SIMH and KLH10 do, in the
 first rule only: an instruction only sets a trap flag (case
-`trap-flags-clear`, level B; [`emulator.md`](emulator.md), "Differences
-from the microcode"). The other two rules do not meet the rule for level
-B of [`conformance.md`](conformance.md): the PRM defines them. So by the
+`trap-flags-clear` of [`impldef.md`](impldef.md), level B). The other
+two rules do not meet the rule for level B of
+[`conformance.md`](conformance.md): the PRM defines them. So by the
 order of the sources, `emu/ks10-core-soft` follows the microcode there:
 Trap 1 is the overflow of the last step of ASH and ASHC, and DMUL sets
 Trap 1 if Overflow is set (design decision 2026-11-28). The runs against

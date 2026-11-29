@@ -11,19 +11,8 @@ kinds:
   ([`conformance.md`](conformance.md)). When the selection is made, the
   item moves to `spec/impldef.toml`.
 
-## DEC KS10 diagnostics
-
-The diagnostics are on two tapes (docs/emulator.md, "Documents and
-tapes"). Not known yet:
-
-- **Answer not found.** Which of them apply to the ITS microcode behaviour. They are for the DEC
-  microcode. `DSKEA` and `DSKEC` test DEC paging, which the ITS microcode
-  does not have.
-
 ## KS10 processor and devices
 
-- **Answer not found.** The register address of the `SSIMP` IMP interface (`%LHVEC`,
-  `src/system/lhdh.defs`, not read yet). docs/emulator.md.
 - **Answer not found.** The instruction times of the KS10, for the virtual time of the emulator.
   docs/emulator.md.
 - **Answer not found.** The time of a reference to nonexistent memory. NXM ERR sets three
@@ -105,14 +94,20 @@ schematics (MP00540):
   Unibus adapter asserts I/O BUSY before its data cycle, and after a
   write. The model uses 4 microcycles **[estimate]**. This value and the
   other timing estimates here are verification targets: the DEC
-  diagnostics and the co-simulation with `rtl/` can check them, and a
-  comparison with `emu/ks10-core-soft` cannot
+  diagnostics and a test on a real KS10 can check them. The
+  co-simulation with `rtl/` cannot, because the core copies the model,
+  and a comparison with `emu/ks10-core-soft` cannot
   ([`microcode-model.md`](microcode-model.md), "Time and the boot of
   ITS").
 - **Answer not found.** What a Unibus adapter does on a read or a write of an address with no
   device. The model gives no I/O BUSY and no data cycle, so IOWAIT ends
   in the page fail "nonexistent I/O register" (inout, IOW5; ksdefs,
-  `%PFNXI`), as `emu/ks10-core-soft` does.
+  `%PFNXI`), as `emu/ks10-core-soft` does. DSUBA test 10 writes to a
+  register with no device. It expects both TIMOUT and NED in the status
+  of the adapter ("TIMOUT AND NED DID NOT BOTH SET ON WRITING TO A
+  NON-EXISTENT DEVICE", [`emulator.md`](emulator.md), "Diagnostics").
+  This gives the effect of a write. The time of the time-out and the
+  effect of a read are still not known.
 - **Answer not found.** The time from the command/address of a status read to its data cycle.
   The microcode-level model takes 2 microcycles, as for the console.
 - **Answer not found.** Which registers DP RESET and CRAM RESET clear (hcore.m80, MRINT). DP
@@ -221,10 +216,10 @@ then, the model takes each value as a parameter, or stops.
 - **Design open.** Whether the whole core meets timing with a
   microcycle of 2 clocks of 100 MHz. The path alone has a slack of
   0.18 ns at 2 clocks; the core uses 3 clocks until step R4
-  ([`pl-core.md`](pl-core.md), decision 13, "Timing experiment"). Since
-  step R1b, the copy of the 2901 function with D = 0 puts two sums in
-  series on the paths of the D input and of the `RAMADR` 7 address
-  (decision 5).
+  ([`pl-core.md`](pl-core.md), decision 13, and "Timing experiment" in
+  "Microcycle"). Since step R1b, the copy of the 2901 function with
+  D = 0 puts two sums in series on the paths of the D input and of the
+  `RAMADR` 7 address (decision 5).
 - **Answer not found.** The miss rate of the PL cache for the workloads
   other than the ITS boot (Part A of
   [`mem-path-experiment.md`](mem-path-experiment.md); the boot is A1).

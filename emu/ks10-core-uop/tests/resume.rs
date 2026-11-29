@@ -1,5 +1,5 @@
-//! The start of the model at an instruction boundary (open item 1 of
-//! docs/checkpoint.md): does the run depend on a register of the data
+//! The start of the model at an instruction boundary (design decision 2
+//! of docs/checkpoint.md): does the run depend on a register of the data
 //! path that the checkpoint does not have?
 //!
 //! Machine A boots ITS as `its_boot.rs` does. At each count of `FORKS`,

@@ -737,7 +737,7 @@ The rest stops (the `unmodelled` branches of `machine.rs`):
 - a page fail in a word with `SPEC/NICOND`;
 - an I/O read of controller 0 other than the console instruction
   register and the memory status register, and an I/O read that no
-  controller answers; a status write with force check bits;
+  controller answers;
 - DP on the DBus where DP depends on D, except the byte loop of DBM
   ("DBus and DBM inputs"); SCAD on DBM where SCAD depends on DP; a byte
   loop whose undefined bits reach a result;
@@ -956,8 +956,7 @@ The controllers:
 The WRU cycle sends PI CURRENT, the highest level in progress, on bus
 data 15–17 (DPEB E134, E96). A register with no device gives no answer
 ([`unknowns.md`](unknowns.md)). The model stops on a read of another
-register of controller 0, and on a read that no controller answers. It
-has no check bits, so it stops on a status write with force check bits.
+register of controller 0, and on a read that no controller answers.
 
 ### The console
 
@@ -998,7 +997,8 @@ register (8080 registers 102 to 112) and the data cycle bit of register
 - `emu/ks10-core-uop/tests/its_boot.rs`: BT loads the boot loader from
   the disk image of the ITS build and starts it at 1000. The test gives
   "its" and ESC G at the DSKDMP prompt (`tests/its-boot/boot.script`).
-  It passes when ITS prints "IN OPERATION" on the CTY ("Stage 5").
+  It logs in and passes when the listing of `:listf sys;` shows the
+  free blocks ("Stage 5").
 
 Mutants of the I/O model: no I/O BUSY on a read or a write, and an I/O
 LATCH without the BUSY term, each give differences in the ACs; a byte
@@ -1011,9 +1011,8 @@ low bit of the register address.
 
 ## Stage 3: the page table and the cache directory
 
-Stage 3 writes the page table and the cache directory. The model does
-not translate an address yet, and has no cache hit. A memory cycle with
-PAGE EN and a virtual VMA stops the model.
+Stage 3 writes the page table and the cache directory. "Stage 5" gives
+the translation of an address and the cache hits.
 
 ### The tables
 
@@ -1179,7 +1178,9 @@ Each processor boots ITS in its own test. The single-instruction test
 compares them at each instruction, with the cases of
 [`impldef.md`](impldef.md) ("Single instructions").
 
-The time base:
+The time base ([`time.md`](time.md), "Points decided", gives the
+decided change of the time base; until it is made, this is the time
+base):
 
 - The devices run on the instruction count (`Machine::per_ms`, at
   `SPEC/NICOND`). This time base is a convention of the emulators, not
@@ -1305,10 +1306,10 @@ boundary. The PC word thus depends on the microcycle of the tick
   or 2 instructions after `emu/ks10-core-soft` could. The cache answers
   6 185 535 reads, and `emu/ks10-core-soft` has no cache: the cache data
   stays coherent. A longer run, in which ITS logs in its system job,
-  first differs at 13 370 188 instructions, in bits 14–17 of a page fail
-  word ([`emulator.md`](emulator.md), "Differences from the microcode"). With these bits of 7 page fail
-  words taken from the model, it agreed to 40 000 000 instructions, with
-  3 842 interrupts.
+  first differs in the high address bits of a page fail word
+  ([`impldef.md`](impldef.md), `pfw-address-high`). With these bits of 7
+  page fail words taken from the model, it agreed to 40 000 000
+  instructions, with 3 842 interrupts.
 - On the way, the run in step found three errors of
   `emu/ks10-core-soft` against the schematics and the microcode: GOEXEC
   in executive mode takes PCU from bit 6 of the new flags word (DPE9
@@ -1327,15 +1328,17 @@ release build): the model alone boots ITS with the answers of
 `emu/ks10-core-soft/tests/idle.rs`, logs in and lists `SYS;`. "IN
 OPERATION" comes after 11 110 654 instructions, the login after
 137 351 964, and "FREE BLOCKS" after 137 519 408 instructions, 904 million
-microcycles. The cache answers 13 883 897 reads. The run takes 233 s.
+microcycles. The cache answers 13 883 897 reads. The current time of
+the run is in "Time and the boot of ITS".
 
 ## The instruction record
 
 The co-simulation compares the logic in `rtl/` with the model at each
 microcycle ([`AGENTS.md`](../AGENTS.md), "Rules for the logic"). The
 logic also gives a record at each completed instruction, and the model
-gives the same record. `emu/ks10-core-uop/src/record.rs` defines it. A
-record of each microcycle for the co-simulation is not written yet.
+gives the same record. `emu/ks10-core-uop/src/record.rs` defines it.
+`ks10_uop_step` also gives a record of each microcycle ("The C
+interface"). The co-simulation of [`pl-core.md`](pl-core.md) uses it.
 
 - The model takes the record at the end of each microword with
   `SPEC/NICOND`, after all writes of that word.
@@ -1576,9 +1579,11 @@ model **[measured]** (2026-11-29):
 ### Loops at once
 
 A wait of a system is a short loop that leaves the state as it is
-until the clock, the CTY or a device changes something. The model runs
-the passes of such a loop at once, for any microcode
-(`Machine::step_idle`, `loop_passes`):
+until the clock, the CTY or a device changes something. Design decision
+2026-11-29: the model runs the passes of such a loop at once, for any
+microcode (`Machine::step_idle`, `loop_passes`). Reason: the systems
+wait in short loops. If a pass leaves the state as it is, the passes at
+once give the state of `step` in less host time.
 
 - At each instruction boundary, the model keeps the PC and the user
   flag in a ring of 32 entries. If the last two passes of 1 to 16
@@ -1621,6 +1626,10 @@ The result is the run of `step` alone, at each instruction count
   once: 8.17 s against 8.81 s.
 
 ### Functions for the ITS microcode only
+
+Design decision 2026-11-29: some functions work only with the ITS
+microcode. Reason: they depend on the places where the ITS microcode
+keeps its state, and on the ITS idle loop.
 
 `Machine::its_microcode` is true if each word of `ucode` is in the
 control RAM at its address. The other addresses do not count: the

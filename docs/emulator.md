@@ -66,7 +66,7 @@ Unibus address in the right half.
 | RH11 for the tape | 3 | 772440 | 224 | `tm03s.defs5`, `%TMBAS`, `%TMVEC`; `its.1652`, `UBAIIT` |
 | DZ11 | 3 | 760010 | 340 receive, 344 transmit | `config.202`, `DZ0BA`; `its.1652`, `UBAIIT` |
 | CH11 | 3 | 764140 | 270, and 230 | `ch11.defs1`, `CAICSR`; `its.1652`, `UBAIIT` |
-| IMP (`SSIMP`) | 3 | not read yet | `%LHVEC` and `%LHVEC`+4 | `its.1652`, `UBAIIT` |
+| IMP (`SSIMP`) | 3 | 767600 | 250 input, 254 output | `lhdh.defs5`, `%LHBAS`, `%LHVEC`; `its.1652`, `UBAIIT` |
 
 The bit layouts of the registers are in the files of the table.
 `spec/devices.toml` holds them, with the CH11 and the IMP; `docs/devices.md`
@@ -265,8 +265,8 @@ with the same `KS10_ITS_DISK`; the tapes come from the same directory):
 | One `Machine` owns all state | `Machine` holds the processor, the memory, the 8080 console state, the two adapters and their devices as fields. Devices get a context (memory, interrupt lines, time) for each call; they keep no references |
 | A word is its own type | A type `Word` (36 bits in a `u64`) in a crate `pdp10`, with the octal text and the field helpers |
 | `unsafe` only in `plio::mmio` and `ks10-capi` | The memory of step 5 is a `plio` mapping. `ks10-capi` is the C interface of the microcode-level model. All other code is safe |
-| Each dependency is a decision | `toml` and `serde` read the configuration file, and `reedline` is the line editor of the operator console (see [Design decisions](#design-decisions)) |
-| Decoders and constants from `spec/` | The instruction table and a device register table in `spec/` generate the Rust constants, as `spec/regmap.toml` does now |
+| Each dependency is a decision | `neoks10` uses `toml`, `serde`, `serde_json`, `reedline`, `crossterm` and `sha2`, and `ks10-machine` uses `serde` ([Design decisions](#design-decisions)). `ks10-csl` uses `x80-core` ([`console-interface.md`](console-interface.md), design decision 2026-11-28). `plio` uses `libc` for `mmap`, `munmap` and `pread` in `plio::mmio`; no decision records it yet |
+| Decoders and constants from `spec/` | `spec/instructions.toml`, `spec/devices.toml` and `spec/regmap.toml` generate the Rust constants |
 | C interface for co-simulation and the PL bridge | `ks10-capi` exports C functions of the microcode-level model: create a machine, run to the next instruction record, read and write memory ([`microcode-model.md`](microcode-model.md), "The C interface"). `ks10-core-soft` has no C interface |
 | Device I/O with `pread` and `pwrite` | A disk transfer reads or writes the image file directly into the guest memory, when the adapter map gives contiguous memory |
 | Disk image with 8 bytes for each word | The format of step 0 (above). Images of step 0 work without a conversion |
@@ -278,13 +278,15 @@ The crates of `emu/`:
 
 | Crate | Contents |
 |---|---|
-| `pdp10` | `Word`, octal text, instruction decode generated from `spec/instructions.*` |
-| `ks10-machine` | The machine around the processor: the Unibus adapters and the devices, the device registers from `spec/devices.*`, the 8080 console words, the 8080 boot commands, the SAV loader, the size of the memory |
-| `ks10-core-soft` | `Machine`: the software processor (interpreter), memory, paging, APR, PI, timers, the host layer |
+| `pdp10` | `Word`, octal text, instruction decode generated from `spec/instructions.*`, the cases of `spec/impldef.toml` |
+| `ks10-machine` | The machine around the processor: the memory with the ECC of the KS10 memory controller, the stop conditions of the operator ("Debug stops"), the processor state of a checkpoint (`spec/state.toml`), the Unibus adapters and the devices, the device registers from `spec/devices.*`, the 8080 console words, the 8080 boot commands, the SAV loader, the size of the memory |
+| `ks10-core-soft` | `Machine`: the software processor (interpreter), paging, APR, PI, timers |
 | `ks10-core-uop` | The microcode-level model ([`microcode-model.md`](microcode-model.md)) |
 | `ks10-capi` | The C interface of the microcode-level model, a static library (`spec/capi.toml`) |
-| `neoks10` (the binary `neoks10`) | Command line, configuration, operator console, control socket, scripts, image tools |
-| `plio` | Access to the PL (exists) |
+| `ks10-csl` | For tests only: the CSL board with the DEC 8080 console program, on `ks10-core-uop` ([`console-interface.md`](console-interface.md)) |
+| `neoks10` (the binary `neoks10`) | Command line, configuration, operator console, control socket, scripts, image tools, the host layer (record and replay) |
+| `plio` | Access to the PL: the register map, the register window, the memory region |
+| `memprobe` | The program of the memory path test ([`mem-path-experiment.md`](mem-path-experiment.md), Part B) |
 
 Memory has two kinds, behind one interface:
 
@@ -296,10 +298,10 @@ Memory has two kinds, behind one interface:
   it through the HP port. The devices on the PS use `pread` and `pwrite`
   into it.
 
-Device register tables: a new file `spec/devices.toml` holds the register
-offsets and the bit fields of the RH11, RP06, TM03, DZ11, CH11 and the
-adapter registers, with their sources. A generator writes the Rust
-constants and `docs/devices.md`.
+Device register tables: `spec/devices.toml` holds the register offsets
+and the bit fields of the devices and of the adapter registers, with
+their sources. A generator writes the Rust constants and
+[`devices.md`](devices.md).
 
 Processor back ends (`run --cpu`, `[machine] cpu`):
 
@@ -334,12 +336,28 @@ same CTY output and the same number of instructions, 137370648.
 
 [`time.md`](time.md) proposes a new time base in nanoseconds, and
 [`unified-core.md`](unified-core.md) one processor in software in place
-of two. Both are under discussion; this section gives the present
-design.
+of two. Both are proposals with some points decided ("Points decided" in
+each). Design decision 2026-11-29 ([`unified-core.md`](unified-core.md),
+point 1): `ks10-core-soft` gets no new functions until the core in the
+PL runs ITS, and it keeps the instruction count as its time. This
+section gives the present design.
 
+- The count of instructions is the device time of both processors.
+  - In `ks10-core-soft`, the count goes up by 1 at each step
+    (`Machine::step`): an instruction with its `XCT` chain, the
+    instruction of a trap cycle, an interrupt, a one-proceed trap, or a
+    page fail at the fetch.
+  - In `ks10-core-uop`, the count goes up by 1 at each microword with
+    `SPEC/NICOND` (`instruction_boundary`). Its device time adds the time
+    while the processor clock is stopped
+    ([`microcode-model.md`](microcode-model.md), "I/O cycles").
+  - Thus the two counts can differ at an interrupt, a trap and a page
+    fail. Each pass of a loop that `step_idle` does at once counts as one
+    instruction in both.
 - By default, virtual time advances by 1 µs for each instruction
-  **[estimate]** (`ks10_machine::INSTRUCTIONS_PER_MS`). Basis: none yet.
-  The instruction times of the KS10 technical manual will replace it.
+  (`ks10_machine::INSTRUCTIONS_PER_MS`). This is a round default rate,
+  not a property of the KS10. The instruction times of the KS10 have no
+  source yet ([`unknowns.md`](unknowns.md)).
 - `run --mips N` sets N instructions for each µs, with at most 3
   decimals (0.001 to 1000). `[machine] instructions_per_ms` sets the
   same rate in the configuration file. The rate sets the length of a
@@ -411,7 +429,9 @@ guest, and the virtual time does not change.
   is a step.
 - After a step that printed on the CTY, no passes follow. Thus a script
   and `expect` see the text at the same count as with steps.
-- `Machine::step` does no passes at once. It stays the model for the RTL.
+- `Machine::step` does no passes at once. It stays the reference of the
+  pipelined core. The first core in the PL is compared with
+  `ks10-core-uop` ([`microcode-model.md`](microcode-model.md)).
 - `--no-idle` or `[machine] idle = false` does steps only. It is for a
   comparison.
 
@@ -682,9 +702,11 @@ as the 8080 does:
 
 A boot or a load is an input of the record: a replay loads the same
 file, or boots from the same image. With a control RAM that is not the
-ITS microcode, `checkpoint save` gives an error, and the idle loop runs
-instruction by instruction. The software processor has no control RAM:
-it skips the microcode file of a boot, and `microcode load` is an error.
+ITS microcode, `checkpoint save` gives an error, and the ITS idle loop
+of `step_idle` is off. Other short loops still go at once
+([`microcode-model.md`](microcode-model.md), "Loops at once"). The
+software processor has no control RAM: it skips the microcode file of a
+boot, and `microcode load` is an error.
 
 ### Debug stops
 
@@ -784,10 +806,11 @@ format version and the SHA-256 of `spec/state.toml` identify the form.
 
 **Images.** `checkpoint save` copies each attached image to
 `FILE.disk0`, `FILE.tape2` and so on, and puts the SHA-256 of each copy
-into the header (design decision 2026-11-29: a copy at each save, open
-item 3 of `checkpoint.md`). The devices write the images directly, so the
-image on the host is that of the boundary. A save writes no file over:
-if FILE or a copy exists, the save stops before it writes.
+into the header (design decision 2026-11-29: a copy at each save,
+decision 3 of [`checkpoint.md`](checkpoint.md)). The devices write the
+images directly, so the image on the host is that of the boundary. A
+save writes no file over: if FILE or a copy exists, the save stops
+before it writes.
 
 **A load** reads FILE and checks it:
 
@@ -1052,9 +1075,11 @@ read_only = true
 [dz11]
 listen = "127.0.0.1:10004"
 
-[chaosnet]
-enabled = false
+[control]
+socket = "neoks10.sock"
 ```
+
+`[control] socket` is the path of the control socket.
 
 `[boot]` names the device of a boot at the start: `device = "disk"` or
 `"tape"`, `unit`, and the flags `diag` and `keep_microcode` of `boot disk`
@@ -1087,11 +1112,12 @@ its record, not from the file.
      sys;`) with `--record`. The output must have `FREE BLOCKS`.
   3. A replay of the record on a fresh copy must give the same CTY
      output.
+  4. `make its-checkpoint` saves and loads checkpoints on both
+     processors ("Checkpoints").
   Steps 2 and 3 run with `--cpu soft` and again with `--cpu uop`.
   The record is not in git: it belongs to the image of one ITS build
-  (the record has its SHA-256).
-  **[measured]** 2026-11-27: 25 s on the x86-64 host. A script with an
-  `expect` that fails makes the target fail.
+  (the record has its SHA-256). A script with an `expect` that fails
+  makes the target fail.
 - `make mips KS10_ITS_DISK=PATH`: the speed of a processor, by default
   the soft core (`MIPS_CPU=soft`; `MIPS_CPU=uop` for the
   microcode-level model). `neoks10` runs `tests/mips/mips.script` three
@@ -1283,7 +1309,15 @@ submodule update --init tools/tapeutils`). The files stay in
 - The title of `DSKCA` gave `CPU#=4097`, `MCV=416` and `MCO=570`. These
   values of `APRID` differ from the ITS microcode (`docs/discrepancies.md`).
 
-**`make diag` [measured]** (2026-11-27, x86-64 host, 3.7 s for all):
+`make diag` has two parts. `make diag-soft` runs the programs on
+`ks10-core-soft`, with the results below. `make diag-uop` runs them on
+`ks10-core-uop` with the ITS microcode and with the DEC microcodes V117,
+V123 and V130. It also boots the TOPS-10 tape and runs DSXLA
+([`microcode-model.md`](microcode-model.md), "DEC diagnostics on the
+DEC microcode").
+
+**`make diag` [measured]** (2026-11-27, x86-64 host, 3.7 s for all; on
+that date, `make diag` ran the programs on the software processor only):
 
 - `DSKAA` to `DSKAG` reached 64 passes (`SMCPU.CMD`: iterations 100
   octal) in 40000 to 130000 instructions, `DSKAH` 8 passes in 230000.
@@ -1299,8 +1333,11 @@ submodule update --init tools/tapeutils`). The files stay in
 
 - `DSKEA` and `DSKEC` test the paging of the DEC microcode, which the ITS
   microcode does not have.
-- `DSKEB` tests the cache. Its AC block test passes; its cache tests
-  measure hits, and this emulator has no cache.
+- `DSKEB` tests the cache. Its AC block test passes. Its cache tests
+  measure the hits with `RDTIME`. The time base counts instructions,
+  not microcycles, so a page takes the same time with and without hits
+  ([`microcode-model.md`](microcode-model.md), "DEC diagnostics on the
+  model").
 - `DSKCG` test 9 (page fail recovery) sets up a DEC page table (DSKCGM.MAC,
   PAGSET).
 - `SUBSM` clears UBR with `DATAO PAG,[LLDUSB,,400000]` (SUBSM.SEQ, line
@@ -1539,15 +1576,9 @@ Open:
   `boot disk` on `--cpu uop` stops with an error. On the same disk,
   `boot disk --keep-microcode` on `--cpu uop` and `boot disk` on
   `--cpu soft` stop with halt code 1 at PC 777721. The disk of the SIMH
-  build has both.
-
-## Open items
-
-These are in `docs/unknowns.md`:
-
-- Which DEC KS10 diagnostics apply to the ITS microcode behaviour, and how
-  the diagnostic monitor loads them.
-- The register address of the `SSIMP` interface (`%LHVEC`, `lhdh.defs`).
+  build has both. The fix belongs to the build scripts of
+  `its/build/neoks10/`, or to the fork in `3rdparty/its`. Which one is
+  not known yet.
 
 ## Documents and tapes
 

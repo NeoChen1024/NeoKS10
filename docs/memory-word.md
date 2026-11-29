@@ -113,7 +113,8 @@ KSREF rev 4; MP00540 DPMC rev D, DPMB rev B):
   a page fail in the word that completes the cycle, and presets APR flag
   28 (DPMB E139). A device read does not set it: BUS MEM CYCLE is 1 only
   for a cycle of the processor (DPMC E39, E45).
-- The microcode makes the page fail word with bit 4.6 **[microcode]**
+- The microcode makes the page fail word with DEC bit 3 (ITS bit 4.6)
+  **[microcode]**
   (itspag, `PFD` code 3, `BADDATA`, `HARD`). It stores 0 in word 0 of AC
   block 7, not the bad word that a comment of the microcode names
   ([`discrepancies.md`](discrepancies.md)).
@@ -278,25 +279,9 @@ address and a stop count. The PL has one register for each:
   can see is a change of the machine, and it needs its own entry in
   [`conformance.md`](conformance.md).
 
-## Effects on other documents
-
-| Where | Change |
-|---|---|
-| `spec/` | `ecc.toml` with a generator and tests |
-| `spec/regmap.*` | The memory status register, the error counters and the latch, the watch, break, stop count and hit registers, `CAPS` bits |
-| [`mem-path-experiment.md`](mem-path-experiment.md) | Repeat B9 with ECC. Measure the encoder of the PS side in B8 |
-| [`emulator.md`](emulator.md) | The memory type, the injection command, the memory status register with errors |
-| [`checkpoint.md`](checkpoint.md) | The correction code of each wrong word |
-| [`conformance.md`](conformance.md) | ECC events come only from an injection or a fault |
-
 ## Open items
 
 Each item needs a source or a design decision.
 
 1. **A device read and APR flag 29.** The drawings show no gate, but the
    backplane wiring from MMCA to DPMB is not traced.
-2. **The 32-bit mode of the HP ports.** If the bridge uses 32-bit beats,
-   one word is two beats. This document assumes that both beats of a word
-   are written together.
-   [`mem-path-experiment.md`](mem-path-experiment.md), M2c, has the
-   measurements of the 32-bit mode.

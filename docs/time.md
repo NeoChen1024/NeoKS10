@@ -1,8 +1,10 @@
 # Global time
 
-State (2026-11-29): a proposal, under discussion. The section "Points
-decided" lists the design decisions of 2026-11-29; the rest is not
-decided yet. The present design is in
+State (2026-11-29): a proposal, partly decided. The section "Points
+decided" lists the design decisions of 2026-11-29: the unit of
+`tick_ns`, the memory stops in device time, the order of the work and
+the daily use of the PL. The other parts are a proposal. The present
+design is in
 [`emulator.md`](emulator.md), "Time", and in decision 7 of
 [`pl-core.md`](pl-core.md).
 
@@ -112,7 +114,7 @@ The clocks of a microcycle in the PL (`CYCLE_CLOCKS`, decision 13 of
 | Mode of the PL | `TIME` | The guest sees |
 |---|---|---|
 | Device time | Adds the length of each microcycle in device time, as the model does | A machine with `tick_ns`. The core runs ahead of this time; `--pace realtime` holds it with `DEADLINE` |
-| Wall clock | Adds 10 ns at each clock | The speed of the core: about 10 times a KS10 ([`pl-core.md`](pl-core.md), "Speed") |
+| Wall clock | Adds 10 ns at each clock | The speed of the core: about 10 times a KS10 ([`pl-core.md`](pl-core.md), "Speed" in "Microcycle") |
 | Wall clock with a governor | Adds 10 ns at each clock | A machine with `tick_ns` in real time |
 
 The governor holds the clock enable of a microcycle until real time
@@ -155,10 +157,8 @@ hidden while the real wait is shorter than the stop in device time.
 ### The software processor
 
 `ks10-core-soft` has no microcycles, so it cannot count device time as
-the model does. [`unified-core.md`](unified-core.md) proposes to replace
-it with a fast path in the model. Until then, `ks10-core-soft` keeps the
-instruction count as its time, and the runs that compare it with the
-model at each instruction use that time on both sides.
+the model does. It keeps the instruction count as its time
+([`unified-core.md`](unified-core.md), "Points decided", point 1).
 
 ## Open questions
 
@@ -181,15 +181,14 @@ Design decisions of 2026-11-29:
    times the speed of a KS10, which is enough.
 2. Device time includes the stops for memory, with the typical times of
    the KS10 memory ("Memory in device time").
-3. The work on the model and `ks10-machine` follows the merge of the
-   branch of the DEC microcode.
+3. The work on the model and `ks10-machine` follows the work on the DEC
+   microcode. That work is on `master` (2026-11-29), so this work can
+   start.
 4. The PL runs daily use with the wall clock and no governor: the guest
    gets the full speed of the core, as the ITS build needs. The
    governor is an option.
 
 ## Work
 
-The model and `ks10-machine` change together. The branch of the DEC
-microcode changes `emu/ks10-core-uop/src/machine.rs` and the device
-time of the idle passes, so this work follows its merge. The PL gets the
-counter in step R2 ([`pl-core.md`](pl-core.md), "Plan").
+The model and `ks10-machine` change together. The PL gets the counter
+in step R2 ([`pl-core.md`](pl-core.md), "Plan").

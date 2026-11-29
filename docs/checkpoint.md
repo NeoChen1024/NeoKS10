@@ -1,18 +1,33 @@
 # Checkpoints
 
-This document is the design of the checkpoints. Both processors in
-software have them ([`emulator.md`](emulator.md), "Checkpoints"). The
-other parts are later work.
+This document is the design of the checkpoints.
+
+State (2026-11-29): `ks10-core-soft` and `ks10-core-uop` save and load
+checkpoints, and each loads the checkpoints of the other
+([`emulator.md`](emulator.md), "Checkpoints", gives the file format).
+Recipes, test items, the runs of segments, and the load into a core in
+the simulation or on the board are not built.
 
 A checkpoint is the state of the machine at one instruction boundary. A
 processor that loads it continues the run from that point. The run needs
 no boot and no work before the point.
 
-## Design decision
+## Design decisions
 
-Design decision 2026-11-29: the project gets checkpoints, and this
-document records the main points of their design. The same checkpoints serve the
-software models, the simulation of the logic, and the board.
+1. 2026-11-29: the project gets checkpoints. The same checkpoints serve
+   the software models, the simulation of the logic and the board.
+   Reason: one state file lets each of them start a run in the middle of
+   real work, without a boot.
+2. 2026-11-29: `ks10-core-uop` starts at an instruction boundary from the
+   state of `spec/state.toml` alone. The list needs no more registers.
+   Reason: the test started a model at 11 points of the boot of ITS, from
+   that state and random values in the other registers. At each point,
+   the model runs as the original
+   ([`microcode-model.md`](microcode-model.md), "Start at an instruction
+   boundary").
+3. 2026-11-29: a save makes a full copy of each disk and tape image.
+   Reason: the copy is simple, and a load needs no other file. A base
+   image with a file of changes needs less space, and is later work.
 
 ## Uses
 
@@ -21,13 +36,16 @@ software models, the simulation of the logic, and the board.
 | Statistics and benchmarks | A fast processor runs to the start point. The processor under study runs one segment from there and gives its counts | No |
 | Comparison of two models | Two processors run the same segment. Their end states are compared | Yes |
 | Co-simulation of the logic | The simulated core loads a checkpoint in the middle of real work and runs a short segment against its reference | Yes, core and reference |
-| Tests on the board | The board loads a checkpoint through the console registers and runs a segment without a boot | Yes, for the end state |
+| Tests on the board | The board loads a checkpoint through the register block of the core and runs a segment without a boot | Yes, for the end state |
 | An error on the board | The fault is at instruction N. A software model makes a checkpoint shortly before N. The simulation continues from it with all signals visible | Yes |
 | Design of the pipelined core | A performance model runs each segment. The results give an estimate for the full workload | No |
 | Selection of segments | A model counts the instructions and the microcode addresses of each segment. The set with the best coverage becomes the test set | No |
 
-The simulation of the logic is too slow for a boot of ITS. Without
-checkpoints it reaches only the first instructions of a run.
+The boot of ITS takes about 900 million microcycles on the model
+([`microcode-model.md`](microcode-model.md), "Time and the boot of
+ITS"). The speed of a simulation of the logic for that length is not
+known ([`unknowns.md`](unknowns.md)). Thus the tests of the logic start
+from checkpoints.
 
 Each segment starts from its own checkpoint. Thus the segments of one
 long run are independent, and many host threads can run them at the same
@@ -58,12 +76,15 @@ has no state of one implementation.
 
 | Part | Contents |
 |---|---|
-| Header | The format version, the hash of the `spec/` list of the state, the recipe |
+| Header | The format version, the SHA-256 of `spec/state.toml`, the processor that made it, the state hash. Later: the recipe |
 | Processor | The accumulators of each block, PC, the flags, the paging registers, the PI and APR state, the timers, the one-proceed state |
 | Memory | Each word as 36 bits of data. A word whose check bits are not those of its data also has its correction code ([`memory-word.md`](memory-word.md)) |
 | Devices | The state of each device model and of the console, and the list of events that are due |
 | Media | A copy of each disk and tape image at the point, with its SHA-256 |
-| Input | The part of the record after the point |
+| Input | Later: the part of the record after the point |
+
+The rows marked "later" are not in the built format. They need the
+recipes, which do not exist yet.
 
 Not in a checkpoint:
 
@@ -76,7 +97,7 @@ Not in a checkpoint:
 
 The list of the processor state has one definition in `spec/state.toml`,
 with a generator ([`state.md`](state.md)). The Rust code takes the list
-from it. The C interface and the register map of the console will take
+from it. The C interface and the register map of the core will take
 it from there too.
 
 ## Where a checkpoint is taken
@@ -86,7 +107,7 @@ it from there too.
   is then small. A checkpoint at another point must hold the full state
   of the transfer.
 - A disk image changes during a run. A checkpoint thus has a copy of
-  each image of its point (open item 3).
+  each image of its point (decision 3).
 
 ## A test item
 
@@ -115,11 +136,11 @@ A test item or a benchmark item is:
 | `ks10-core-soft` | It sets its state from the checkpoint (built) |
 | `ks10-core-uop` | It sets the machine state, and puts the microcode at the NICOND dispatch, before the fetch of the next instruction (built; [`microcode-model.md`](microcode-model.md), "Start at an instruction boundary") |
 | A core in the simulation | Through the C interface of the model and the same state list |
-| A core on the board | Through the console registers. The PS writes the memory directly |
+| A core on the board | Through the register block of the core ([`pl-core.md`](pl-core.md), "Registers"). The PS writes the memory directly |
 
 ## What a core in the PL must have
 
-These are requirements for the console interface of each core:
+These are requirements for the register block of each core:
 
 1. A path that loads and reads each item of the processor state. Speed is
    not important.
@@ -129,8 +150,9 @@ These are requirements for the console interface of each core:
    ([`memory-word.md`](memory-word.md)).
 4. A command that clears the cache, the page table and the cache
    directory.
-5. For a record on the board: each input from the PS gets the count of
-   the instruction counter, as on the host.
+5. For a record on the board: each input from the PS gets the device
+   time of the stop ([`pl-core.md`](pl-core.md), decision 7, and
+   "Determinism").
 
 With items 2 and 5, a run on the board has a record. A software model can
 then repeat the run to any point.
@@ -139,8 +161,9 @@ then repeat the run to any point.
 
 - **Counts only.** The end state is not compared. A small difference
   between two processors does not matter, because the next segment starts
-  from its own checkpoint. This kind works today for each pair of
-  processors.
+  from its own checkpoint. Thus this kind needs no equal models. On
+  2026-11-29, only `ks10-core-soft` and `ks10-core-uop` make and load
+  checkpoints.
 - **Comparison.** The end states must agree in the fields of the hash.
   Each difference that remains must be a case of
   [`impldef.md`](impldef.md). A difference that changes the flow of
@@ -149,36 +172,16 @@ then repeat the run to any point.
 A segment that fails gives the interval of the fault. A second run of
 that segment with a record at each instruction gives the instruction.
 
-## Effects on other documents
-
-This document changes nothing else. These changes follow from it:
-
-| Where | Change |
-|---|---|
-| [`emulator.md`](emulator.md) | The item format |
-| [`csl-registers.md`](csl-registers.md) and `spec/regmap.*` | The load and read path, the instruction counter, the stop register |
-| [`architecture.md`](architecture.md) | Checkpoints in the plan, before the logic of the first core |
-| AGENTS.md | Where recipes and checkpoints are kept; the test rows that use items |
-| [`mem-path-experiment.md`](mem-path-experiment.md) | Part A can take its traces from items |
-
 ## Open items
 
-1. **The start of `ks10-core-uop` at an instruction boundary.** Answered
-   2026-11-29: at 11 points of the boot of ITS, a model that starts from
-   the state with random values in the other registers runs as the
-   original ([`microcode-model.md`](microcode-model.md), "Start at an
-   instruction boundary"). The state list needs no more registers.
-2. **Compression of the memory part.** The file has no compression now
+1. **Compression of the memory part.** The file has no compression now
    ([`emulator.md`](emulator.md), "Checkpoints"). A compression crate
    would be a new dependency.
-3. **Disk images at a point.** Decided 2026-11-29: a full copy at each
-   save. A base image with a file of changes needs less space, and is
-   later work.
-4. **The distance between checkpoints** of a long run, and the two item
+2. **The distance between checkpoints** of a long run, and the two item
    lengths.
-5. **The instruction counter in the PL.** It must count as the software
-   models count, also at an interrupt, a trap and a page failure
-   ([`emulator.md`](emulator.md) gives the rule of the models).
-6. **The same builds of ITS.** A recipe gives the same checkpoint on a
+3. **The device time in the PL.** It must count as the software models
+   count, also at an interrupt, a trap and a page failure
+   ([`emulator.md`](emulator.md), "Time", gives the rule of the models).
+4. **The same builds of ITS.** A recipe gives the same checkpoint on a
    second computer only if the build of the images can be repeated. The
    date that the build types into ITS must then be a fixed value.

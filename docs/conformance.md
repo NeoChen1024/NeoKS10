@@ -30,7 +30,8 @@ cases:
   traps, interrupts, the I/O instructions, one-proceed (its.15,
   `.SET/1PROC=1`) and `XCTR` (ksdefs, opcode 103) **[its]**.
 - The values that the DEC diagnostics check
-  ([`unknowns.md`](unknowns.md) lists which diagnostics apply).
+  ([`emulator.md`](emulator.md), "Diagnostics", lists the diagnostics
+  that apply).
 - Self-modifying code, and instructions that run in the ACs.
 - The order of a page failure and a change of the flags that a program can
   see. At AREAD, before the instruction runs, the microcode checks the
@@ -53,6 +54,14 @@ The cases of level B are in [`impldef.md`](impldef.md) (the data in
 the table records the selection. The table also has the cases in which a
 reference emulator differs from level A, because the masks of the
 differential runs come from it. Those cases have level A in the table.
+
+## Open cases
+
+A case with the level open is not classified yet (`spec/impldef.toml`).
+The table records the choice of each core in it. The first core follows
+the microcode, as in each level. When a source classifies the case, it
+gets level A, or level B with the evidence that "Rules for the levels"
+gives.
 
 ## Level C: not kept
 
@@ -90,10 +99,6 @@ for its restart.
   the sources decides the behaviour of the KS10
   ([`AGENTS.md`](../AGENTS.md), "Sources of truth"). Each core follows
   it. A reference emulator that follows the PRM gets a mask in its run.
-- After each change of the levels, run the full ITS build (`make
-  its-build`). The target and the `its/` directory do not exist yet
-  ([`AGENTS.md`](../AGENTS.md), "Layout"). Until they exist, the check
-  is `make its-boot`.
 - The core with the KS10 data path stays available as a bitstream. It
   separates a question of the contract from an error of the pipelined
   core.
@@ -109,6 +114,9 @@ for its restart.
   The co-simulation compares them at each microcycle, exactly.
 - `ks10-core-soft` is the reference of the pipelined core. The two are
   compared at each instruction, by this contract.
+  [`unified-core.md`](unified-core.md) proposes to replace
+  `ks10-core-soft` by a fast path of the model. Its decided points of
+  2026-11-29 freeze `ks10-core-soft` until the PL core runs ITS.
 - `ks10-core-uop` and `ks10-core-soft` are compared at each instruction.
   Each difference between them is a case of level B in
   [`impldef.md`](impldef.md), or an item of level C.

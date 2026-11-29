@@ -209,8 +209,8 @@ of the interrupt ([`pl-core.md`](pl-core.md), "Stop cost").
 | B5 | Continuous rate of mixed reads and writes | Read share 50%, 80%, 95% |
 | B6 | Order of a write and an immediate read of the same word, with no wait for the write response | Same port; read and write on two ports |
 | B7 | B1 to B5 again | Data width 32 bits and 64 bits; PL clock 50, 100 and 150 MHz |
-| B8 | PS access to the region through the non-cached mapping: time for each word read, each word write, and the rate of `pread` from a file into the region | One core; both cores |
-| B9 | Consistency: the PS writes and the PL reads, then the PL writes and the PS reads | 10^9 words each direction, expected mismatches: 0 |
+| B8 | PS access to the region through the non-cached mapping: time for each word read, each word write, and the rate of `pread` from a file into the region | One core; both cores; with the ECC encoder of the PS side ([`memory-word.md`](memory-word.md)) |
+| B9 | Consistency: the PS writes and the PL reads, then the PL writes and the PS reads | 10^9 words each direction, expected mismatches: 0; again with the ECC of [`memory-word.md`](memory-word.md) |
 
 Notes:
 
@@ -265,8 +265,7 @@ in the same commit.
 
 ### A1: the ITS boot on the microcode-level model
 
-**[measured]** 2026-11-29, the commit that adds `make mem-trace` (parent
-a8798e7), x86-64 host. Method: `make mem-trace` (the boot of
+**[measured]** 2026-11-29, commit 75b4f2f, x86-64 host. Method: `make mem-trace` (the boot of
 `emu/ks10-core-uop/tests/its_boot.rs`: BT, `its` ESC G, a login,
 `:listf sys;`, fill 0, `step_idle`, 1000 instructions for each
 millisecond), then `tb/cachesim`. The trace starts after BT and ends at

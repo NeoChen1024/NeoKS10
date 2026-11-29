@@ -2277,7 +2277,7 @@ impl Machine {
     /// A device read with corrected data presets APR flag 29: MMCA
     /// CORRECTED DATA has no gate for the cycles of the processor
     /// (MP00540 MMCA rev B1, E403; DPMB rev B, E147) **[estimate]**
-    /// (docs/memory-word.md, open item 2).
+    /// (docs/memory-word.md, open item 1).
     fn device_reads(&mut self) {
         if self.memory.take_device_corrected() {
             self.apr_flags |= APR_CORRECTED;

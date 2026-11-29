@@ -12,10 +12,12 @@ contract of [`docs/conformance.md`](docs/conformance.md).
 
 ## Status
 
-The hardware does not exist yet. The software side works:
+The first core runs in simulation. It does not run on the board yet.
+The software side works:
 
 - `neoks10`, an emulator in Rust, boots ITS 1652 from the disk of an ITS
   build, and a user can log in.
+- `neoks10` builds ITS from source (`make its-build`).
 - It passes the DEC KS10 CPU diagnostics that apply to the ITS microcode
   (`make diag`).
 - Random instruction tests compare it with two other emulators, SIMH
@@ -23,17 +25,21 @@ The hardware does not exist yet. The software side works:
   in [`docs/discrepancies.md`](docs/discrepancies.md).
 - The memory path between the FPGA and the ARM memory is measured on the
   board ([`docs/mem-path-experiment.md`](docs/mem-path-experiment.md)).
-
 - A model of the KS10 data path runs the ITS microcode. It passes the
   same diagnostics and boots ITS to a login
   ([`docs/microcode-model.md`](docs/microcode-model.md)). It also runs
   the DEC microcode and passes the DEC processor diagnostics on it, the
-  paging tests included. It boots the TOPS-10 7.04 KS tape to the
-  monitor. TOPS-10 and TOPS-20 are possible later goals.
+  paging tests included, except the cache test DSKEB. It boots the
+  TOPS-10 7.04 KS tape to the monitor. TOPS-10 and TOPS-20 are possible
+  later goals.
+- The DEC memory and device diagnostics run on the model. They find open
+  errors in the device model
+  ([`docs/emulator.md`](docs/emulator.md), "Diagnostics").
 
-Next is the logic in the FPGA, which follows that model. Its first step
-runs: the data path and the microsequencer agree with the model at each
-microcycle in simulation ([`docs/pl-core.md`](docs/pl-core.md)). The
+Next is the logic in the FPGA, which follows that model. The core has
+the data path, the microsequencer and a control RAM that the PS loads.
+It agrees with the model at each microcycle in simulation
+([`docs/pl-core.md`](docs/pl-core.md)). The
 parts, the plan and the state of each step are in
 [`docs/architecture.md`](docs/architecture.md).
 
@@ -69,8 +75,9 @@ At the `DSKDMP` prompt, type `its`, then ESC and `g`. The console commands
 are in [`docs/console.md`](docs/console.md).
 
 Other targets: `make check` (formatting, lint, unit tests and the short
-differential run), `make diag` (the DEC diagnostics), `make oracle`
-(builds the reference emulators).
+differential run), `make references` (downloads the manuals and the
+tapes), then `make diag` (the DEC diagnostics), `make oracle` (builds the
+reference emulators).
 
 ## Documents
 
@@ -84,7 +91,7 @@ differential run), `make diag` (the DEC diagnostics), `make oracle`
 | [`docs/discrepancies.md`](docs/discrepancies.md) | Cases where two sources disagree, and the decision |
 | [`docs/unknowns.md`](docs/unknowns.md) | Values that no source gives yet |
 | [`docs/instructions.md`](docs/instructions.md), [`docs/devices.md`](docs/devices.md), [`docs/regmap.md`](docs/regmap.md), [`docs/console.md`](docs/console.md) | Generated references: instructions, device registers, PS/PL registers, console commands |
-| [`AGENTS.md`](AGENTS.md) | The rules for work in this repository, for people and coding agents |
+| [`AGENTS.md`](AGENTS.md) | The rules for work in this repository |
 
 ## Sources
 

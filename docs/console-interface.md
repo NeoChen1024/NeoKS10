@@ -7,10 +7,17 @@ program. A model of the 8080 that runs the real program is for tests
 only, with the microcode-level model ([`architecture.md`](architecture.md)).
 
 Design decision 2026-11-28: the high-level console keeps the simpler
-behaviour of the rows below. It serves `ks10-core-soft` and the
-pipelined core. An operating system is not likely to rely on the exact
-behaviour of the 8080 program. The exact behaviour is a goal only with
-`ks10-core-uop`: there, the model of the 8080 runs the real program.
+behaviour of the rows below. It serves each processor in daily use:
+`ks10-core-soft`, `ks10-core-uop` in `neoks10`, the first core in the
+PL and the later pipelined core. An operating system is not likely to
+rely on the exact behaviour of the 8080 program. The exact behaviour is
+checked only in the tests of `emu/ks10-csl`: there, the model of the
+8080 runs the real program with `ks10-core-uop`.
+
+For the first core in the PL, each entry for `ks10-core-uop` applies
+through the registers `CSL`, `CSL_DATA_LO`, `CSL_DATA_HI` and `CTRL` and
+the memory `CRAM` of the register block ([`regmap.md`](regmap.md);
+[`pl-core.md`](pl-core.md), "Interface to `neoks10`").
 
 This document lists each effect of the console that the KS10 side can
 see. For each effect it gives the source in the 8080 program and what the
@@ -38,7 +45,7 @@ octal. Bits have DEC numbers.
 | `B2` (entry 12) and `FI` (entry 22) | `cmds.m80`, `B2CMD`, `FICMD` | not done |
 | The channel program: UBA map word 763001 of the adapter takes 140001; the RH11 and RP06 registers in the order of the list | `dr.m80`, `DSKSEQ`, `QXFR` | same |
 | The microcode: directory entry 2, three memory words for each control RAM word, loaded through registers 204, 205, 210 and 103–113 | `cmds.m80`, `MICROP`, `DMEM2CR`, `MEM2CR`, `CADWR`, `WFUNC` | `ks10-core-uop`: the same pages through memory 1000 to 1777, and the same control RAM words (`Machine::load_cram`), without the diagnostic writes. `ks10-core-soft`: not done; it has no control RAM. Different: if the file has only zero words, the console stops with an error and keeps the control RAM (`BootError::NoMicrocode`); the 8080 loads it |
-| Master reset: in each `FILEINIT`, and again in `BT.GO` (`SM1`) after the transfers. The last bus RESET comes after the last transfer | `cmds.m80`, `FILEINIT`, `BT.GO`, `SM1`, `MRCMD`; `hcore.m80`, `MRINT` | simpler: one reset, before the transfers. If the bus RESET clears the UBA paging RAM, the 8080 leaves map entry 1 clear and the high-level console leaves it set ([`unknowns.md`](unknowns.md)) |
+| Master reset: in each `FILEINIT`, and again in `BT.GO` (`SM1`) after the transfers. The last bus RESET comes after the last transfer | `cmds.m80`, `FILEINIT`, `BT.GO`, `SM1`; `hcore.m80`, `MRCMD`, `MRINT` | simpler: one reset, before the transfers. If the bus RESET clears the UBA paging RAM, the 8080 leaves map entry 1 clear and the high-level console leaves it set ([`unknowns.md`](unknowns.md)) |
 | Word 36: the RH11 base with the adapter number (1,,776700) | `cmds.m80`, `PASSSRC`; ksdefs, `8RHBAS` | same |
 | Word 37: the unit | `cmds.m80`, `PASSSRC`; ksdefs, `8QNUM` | same |
 | Word 40: `DEN.SLV`, 0,,002000 by default, also for a disk boot | `cmds.m80`, `PASSSRC`; ksdefs, `8BOOTP` | simpler: 0 for a disk boot. Only MTBOOT reads word 40 (`mtboot.177`, `MTHAK`) |
@@ -61,7 +68,7 @@ octal. Bits have DEC numbers.
 | The enables after a boot: register 100 ← 174 (cache, 1 ms clock, parity), 205 ← 20 (TRAP EN) | `cmds.m80`, `BT.GO1`; `condef.m80`, `DEFLTE`, `TRPDEF` | `ks10-core-uop`: same, without the parity enables |
 | ST: words 31, 32 and 33 ← 0 | `cmds.m80`, `STINT` | not done: a fresh memory has 0 there. After a boot over a running system, old words stay |
 | ST: JRST to the address from the console instruction register, with I/O DATA CYCLE; EXECUTE and CONTINUE; then RUN and CONTINUE | `cmds.m80`, `EXINT`, `COCMD` | `ks10-core-uop`: same (`console_start`). `ks10-core-soft`: simpler; it sets the PC |
-| ST and CO: word 31 takes the start code in bits 28–35 (1 keep-alive, 2 forced reload, 4 power fail, 10 automatic boot), TRAP EN in bit 12, maintenance mode in bit 13, and the enables in bits 6–11 | `cmds.m80`, `COCMD`, `SETUSE`, `WRD31` | not done: ITS and DSKDMP do not read word 31; the diagnostic monitor reads bit 13 only (KLAD sources, `SUBSMT.MAC`, `$80MM`) **[manual]** |
+| ST and CO: word 31 takes the start code in bits 28–35 (1 keep-alive, 2 forced reload, 4 power fail, 10 automatic boot), TRAP EN in bit 12, maintenance mode in bit 13, and the enables in bits 6–11 | `cmds.m80`, `COCMD`; `hcore.m80`, `SETUSE`, `WRD31` | not done: ITS and DSKDMP do not read word 31; the diagnostic monitor reads bit 13 only (KLAD sources, `SUBSMT.MAC`, `$80MM`) **[manual]** |
 | A halt: the 8080 reads words 0 and 1 and prints `%HLTD/` with the halt code and `PC/` with the PC. It does not read the halt status block | `cmds.m80`, `HLTCM`, `SMVER`, `PCCOM` | simpler: `neoks10` prints the halt code and the PC in its own form |
 | HA: register 212 ← 0; the microcode writes halt code 2, the PC and the halt status block | `cmds.m80`, `HACMD` | not done: `cpu halt` stops between two instructions and writes no word |
 | CO: word 31, then register 212 ← 5 | `cmds.m80`, `COCMD` | simpler: `cpu continue` goes on; no word 31 |
@@ -73,7 +80,9 @@ octal. Bits have DEC numbers.
 |---|---|---|
 | EM and DM: a physical memory cycle on the bus, also while the processor runs | `cmds.m80`, `EMCMD`, `DMINT` | simpler: `mem deposit` needs `cpu halt`; `mem examine` also reads virtual addresses |
 | EI and DI: an I/O cycle on the bus | `cmds.m80`, `EICMD`, `DICMD` | not done at the operator console |
-| EX, SM, MR and the control RAM commands | `cmds.m80` | not done at the operator console. `ks10-core-uop` models SM and ST for the boot |
+| LC, DC, SM and the other control RAM commands | `cmds.m80` | simpler: `microcode load` loads the whole control RAM and starts the microcode, with `ks10-core-uop` only ([`emulator.md`](emulator.md), "The control RAM") |
+| SI | `cmds.m80`, `SICMD` | `ks10-core-uop`: same, with `cpu step` in the halt loop ([`emulator.md`](emulator.md), "Program structure") |
+| EX and MR | `cmds.m80`, `EXCMD`; `hcore.m80`, `MRCMD` | not done at the operator console |
 
 ## The console terminal
 
@@ -90,14 +99,15 @@ octal. Bits have DEC numbers.
 |---|---|---|
 | Keep-alive: if bit 5 of word 31 is set and bits 20–27 do not change for 35 (decimal) checks, the 8080 prints `?KA`, halts, executes the instruction in word 71 and continues with start code 1 | `hcore.m80`, `CHKKA`, `DIEING`; `condef.m80`, `KPAINI`, `KATIMX` | not done: ITS does not use word 31 (`8KALIV` has no reference in `src/system` or `src/kshack` other than its definition in ksdefs) |
 | Forced reload: bit 4 of word 31 makes the 8080 print `?FRC`, load the monitor pre-boot and start it at 1000 | `hcore.m80`, `FRELOAD` | not done, for the same reason |
-| KLINIK: word 34 takes input (400 + character) and the codes 001000 (active) and 001400 (carrier loss); word 35 has output | `hcore.m80`, `CHRRDY`, `NULKL`; `subrtn.m80`, `KL3435`, `WRD34` | simpler: mode 0 only; a word 35 is discarded and word 34 is never written |
+| KLINIK: word 34 takes input (400 + character) and the codes 001000 (active) and 001400 (carrier loss); word 35 has output | `hcore.m80`, `CHRRDY`, `NULKL`, `KL3435`; `subrtn.m80`, `WRD34` | simpler: mode 0 only; a word 35 is discarded and word 34 is never written |
 | Word 30: SH writes 0,,776700 into it; ITS then enters DDT | `cmds.m80`, `SHCMD`; `its.1652`, `CLKBKS` | not done |
 
 ## Comparison
 
 This is the plan of the comparison (design decision 2026-11-28). The
-model of the board (`emu/ks10-csl`) runs the program through the boot
-to the prompt of the disk program, with `ks10-core-uop` as the KS10.
+model of the board (`emu/ks10-csl`) runs the program with
+`ks10-core-uop` as the KS10. It boots ITS to `IN OPERATION`, with typed
+input.
 
 ### The program
 
@@ -141,8 +151,9 @@ statements about the 8080 and the 8251 cite 98-153B (`third-party.lock`).
   4000, 10000 and 14000 (octal), the RAM at 20000 to 21777, and the
   decode of the register reads and writes.
 - The model has the ROM, the RAM and the two USARTs at ports 200 to 203.
-  The USARTs stay in reset until the first write to port 100 or 101
-  (MP00540 CSL5 rev D, E145; CSL9 rev D, E65).
+  The USARTs stay in reset until the power-up reset ends
+  ([`csl-registers.md`](csl-registers.md), "1.2 Write 100 (A0 = 0) and
+  the power-up reset").
 - The KS10 side (`emu/ks10-csl/src/ks10.rs`) has the bits of each register
   from the drawings ([`csl-registers.md`](csl-registers.md)): MP00540
   CSL3 rev D, CSL4 rev C, CSL5 rev D, CSL6 rev C, CSL7 and CSL8 rev B,
@@ -284,18 +295,16 @@ statements about the 8080 and the 8251 cite 98-153B (`third-party.lock`).
 - **[measured]** 2026-11-28, `emu/ks10-csl/tests/states.rs`: for each of
   the 244 opcodes of the 8080, `x80-core` takes the number of states of
   98-153B p. 4-15, with the condition true and false. The other 12
-  opcodes stop it. The
-  ROM checksum of `PWRUP` passes. With one changed byte in chip E73, the
-  program prints `?CHK2` first.
+  opcodes stop it.
 
 ### The ports of the 8080
 
 **[measured]** 2026-11-28, a read of `KNS10.PNT` with a script: the
 `IN` and `OUT` instructions of version 5.2 use these ports (octal, names
-of `CONDEF.M80`). The model of the board needs a source for each one: the
-CSL drawings of MP00540 or EK-OKS10-TM-002. EK-OKS10-TM-002 Table 5-9
-gives the control flip-flops of each register write, and Table 5-10 the
-flip-flops of each bus operation. The CSL drawings give the bits.
+of `CONDEF.M80`). [`csl-registers.md`](csl-registers.md) gives the
+source of each one from the CSL drawings of MP00540. **[manual]**
+EK-OKS10-TM-002 Table 5-9 gives the control flip-flops of each register
+write, and Table 5-10 the flip-flops of each bus operation.
 
 | Ports | IN | OUT |
 |---|---|---|
@@ -305,6 +314,9 @@ flip-flops of each bus operation. The CSL drawings give the bits.
 | 200 to 203 | UARTs: `CTYDAT`, `CTYCTL`, `REMDAT`, `REMCTL` | the same |
 | 204 to 212 | | `CRMCTL`, `DIAG`, `CLKCTL`, `BUSCTL`, `CPUCTL` |
 | 300 to 303 | `RUNFP`/`TTYSW`, `SMSTS`/`BOOTSW`, `CARRIER`, 303 | |
+
+State (2026-11-29): the model of the board boots ITS. The effects are
+not recorded yet, and the comparison test does not exist.
 
 - The model of the 8080 runs the DEC console program with
   `ks10-core-uop`. It records each effect on the KS10 side, for each

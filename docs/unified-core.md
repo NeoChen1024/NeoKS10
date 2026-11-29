@@ -55,7 +55,7 @@ with the value that the microcode leaves:
   across instructions (the workspace).
 - The 2901 registers that keep a value across instructions. In the ITS
   microcode, the table "2901 REGISTER USAGE" of `ks10` names constants
-  (MAG, ONE, MASK), state (PC, EBR, UBR, FLG, PI) and temporaries (AR,
+  (MAG, ONE, MASK), state (PC, HR, EBR, UBR, FLG, PI) and temporaries (AR,
   ARX, BR, BRX, T0, T1) **[microcode]**. The table is a comment; the
   analysis below gives the real list.
 - The program flags, VMA and its flags, the cycle type, MB, SC, FE, the
@@ -133,9 +133,9 @@ start: the fast path checks all conditions before it changes the state.
 
 1. The speed of the fast mode. It depends on the share of the
    instructions that the fast path covers, and on the cost of the
-   checks. The mix of the ITS boot is in Part A of
-   [`mem-path-experiment.md`](mem-path-experiment.md); a count by opcode
-   is not recorded yet.
+   checks. No instruction mix of the ITS boot is recorded yet. Part A of
+   [`mem-path-experiment.md`](mem-path-experiment.md) records the memory
+   accesses of each instruction, not the opcodes.
 2. The first list of instructions: moves, half words, the boolean
    functions, ADD and SUB, AOS, SOS, the jumps and skips, the tests.
    PUSH, POP and PUSHJ set the overflow of the stack pointer; the byte

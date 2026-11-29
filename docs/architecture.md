@@ -15,7 +15,7 @@ program `neoks10`, which supplies the memory and all the devices.
 | Processor | PL | The KS10 data path. It runs the microcode of the ITS build. Later, a second core: a pipelined PDP-10 of its own design ([`conformance.md`](conformance.md)) |
 | Console | PS, software | A high-level model of the 8080 console: the console words, the boot, examine, deposit, halt and continue ([`console-interface.md`](console-interface.md)). It does not run the 8080 program, and it has no time base of its own. It reaches the processor through the console registers of the PS/PL interface |
 | Main memory | PS DDR3 | 512 Ki words **[its]** (`TSYSM==512.`, machine `DB` of the ITS build), 8 bytes for each 36-bit word (4 MiB) |
-| Memory bridge | PL | A cache in block RAM and a write queue to the PS memory, with the ECC of the KS10 memory controller ([`memory-word.md`](memory-word.md)). The measurements of [`mem-path-experiment.md`](mem-path-experiment.md) decide its size and its write policy |
+| Memory bridge | PL | A write-through cache of 16 Ki words in block RAM, with lines of 8 words and 2 ways ([`pl-core.md`](pl-core.md), decision 11, and "Memory"). A write queue to the PS memory. The ECC of the KS10 memory controller ([`memory-word.md`](memory-word.md)) |
 | Devices | PS, software | Disk (RH11, RP06), tape (RH11, TM03), terminal lines (DZ11), Chaosnet (CH11), IMP interface |
 | Front panel | PL to HDMI | Lamps only. The PL makes the video signal. It has no switches and does not change the processor state |
 | Operation | PS, software | The operator console of `neoks10`: a command line, a configuration file, a control socket and scripts. Its escape character is Ctrl-]. The functions of the prompt `KS10>` of the 8080 program (`msg.m80`, `KSPRMT`) **[its]** are commands of the operator console |
@@ -25,7 +25,9 @@ instructions. Design decision 2026-11-29: systems other than ITS are not
 excluded. The KS10 data path runs any KS10 microcode. The
 microcode-level model already runs the DEC microcode, which TOPS-10 and
 TOPS-20 need ([`microcode-model.md`](microcode-model.md), "DEC
-microcode"). The software processor implements the ITS microcode only.
+microcode"). The software processor gives the behaviour of the ITS
+microcode only (ITS paging and the ITS I/O instructions). It does not
+run microcode.
 
 The PS maps the guest memory without the CPU cache. Thus the PS and the PL
 see the same data without cache maintenance.
@@ -40,8 +42,8 @@ see the same data without cache maintenance.
 - **The emulator is new code.** It does not use the code of SIMH or KLH10.
   It has its own command line, configuration file and disk image format.
   The other emulators are references for tests only.
-- **The software processor comes first.** The emulator has an interpreter
-  for the full instruction set. It makes the system usable without the PL.
+- **A software processor makes the system usable without the PL.** The
+  emulator has an interpreter for the full instruction set.
 - **The real microcode is the reference of the first core.** A model of
   the KS10 data path runs the microcode of the ITS build. The logic of the
   first core is compared with this model. Outside the PRM and the DEC
@@ -129,18 +131,20 @@ project agree, that is not a proof that one of them is correct.
 | Step | Result | State |
 |---|---|---|
 | 0 | A reference emulator builds and boots ITS on a host computer. This gives known-good disk images and traces | Done |
-| 1 | The Rust emulator with the software processor passes the diagnostics and boots ITS on a host computer | Done ([`emulator.md`](emulator.md), "Device model" and "Diagnostics") |
+| 1 | The Rust emulator with the software processor passes the diagnostics and boots ITS on a host computer | Done ([`emulator.md`](emulator.md), "Device model in `emu/ks10-machine`" and "Diagnostics") |
 | 2 | The same emulator runs on the PS of the board | It builds for the board and passes its tests in qemu-arm; no run on the board yet |
-| 3 | Measurements of the PS/PL memory path: latency of the HP ports, uncached mapping, write queue | The path is measured (Part B of [`mem-path-experiment.md`](mem-path-experiment.md)); the demand of the guest (Parts A and C) is open |
-| 4 | The microcode-level model, then the processor core, which agrees with it in co-simulation | The model runs the microcode that `spec/micro.py` assembles. It passes the DEC diagnostics that apply to the ITS microcode, and boots ITS to a login. With the DEC microcode V117, V123 or V130 in the control RAM, it passes all of SMCPU.CMD but the cache test DSKEB. It gives a record at each instruction, through a C interface for the co-simulation. The model of the 8080 boots ITS on it. Next: a record at each microcycle for the co-simulation, and the processor core ([`microcode-model.md`](microcode-model.md)). The design of the core and of its interface to `neoks10` is in [`pl-core.md`](pl-core.md). Step R1 is done: the data path and the microsequencer in `rtl/ks10/` agree with the model at each microcycle in the single-instruction programs |
+| 3 | Measurements of the PS/PL memory path: latency of the HP ports, uncached mapping, write queue | The path is measured (Part B of [`mem-path-experiment.md`](mem-path-experiment.md)). Part A is measured for the ITS boot. The PL cache is decided ([`pl-core.md`](pl-core.md), decision 11). Part C is open |
+| 4 | The microcode-level model, then the processor core, which agrees with it in co-simulation | The model runs the ITS microcode and boots ITS to a login ([`microcode-model.md`](microcode-model.md)). With the DEC microcode, it passes SMCPU.CMD but the cache test DSKEB, and it boots TOPS-10 7.04 to "Why reload:". Its C interface gives a record at each microcycle and at each instruction. The core: steps R0 to R1b of [`pl-core.md`](pl-core.md), "Plan", are done. The data path, the microsequencer and the control RAM in `rtl/ks10/` agree with the model at each microcycle in simulation |
 | 5 | The core runs on the board with the devices on the PS | Not started; the interface is designed ([`pl-core.md`](pl-core.md), "Interface to `neoks10`") |
-| 6 | Front panel on HDMI, Chaosnet, IMP interface | Not started |
+| 6 | Front panel on HDMI, Chaosnet, IMP interface | The CH11 and IMP registers are modelled in `ks10-machine`, with no network. The front panel and the network layer are not started |
 | 7 | The pipelined core ([`conformance.md`](conformance.md)) | Not started |
 
 Goals for the speed (not measurements):
 
-- Each core is faster than a real KS10. The instruction times of the
-  KS10 have no source yet ([`unknowns.md`](unknowns.md)).
+- Each core is faster than a real KS10. A real KS10 runs about 0.33
+  million instructions in each second in the ITS boot **[estimate]**
+  ([`pl-core.md`](pl-core.md), "Workload"). The exact instruction times
+  of the KS10 have no source yet ([`unknowns.md`](unknowns.md)).
 - The pipelined core runs at more than 4.5 MIPS on a workload of this
   project, for example an assembly of a fixed source with MIDAS under
   ITS. 4.5 MIPS is the figure of the English Wikipedia article "Foonly"
