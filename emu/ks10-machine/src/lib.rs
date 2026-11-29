@@ -36,6 +36,7 @@ pub mod debug;
 pub mod devregs;
 pub mod diag;
 pub mod dz11;
+pub mod ecc;
 pub mod imp;
 pub mod rh11;
 pub mod sav;

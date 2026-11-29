@@ -435,8 +435,24 @@ The microcode-level model uses the microcode (rank 1).
   STATUS LOAD EN with bit 12 at 0 clears POWER FAILED.
 
 The project uses KSDEFS (rank 1): a write of 1 clears the bit
-(`emu/ks10-machine/src/unibus.rs`, `MemStatus`). ITS does not write the
-register.
+(`emu/ks10-machine/src/unibus.rs`, `MemStatus`). ITS writes the
+register only after a memory error: `%KEHLD` and `%KEREF`, with bit 12
+at 0 (`its.1652`, after `PARSCN`).
+
+## The correction code of data bit 29
+
+- **[manual]** EK-OKS10-TM-002, Table 5-5 (page 5-67): check bit value
+  056 for data bit 29.
+- **[manual]** EK-OKS10-TM-002, Figure 5-29 (page 5-66): bit 29 has CP,
+  C40, C10, C4 and C2, thus 156. The rule of the figure gives the same:
+  each data bit has an odd number of check bits, and the text of page
+  5-67 says that a single error gives odd parity. 056 has 4 bits.
+- **[its]** `src/system/ksdefs.194`, after `%KEECC`: the codes 61 to 66
+  locate bits 1.6 to 1.1 (DEC bits 30 to 35), and the codes 51 to 56 bits
+  2.3 to 1.7 (DEC bits 24 to 29). It decodes the low 6 bits only, so it
+  agrees with both.
+
+The project uses Figure 5-29: 156 (`spec/ecc.toml`).
 
 ## Register 210 bit 7 (MEM) and the NXM check
 

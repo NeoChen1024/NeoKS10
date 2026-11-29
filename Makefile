@@ -31,6 +31,7 @@ gen:
 	$(PYTHON) spec/gen_capi.py
 	$(PYTHON) spec/gen_impldef.py
 	$(PYTHON) spec/gen_state.py
+	$(PYTHON) spec/gen_ecc.py --its $(ITS_TREE)
 	cd emu && $(CARGO) run -q --locked -p neoks10 -- help --markdown > ../docs/console.md
 
 # Format, lint, unit tests, a check that the generated files are current,
@@ -48,6 +49,7 @@ check-gen:
 	$(PYTHON) spec/gen_capi.py --check
 	$(PYTHON) spec/gen_impldef.py --check
 	$(PYTHON) spec/gen_state.py --check
+	$(PYTHON) spec/gen_ecc.py --check --its $(ITS_TREE)
 	cd emu && $(CARGO) run -q --locked -p neoks10 -- help --markdown | diff -u ../docs/console.md -
 
 check-py:
@@ -75,6 +77,7 @@ check-oracle:
 
 check-rtl:
 	$(VERILATOR) --lint-only -Wall rtl/gen/regmap_pkg.sv
+	$(VERILATOR) --lint-only -Wall rtl/gen/ks10_ecc_pkg.sv
 	$(VERILATOR) --lint-only -Wall --top-module memprobe_top \
 	    tb/memprobe/lint_stubs.sv $(MEMPROBE_RTL) $(MEMPROBE_TOP)
 

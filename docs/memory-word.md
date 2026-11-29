@@ -1,12 +1,15 @@
 # The memory word, ECC and watch registers
 
-This document is a design. No part of it is built, and it contains no
-measurement of its own. It gives:
+This document is a design. It gives:
 
 - the use of the 64 bits that hold one 36-bit word in the PS memory;
-- error detection and correction (ECC) on the path between the PL and the
-  PS memory;
-- watch registers: address comparators for the operator.
+- error detection and correction (ECC) of the guest memory, with the
+  code and the memory status register of the KS10;
+- the watch function of a core in the PL.
+
+State (2026-11-29): no part of the ECC is built. The watch function is
+built in the processors in software ([`emulator.md`](emulator.md),
+"Debug stops").
 
 ## Design decisions
 
@@ -18,128 +21,198 @@ Decided on 2026-11-28:
    complexity.
 3. The watch function is for the operator. The guest cannot see it.
 
+Decided on 2026-11-29:
+
+4. The code is the code of the KS10 memory controller ("The code").
+   Thus the memory status register shows the values of a real machine.
+5. Each writer of the guest memory writes the check bits: the PL, the
+   devices, the console and the checkpoint load. All PS code reaches the
+   guest memory through one type of `ks10-machine` ("The PS side"). A
+   word without check bits does not exist, so the design has no flag
+   for it and no scrub.
+6. The processors in software model the ECC of the memory controller,
+   with the memory status register, injection and the effects on the
+   processor. The co-simulation thus compares the core with the model
+   also for a memory error.
+
+## The DDR controller of the PS has no ECC on this board
+
+- The DDR controller of the Zynq-7000 has ECC only with 26 data lines:
+  16 for data and 10 for check bits **[manual]** (UG585 v1.7, 10.8,
+  page 310).
+- The PYNQ-Z2 has one DDR3 device of 16 bits. `DQ16` to `DQ31` have no
+  connection (`3rdparty/PYNQ-Z2/docs/ps.md`, "DDR3").
+
+Thus the memory of Linux has no ECC. Only the guest memory gets check
+bits, in the spare bits of each word.
+
 ## What the KS10 has
 
-- The KS10 memory has ECC. The memory status register has the fields
-  "ECC enabled", "ECC bits" (7 bits), "uncorrectable error", "error
-  held", an error address, "force check bits" (7 bits: CP, C40, C20, C10,
-  C04, C02, C01) and "disable error correction" **[its]** (`ksdefs.194`)
-  **[manual]** (EK-OKS10-TM-002 figure 5-30). The table is in
-  [`devices.md`](devices.md), device "Memory controller".
-- Today the emulator has no check bits. The error fields of the status
-  register are 0, and the force check bits have no effect
-  ([`emulator.md`](emulator.md), "Unibus devices").
-- The KS10 has no address break. ITS has this function (the MAR) on the
-  KA10 and the KL10 only: the ITS source assembles it out for the KS10
-  **[its]** (`src/system/its.1652`, the comments "KS10 HAS NO MAR" and
-  "KS10 doesn't have a MAR and it never will").
+The memory controller is the MMC board. Its ECC **[manual]**
+(EK-OKS10-TM-002 5.7.7 and 5.7.8, pages 5-64 to 5-69; EK-0KS10-TM-001
+5.6, pages 5-54 to 5-61):
+
+- A word in the MOS memory has 36 data bits and 7 check bits: CP, C40,
+  C20, C10, C4, C2 and C1. They are MOS bits 36 to 42 in that order
+  **[manual]** (KSREF rev 4, page 2-18).
+- A write stores the check bits that the parity network gives. A read
+  computes them again and compares. The result is the correction code:
+  0 for a correct word.
+- One wrong bit gives a code with odd parity. If the bit is a data bit,
+  the controller complements it before the data goes to the processor.
+  One wrong check bit needs no correction.
+- Two wrong bits give a code with even parity, not 0. The controller
+  sends the data with BUS BAD DATA CYCLE.
+- More than two wrong bits give no defined result (Table 5-6).
+- If the code is not 0, the data cycle comes one bus cycle (150 ns)
+  later (Figure 5-28).
+- The controller does not write a corrected word back. The word stays
+  wrong until a program writes it **[estimate]**. Basis: no write-back
+  in the descriptions of the read and of the read-pause-write.
+- In a read-pause-write with an uncorrectable word, the controller ends
+  the cycle without the write (5.7.6).
+
+The memory status register (I/O address 100000; Figure 5-30;
+[`devices.md`](devices.md), "memctl"):
+
+- An error sets HOLD. While HOLD is 1, the register keeps the error
+  address and the correction code of the first error. A write with bit
+  0 set clears HOLD **[manual]** (KSREF rev 4, page 2-17).
+- BAD DATA (bit 1) shows that the held error was uncorrectable.
+- The correction code (bits 5 to 11) is the code of the read, not the
+  stored check bits **[manual]** (EK-0KS10-TM-001 page 5-57).
+- Each status write loads the force check bits (bits 28 to 34) and ECC
+  OFF (bit 35) (MMC3 E144, E131; `unibus.rs`, `MemStatus`). At a memory
+  write, each force bit complements its check bit **[manual]**
+  (EK-0KS10-TM-001 page 5-56: the force bits are the input of the parity
+  network). So the force bits apply to each write until the next status
+  write.
+- With ECC OFF, the controller detects errors and does not correct them
+  **[manual]** (KSREF rev 4: "errors will still be detected but no
+  corrections made").
+
+The processor **[manual]** (EK-OKS10-TM-002 5.6, pages 5-55 and 5-56;
+KSREF rev 4):
+
+- Corrected data sets APR flag 29.
+- Bad data sets APR flag 28 and gives a page fail. The microcode stores
+  the bad word in word 0 of AC block 7 and makes the page fail word with
+  bit 4.6 **[microcode]** (itspag, `PFD`, `BADDATA`).
+
+What ITS does **[its]** (`its.1652`):
+
+- It does not look at APR flag 29 (`CLKKS1`).
+- On APR flag 28, it reads the memory status register and scans all of
+  memory (`CLKB1E`, `PARSCN`). Each bad word gives a page fail in the
+  scan. If the error is in the memory of the system, ITS stops with `BUG
+  HALT`. Otherwise the job that ran gets a parity error interrupt
+  (`%PIPAR`).
+- A page fail for bad data outside the scan is `BUG AWFUL` (`PFAIL`,
+  "NXM OR PARITY ERROR DIDN'T INTERRUPT").
+
+Thus a double error in a user page tests a full path of ITS.
+
+## The code
+
+**[manual]** EK-OKS10-TM-002 Figure 5-29 (page 5-66) gives the data bits
+of each check bit. The rule of the figure:
+
+- Data bit n (DEC number) has the numbers h = n / 6 + 1 and
+  l = n mod 6 + 1, both from 1 to 6.
+- C40, C20 and C10 are the bits of h. C4, C2 and C1 are the bits of l.
+- CP is set if h and l together have an even number of 1 bits. Thus each
+  data bit goes to an odd number of check bits.
+- Each check bit has even parity over itself and its 18 data bits
+  (page 5-64). A word of 0 thus has the check bits 0.
+
+The correction code of one wrong data bit n is CP, h and l as the octal
+digits 1hl or 0hl. ITS decodes the same numbers **[its]**
+(`ksdefs.194`, after `%KEECC`). Table 5-5 of the manual gives 056 for bit
+29; the figure gives 156 ([`discrepancies.md`](discrepancies.md)).
+
+`spec/ecc.toml` is the one definition of the code. A generator writes
+the Rust and the SystemVerilog from it. Its tests compare the table with
+the decode table of `ksdefs.194` and with Table 5-5.
 
 ## The 64-bit word
 
 | Bits | Name | Contents |
 |---|---|---|
 | 35:0 | DATA | The 36-bit word. Bit 35 of this table is bit 0 of the DEC numbers |
-| 42:36 | CHECK | 7 check bits for DATA. Valid only if V is 1 |
-| 62:43 | | Reserved. Must be 0 |
-| 63 | V | 1: CHECK is valid. 0: the word is a raw word |
+| 42:36 | CHECK | The check bits as stored: C1 in bit 36, C2 in 37, C4 in 38, C10 in 39, C20 in 40, C40 in 41, CP in 42 |
+| 63:43 | | Reserved. Must be 0 |
 
-A raw word has 0 in all bits 63:36. Thus each word of a disk image is a
-raw word ([`emulator.md`](emulator.md), "Image formats in step 0"), and a
-`pread` from an image into the guest memory needs no conversion.
+- The correction code of a read is CHECK XOR the check bits of DATA. Its
+  bits have the order of the field "ECC bits" of the status register.
+- A word of 0 is a correct word. The PS clears the region at the start,
+  so each word is correct before the guest runs.
+- A word with a reserved bit set has a format error. It does not come
+  from a bit that changed in the memory. It comes from a write that is
+  not a word: a wrong address, a write of other data, or one half of a
+  word. It is thus a sign of a design error. The reader counts it and
+  uses DATA and CHECK as they are.
 
-### Who writes which form
+## The PS side
 
-| Writer | Form |
-|---|---|
-| The PL (the write queue of the memory bridge) | V = 1, with check bits |
-| The device models on the PS (`pread` into the memory, DMA) | Raw |
-| The operator console (`mem deposit`) | Raw |
-| The software processors (`ks10-core-soft`, `ks10-core-uop`) | Raw |
+All PS code reaches the guest memory through one type of `ks10-machine`:
+the memory with its controller. The type has two stores:
 
-### Rules for a reader
+| Store | Use | Contents |
+|---|---|---|
+| Words in the process | The processors in software | The data of each word, and a table of the words whose check bits are not the check bits of their data, with their correction code |
+| The reserved region | A core in the PL | The 64-bit words of the table above, through the module of `plio::mmio` |
 
-- If V is 0, bits 62:36 must be 0. If they are not, the word has a format
-  error. The PL counts it and gives the data as it is.
-- If V is 1, the reader checks CHECK against DATA.
-- The reserved bits are not for other uses without a change of this
-  document.
+- In the first store, only an injection or a write with force bits puts
+  a word into the table. If the table is empty, a read costs one test.
+- A read gives the data after correction, and the kind of the result:
+  correct, corrected or uncorrectable. The controller updates the status
+  register as the MMC does.
+- A write stores the data with its check bits and the force bits of the
+  status register.
+- The operator console and a checkpoint read the words as stored, with
+  their correction code, and do not change the status register.
+- A transfer from or to a file goes through a buffer of words, as the
+  device models do today.
 
-A format error does not come from a bit that changed in the memory. It
-comes from a write that is not a word: a wrong address, a write of other
-data, or one half of a word. It is thus a sign of a design error.
+Thus no PS code sees the check bits in a `W36`. The devices of
+`ks10-machine` take the memory type in place of `&mut [W36]`.
 
-### The PS side
-
-All PS code reads and writes the guest memory through one module (the
-module that AGENTS.md permits for `unsafe`). That module has the only
-knowledge of the format on the PS:
-
-- A read gives DATA only.
-- A write stores a raw word.
-- A transfer from the memory to a file (a disk write, a tape write, a
-  checkpoint) goes through a buffer, and the buffer has DATA only. A
-  direct `pwrite` from the memory would put check bits into the image.
-- A transfer from a file to the memory stays a direct `pread`.
-
-**[estimate]** The buffer does not limit the speed. Basis: a read of one
-word of the region by the PS takes about 133 ns
-([`mem-path-experiment.md`](mem-path-experiment.md), B8), and a mask of
-data that is in the CPU cache costs much less than that.
-
-## The code
-
-- The code is a single-error-correcting, double-error-detecting code for
-  36 data bits. It needs 7 check bits: 6 bits locate one wrong bit among
-  36 + 6 positions (2^6 = 64 is more than 43), and 1 bit is the parity of
-  all.
-- The KS10 also has 7 check bits (above). Its assignment of data bits to
-  check bits is not known in this project yet ("Open items").
-- `spec/` gets the one definition of the code. A generator writes the
-  SystemVerilog and the Rust from it. This document does not give the
-  matrix.
+**[estimate]** The encoder does not limit the speed of the PS. Basis: a
+read of one word of the region by the PS takes about 133 ns
+([`mem-path-experiment.md`](mem-path-experiment.md), B8). The check bits
+are 7 parities of 18 bits, a few instructions with a population count.
 
 ## Errors
 
 An error must not stay silent. Each event goes to three places:
 
-| Event | Guest (memory status register) | Operator | Test mode |
+| Event | Guest | Operator | Test mode |
 |---|---|---|---|
-| One wrong bit, V = 1 | As the KS10 reports a corrected error | Counter, and a latch of the address and the syndrome | Failure |
-| Two wrong bits, V = 1 | As the KS10 reports an uncorrectable error | Counter and latch | Failure |
-| Format error, V = 0 | Nothing | Counter and latch | Failure |
+| One wrong bit | As on the KS10: corrected data, APR flag 29, the status register | Counter, and a latch of the address and the code | Failure, if no injection made it |
+| Two wrong bits | As on the KS10: bad data, APR flag 28 and a page fail, the status register | Counter and latch | Failure, if no injection made it |
+| Format error (PL only) | Nothing | Counter and latch | Failure |
 
-- The PL corrects one wrong bit, gives the corrected data to the
-  processor, and writes the corrected word back.
-- The fields of the memory status register follow the KS10 documents.
-  This document does not define them again.
 - "Test mode" is each automatic test and each replay. There, an event
   that the test did not inject is an error of the design or of the
   hardware. In daily use, the system corrects and reports, as a KS10 does.
-- The operator part is in `spec/regmap.*`: the counters, the latch and a
-  bit that clears them.
+- The guest status register holds the first error only. The latch of the
+  operator is separate: it holds the last event, and the counters count
+  each event.
+- The operator part of the PL is in `spec/regmap.*`: the counters, the
+  latch and a bit that clears them.
 
 ### Injection of errors
 
-- The operator can change bits of a stored word and keep V and CHECK. The
-  next read of the word by the PL then gives an event.
-- The guest can use the force check bits and the disable bit of the
-  memory status register, as on a KS10. How the KS10 applies the forced
-  bits is in the KS10 documents ("Open items").
-
-Thus the error paths of ITS can be tested with the events of a real
-machine.
-
-### Scrub
-
-When the PL reads a raw word, it can write the word back with check bits.
-The memory then gets check bits as the processor uses it. This costs
-writes on the path. It is a parameter of the memory bridge, and the
-experiment decides its value ("Effects on other documents").
+- The operator console changes bits of a stored word: data bits, check
+  bits or both. The next read of the word gives the event. A store of
+  the word by the guest removes the error.
+- The guest uses the force check bits and ECC OFF of the status
+  register, as on a KS10.
 
 ## The PL side
 
-- The decoder is on the path of a cache refill. The encoder is at the
-  write queue.
+- The decoder is on the path of a refill of the PL cache. The encoder is
+  at the write queue. The force check bits are an input of the encoder.
 - The cache holds DATA only: 36 bits, the width of a block RAM of the
   7 series (UG473). The check bits do not go into the cache.
 - **[estimate]** The decoder adds one register stage to a refill. Basis:
@@ -148,103 +221,66 @@ experiment decides its value ("Effects on other documents").
   ([`mem-path-experiment.md`](mem-path-experiment.md), M1).
 - The ECC covers the PS memory and the AXI path. It does not cover the
   cache, the write queue before the encoder, or the processor.
-
-The software processors have no check bits. With them, the memory status
-register stays as it is today.
+- The delay of the data cycle is a wait for memory. It adds clocks and no
+  microcycle ([`pl-core.md`](pl-core.md), decision 3), so the model does
+  not count it.
+- The memory status register is in the PL, because the processor reads
+  in the PL set its error fields. The PS reads and writes it through the
+  register block. A read or a write of the PS memory by the PS updates it
+  through the same registers.
 
 ## Watch registers
 
-A watch register stops the processor when the processor uses a selected
-memory address. It is a tool for the operator.
+A core in the PL has the stop conditions of the processors in software
+([`emulator.md`](emulator.md), "Debug stops"): one breakpoint, one watch
+address and a stop count. The PL has one register for each:
 
-### Registers
-
-The processor has N watch registers. `CAPS` of the register map gives N.
-Each register has:
-
-| Field | Contents |
+| Register | Contents |
 |---|---|
-| ADDRESS | A memory address |
-| MASK | The address bits that the comparison ignores. It gives a range that is a power of 2 |
-| FETCH, READ, WRITE | The kinds of access that match |
-| ENABLE | The register is in use |
+| Breakpoint | Kind (executive PC, user PC, physical fetch address), the address, enable |
+| Watch | The physical address, READ, WRITE, enable |
+| Stop count | The instruction count of the stop, enable |
+| Hit | The condition, the address, the kind of access, the PC |
 
-The comparators are on the address path of the processor, before the
-cache. Thus a cache hit matches as a cache miss does.
-
-### A match
-
-- The instruction that made the access completes. The processor then
-  stops before the next instruction.
-- A hit register gives: the watch register, the address, the kind of
-  access, and the PC of the instruction.
-- The PL sends an interrupt to the PS. The operator console shows the
-  stop, as for `cpu halt`.
-- The guest sees no effect: no page failure, no flag, no interrupt, and
-  no time. The count of instructions does not move while the processor is
-  stopped ([`emulator.md`](emulator.md), "Scripts").
-- A watch register does not change a recorded run. A replay with watch
-  registers gives the same guest state as one without.
-
-### Limits
-
-- An accumulator is not memory. A reference to the addresses 0 to 17 does
-  not match.
-- The comparators see the accesses of the processor only. A device model
-  on the PS writes the memory directly ("Open items").
-- This is not the MAR of ITS. A function that the guest can see is a
-  change of the machine, and it needs its own entry in
+- The comparators are on the address path of the processor, before the
+  PL cache. A hit of the KS10 cache in the RAM file matches too.
+- The rules of the references that match, and the guest effects (none),
+  are those of [`emulator.md`](emulator.md), "Debug stops".
+- A device write is a write of the PS. The PS compares it in software,
+  as the processors in software do.
+- This is not the MAR of ITS. The KS10 has no address break: the ITS
+  source assembles the MAR out for the KS10 **[its]**
+  (`src/system/its.1652`, "KS10 HAS NO MAR"). A function that the guest
+  can see is a change of the machine, and it needs its own entry in
   [`conformance.md`](conformance.md).
-
-### The same function in software
-
-`ks10-core-soft` and `ks10-core-uop` get the same watch function, so that
-the operator console has one set of commands for each processor. The
-commands and the fields have one definition, with the register map.
 
 ## Effects on other documents
 
-This document changes nothing else. These changes follow from it:
-
 | Where | Change |
 |---|---|
-| `spec/` | A new table for the word format and the code, with a generator and tests |
-| `spec/regmap.*` | Error counters, the error latch, the watch registers, the hit register, `CAPS` bits |
-| [`mem-path-experiment.md`](mem-path-experiment.md) | Repeat B9 with ECC. Measure B4 and B5 with scrub on and off. Measure the buffer of the PS side in B8 |
-| [`emulator.md`](emulator.md) | The memory module of the PS, the buffer for transfers to files, the `watch` commands, the injection command, the memory status register with events |
-| [`devices.md`](devices.md) | The behaviour of the force check bits and the disable bit |
-| [`conformance.md`](conformance.md) | State that ECC events come only from an injection or a fault, and that the watch function is outside the levels |
-| [`architecture.md`](architecture.md) | A link to this document in the row "Memory bridge" |
+| `spec/` | `ecc.toml` with a generator and tests |
+| `spec/regmap.*` | The memory status register, the error counters and the latch, the watch, break, stop count and hit registers, `CAPS` bits |
+| [`mem-path-experiment.md`](mem-path-experiment.md) | Repeat B9 with ECC. Measure the encoder of the PS side in B8 |
+| [`emulator.md`](emulator.md) | The memory type, the injection command, the memory status register with errors |
+| [`checkpoint.md`](checkpoint.md) | The correction code of each wrong word |
+| [`conformance.md`](conformance.md) | ECC events come only from an injection or a fault |
 
 ## Open items
 
 Each item needs a source or a design decision.
 
-1. **The code of the KS10.** Which data bits each of CP, C40, C20, C10,
-   C04, C02 and C01 covers, and what the "ECC bits" field shows after an
-   error. The memory controller drawings can give this. If they do, the
-   project can use the same code, and the status register then shows the
-   values of a real machine. If they do not, the code is one of this
-   project.
-2. **The force check bits.** When the KS10 applies them (to the next
-   write, or to each write while they are set), and what the disable bit
-   does to a read.
-3. **A check on the PS side.** The PS can also check a word with V = 1
-   when it reads the word, and correct its copy. Without this, a device
-   model can write a wrong bit to a disk image. With it, each PS read
-   costs more. A measurement in B8 can decide.
-4. **Scrub.** On, off, or only while the write queue is empty.
-5. **The number of watch registers.** **[estimate]** 4 are sufficient for
-   work at the console. There is no measurement for this.
-6. **Physical or virtual addresses.** A physical address is simple and
-   has one meaning. A virtual address is what a person who examines an
-   ITS job has, but it needs the context (executive or user, and which
-   user). The first version can have physical addresses only.
-7. **Writes of the device models.** The comparators do not see them. The
-   device models can do the same comparison in software. A disk transfer
-   that changes a watched word is a frequent case in a search for an
-   error.
-8. **The 32-bit mode of the HP ports.** If the bridge uses 32-bit beats,
+1. **ECC OFF and a single error.** The KS10 does not correct it. Whether
+   the bus then shows corrected data, bad data or neither is not known.
+   The MMC drawings can give it ([`unknowns.md`](unknowns.md)).
+2. **A device read of a wrong word.** The Unibus adapter has "bad memory
+   data on an NPR transfer" (`%UBBAD`) and "disable transfer on
+   uncorrectable data" (`%UBDXF`) **[its]** (`ksdefs.194`, `UBASTA`).
+   Whether such a read also sets APR flags 28 or 29 is not known.
+3. **BAD DATA ERR in the processor.** The flip-flop, its preset and its
+   clear on the DPMC and DPM6 drawings, as for NXM ERR
+   ([`microcode-model.md`](microcode-model.md), "The page fail from INT
+   OR ERR").
+4. **The 32-bit mode of the HP ports.** If the bridge uses 32-bit beats,
    one word is two beats. This document assumes that both beats of a word
    are written together.
    [`mem-path-experiment.md`](mem-path-experiment.md), M2c, has the

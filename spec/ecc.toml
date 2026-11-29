@@ -1,0 +1,57 @@
+# The check bits of the KS10 memory controller (docs/memory-word.md,
+# "The code"). This file is the one definition of the code.
+# spec/gen_ecc.py writes emu/ks10-machine/src/ecc.rs and
+# rtl/gen/ks10_ecc_pkg.sv from it.
+
+[code]
+source = "[manual] EK-OKS10-TM-002 Figure 5-29, Check Bit and Data Bit Relationship (page 5-66)"
+# Each check bit has even parity over itself and its data bits
+# (EK-OKS10-TM-002 page 5-64).
+parity = "even"
+# The check bits from bit 36 of the 64-bit word upward
+# (docs/memory-word.md, "The 64-bit word"). This is also the order of the
+# field "ECC bits" of the memory status register, from its least
+# significant bit (EK-OKS10-TM-002 Figure 5-30: CP, C40, ..., C01 in bits
+# 5 to 11).
+check_bits = ["C1", "C2", "C4", "C10", "C20", "C40", "CP"]
+
+# The check bits of each data bit, as the dots of Figure 5-29. Entry n is
+# data bit n (DEC number, bit 0 is the most significant).
+data_bits = [
+    "CP C10 C1",              # 00
+    "CP C10 C2",              # 01
+    "C10 C2 C1",              # 02
+    "CP C10 C4",              # 03
+    "C10 C4 C1",              # 04
+    "C10 C4 C2",              # 05
+    "CP C20 C1",              # 06
+    "CP C20 C2",              # 07
+    "C20 C2 C1",              # 08
+    "CP C20 C4",              # 09
+    "C20 C4 C1",              # 10
+    "C20 C4 C2",              # 11
+    "C20 C10 C1",             # 12
+    "C20 C10 C2",             # 13
+    "CP C20 C10 C2 C1",       # 14
+    "C20 C10 C4",             # 15
+    "CP C20 C10 C4 C1",       # 16
+    "CP C20 C10 C4 C2",       # 17
+    "CP C40 C1",              # 18
+    "CP C40 C2",              # 19
+    "C40 C2 C1",              # 20
+    "CP C40 C4",              # 21
+    "C40 C4 C1",              # 22
+    "C40 C4 C2",              # 23
+    "C40 C10 C1",             # 24
+    "C40 C10 C2",             # 25
+    "CP C40 C10 C2 C1",       # 26
+    "C40 C10 C4",             # 27
+    "CP C40 C10 C4 C1",       # 28
+    "CP C40 C10 C4 C2",       # 29
+    "C40 C20 C1",             # 30
+    "C40 C20 C2",             # 31
+    "CP C40 C20 C2 C1",       # 32
+    "C40 C20 C4",             # 33
+    "CP C40 C20 C4 C1",       # 34
+    "CP C40 C20 C4 C2",       # 35
+]

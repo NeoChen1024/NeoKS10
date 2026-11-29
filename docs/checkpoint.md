@@ -60,7 +60,7 @@ has no state of one implementation.
 |---|---|
 | Header | The format version, the hash of the `spec/` list of the state, the recipe |
 | Processor | The accumulators of each block, PC, the flags, the paging registers, the PI and APR state, the timers, the one-proceed state |
-| Memory | Each word as 36 bits of data. No check bits ([`memory-word.md`](memory-word.md)) |
+| Memory | Each word as 36 bits of data. A word whose check bits are not those of its data also has its correction code ([`memory-word.md`](memory-word.md)) |
 | Devices | The state of each device model and of the console, and the list of events that are due |
 | Media | A copy of each disk and tape image at the point, with its SHA-256 |
 | Input | The part of the record after the point |

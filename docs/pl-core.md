@@ -352,8 +352,10 @@ interface. This list gives its contents; the offsets come with the file.
 | Console | `CSL`: RUN, CONTINUE, EXECUTE, TRAP EN, 1 MSEC EN, CACHE EN, I/O DATA CYCLE. `CSL_DATA_LO`, `CSL_DATA_HI`. `INT10` |
 | Time | `TIME` (device time, 64 bits), `DEADLINE` (64 bits), `PER_MS`, `LAST_TICK` (64 bits), `TICK_MODE` (device time, wall clock, off). The counts `INSTRUCTIONS`, `MICROCYCLES`, `TICKS` |
 | Bus | `BUS_REQ` (7 levels). `IO_REQUEST`: address, I/O BYTE, read or write, WRU, vector, PI level. `IO_DATA` (the word of a write). `IO_REPLY`: the word, a controller answers, I/O BUSY microcycles, microcycles to the data cycle, I/O DATA CYCLE |
-| Watch | `WATCH_ADDRESS` with an enable bit |
+| Watch | `WATCH_ADDRESS` with an enable bit, for the CTY service (word 32). It is not a stop of the operator |
+| Stops | Breakpoint, watch address, stop count and hit ([`memory-word.md`](memory-word.md), "Watch registers") |
 | Memory bridge | `MEM_WORDS` (larger addresses are nonexistent memory), `BRIDGE_CTRL` (invalidate all, invalidate a range), counters of hits, misses and wait clocks |
+| Memory controller | The memory status register of the KS10, with the force check bits. The ECC counters and the latch of the operator ([`memory-word.md`](memory-word.md), "Errors") |
 | Record | The last instruction record: the fields of `ks10_record` of `spec/capi.toml` |
 | Memories | Control RAM (4 words of 32 bits for each microword), dispatch ROM, RAM file, page table, cache directory, 2901 registers, trace. Writes only while the core is stopped |
 
@@ -363,9 +365,11 @@ high register, so the PS reads a value that the core changes in one piece.
 ### Memory
 
 - Guest memory is the first 4 MiB of the reserved region: 512 Ki words
-  of 8 bytes. The devices of `ks10-machine` take it as `&mut [W36]`.
-  `pdp10::Word` thus needs `#[repr(transparent)]`, and `plio::mmio`
-  gives the slice of the mapping.
+  of 8 bytes, each with its check bits
+  ([`memory-word.md`](memory-word.md), "The 64-bit word"). The devices
+  of `ks10-machine` reach it through the memory type of
+  [`memory-word.md`](memory-word.md), "The PS side", with the store of
+  `plio::mmio`.
 - The PS uses the slice only while the core is stopped and `STATUS`
   shows an empty write queue. After its writes, it invalidates the PL
   cache for the written words.

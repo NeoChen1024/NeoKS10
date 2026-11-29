@@ -15,7 +15,7 @@ program `neoks10`, which supplies the memory and all the devices.
 | Processor | PL | The KS10 data path. It runs the microcode of the ITS build. Later, a second core: a pipelined PDP-10 of its own design ([`conformance.md`](conformance.md)) |
 | Console | PS, software | A high-level model of the 8080 console: the console words, the boot, examine, deposit, halt and continue ([`console-interface.md`](console-interface.md)). It does not run the 8080 program, and it has no time base of its own. It reaches the processor through the console registers of the PS/PL interface |
 | Main memory | PS DDR3 | 512 Ki words **[its]** (`TSYSM==512.`, machine `DB` of the ITS build), 8 bytes for each 36-bit word (4 MiB) |
-| Memory bridge | PL | A cache in block RAM and a write queue to the PS memory. The measurements of [`mem-path-experiment.md`](mem-path-experiment.md) decide its size and its write policy |
+| Memory bridge | PL | A cache in block RAM and a write queue to the PS memory, with the ECC of the KS10 memory controller ([`memory-word.md`](memory-word.md)). The measurements of [`mem-path-experiment.md`](mem-path-experiment.md) decide its size and its write policy |
 | Devices | PS, software | Disk (RH11, RP06), tape (RH11, TM03), terminal lines (DZ11), Chaosnet (CH11), IMP interface |
 | Front panel | PL to HDMI | Lamps only. The PL makes the video signal. It has no switches and does not change the processor state |
 | Operation | PS, software | The operator console of `neoks10`: a command line, a configuration file, a control socket and scripts. Its escape character is Ctrl-]. The functions of the prompt `KS10>` of the 8080 program (`msg.m80`, `KSPRMT`) **[its]** are commands of the operator console |

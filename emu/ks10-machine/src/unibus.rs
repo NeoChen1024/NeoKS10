@@ -162,7 +162,8 @@ impl MemStatus {
     /// command/address cycle while no error is held (MMC5 E48; MMCA E53;
     /// MMC8 E100, E149, E135), so it has the address of this read. The
     /// correction code is the syndrome of the last data strobe (MMC4
-    /// E104): 0 for a correct word **[estimate]** (docs/unknowns.md).
+    /// E104): 0 for a correct word **[manual]** (EK-OKS10-TM-002 page
+    /// 5-64: "all-zeros").
     pub fn read(&self) -> u64 {
         use devregs::memctl::status as s;
         let bit = |on: bool, m: u64| if on { m } else { 0 };
