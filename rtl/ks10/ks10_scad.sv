@@ -8,13 +8,15 @@
 // Sources. A comment that names a sheet and its chips reads that drawing of
 // MP00540 [manual]: M8621-0-DPM3 and DPM4 rev B.
 //
-// The unit has two copies of SCAD (docs/pl-core.md, decision 5):
-// - `scad_d` takes DP before the clock (`dp_d`), for the DBM inputs that
-//   feed the D input of the 2901 unit;
+// The unit has two copies of SCAD (docs/pl-core.md, decision 5), as the
+// model has two uses of `Machine::scad`:
+// - `scad_e` takes DP before the clock (`dp_e`, `Alu::early`), for the DBM
+//   inputs 0, 1, 2 and 3 (`Machine::dbm`);
 // - `scad_l` takes DP of this word (`dp_l`), for the loads of SC and FE,
-//   the dispatch on SCAD 00, EXP TEST and the DBus that the loads take.
-// The two are equal in each word of the microcode in which the model does
-// not stop.
+//   the dispatch on SCAD 00 and EXP TEST.
+// If the model defines DP before the clock, the two DP values are equal.
+// Else the model takes DP of the word for the loads and the dispatch, and
+// it stops if a DBM input needs SCAD of DP.
 module ks10_scad #(
     parameter logic [9:0] SC_INIT = 10'd0,
     parameter logic [9:0] FE_INIT = 10'd0
@@ -25,9 +27,9 @@ module ks10_scad #(
     input  logic [17:0] num,       // the # field
     input  logic        load_sc,
     input  logic        load_fe,
-    input  logic [35:0] dp_d,
+    input  logic [35:0] dp_e,
     input  logic [35:0] dp_l,
-    output logic [9:0]  scad_d,
+    output logic [9:0]  scad_e,
     output logic [9:0]  scad_l,
     output logic [9:0]  sc = SC_INIT,
     output logic [9:0]  fe = FE_INIT
@@ -72,7 +74,7 @@ module ks10_scad #(
     endcase
   endfunction
 
-  assign scad_d = scad_fn(num, sc, fe, dp_d);
+  assign scad_e = scad_fn(num, sc, fe, dp_e);
   assign scad_l = scad_fn(num, sc, fe, dp_l);
 
   always_ff @(posedge clk) begin

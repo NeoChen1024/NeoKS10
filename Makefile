@@ -6,7 +6,7 @@ CARGO     ?= cargo
 VERILATOR ?= verilator
 NICE      ?= nice -n 19
 
-.PHONY: FORCE gen check check-gen check-py check-rust check-rtl check-capi check-cachesim check-oracle mem-trace cosim formal mutate synth synth-ks10-path cross references its-boot its-boot-soft its-boot-neoks10 its-checkpoint mips its-build microcode microcode-test diag diag-soft diag-uop csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
+.PHONY: FORCE gen check check-gen check-py check-rust check-rtl check-capi check-cachesim check-oracle mem-trace cosim cosim-fuzz formal mutate synth synth-ks10-path cross references its-boot its-boot-soft its-boot-neoks10 its-checkpoint mips its-build microcode microcode-test diag diag-soft diag-uop csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
 
 # The targets that need these give them to cargo themselves. Without this,
 # a variable on the command line reaches every recipe, and `cargo test` of
@@ -161,12 +161,28 @@ $(TB_HIST1): $(HIST_SRC)
 # output. The model gives values in them (the address of HALTLP), so they
 # are written again at each run, and replaced only if they change.
 # KS10_SCOPE_CASES has the cases that must leave the scope of R1.
+# The builds tb_ks10_load_* have an empty control RAM (CRAM_FILE ""): the
+# testbench loads it through the port of the PS (step R1b).
 KS10_FILLS = 0000000000 a5a5a5a5a5
 KS10_CYCLE_CLOCKS ?= 1 3
 KS10_SEEDS ?= 1 2 3
 KS10_CASES = $(BUILD_DIR)/tb/ks10/cases.txt
 KS10_SCOPE_CASES = $(BUILD_DIR)/tb/ks10/scope-cases.txt
 TB_KS10 = $(foreach c,$(KS10_CYCLE_CLOCKS),$(foreach f,$(KS10_FILLS),$(BUILD_DIR)/tb/ks10/tb_ks10_c$(c)_f$(f)))
+TB_KS10_LOAD = $(foreach c,$(KS10_CYCLE_CLOCKS),$(foreach f,$(KS10_FILLS),$(BUILD_DIR)/tb/ks10/tb_ks10_load_c$(c)_f$(f)))
+# The random microwords of `make cosim`: KS10_FUZZ_RUNS runs in each build,
+# each to at most KS10_FUZZ_LIMIT microcycles, with the seeds from 1 in the
+# builds with an empty control RAM and the next seeds in the others, and
+# the seeds of tests/ks10-fuzz-seeds.txt. A build must compare at least
+# KS10_FUZZ_MIN microcycles, so that a generator that makes each run stop
+# at once fails. `make cosim-fuzz` runs KS10_FUZZ_CAMPAIGN runs from the
+# seed KS10_FUZZ_SEED in each build with an empty control RAM.
+KS10_FUZZ_RUNS ?= 800
+KS10_FUZZ_LIMIT ?= 5000
+KS10_FUZZ_MIN ?= 600000
+KS10_FUZZ_SEEDS = tests/ks10-fuzz-seeds.txt
+KS10_FUZZ_SEED ?= 100001
+KS10_FUZZ_CAMPAIGN ?= 20000
 
 $(KS10_CASES) $(KS10_SCOPE_CASES): FORCE
 	mkdir -p $(dir $@)
@@ -174,26 +190,38 @@ $(KS10_CASES) $(KS10_SCOPE_CASES): FORCE
 	    $(if $(filter $(KS10_SCOPE_CASES),$@),-- --scope) > $(abspath $@).new
 	if cmp -s $@.new $@; then rm $@.new; else mv $@.new $@; fi
 
-# tb_ks10_c<CYCLE_CLOCKS>_f<FILL in hex>
+# tb_ks10_c<CYCLE_CLOCKS>_f<FILL in hex> and tb_ks10_load_c<CYCLE_CLOCKS>_f<FILL>
 ks10_c = $(word 1,$(subst _f, ,$(1)))
 ks10_f = $(word 2,$(subst _f, ,$(1)))
-# The make of Verilator does not know the library: the rm makes it link
-# again.
-$(BUILD_DIR)/tb/ks10/tb_ks10_c%: $(KS10_RTL) rtl/gen/ks10_cram.mem rtl/gen/ks10_drom.mem tb/ks10/tb_ks10.cpp tb/gen/ks10_capi.h $(CAPI_LIB)
-	rm -f $@
-	mkdir -p $(BUILD_DIR)/tb/ks10/obj_c$*
+KS10_TB_DEPS = $(KS10_RTL) rtl/gen/ks10_cram.mem rtl/gen/ks10_drom.mem tb/ks10/tb_ks10.cpp \
+               tb/gen/ks10_capi.h tb/gen/ks10_fields.h $(CAPI_LIB)
+# $(1): the name after tb_ks10_, $(2): the stem <CYCLE_CLOCKS>_f<FILL>, $(3):
+# more options of Verilator. The make of Verilator does not know the
+# library: the rm makes it link again.
+define ks10_tb_build
+	rm -f $(BUILD_DIR)/tb/ks10/tb_ks10_$(1)
+	mkdir -p $(BUILD_DIR)/tb/ks10/obj_$(1)
 	$(NICE) $(VERILATOR) --cc --exe --build -j 0 -Wall --top-module ks10_core \
-	    -GCYCLE_CLOCKS=$(call ks10_c,$*) -GFILL=40\'h$(call ks10_f,$*) -Mdir $(BUILD_DIR)/tb/ks10/obj_c$* -o ../tb_ks10_c$* \
-	    -CFLAGS -O1 -CFLAGS -std=c++17 -CFLAGS -DKS10_FILL=0x$(call ks10_f,$*)ull \
-	    -CFLAGS -DKS10_CYCLE_CLOCKS=$(call ks10_c,$*) \
+	    -GCYCLE_CLOCKS=$(call ks10_c,$(2)) -GFILL=40\'h$(call ks10_f,$(2)) $(3) \
+	    -Mdir $(BUILD_DIR)/tb/ks10/obj_$(1) -o ../tb_ks10_$(1) \
+	    -CFLAGS -O1 -CFLAGS -std=c++17 -CFLAGS -DKS10_FILL=0x$(call ks10_f,$(2))ull \
+	    -CFLAGS -DKS10_CYCLE_CLOCKS=$(call ks10_c,$(2)) \
 	    -LDFLAGS "$(abspath $(CAPI_LIB)) -lgcc_s -lutil -lrt -lpthread -lm -ldl" \
 	    $(KS10_RTL) tb/ks10/tb_ks10.cpp
+endef
+$(BUILD_DIR)/tb/ks10/tb_ks10_c%: $(KS10_TB_DEPS)
+	$(call ks10_tb_build,c$*,$*,)
+$(BUILD_DIR)/tb/ks10/tb_ks10_load_c%: $(KS10_TB_DEPS)
+	$(call ks10_tb_build,load_c$*,$*,-GCRAM_FILE='""')
 
 # A run that ends as NOT RUN fails. The check of the scope edge: in each
 # build, the I/O case must end with scope bit 1 and the nonexistent address
 # with scope bit 2, and a run of the I/O case without --expect-scope must
-# fail.
-cosim: $(TB_CORE) $(TB_HIST4) $(TB_HIST1) $(TB_KS10) $(KS10_CASES) $(KS10_SCOPE_CASES)
+# fail. The builds with an empty control RAM run the cases after a load of
+# the ITS microcode through the port, the directed cases and the random
+# microwords; the random microwords also run on the other builds, where
+# the load replaces the ITS microcode.
+cosim: $(TB_CORE) $(TB_HIST4) $(TB_HIST1) $(TB_KS10) $(TB_KS10_LOAD) $(KS10_CASES) $(KS10_SCOPE_CASES)
 	for s in $(COSIM_SEEDS); do \
 	    $(NICE) $(TB_HIST4) --banks 4 --seed $$s || exit 1; \
 	    $(NICE) $(TB_HIST1) --banks 1 --seed $$s || exit 1; \
@@ -210,6 +238,27 @@ cosim: $(TB_CORE) $(TB_HIST4) $(TB_HIST1) $(TB_KS10) $(KS10_CASES) $(KS10_SCOPE_
 	    if $(NICE) $$t --cases $(KS10_SCOPE_CASES) --case IORDI > $(BUILD_DIR)/tb/ks10/scope.log; then \
 	        echo "cosim: $$t passes runs that end as NOT RUN" >&2; exit 1; \
 	    fi; \
+	done
+	for s in $(KS10_SEEDS); do for t in $(TB_KS10_LOAD); do \
+	    $(NICE) $$t --cases $(KS10_CASES) --seed $$s --load-cram rtl/gen/ks10_cram.mem \
+	        > $(BUILD_DIR)/tb/ks10/run.log; rc=$$?; \
+	    tail -n 1 $(BUILD_DIR)/tb/ks10/run.log; test $$rc -eq 0 || { tail -n 40 $(BUILD_DIR)/tb/ks10/run.log; exit 1; }; \
+	done; done
+	for t in $(TB_KS10_LOAD); do $(NICE) $$t --directed || exit 1; done
+	for t in $(TB_KS10_LOAD); do \
+	    $(NICE) $$t --fuzz 1 --runs $(KS10_FUZZ_RUNS) --limit $(KS10_FUZZ_LIMIT) \
+	        --seeds $(KS10_FUZZ_SEEDS) --min-cycles $(KS10_FUZZ_MIN) || exit 1; \
+	done
+	for t in $(TB_KS10); do \
+	    $(NICE) $$t --fuzz $$(( $(KS10_FUZZ_RUNS) + 1 )) --runs $(KS10_FUZZ_RUNS) \
+	        --limit $(KS10_FUZZ_LIMIT) --min-cycles $(KS10_FUZZ_MIN) || exit 1; \
+	done
+
+# A longer run of random microwords (see KS10_FUZZ_CAMPAIGN).
+cosim-fuzz: $(TB_KS10_LOAD)
+	for t in $(TB_KS10_LOAD); do \
+	    $(NICE) $$t --fuzz $(KS10_FUZZ_SEED) --runs $(KS10_FUZZ_CAMPAIGN) \
+	        --limit $(KS10_FUZZ_LIMIT) --coverage - || exit 1; \
 	done
 
 # SymbiYosys tasks: proof and reachability, each with a limit of 600 s

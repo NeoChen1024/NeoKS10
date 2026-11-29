@@ -7,7 +7,16 @@
 //
 // The control RAM is a block RAM. Its output register is the
 // microinstruction register: the next address goes in at the edge that
-// ends the microcycle.
+// ends the microcycle. The PS writes whole microwords through the second
+// port while the core is stopped (decision 9 of docs/pl-core.md). While the
+// core is stopped, the first port reads the word at upc in each clock, so
+// the microinstruction register is the word at upc in the control RAM, as
+// the model reads it (`Machine::step_cycle`). A write thus reaches it one
+// clock later: a microcycle that starts in the next clock runs the new word.
+//
+// CRAM_FILE gives the initial contents, the ITS microcode of `make gen`.
+// With an empty name the control RAM is 0 at power on, for the
+// co-simulation of a loaded microcode.
 //
 // Sources. A comment that names a sheet and its chips reads that drawing of
 // MP00540 [manual]: M8622-0-CRA1 and CRA2 rev A1,
@@ -23,6 +32,14 @@ module ks10_cra
 ) (
     input  logic         clk,
     input  logic         ce,
+    input  logic         busy,
+    // The write port of the PS: a microword in the form of
+    // rtl/gen/ks10_cram.mem (bit 0 of MICRO in bit 107). The control RAM
+    // keeps the bits that the RAM file carries (CRAM_CARRIED); the model
+    // keeps the others, but no function reads them.
+    input  logic         cram_we,
+    input  logic [10:0]  cram_waddr,
+    input  logic [107:0] cram_wdata,
     // A page fail in this word: the stack takes the address of the word,
     // and the next address is 7777 [manual] (CRA2 E34, CRA1).
     input  logic         page_fail,
@@ -68,7 +85,7 @@ module ks10_cra
     output logic [3:0]   sp,
     output logic [11:0]  stack_out[16]
 );
-  (* rom_style = "block" *) logic [CRAM_WIDTH-1:0] cram[CRAM_WORDS];
+  (* ram_style = "block" *) logic [CRAM_WIDTH-1:0] cram[CRAM_WORDS] = '{default: '0};
   logic [11:0] stack[16] = '{default: 12'd0};
 
   // At power on upc, sp and the stack are 0 for each fill, and the
@@ -79,7 +96,7 @@ module ks10_cra
   assign sp = sp_q;
   /* verilator lint_off MULTIDRIVEN */
   initial begin
-    $readmemh(CRAM_FILE, cram);
+    if (CRAM_FILE != "") $readmemh(CRAM_FILE, cram);
     mir = cram[0];
   end
   /* verilator lint_on MULTIDRIVEN */
@@ -186,7 +203,7 @@ module ks10_cra
       3'd5: low10 = byte_disp;
       3'd6: low10 = {~(ir == 9'o254 && ac == 4'd0), indirect, xr == 4'd0, 1'b0};  // EA MODE
       3'd7: low10 = {2'b00, scad_00, 1'b0};  // SCAD 00
-      default: low10 = 4'd0;  // PAGE FAIL dispatch: not in the microcode [microcode]
+      default: low10 = 4'd0;  // input 3: the model stops
     endcase
   end
 
@@ -209,9 +226,16 @@ module ks10_cra
 
   /* verilator lint_off MULTIDRIVEN */
   always_ff @(posedge clk) begin
+    if (cram_we && !busy) cram[cram_waddr] <= cram_wdata & CRAM_CARRIED;
+  end
+
+  always_ff @(posedge clk) begin
+    if (ce || !busy) mir <= cram[ce ? upc_next[10:0] : upc_q[10:0]];
+  end
+
+  always_ff @(posedge clk) begin
     if (ce) begin
       upc_q <= upc_next;
-      mir <= cram[upc_next[10:0]];
       if (page_fail || (!hold && call)) begin
         sp_q <= sp_up;
         stack[sp_up] <= upc_q;

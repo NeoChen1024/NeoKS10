@@ -20,7 +20,9 @@ module ks10_ramfile
     input  logic [2:0]  ramadr,
     input  logic [5:0]  acalu,
     input  logic [3:0]  acn,
-    input  logic [9:0]  num_low,      // # bits 08-17, the RAMADR 7 address
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  logic [35:0] dbm,          // the DBM word: RAMADR 7 takes 10 bits
+    /* verilator lint_on UNUSEDSIGNAL */
     input  logic [3:0]  ac,
     input  logic [3:0]  xr,
     input  logic        xr_prev,
@@ -42,19 +44,18 @@ module ks10_ramfile
     case (ramadr)
       3'd0: address = {3'b000, cur_block, ac};
       // A 74LS181 combines AC and ACN: ACALU 25 gives ACN, 62 AC+N without a
-      // carry into the block [manual] (DPE6). The microcode uses 62 only
-      // [microcode] (USED_* of rtl/gen/ks10_ucode_pkg.sv).
+      // carry into the block [manual] (DPE6). The model stops for the other
+      // functions (`Machine::ram_address`).
       3'd1: address = {3'b000, cur_block, acalu == 6'o25 ? acn : ac + acn};
       3'd2: address = {3'b000, xr_prev ? prev_block : cur_block, xr};
       3'd4:
       address = ac_ref ? {3'b000, vma_previous ? prev_block : cur_block, vma_ram[3:0]}
                        : {1'b1, vma_ram[8:0]};
       3'd6: address = vma_ram;
-      // #: DBM bits 26-28 and 11-17 [manual] (DPE6). Each word of the microcode
-      // with RAMADR 7 has DBM 7 (#,,#) [microcode] (USED_* of
-      // rtl/gen/ks10_ucode_pkg.sv), so this is # bits 08-17 (decision 12).
-      3'd7: address = num_low;
-      default: address = 10'd0;  // RAMADR 3 and 5: not in the microcode [microcode]
+      // #: DBM bits 26-28 and 11-17 [manual] (DPE6), with the DBM select of the
+      // word (`Machine::ram_address`).
+      3'd7: address = {dbm[35-26:35-28], dbm[35-11:35-17]};
+      default: address = 10'd0;  // RAMADR 3 and 5: the model stops
     endcase
   end
 

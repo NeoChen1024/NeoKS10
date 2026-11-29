@@ -121,6 +121,8 @@ typedef struct ks10_ucycle {
 
 /* A model with the ITS microcode, at power on. The low 40 bits of fill are the content of the state that no reset defines. NULL after an error of the model. */
 ks10_uop *ks10_uop_new(uint64_t fill);
+/* A model with the given control RAM and the dispatch ROM of the ITS microcode, at power on; fill as for ks10_uop_new. count is the number of microwords and must be 2048 (4000 octal). Microword k is words[2k] and words[2k+1]: its 108 bits as a number with bit 0 of MICRO in bit 107 (the form of rtl/gen/ks10_cram.mem), bits 107 to 64 in bits 43 to 0 of words[2k], bits 63 to 0 in words[2k+1]. The bits that the RAM file does not carry are kept; the model does not read them. NULL if words is NULL, if count is not 2048, if a word has bits above bit 43 in words[2k], or after an error of the model. */
+ks10_uop *ks10_uop_new_cram(uint64_t fill, const uint64_t *words, size_t count);
 /* Free a model. NULL is allowed. */
 void ks10_uop_free(ks10_uop *m);
 /* The master reset of the 8080 (MRCMD): the power-up sequence of the microcode, to the halt loop. */

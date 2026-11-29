@@ -13,9 +13,13 @@ Usage: mutate.py --module NAME [--count N] [--seed S] [--jobs J] [--match REGEX]
   The tests of rtl/memprobe are the testbenches of tb/memprobe (tb_hist with
   4 and 1 banks for the histogram modules, then tb_core; seeds 1 to 3) and
   the task "prove_region" (else "prove") of tb/memprobe/NAME.sby if it exists.
-  The test of rtl/ks10 is the co-simulation tb/ks10/tb_ks10.cpp with all
-  cases of build/tb/ks10/cases.txt, built twice: CYCLE_CLOCKS 1 with the
-  fill a5a5a5a5a5, and CYCLE_CLOCKS 3 with the fill 0 (seed 1). It needs the
+  The test of rtl/ks10 is the co-simulation tb/ks10/tb_ks10.cpp, built
+  twice: CYCLE_CLOCKS 1 with the fill a5a5a5a5a5, and CYCLE_CLOCKS 3 with
+  the fill 0. First all cases of build/tb/ks10/cases.txt (seed 1); for a
+  mutant that they do not kill, then the directed cases (--directed) and
+  KS10_FUZZ_RUNS runs of random microwords from seed 1 (--fuzz, at most
+  5000 microcycles each). The report gives both counts: the mutants that
+  the cases kill, and those that only the second stage kills. It needs the
   case file and emu/target/release/libks10_capi.a (make mutate makes both).
 
 Exit status: 0 if at least one mutant is killed, 1 if none, 2 on an error.
@@ -71,6 +75,8 @@ KS10_CASES = "build/tb/ks10/cases.txt"
 CAPI_LIB = ROOT / "emu/target/release/libks10_capi.a"
 # (CYCLE_CLOCKS, FILL in hex) of the builds for a mutant.
 KS10_BUILDS = ((1, "a5a5a5a5a5"), (3, "0000000000"))
+# The runs of random microwords for a mutant that the cases do not kill.
+KS10_FUZZ_RUNS = 200
 
 
 def code_part(line):
@@ -114,17 +120,26 @@ def run(cmd, cwd, timeout):
         return None, "timeout"
 
 
+def first_failure(out):
+    return next((l for l in out.splitlines()
+                 if l.startswith(("FAIL", "FATAL", "%Error", "NOT RUN"))), out[-200:]).strip()
+
+
 def test_ks10_mutant(module, text, workdir):
-    """The co-simulation of rtl/ks10 for a mutant: 'killed: reason', 'survived' or
-    'invalid: reason'."""
+    """The co-simulation of rtl/ks10 for a mutant: 'killed: reason' (by the
+    cases), 'killed by random: reason' (only by the directed cases or the
+    random microwords), 'survived' or 'invalid: reason'."""
     tree = Path(workdir)
     for rel in KS10_RTL + ["rtl/gen/ks10_cram.mem", "rtl/gen/ks10_drom.mem",
-                           "tb/ks10/tb_ks10.cpp", "tb/gen/ks10_capi.h", KS10_CASES]:
+                           "tb/ks10/tb_ks10.cpp", "tb/gen/ks10_capi.h", "tb/gen/ks10_fields.h",
+                           KS10_CASES]:
         (tree / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / rel, tree / rel)
     (tree / f"rtl/ks10/{module}.sv").write_text(text)
+    names = []
     for clocks, fill in KS10_BUILDS:
         name = f"tb_ks10_c{clocks}_f{fill}"
+        names.append(name)
         rc, out = run(["nice", "-n", "19", "verilator", "--cc", "--exe", "--build", "-j", "2",
                        "-Wno-fatal", "--top-module", "ks10_core", f"-GCYCLE_CLOCKS={clocks}",
                        f"-GFILL=40'h{fill}", "-Mdir", f"obj_{name}", "-o", f"../{name}",
@@ -141,9 +156,15 @@ def test_ks10_mutant(module, text, workdir):
         if rc != 0:
             # A run differs, or leaves the scope of R1 (NOT RUN: the model
             # stops, or the core reports a scope bit).
-            first = next((l for l in out.splitlines()
-                          if l.startswith(("FAIL", "FATAL", "%Error", "NOT RUN"))), out[-200:])
-            return f"killed: {name}: {first.strip()}"
+            return f"killed: {name}: {first_failure(out)}"
+    for name in names:
+        for args in (["--directed"],
+                     ["--fuzz", "1", "--runs", str(KS10_FUZZ_RUNS), "--limit", "5000"]):
+            rc, out = run([f"./{name}"] + args, tree, 600)
+            if rc is None:
+                return f"killed by random: {name} {args[0]} timeout"
+            if rc != 0:
+                return f"killed by random: {name} {args[0]}: {first_failure(out)}"
     return "survived"
 
 
@@ -241,7 +262,7 @@ def main(argv=None):
         with tempfile.TemporaryDirectory(prefix="mutant-") as d:
             return c, line, test_mutant(args.module, mtext, sby, d)
 
-    killed = survived = invalid = 0
+    killed = survived = invalid = by_random = 0
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as ex:
         for c, line, result in ex.map(one, chosen):
             ln, oi, _ = c
@@ -249,11 +270,15 @@ def main(argv=None):
             print(f"            {line.strip()}")
             if result.startswith("killed"):
                 killed += 1
+                by_random += result.startswith("killed by random")
             elif result.startswith("invalid"):
                 invalid += 1
             else:
                 survived += 1
     print(f"{args.module}: killed {killed}, survived {survived}, invalid {invalid}")
+    if ks10:
+        print(f"{args.module}: killed by the cases {killed - by_random}, "
+              f"only by the directed cases or the random microwords {by_random}")
     return 0 if killed > 0 else 1
 
 

@@ -163,6 +163,21 @@ schematics (MP00540):
   diagnostic address (hcore.m80, MRINT; EK-OKS10-TM-002 5.4.6). The
   result is the same address 0. A master reset in the co-simulation of
   step R2 needs one of the two forms in both the model and the core.
+- **Answer not found.** Two results of the model in words where DP
+  depends on D and the DBus takes DP. The ITS microcode has no such word;
+  random microwords reach both, and the core of step R1b follows the
+  model ([`pl-core.md`](pl-core.md), "Step R1b"):
+  - DBM inputs 1 (DP 35) and 2 (DP 09–17) take a bit of DP if it is the
+    same for D = 0 and for D of all ones (`Machine::dp_bit`,
+    `Machine::dbm_exp`, `Alu::early`). For a sum or a difference, a bit
+    can be the same for these two values of D and differ for the D of
+    the word. On the KS10 these words close a loop through DP, DBM, the
+    DBus and D; its result is not known **[estimate]**.
+  - With `RAMADR` 7, DBM 3 and SPEC 1 to 5, and DBUS 2 (the RAM file),
+    `Machine::ram_address` marks the byte loop of DBM, and
+    `Machine::step_word` then checks it with the RAM file word as D. On
+    the KS10 the loop goes through the RAM file address and the RAM file,
+    not through DBM into D **[estimate]**.
 - **Answer not found.** The D input of CSL5 E53 (FS (1)). While `MULTI SHIFT` and FE SIGN are
   both 1, the DPE/M clock needs FS (1) (CSL5 rev D, E52, E45). The model
   clocks the data path at each repeat, as the manual describes
@@ -206,7 +221,10 @@ then, the model takes each value as a parameter, or stops.
 - **Design open.** Whether the whole core meets timing with a
   microcycle of 2 clocks of 100 MHz. The path alone has a slack of
   0.18 ns at 2 clocks; the core uses 3 clocks until step R4
-  ([`pl-core.md`](pl-core.md), decision 13, "Timing experiment").
+  ([`pl-core.md`](pl-core.md), decision 13, "Timing experiment"). Since
+  step R1b, the copy of the 2901 function with D = 0 puts two sums in
+  series on the paths of the D input and of the `RAMADR` 7 address
+  (decision 5).
 - **Answer not found.** The miss rate of the PL cache for the workloads
   other than the ITS boot (Part A of
   [`mem-path-experiment.md`](mem-path-experiment.md); the boot is A1).

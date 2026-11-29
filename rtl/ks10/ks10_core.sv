@@ -1,18 +1,22 @@
 /* verilator lint_off PROCASSINIT */  // the power-on state is the initial values (ks10_core.sv)
 // The first core without AXI (docs/pl-core.md, "Parts of the core"), step
 // R1: the data path and the microsequencer, without paging and I/O, on a
-// memory port of the testbench. It runs the assembled ITS microcode
-// (rtl/gen/ks10_cram.mem, rtl/gen/ks10_drom.mem). The reference is the
-// microcode-level model emu/ks10-core-uop: tb/ks10 compares the two at the
-// end of each microcycle.
+// memory port of the testbench. The control RAM has the assembled ITS
+// microcode at power on (rtl/gen/ks10_cram.mem), and the PS can load other
+// microwords (step R1b); the dispatch ROM is rtl/gen/ks10_drom.mem. The
+// reference is the microcode-level model emu/ks10-core-uop: tb/ks10 compares
+// the two at the end of each microcycle. For each microword that the model
+// runs without a stop, the core gives the results of the model (decision 12
+// of docs/pl-core.md).
 //
 // FILL is the fill of the model (`Machine::new`): the 2901 registers, Q and
 // the RAM file take it, and the other state that no reset defines takes all
 // ones if it is not 0, else 0. The core has no reset: its power-on state is
 // the initial value of each register.
 //
-// The ports of the PS (the RAM file, the 2901 registers, the program flags,
-// the console register and the 1 ms tick) work only while `busy` is 0.
+// The ports of the PS (the control RAM, the RAM file, the 2901 registers,
+// the program flags, the console register and the 1 ms tick) work only
+// while `busy` is 0.
 //
 // Sources. A comment that names a sheet and its chips reads that drawing of
 // MP00540 [manual]: M8616-0-CSL5 rev D, M8620-0-DPE5
@@ -23,6 +27,7 @@ module ks10_core
 #(
     parameter logic [39:0] FILL = 40'h0,
     parameter int CYCLE_CLOCKS = 3,
+    // The initial contents of the control RAM; "" for a control RAM of 0.
     parameter string CRAM_FILE = "rtl/gen/ks10_cram.mem",
     parameter string DROM_FILE = "rtl/gen/ks10_drom.mem"
 ) (
@@ -37,6 +42,9 @@ module ks10_core
     input  logic         mem_ack,
     input  logic [35:0]  mem_rdata,
     // The ports of the PS.
+    input  logic         cram_we,
+    input  logic [10:0]  cram_waddr,
+    input  logic [107:0] cram_wdata,
     input  logic         ram_we,
     input  logic [9:0]   ram_waddr,
     input  logic [35:0]  ram_wdata,
@@ -80,9 +88,8 @@ module ks10_core
     output logic [27:0]  o_latches,
     output logic [4:0]   o_e603,
     // The microcycle left the scope of R1 (bit 0 paging, 1 I/O, 2 a
-    // nonexistent address, 3 the doorbell, 4 PF DISP with paging, 5 a field
-    // value that the microcode does not use).
-    output logic [5:0]   o_scope = '0
+    // nonexistent address, 3 the doorbell, 4 PF DISP with paging).
+    output logic [4:0]   o_scope = '0
 );
   localparam logic P = FILL != 40'h0;
 
@@ -118,11 +125,14 @@ module ks10_core
 
   // ---- The parts.
   logic ce, page_fail, fe_sign, multi_shift_off, hold;
-  logic [9:0] sc, fe, scad_d, scad_l;
+  logic [9:0] sc, fe, scad_e;
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic [9:0] scad_l;  // SC and FE load it in ks10_scad; bits 00 and 01 go out
+  logic [39:0] y0;  // DP before the clock is bits 00-35
+  /* verilator lint_on UNUSEDSIGNAL */
   logic [39:0] f, y, d;
-  logic [35:0] a_word;
-  logic carry_out, carry_02, flag_qr_37;
-  logic [35:0] dp_d, dp_l, dbus_d, dbus_s, ram_rdata;
+  logic early_ok, carry_out, carry_02, flag_qr_37;
+  logic [35:0] dp_e, dp_ins, dp_l, dbus, dbm_word, ram_rdata;
   logic [9:0] ram_address;
 
   assign fe_sign = fe[9];
@@ -135,7 +145,7 @@ module ks10_core
   logic [3:0] j_low, j_high, rom_a, rom_b;
   logic a_eq_j;
   logic [8:0] ir_next;
-  assign ir_next = ce && !page_fail && ir_load ? dbus_s[35:27] : ir;
+  assign ir_next = ce && !page_fail && ir_load ? dbus[35:27] : ir;
   ks10_drom #(
       .DROM_FILE(DROM_FILE),
       .IR_INIT  ({9{P}})
@@ -178,7 +188,8 @@ module ks10_core
       .port_data(alu_wdata),
       .f,
       .y,
-      .a_word,
+      .y0,
+      .early_ok,
       .carry_out,
       .carry_02,
       .flag_qr_37,
@@ -187,13 +198,14 @@ module ks10_core
       .e603_out(e603)
   );
 
-  // DP before the clock: Y is the A register with DEST/A. In the other
-  // words that take D from DP, the model gives 0 for the bits of DP that
-  // depend on D (the byte loop of DBM), or F does not depend on D (decision
-  // 5 of docs/pl-core.md).
-  assign dp_d = dest == 3'd0 ? a_word : 36'h0;
+  // DP before the clock: Y with D = 0 (`Alu::early`). The byte insertion of
+  // DBM keeps its other bits only if the model defines DP before the clock,
+  // else it takes 0 there (the byte loop of `Machine::dbm`; decision 5 of
+  // docs/pl-core.md).
+  assign dp_e = y0[37:2];
+  assign dp_ins = early_ok ? dp_e : 36'h0;
   assign dp_l = y[37:2];
-  assign d = d_input(dbus_d);
+  assign d = d_input(dbus);
 
   ks10_scad #(
       .SC_INIT({10{P}}),
@@ -205,9 +217,9 @@ module ks10_core
       .num,
       .load_sc(u_loadsc(mir)),
       .load_fe(u_loadfe(mir)),
-      .dp_d,
+      .dp_e,
       .dp_l,
-      .scad_d,
+      .scad_e,
       .scad_l,
       .sc,
       .fe
@@ -226,7 +238,7 @@ module ks10_core
       .pc_flags,
       .ash_test,
       .exp_test,
-      .num,
+      .dbm_left(dbm_word[35:18]),
       .ac,
       .y,
       .carry_out,
@@ -365,11 +377,11 @@ module ks10_core
       .clk,
       .ce,
       .we(ram_write & ~page_fail),
-      .wdata(dbus_s),
+      .wdata(dbus),
       .ramadr,
       .acalu(u_acalu(mir)),
       .acn(u_acn(mir)),
-      .num_low(num[9:0]),
+      .dbm(dbm_word),
       .ac,
       .xr,
       .xr_prev,
@@ -395,18 +407,17 @@ module ks10_core
       .spec_low,
       .force_ramfile,
       .num,
-      .dp_d,
-      .scad_d,
-      .dp_l,
-      .scad_l,
+      .dp_e,
+      .dp_ins,
+      .scad_e,
       .ram_word(ram_rdata),
       .pc_flags_word,
       .apr_right,
       .msec_count,
       .vma_word,
       .mb,
-      .dbus_d,
-      .dbus_s
+      .dbm_word,
+      .dbus
   );
 
   // The microsequencer. The bus of the I/O cycles stays at its power-on
@@ -418,6 +429,10 @@ module ks10_core
   ) i_cra (
       .clk,
       .ce,
+      .busy,
+      .cram_we,
+      .cram_waddr,
+      .cram_wdata,
       .page_fail,
       .hold,
       .f,
@@ -479,12 +494,12 @@ module ks10_core
   always_ff @(posedge clk) begin
     if (ce && !page_fail) begin
       if (ir_load) begin
-        ir <= dbus_s[35:27];
-        ac <= dbus_s[26:23];
+        ir <= dbus[35:27];
+        ac <= dbus[26:23];
       end
       if (xr_load) begin
-        indirect <= dbus_s[22];
-        xr <= dbus_s[21:18];
+        indirect <= dbus[22];
+        xr <= dbus[21:18];
         xr_prev <= previous_en;
       end
       // AC BLOCKS EN: DP 06-08 and DP 09-11 [manual] (DPE5 E308).
@@ -495,18 +510,14 @@ module ks10_core
     end
   end
 
-  // ---- The scope of R1, and the field values of decision 12: a value that
-  // no word of the microcode has, and DBM other than # with RAMADR 7 or
-  // SPEC/FLAGS (ks10_ramfile and ks10_flags take # in place of DBM). The
-  // values come from the assembled ITS microcode [microcode] (USED_* of rtl/gen/ks10_ucode_pkg.sv).
-  logic paging_ok, unused;
-  logic [5:0] scope;
+  // ---- The scope of R1. PF DISP (DBM input 0) reads the page table with
+  // PAGING OK (`Machine::pf_disp`); the model takes DBM for DBUS 3, for
+  // RAMADR 7 and for SPEC/FLAGS.
+  logic paging_ok;
+  logic [4:0] scope;
   assign paging_ok = ~ac_ref & page_en & ~vma_flags[2] & ~int_or_err;
-  assign unused = ~USED_DISP[u_disp(mir)] | ~USED_SKIP[u_skip(mir)] | ~USED_SPEC[spec]
-      | ~USED_RAMADR[ramadr] | ~USED_DBM[dbm_sel]
-      | ((ramadr == 3'd7 || pc_flags) && dbm_sel != 3'd7);
-  assign scope = {unused, paging_ok && dbus_sel == 2'd3 && dbm_sel == 3'd0, doorbell, scope_nxm,
-                  scope_io, scope_paging};
+  assign scope = {paging_ok && dbm_sel == 3'd0 && (dbus_sel == 2'd3 || ramadr == 3'd7 || pc_flags),
+                  doorbell, scope_nxm, scope_io, scope_paging};
 
   // ---- The log of the microcycle (CycleLog of the model). A page fail
   // writes nothing and gives DP 0.
@@ -515,7 +526,7 @@ module ks10_core
       o_dp <= page_fail ? 36'h0 : dp_l;
       o_writes <= page_fail ? 4'd0 : {cache_write, page_write, mem_write, ram_write};
       o_ram_address <= ram_write && !page_fail ? ram_address : 10'd0;
-      o_ram_word <= ram_write && !page_fail ? dbus_s : 36'h0;
+      o_ram_word <= ram_write && !page_fail ? dbus : 36'h0;
       o_mem_address <= mem_write && !page_fail ? mem_address : 22'd0;
       o_scope <= scope;
     end

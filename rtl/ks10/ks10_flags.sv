@@ -18,10 +18,9 @@ module ks10_flags #(
     input  logic        pc_flags,   // SPEC/FLAGS
     input  logic        ash_test,   // SPEC/ASHOV
     input  logic        exp_test,   // SPEC/EXPTST
-    // The DBM for SPEC/FLAGS. Each SPEC/FLAGS word of the microcode has DBM
-    // 7 (#,,#) [microcode] (USED_* of rtl/gen/ks10_ucode_pkg.sv), so DBM bit i
-    // (0 to 17) is # bit i (decision 12).
-    input  logic [17:0] num,
+    // DBM bits 0-17 for SPEC/FLAGS, with the DBM select of the word
+    // (`Machine::new_flags`): bit i is [17-i].
+    input  logic [17:0] dbm_left,
     input  logic [3:0]  ac,
     input  logic [39:0] y,
     input  logic        carry_out,
@@ -52,7 +51,7 @@ module ks10_flags #(
     return nv[17-i];
   endfunction
   logic [17:0] n;
-  assign n = pc_flags ? num : 18'd0;
+  assign n = pc_flags ? dbm_left : 18'd0;
   logic [17:0] flags_next;
   assign user_next = flags_next[17-5];
   assign pcu_next = flags_next[17-6];

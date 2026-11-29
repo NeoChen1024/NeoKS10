@@ -1,6 +1,6 @@
 // A C++ caller of the C interface of the microcode-level model
 // (spec/capi.toml, emu/ks10-capi). It links libks10_capi.a and calls
-// each function once. `make check` builds and runs it.
+// each function at least once. `make check` builds and runs it.
 //
 // The program is that of emu/ks10-core-uop/tests/record.rs: MOVEI 1,123,
 // MOVEM 1,2000, AOS 2000 and HALT at 1000, started with the console
@@ -132,6 +132,26 @@ int main() {
     check((u.latches & 2) != 0, "the 1 ms flag in the record");
     ks10_uop_free(m);
     ks10_uop_free(nullptr);
+
+    // A model with a given control RAM: word 0 has J 1234 and DISP and
+    // SKIP 70 (no group enabled), the other words are 0. The bits of the
+    // fields come from the ITS microcode source (ks10, "MICROCODE
+    // FIELDS"): J <0:11>, DISP <57:62>, SKIP <63:68>, with bit 0 of MICRO
+    // in bit 107 of the word; bits 107 to 64 are in the first value of a
+    // word. The expected value: the next address is J.
+    static uint64_t cram[2 * 04000];
+    std::memset(cram, 0, sizeof cram);
+    cram[0] = 01234ull << 32;                      // J: bits 107 to 96
+    cram[1] = (070ull << 45) | (070ull << 39);     // DISP: bits 50 to 45, SKIP: 44 to 39
+    check(ks10_uop_new_cram(0, nullptr, 04000) == nullptr, "new_cram: NULL words");
+    check(ks10_uop_new_cram(0, cram, 03777) == nullptr, "new_cram: 2047 words");
+    m = ks10_uop_new_cram(0, cram, 04000);
+    check(m != nullptr, "new_cram");
+    if (m == nullptr) {
+        return 1;
+    }
+    check(ks10_uop_step(m, &u) == KS10_OK && u.upc == 01234, "new_cram: the next address is J");
+    ks10_uop_free(m);
     if (failures == 0) {
         std::printf("capi: OK\n");
     }

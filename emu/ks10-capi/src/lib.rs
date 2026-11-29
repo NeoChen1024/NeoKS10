@@ -18,6 +18,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 pub use capi::*;
 use ks10_core_uop::alu::W40;
+use ks10_core_uop::cram::{CRAM_WORDS, Microword};
 use ks10_core_uop::machine::{CycleLog, Machine, RAM_FILE_WORDS};
 use ks10_core_uop::record::{self, Record};
 use ks10_machine::boot::Processor;
@@ -39,6 +40,7 @@ pub struct Ks10Uop {
 
 // Each function has the type of spec/capi.toml.
 const _: UopNew = ks10_uop_new;
+const _: UopNewCram = ks10_uop_new_cram;
 const _: UopFree = ks10_uop_free;
 const _: UopMasterReset = ks10_uop_master_reset;
 const _: UopDeposit = ks10_uop_deposit;
@@ -217,14 +219,60 @@ fn pending_stop(u: &mut Ks10Uop) -> c_int {
 /// `ks10_uop_new` (spec/capi.toml).
 #[unsafe(no_mangle)]
 pub extern "C" fn ks10_uop_new(fill: u64) -> *mut Ks10Uop {
+    catch_unwind(|| boxed(Machine::its(W40::wrap(fill)))).unwrap_or(std::ptr::null_mut())
+}
+
+/// A model behind the C interface, around `m`.
+fn boxed(m: Machine) -> *mut Ks10Uop {
+    Box::into_raw(Box::new(Ks10Uop {
+        m,
+        stop: None,
+        broken: false,
+        logging: false,
+        device: Vec::new(),
+    }))
+}
+
+/// The microwords of `ks10_uop_new_cram`: two values for each word, bits
+/// 107 to 64 of the word in the first, bits 63 to 0 in the second
+/// (spec/capi.toml). `None` if a first value has bits above bit 43.
+fn cram_words(pairs: &[u64]) -> Option<Vec<Microword>> {
+    pairs
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[hi, lo]| {
+            (hi >> 44 == 0).then(|| Microword::from_bits(u128::from(hi) << 64 | u128::from(lo)))
+        })
+        .collect()
+}
+
+/// `ks10_uop_new_cram` (spec/capi.toml).
+///
+/// # Safety
+/// `words` is NULL or points to `2 * count` values of the caller.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ks10_uop_new_cram(
+    fill: u64,
+    words: *const u64,
+    count: usize,
+) -> *mut Ks10Uop {
+    if words.is_null() || count != CRAM_WORDS {
+        return std::ptr::null_mut();
+    }
+    // SAFETY: `words` is not NULL and points to 2 * count values (the
+    // contract of this function); count is CRAM_WORDS, so the product does
+    // not overflow.
+    let pairs = unsafe { std::slice::from_raw_parts(words, 2 * count) };
+    let Some(cram) = cram_words(pairs) else {
+        return std::ptr::null_mut();
+    };
     catch_unwind(|| {
-        Box::into_raw(Box::new(Ks10Uop {
-            m: Machine::its(W40::wrap(fill)),
-            stop: None,
-            broken: false,
-            logging: false,
-            device: Vec::new(),
-        }))
+        boxed(Machine::new(
+            cram,
+            ks10_core_uop::ucode::DROM.to_vec(),
+            W40::wrap(fill),
+        ))
     })
     .unwrap_or(std::ptr::null_mut())
 }
@@ -871,6 +919,99 @@ mod tests {
         assert_eq!(word(0o2000), 0o123456_654321);
         // SAFETY: from ks10_uop_new, freed once.
         unsafe { ks10_uop_free(m) };
+    }
+
+    /// The words of `ks10_uop_new_cram` for a control RAM of
+    /// `(address, 108-bit word)` pairs, the other words 0.
+    fn cram_pairs(words: &[(usize, u128)]) -> Vec<u64> {
+        let mut v = vec![0u64; 2 * CRAM_WORDS];
+        for &(a, w) in words {
+            v[2 * a] = (w >> 64) as u64;
+            v[2 * a + 1] = w as u64;
+        }
+        v
+    }
+
+    // ks10_uop_new_cram checks its arguments: a NULL array, a count other
+    // than 2048 and a first value with bits above bit 43 give NULL.
+    #[test]
+    fn new_cram_checks_its_arguments() {
+        let v = cram_pairs(&[]);
+        assert!(unsafe { ks10_uop_new_cram(0, std::ptr::null(), CRAM_WORDS) }.is_null());
+        assert!(unsafe { ks10_uop_new_cram(0, v.as_ptr(), CRAM_WORDS - 1) }.is_null());
+        assert!(unsafe { ks10_uop_new_cram(0, v.as_ptr(), CRAM_WORDS + 1) }.is_null());
+        let mut bad = v.clone();
+        bad[2 * 0o1234] = 1 << 44;
+        assert!(unsafe { ks10_uop_new_cram(0, bad.as_ptr(), CRAM_WORDS) }.is_null());
+        bad[2 * 0o1234] = (1 << 44) - 1;
+        let m = unsafe { ks10_uop_new_cram(0, bad.as_ptr(), CRAM_WORDS) };
+        assert!(!m.is_null(), "bits 107 to 64 of a word are allowed");
+        // SAFETY: from ks10_uop_new_cram, freed once.
+        unsafe { ks10_uop_free(m) };
+    }
+
+    // A hand-made control RAM. The bits of the fields are those of the
+    // ITS microcode source (ks10, "MICROCODE FIELDS"), with bit 0 of MICRO
+    // in bit 107: J <0:11>, DISP <57:62>, SKIP <63:68>, T <70:71>. DISP and
+    // SKIP 70 (octal) enable no group, so the next address is J. The
+    // expected values: word 0 goes to 1234 with T 0 (2 ticks), word 1234
+    // to 3001 with T 3 (5 ticks); upc 3001 reads word 3001 & 3777 = 3001,
+    // which goes to 5. Bit 81 of MICRO (bit 26 of the number) is a bit
+    // that the RAM file does not carry: it has no effect.
+    #[test]
+    fn new_cram_runs_the_given_words() {
+        let at = |first: u32, last: u32, v: u128| {
+            v << (107 - last) & ((1u128 << (last - first + 1)) - 1) << (107 - last)
+        };
+        let word =
+            |j: u128, t: u128| at(0, 11, j) | at(57, 62, 0o70) | at(63, 68, 0o70) | at(70, 71, t);
+        let v = cram_pairs(&[
+            (0, word(0o1234, 0) | 1 << 26),
+            (0o1234, word(0o7001, 3)),
+            (0o3001, word(5, 1)),
+        ]);
+        let m = unsafe { ks10_uop_new_cram(0, v.as_ptr(), CRAM_WORDS) };
+        assert!(!m.is_null());
+        let mut u = Ks10Ucycle::default();
+        let mut path = Vec::new();
+        for _ in 0..3 {
+            assert_eq!(unsafe { ks10_uop_step(m, &mut u) }, KS10_OK);
+            path.push((u.upc, u.ticks));
+        }
+        assert_eq!(path, [(0o1234, 2), (0o7001, 7), (0o5, 10)]);
+        // SAFETY: from ks10_uop_new_cram, freed once.
+        unsafe { ks10_uop_free(m) };
+    }
+
+    // The ITS microcode through ks10_uop_new_cram gives the same
+    // microcycles as ks10_uop_new, which builds its control RAM in the
+    // model (`Machine::its`): the power-up sequence to the halt loop, with
+    // both fills of the tests.
+    #[test]
+    fn new_cram_with_the_its_words_equals_new() {
+        let words: Vec<(usize, u128)> = ks10_core_uop::ucode::CRAM
+            .iter()
+            .map(|&(a, w)| (usize::from(a), w))
+            .collect();
+        let v = cram_pairs(&words);
+        for fill in [0, 0xa5a5a5a5a5] {
+            let a = ks10_uop_new(fill);
+            let b = unsafe { ks10_uop_new_cram(fill, v.as_ptr(), CRAM_WORDS) };
+            let (mut ua, mut ub) = (Ks10Ucycle::default(), Ks10Ucycle::default());
+            let mut halted = false;
+            for _ in 0..2000 {
+                assert_eq!(unsafe { ks10_uop_step(a, &mut ua) }, KS10_OK);
+                assert_eq!(unsafe { ks10_uop_step(b, &mut ub) }, KS10_OK);
+                assert_eq!(ua, ub, "microcycle {}", ua.cycles);
+                halted |= ua.csl & 1 << 7 != 0;
+            }
+            assert!(halted, "power-up reaches the halt loop");
+            // SAFETY: from ks10_uop_new and ks10_uop_new_cram, freed once.
+            unsafe {
+                ks10_uop_free(a);
+                ks10_uop_free(b);
+            }
+        }
     }
 
     // The stop text is cut to the buffer and ends with 0.

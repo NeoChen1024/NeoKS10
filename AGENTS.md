@@ -120,8 +120,9 @@ directory that `.gitignore` excludes.
 `docs/devices.md`. It also writes `emu/ks10-core-uop/src/fields.rs` from the
 field definitions of the ITS microcode, and `emu/ks10-core-uop/src/ucode.rs`
 from the microcode that `spec/micro.py` assembles, and from the same
-assembly `rtl/gen/ks10_ucode_pkg.sv` (the fields for the logic) and the
-memory files `rtl/gen/ks10_cram.mem` and `rtl/gen/ks10_drom.mem`. It writes
+assembly `rtl/gen/ks10_ucode_pkg.sv` (the fields for the logic), the
+memory files `rtl/gen/ks10_cram.mem` and `rtl/gen/ks10_drom.mem`, and
+`tb/gen/ks10_fields.h` (the fields for the testbench). It writes
 `tb/gen/ks10_capi.h` and `emu/ks10-capi/src/capi.rs` from `spec/capi.toml`,
 `docs/impldef.md` from `spec/impldef.toml`, and
 `emu/ks10-machine/src/state.rs` and `docs/state.md` from `spec/state.toml`,
@@ -188,7 +189,15 @@ fails.
   co-simulation of `rtl/ks10/` (`tb/ks10/`): each single-instruction case
   of `emu/ks10-core-uop/tests/common/cases.rs` against the model at each
   microcycle, for each fill and for `CYCLE_CLOCKS` 1 and 3
-  (`KS10_CYCLE_CLOCKS`).
+  (`KS10_CYCLE_CLOCKS`). It runs the cases again after a load of the
+  control RAM through the port of the PS, the directed cases, and random
+  microwords (`KS10_FUZZ_RUNS`, and the seeds of
+  `tests/ks10-fuzz-seeds.txt`). A run of random microwords that differs
+  goes into that file with its seed.
+- `make cosim-fuzz` runs more random microwords: `KS10_FUZZ_CAMPAIGN`
+  runs from the seed `KS10_FUZZ_SEED` in each build with an empty control
+  RAM. Its output gives the microcycles compared and the ends of the runs
+  by kind.
 - `make formal MODULE=<name>` runs `tb/memprobe/<name>.sby`, for example
   `gen` or `regs`. `make mutate MODULE=<file>` mutates
   `rtl/memprobe/<file>.sv` or `rtl/ks10/<file>.sv`, for example

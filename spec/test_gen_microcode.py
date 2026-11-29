@@ -117,6 +117,25 @@ class Sources(unittest.TestCase):
         pc = min(a.cram)
         self.assertEqual(int(cram[pc], 16), a.cram[pc])
 
+    def test_the_header_of_the_testbenches(self):
+        a = micro.assemble(ITS)
+        h = gm.render_h(a)
+        # From the field definitions of ks10.47 by hand: J/=<0:11>,
+        # DBM/=<42:44>, #/=<90:107>.
+        for ident, first, last in (("J", 0, 11), ("DBM", 42, 44), ("NUM", 90, 107)):
+            with self.subTest(ident=ident):
+                self.assertIn(f"#define KS10_U_{ident}_FIRST {first}\n#define KS10_U_{ident}_LAST {last}\n", h)
+        self.assertIn("#define KS10_CRAM_WORDS 2048\n", h)
+        # The carried bits are those of the package of the logic.
+        mask = gm.ram_mask(a)
+        self.assertIn(f"CRAM_CARRIED = 108'o{mask:o};", gm.render_sv(a))
+        self.assertIn(f"#define KS10_CRAM_CARRIED_HIGH 0x{mask >> 64:x}ull", h)
+        # J is carried; bit 81 of MICRO (between CALL and #) is not.
+        self.assertTrue(mask >> (107 - 0) & 1)
+        self.assertFalse(mask >> (107 - 81) & 1)
+        # A field of the assembler only (AD PARITY OK, bit 108) has no line.
+        self.assertNotIn("PARITY_OK", h)
+
 
 class Logic(unittest.TestCase):
     def test_systemverilog_names(self):

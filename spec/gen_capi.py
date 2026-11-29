@@ -35,6 +35,7 @@ TYPES = {
     "uint64_t": "u64",
     "size_t": "usize",
     "uint64_t *": "*mut u64",
+    "const uint64_t *": "*const u64",
     "char *": "*mut c_char",
     "ks10_uop *": "*mut Ks10Uop",
     "const ks10_uop *": "*const Ks10Uop",

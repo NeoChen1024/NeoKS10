@@ -53,6 +53,16 @@ class Render(unittest.TestCase):
             'pub type UopExamine = unsafe extern "C" fn(*const Ks10Uop, u32, *mut u64) -> c_int;', rs
         )
 
+    def test_a_constant_word_array(self):
+        text = SMALL + ('[[function]]\nname = "uop_new_cram"\nreturns = "ks10_uop *"\n'
+                        'args = [["uint64_t", "fill"], ["const uint64_t *", "words"], '
+                        '["size_t", "count"]]\ndoc = "new"\n')
+        data = load(text)
+        self.assertIn("ks10_uop *ks10_uop_new_cram(uint64_t fill, const uint64_t *words, size_t count);",
+                      gc.render_h(data))
+        self.assertIn('pub type UopNewCram = unsafe extern "C" fn(u64, *const u64, usize) -> *mut Ks10Uop;',
+                      gc.render_rs(data))
+
     def test_the_microcycle_record(self):
         text = SMALL + '[[ucycle]]\nname = "r"\ncount = 16\ndoc = "regs"\n'
         data = load(text)

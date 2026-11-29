@@ -156,8 +156,7 @@ module ks10_mem #(
                     dp[35-13], nb(num, 15)};
     end else begin
       // The model takes the program flags after this word
-      // (`Machine::load_vma`). No word of the microcode loads the flags and
-      // VMA together [microcode] (USED_* of rtl/gen/ks10_ucode_pkg.sv).
+      // (`Machine::load_vma` after `Machine::new_flags`).
       flags_load = {(~nb(num, 1) & ~csl_execute & flag_user_next) | (nb(num, 2) & flag_user_next)
                         | nb(num, 0) | (prev & flag_pcu_next),
                     nb(num, 2), nb(num, 8), prev, 4'd0, nb(num, 15)};

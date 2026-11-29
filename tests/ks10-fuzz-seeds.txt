@@ -1,0 +1,2 @@
+# Seeds of tb_ks10 --fuzz (make cosim) whose runs once differed: one
+# decimal seed on each line. The note after # names the fault of the core.

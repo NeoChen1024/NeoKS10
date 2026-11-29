@@ -120,6 +120,8 @@ pub struct Ks10Ucycle {
 
 /// `ks10_uop_new`.
 pub type UopNew = unsafe extern "C" fn(u64) -> *mut Ks10Uop;
+/// `ks10_uop_new_cram`.
+pub type UopNewCram = unsafe extern "C" fn(u64, *const u64, usize) -> *mut Ks10Uop;
 /// `ks10_uop_free`.
 pub type UopFree = unsafe extern "C" fn(*mut Ks10Uop);
 /// `ks10_uop_master_reset`.

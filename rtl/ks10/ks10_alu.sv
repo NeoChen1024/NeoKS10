@@ -40,7 +40,10 @@ module ks10_alu #(
     input  logic [39:0] port_data,
     output logic [39:0] f,
     output logic [39:0] y,
-    output logic [35:0] a_word,      // DP 00-35 of register A, for DP before the clock
+    // DP before the clock (`Alu::early`): Y with D = 0, and whether the
+    // model takes it as DP before the clock (Y does not depend on D).
+    output logic [39:0] y0,
+    output logic        early_ok,
     output logic        carry_out,
     output logic        carry_02,
     output logic        flag_qr_37,  // E603 FLAG QR 37 of the last word (DISP/MUL)
@@ -76,7 +79,6 @@ module ks10_alu #(
   logic [39:0] ra, rb;
   assign ra = r[a];
   assign rb = r[b];
-  assign a_word = ra[37:2];
 
   function automatic logic [79:0] operands(input logic [2:0] src, input logic [39:0] av,
                                            input logic [39:0] bv, input logic [39:0] qv,
@@ -93,26 +95,76 @@ module ks10_alu #(
     endcase
   endfunction
 
+  // The R and S of the G and P definitions [manual] (Am2901A, Figure 8):
+  // the complement of R for S-R, NOT R AND S and R XOR S, of S for R-S.
+  function automatic logic [79:0] g_operands(input logic [2:0] fn, input logic [39:0] rv,
+                                             input logic [39:0] sv);
+    case (fn)
+      3'd1, 3'd5, 3'd6: return {~rv, sv};
+      3'd2: return {rv, ~sv};
+      default: return {rv, sv};
+    endcase
+  endfunction
+
+  // The function output F (alu.rs, `Alu::function`). The right half gives
+  // the carry into the left half, unless SPEC/INHCRY18 stops it.
+  function automatic logic [39:0] function_f(input logic [2:0] fn, input logic [39:0] rv,
+                                             input logic [39:0] sv, input logic cin,
+                                             input logic inh);
+    logic [79:0] g;
+    logic [20:0] lo;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [20:0] hi;  // the carry out of the left half is not part of F
+    /* verilator lint_on UNUSEDSIGNAL */
+    g = g_operands(fn, rv, sv);
+    lo = {1'b0, g[59:40]} + {1'b0, g[19:0]} + {20'h0, cin};
+    hi = {1'b0, g[79:60]} + {1'b0, g[39:20]} + {20'h0, lo[20] & ~inh};
+    case (fn)
+      3'd0, 3'd1, 3'd2: return {hi[19:0], lo[19:0]};
+      3'd3: return rv | sv;
+      3'd4: return rv & sv;
+      3'd5: return ~rv & sv;
+      3'd6: return rv ^ sv;
+      default: return ~(rv ^ sv);
+    endcase
+  endfunction
+
   logic [79:0] opl, opr;
   logic [39:0] rr, ss, gr, gs;
   assign opl = operands(ad[2:0], ra, rb, q, d);
   assign opr = operands(rsrc, ra, rb, q, d);
   assign rr = (opl[79:40] & LEFT) | (opr[79:40] & RIGHT);
   assign ss = (opl[39:0] & LEFT) | (opr[39:0] & RIGHT);
-  // The R and S of the G and P definitions [manual] (Am2901A, Figure 8):
-  // the complement of R for S-R, NOT R AND S and R XOR S, of S for R-S.
-  always_comb begin
-    case (func)
-      3'd1, 3'd5, 3'd6: begin gr = ~rr; gs = ss; end
-      3'd2: begin gr = rr; gs = ~ss; end
-      default: begin gr = rr; gs = ss; end
-    endcase
-  end
+  assign {gr, gs} = g_operands(func, rr, ss);
 
-  // ---- Arithmetic functions: ADD, SUBR, SUBS.
-  logic [20:0] sum_lo, sum_hi;
+  // ---- DP before the clock (alu.rs, `Alu::early`). The model takes Y with
+  // D = 0 as DP before the clock if no source uses D, with DEST/A, or if
+  // F is the same for D = 0 and for D of all ones. D is R in each source
+  // that uses it (5 DA, 6 DQ, 7 DZ). So for a half that uses D, this holds
+  // only for OR with S all ones, and for AND and NOT R AND S with S = 0;
+  // the sums, the differences and the exclusive ORs differ for the two
+  // values. The core has no other use of Y with D = 0 than the inputs of
+  // the DBus and DBM (decision 5 of docs/pl-core.md).
+  logic [79:0] opl0, opr0;
+  logic [39:0] rr0, ss0;
+  logic uses_l, uses_r, same_l, same_r;
+  assign opl0 = operands(ad[2:0], ra, rb, q, 40'h0);
+  assign opr0 = operands(rsrc, ra, rb, q, 40'h0);
+  assign rr0 = (opl0[79:40] & LEFT) | (opr0[79:40] & RIGHT);
+  assign ss0 = (opl0[39:0] & LEFT) | (opr0[39:0] & RIGHT);
+  assign y0 = dest == 3'd0 ? ra : function_f(func, rr0, ss0, carry_in, inhibit_18);
+  assign uses_l = ad[2:0] >= 3'd5;
+  assign uses_r = rsrc >= 3'd5;
+  assign same_l = ~uses_l | (func == 3'd3 && ss0[39:20] == 20'hFFFFF)
+      | ((func == 3'd4 || func == 3'd5) && ss0[39:20] == 20'h0);
+  assign same_r = ~uses_r | (func == 3'd3 && ss0[19:0] == 20'hFFFFF)
+      | ((func == 3'd4 || func == 3'd5) && ss0[19:0] == 20'h0);
+  assign early_ok = dest == 3'd0 || (same_l && same_r);
+
+  // ---- The carries of the arithmetic functions: ADD, SUBR, SUBS.
   /* verilator lint_off UNUSEDSIGNAL */
-  logic [16:0] sum_02;  // only the carry out is used
+  logic [20:0] sum_lo, sum_hi;  // only the carries are used; F comes from function_f
+  logic [16:0] sum_02;
   /* verilator lint_on UNUSEDSIGNAL */
   logic into_left;
   assign sum_lo = {1'b0, gr[19:0]} + {1'b0, gs[19:0]} + {20'h0, carry_in};
@@ -120,20 +172,12 @@ module ks10_alu #(
   assign sum_hi = {1'b0, gr[39:20]} + {1'b0, gs[39:20]} + {20'h0, into_left};
   assign sum_02 = {1'b0, gr[35:20]} + {1'b0, gs[35:20]} + {16'h0, into_left};
 
-  // ---- Logic functions: F, and the carries of the slices (G and P of
-  // Figure 8, the carry chain of the 2902 chips of DPE2) [manual].
-  logic [39:0] f_logic;
+  // ---- The carries of the logic functions: G and P of Figure 8, the carry
+  // chain of the 2902 chips of DPE2 [manual].
   logic logic_carry_out, logic_carry_02;
   always_comb begin
     logic [39:0] p, g;
     logic gj, pj, c;
-    case (func)
-      3'd3: f_logic = rr | ss;
-      3'd4: f_logic = rr & ss;
-      3'd5: f_logic = ~rr & ss;
-      3'd6: f_logic = rr ^ ss;
-      default: f_logic = ~(rr ^ ss);
-    endcase
     p = gr | gs;
     g = gr & gs;
     c = carry_in;
@@ -160,7 +204,7 @@ module ks10_alu #(
 
   logic arith;
   assign arith = func <= 3'd2;
-  assign f = arith ? {sum_hi[19:0], sum_lo[19:0]} : f_logic;
+  assign f = function_f(func, rr, ss, carry_in, inhibit_18);
   assign carry_out = arith ? sum_hi[20] : logic_carry_out;
   assign carry_02 = arith ? sum_02[16] : logic_carry_02;
 
