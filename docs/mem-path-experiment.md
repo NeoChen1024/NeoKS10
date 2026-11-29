@@ -176,6 +176,9 @@ Verification of the test design (`tb/memprobe/`):
    with `--beats 2`, 4, 8 and 16 (B3).
 8. Put the output into `docs/data/` and the results section of this file.
 
+`memprobe gp0` uses the same design for the time of a register access and
+of the interrupt ([`pl-core.md`](pl-core.md), "Stop cost").
+
 
 | Number | Measurement | Variations |
 |---|---|---|

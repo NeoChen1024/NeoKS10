@@ -412,10 +412,38 @@ high register, so the PS reads a value that the core changes in one piece.
 
 The stops come about every 66 active instructions ("Workload"). The time
 of one stop is a few register accesses on M_AXI_GP0 plus the work of the
-device. The latency of a register read on M_AXI_GP0 is not measured
-([`unknowns.md`](unknowns.md)). The stop record is therefore a block of
-consecutive registers, and a stop needs few accesses. The PS polls while
-the guest is busy, and uses the interrupt after a time without a stop.
+device.
+
+**[measured]** 2026-11-29, the PYNQ-Z2 with the memprobe design at
+100 MHz (build a4249ad), Linux 6.18.65, the PS idle, `memprobe gp0`
+(`emu/memprobe/src/gp0.rs`; two runs, the data in
+[`data/gp0-latency.csv`](data/gp0-latency.csv)). The clock is the
+free-running FCLK counter of the design:
+
+| Access | Median | 99th percentile | Largest |
+|---|---|---|---|
+| Register read (100 000) | 150 ns | 150 to 170 ns | 106 µs |
+| Register write (100 000) | 120 ns | 130 to 140 ns | 8.2 µs |
+| 16 register writes (100 000) | 1.92 µs | 1.93 µs | 199 µs |
+| Interrupt: from DONE in the PL to the wake of `read` on the UIO device (2000) | 27.3 to 27.9 µs | 29.9 to 48.3 µs | 96 µs |
+| Poll: from DONE to the read of STATUS that sees it (2000) | 150 ns | 180 ns | 480 ns |
+
+Each write waits for its response, because the UIO mapping is strongly
+ordered. The largest values are rare stops of the program by Linux.
+
+Results for the design **[estimate]**:
+
+- A stop with 4 reads and 4 writes takes about 1.1 µs of register time.
+  At 4.6 million instructions in each second ("Microcycle") and one stop
+  for each 66 instructions, there are about 70 000 stops in each second:
+  about 75 ms of register time in each second, before the work of the
+  devices.
+- An interrupt for each stop would take about 1.9 s in each second, so
+  the PS must poll while the guest is busy. The interrupt is for a wait
+  of more than about 30 µs: the idle loop of the guest, a deadline far
+  ahead.
+- The stop record is therefore a block of consecutive registers, and a
+  stop needs few accesses.
 
 ## Verification
 
@@ -459,7 +487,6 @@ the guest is busy, and uses the interrupt after a time without a stop.
   Step R1a decides it.
 - The size of the PL cache: Part A of the memory path experiment has one
   workload (A1); the other workloads are not recorded yet.
-- The latency of a register access on M_AXI_GP0 and of the UIO interrupt.
 - The speed of Verilator for the ITS boot (904 million microcycles).
 
 These items are also in [`unknowns.md`](unknowns.md).

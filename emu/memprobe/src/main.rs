@@ -14,6 +14,7 @@
 //!                  --rd-port 0..3 --wr-port 0..3
 //!   memprobe ps-access [--threads N] [--passes N]
 //!   memprobe pread [--file PATH] [--chunk N] [--bytes N] [--threads N] [--drop-caches 1]
+//!   memprobe gp0 [--count N] [--irqs N]   (register access and interrupt time)
 //!
 //! Numbers can be decimal or hexadecimal with 0x. The output is CSV; lines
 //! that start with '#' are comments.
@@ -27,6 +28,7 @@ use plio::board::Region;
 use plio::regmap::memprobe as mp;
 
 mod device;
+mod gp0;
 mod load;
 mod measure;
 mod pattern;
@@ -289,6 +291,19 @@ fn run_command(args: &[String]) -> Result<(), String> {
                 .map_err(|e| e.to_string())?;
             }
             result.map_err(e)
+        }
+        "gp0" => {
+            let o = parse_options(&args[1..], &["count", "irqs"])?;
+            let dev = Memprobe::open().map_err(e)?;
+            let mut out = io::stdout().lock();
+            header(&dev, &mut out).map_err(|e| e.to_string())?;
+            gp0::measure(
+                &dev,
+                opt_u32(&o, "count", 100_000)?,
+                opt_u32(&o, "irqs", 2000)?,
+                &mut out,
+            )
+            .map_err(e)
         }
         "consistency" => {
             let o = parse_options(&args[1..], &["words", "seed", "beats", "width"])?;

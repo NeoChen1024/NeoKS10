@@ -318,12 +318,18 @@ impl Memprobe {
         })
     }
 
-    fn rd(&self, r: Reg) -> u32 {
+    pub(crate) fn rd(&self, r: Reg) -> u32 {
         self.regs.read(r.offset)
     }
 
-    fn wr(&self, r: Reg, v: u32) {
+    pub(crate) fn wr(&self, r: Reg, v: u32) {
         self.regs.write(r.offset, v)
+    }
+
+    /// The path of the UIO device of the register window, for its
+    /// interrupt.
+    pub(crate) fn uio_path(&self) -> String {
+        format!("/dev/{}", self.regs.device)
     }
 
     fn rd64(&self, lo: Reg, hi: Reg) -> u64 {
@@ -418,6 +424,24 @@ impl Memprobe {
     /// 32BitEn 0 on these channels, else it is refused: only a reset of the
     /// PS sets the bits to 0 again (plio::afi::plan).
     pub fn run(&self, cfg: &RunConfig, timeout: Duration) -> Result<RunStatus, Error> {
+        self.prepare(cfg)?;
+        self.command(mp::ctrl::START)?;
+        let st = self.wait_idle(timeout)?;
+        if mp::status::DONE.get(st) == 0 {
+            return Err(Error::Device(format!(
+                "run ended without DONE, STATUS {st:#010x}"
+            )));
+        }
+        Ok(RunStatus {
+            resp_err: mp::status::RESP_ERR.get(st) != 0,
+            data_err: mp::status::DATA_ERR.get(st) != 0,
+            hist_drop: mp::status::HIST_DROP.get(st) != 0,
+        })
+    }
+
+    /// Everything of [`Memprobe::run`] before START: the checks, the AFI
+    /// and the registers of the run, and a barrier.
+    pub(crate) fn prepare(&self, cfg: &RunConfig) -> Result<(), Error> {
         let mode = cfg.mode()?;
         self.supports(cfg)?;
         if mp::status::BUSY.get(self.status()) != 0 {
@@ -438,18 +462,7 @@ impl Memprobe {
             return Err(Error::Device("MODE does not keep the value".into()));
         }
         plio::mmio::barrier();
-        self.command(mp::ctrl::START)?;
-        let st = self.wait_idle(timeout)?;
-        if mp::status::DONE.get(st) == 0 {
-            return Err(Error::Device(format!(
-                "run ended without DONE, STATUS {st:#010x}"
-            )));
-        }
-        Ok(RunStatus {
-            resp_err: mp::status::RESP_ERR.get(st) != 0,
-            data_err: mp::status::DATA_ERR.get(st) != 0,
-            hist_drop: mp::status::HIST_DROP.get(st) != 0,
-        })
+        Ok(())
     }
 
     fn hist(&self, mem: plio::Mem, min: Reg, max: Reg, sum_lo: Reg, sum_hi: Reg) -> Hist {
