@@ -7,14 +7,18 @@
 // START to the end of the run; an AXI slave that answers only for transactions
 // that it has, with RLAST on beat AxLEN of each ID.
 // The properties are in groups, to keep each proof small: define PROPS_REGION
-// (each address is in the HP memory), PROPS_ADDR or PROPS_ID. gen.sby has a
-// task for each.
+// (each address is in the HP memory), PROPS_AR (the read addresses only),
+// PROPS_ADDR or PROPS_ID. gen.sby has a task for each.
 // Properties:
 //   - VALID stays until READY, and the payload (address, length, ID, data)
 //     does not change.
 //   - Each address is in the HP memory and in the span, aligned to the burst
 //     (beats of 4 or 8 bytes, MODE.SIZE),
 //     and the burst does not cross 4 KiB. AxLEN is the configured length.
+//     With MODE.WRAP, these hold for the block of the read burst, and the
+//     address is at beat WRAP_BEAT of the block; ARBURST is WRAP, with 2, 4,
+//     8 or 16 beats and an address aligned to the beat (AXI3). Else ARBURST
+//     is INCR.
 //   - A new ARVALID or AWVALID has an ID that no transaction in progress has;
 //     at most OUTSTANDING transactions are in progress (note "Transactions in
 //     progress" of spec/regmap.toml).
@@ -42,6 +46,8 @@ module gen_formal #(
     input logic [31:0]     cfg_seed,
     input logic            cfg_verify,
     input logic            cfg_order_reverse,
+    input logic            cfg_wrap,
+    input logic [3:0]      cfg_wrap_beat,
     input logic            arready, rlast, rvalid, awready, wready, bvalid,
     input logic [ID_W-1:0] rid, bid,
     input logic [63:0]     rdata,
@@ -55,6 +61,7 @@ module gen_formal #(
 
     logic [31:0]     araddr, awaddr;
     logic [3:0]      arlen, awlen;
+    logic [1:0]      arburst;
     logic [ID_W-1:0] arid, awid, wid;
     logic            arvalid, rready, awvalid, wvalid, wlast, bready, busy;
     logic [63:0]     wdata;
@@ -65,7 +72,8 @@ module gen_formal #(
         .cfg_span_log2(cfg_span_log2), .cfg_count(cfg_count), .cfg_gap(cfg_gap),
         .cfg_outstanding(cfg_outstanding), .cfg_read_share(cfg_read_share), .cfg_seed(cfg_seed),
         .cfg_verify(cfg_verify), .cfg_order_reverse(cfg_order_reverse),
-        .araddr(araddr), .arlen(arlen), .arid(arid), .arvalid(arvalid), .arready(arready),
+        .cfg_wrap(cfg_wrap), .cfg_wrap_beat(cfg_wrap_beat),
+        .araddr(araddr), .arlen(arlen), .arburst(arburst), .arid(arid), .arvalid(arvalid), .arready(arready),
         .rdata(rdata), .rresp(rresp), .rlast(rlast), .rid(rid), .rvalid(rvalid), .rready(rready),
         .awaddr(awaddr), .awlen(awlen), .awid(awid), .awvalid(awvalid), .awready(awready),
         .wdata(wdata), .wid(wid), .wlast(wlast), .wvalid(wvalid), .wready(wready),
@@ -93,6 +101,12 @@ module gen_formal #(
         assume(((OFF_W+1)'(cfg_base) & (span - 1'b1)) == '0);
         assume(cfg_outstanding >= 5'd1 && cfg_outstanding <= 5'(IDS));
         assume(cfg_size == memprobe_regmap_pkg::MODE_SIZE_B4 || cfg_size == memprobe_regmap_pkg::MODE_SIZE_B8);
+        // WRAP (memprobe_regs): READ, 2 to 16 beats of 8 bytes, a beat of the block.
+        if (cfg_wrap)
+            assume(cfg_op == memprobe_regmap_pkg::MODE_OP_READ && cfg_len != 4'd0
+                   && cfg_size == memprobe_regmap_pkg::MODE_SIZE_B8 && cfg_wrap_beat <= cfg_len);
+        else
+            assume(cfg_wrap_beat == 4'd0);
     end
     always_ff @(posedge clk)
         if (!init && ($past(busy) || $past(start))) begin
@@ -103,6 +117,7 @@ module gen_formal #(
             assume(cfg_outstanding == $past(cfg_outstanding) && cfg_read_share == $past(cfg_read_share));
             assume(cfg_seed == $past(cfg_seed) && cfg_verify == $past(cfg_verify));
             assume(cfg_order_reverse == $past(cfg_order_reverse));
+            assume(cfg_wrap == $past(cfg_wrap) && cfg_wrap_beat == $past(cfg_wrap_beat));
         end
 
     // ---- Record of the transactions ------------------------------------------------
@@ -161,12 +176,18 @@ module gen_formal #(
 
     // ---- Properties ----------------------------------------------------------------
     wire [OFF_W:0] burst_mask = ((OFF_W+1)'(1) << burst_log2) - 1'b1;
-    wire [OFF_W:0] ar_off = (OFF_W+1)'(araddr[OFF_W-1:0]);
+    // The block of a read burst: the burst itself for INCR; WRAP_BEAT is 0 then.
+    wire [OFF_W:0] ar_off = (OFF_W+1)'(araddr[OFF_W-1:0]) & ~burst_mask;
+    wire [OFF_W:0] ar_beat_off = (OFF_W+1)'(araddr[OFF_W-1:0]) & burst_mask;
     wire [OFF_W:0] aw_off = (OFF_W+1)'(awaddr[OFF_W-1:0]);
     wire ar_ok = (araddr[31:OFF_W] == HP_BASE[31:OFF_W])
               && ar_off >= (OFF_W+1)'(cfg_base) && ar_off < (OFF_W+1)'(cfg_base) + span
-              && (ar_off & burst_mask) == '0
-              && 13'(araddr[11:0]) + (13'd1 << burst_log2) <= 13'h1000;
+              && ar_beat_off == (OFF_W+1)'(cfg_wrap_beat) << 3
+              && 13'(ar_off[11:0]) + (13'd1 << burst_log2) <= 13'h1000;
+    // AXI3: ARBURST, and the rules of a WRAP burst.
+    wire ar_burst_ok = arburst == (cfg_wrap ? 2'b10 : 2'b01)
+                    && (arburst != 2'b10 || ((arlen == 4'd1 || arlen == 4'd3 || arlen == 4'd7 || arlen == 4'd15)
+                                             && araddr[2:0] == 3'd0));
     wire aw_ok = (awaddr[31:OFF_W] == HP_BASE[31:OFF_W])
               && aw_off >= (OFF_W+1)'(cfg_base) && aw_off < (OFF_W+1)'(cfg_base) + span
               && (aw_off & burst_mask) == '0
@@ -190,11 +211,21 @@ module gen_formal #(
         end
 `endif
 
+`ifdef PROPS_AR
+    // The read addresses alone (task bmc_ar): a smaller check for WRAP.
+    always_ff @(posedge clk)
+        if (!init && !rst && !$past(rst) && $past(arvalid && !arready))
+            assert(arvalid && araddr == $past(araddr) && arlen == $past(arlen) && arburst == $past(arburst));
+    always_comb
+        if (!init && !rst && arvalid) assert(ar_ok && ar_burst_ok && arlen == cfg_len);
+`endif
+
 `ifdef PROPS_ADDR
     always_ff @(posedge clk)
         if (!init && !rst && !$past(rst)) begin
             if ($past(arvalid && !arready))
-                assert(arvalid && araddr == $past(araddr) && arlen == $past(arlen) && arid == $past(arid));
+                assert(arvalid && araddr == $past(araddr) && arlen == $past(arlen) && arid == $past(arid)
+                       && arburst == $past(arburst));
             if ($past(awvalid && !awready))
                 assert(awvalid && awaddr == $past(awaddr) && awlen == $past(awlen) && awid == $past(awid));
             if ($past(wvalid && !wready))
@@ -203,7 +234,7 @@ module gen_formal #(
 
     always_comb
         if (!init && !rst) begin
-            if (arvalid) assert(ar_ok && arlen == cfg_len);
+            if (arvalid) assert(ar_ok && ar_burst_ok && arlen == cfg_len);
             if (awvalid) assert(aw_ok && awlen == cfg_len);
             assert(!(arvalid && awvalid));
             if (arvalid || awvalid || wvalid) assert(busy);
@@ -232,5 +263,6 @@ module gen_formal #(
             cover(wvalid && wready && wlast && cfg_len == 4'd1 && cfg_size == memprobe_regmap_pkg::MODE_SIZE_B4);
             cover(bvalid && bready && cfg_len == 4'd1 && wq_n == 1);
             cover(wvalid && wready && wlast && cfg_len == 4'd0 && !awvalid);
+            cover(rvalid && rready && rlast && cfg_wrap && cfg_len == 4'd7 && cfg_wrap_beat == 4'd5);
         end
 endmodule

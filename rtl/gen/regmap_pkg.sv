@@ -6,7 +6,7 @@
 package memprobe_regmap_pkg;
   localparam [31:0] WINDOW_BYTES = 32'h00100000;
   localparam [31:0] ID_VALUE = 32'h4D505242;
-  localparam [31:0] VERSION_VALUE = 32'h00000002;
+  localparam [31:0] VERSION_VALUE = 32'h00000003;
   // The reserved region of the board interface: docs/pl-interface.md of https://github.com/NeoChen1024/PYNQ-Z2, tag pl-interface-v1.
   localparam [31:0] HP_BASE = 32'h1F000000;
   localparam [31:0] HP_SIZE = 32'h01000000;
@@ -22,7 +22,7 @@ package memprobe_regmap_pkg;
 
   // VERSION (ro): Version of this register map.
   localparam [31:0] VERSION_OFFSET = 32'h00000004;
-  localparam [31:0] VERSION_RESET = 32'h00000002;
+  localparam [31:0] VERSION_RESET = 32'h00000003;
   localparam [31:0] VERSION_MASK = 32'hFFFFFFFF;
 
   // BUILD (ro): The first 32 bits of the git commit of the build. The Vivado script sets it.
@@ -33,7 +33,7 @@ package memprobe_regmap_pkg;
   // CAPS (ro): The features that this bitstream contains.
   localparam [31:0] CAPS_OFFSET = 32'h0000000C;
   localparam [31:0] CAPS_RESET = 32'h00000000;
-  localparam [31:0] CAPS_MASK = 32'h0F3E1FFF;
+  localparam [31:0] CAPS_MASK = 32'h0F7E1FFF;
   localparam [31:0] CAPS_CLK_MHZ_LSB = 32'd0;
   localparam [31:0] CAPS_CLK_MHZ_WIDTH = 32'd8;
   localparam [31:0] CAPS_CLK_MHZ_MASK = 32'h000000FF;
@@ -55,6 +55,9 @@ package memprobe_regmap_pkg;
   localparam [31:0] CAPS_VERIFY_LSB = 32'd21;
   localparam [31:0] CAPS_VERIFY_WIDTH = 32'd1;
   localparam [31:0] CAPS_VERIFY_MASK = 32'h00200000;
+  localparam [31:0] CAPS_WRAP_LSB = 32'd22;
+  localparam [31:0] CAPS_WRAP_WIDTH = 32'd1;
+  localparam [31:0] CAPS_WRAP_MASK = 32'h00400000;
   localparam [31:0] CAPS_PORTS_LSB = 32'd24;
   localparam [31:0] CAPS_PORTS_WIDTH = 32'd4;
   localparam [31:0] CAPS_PORTS_MASK = 32'h0F000000;
@@ -110,7 +113,7 @@ package memprobe_regmap_pkg;
   // MODE (rw): Type of the run.
   localparam [31:0] MODE_OFFSET = 32'h00000020;
   localparam [31:0] MODE_RESET = 32'h00003F00;
-  localparam [31:0] MODE_MASK = 32'h003F3F37;
+  localparam [31:0] MODE_MASK = 32'h0F7F3F37;
   localparam [31:0] MODE_OP_LSB = 32'd0;
   localparam [31:0] MODE_OP_WIDTH = 32'd3;
   localparam [31:0] MODE_OP_MASK = 32'h00000007;
@@ -154,6 +157,12 @@ package memprobe_regmap_pkg;
   localparam [31:0] MODE_ORDER_REVERSE_LSB = 32'd21;
   localparam [31:0] MODE_ORDER_REVERSE_WIDTH = 32'd1;
   localparam [31:0] MODE_ORDER_REVERSE_MASK = 32'h00200000;
+  localparam [31:0] MODE_WRAP_LSB = 32'd22;
+  localparam [31:0] MODE_WRAP_WIDTH = 32'd1;
+  localparam [31:0] MODE_WRAP_MASK = 32'h00400000;
+  localparam [31:0] MODE_WRAP_BEAT_LSB = 32'd24;
+  localparam [31:0] MODE_WRAP_BEAT_WIDTH = 32'd4;
+  localparam [31:0] MODE_WRAP_BEAT_MASK = 32'h0F000000;
 
   // BASE (rw): Start of the span, in bytes from the start of the HP memory of the block. A multiple of the span. The bus address is the base of the HP memory plus this offset.
   localparam [31:0] BASE_OFFSET = 32'h00000024;

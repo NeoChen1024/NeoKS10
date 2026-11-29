@@ -27,8 +27,10 @@ fn timeout(transactions: u64) -> Duration {
 }
 
 /// The CSV header of [`latency`].
+/// The last column, wrap_beat, is the first beat of WRAP bursts, empty for
+/// INCR bursts.
 pub const LATENCY_HEADER: &str = "measure,op,beats,width,count,gap,clk_mhz,samples,\
-min_cyc,median_cyc,p99_cyc,max_cyc,mean_cyc,min_ns,median_ns,p99_ns,max_ns,mean_ns";
+min_cyc,median_cyc,p99_cyc,max_cyc,mean_cyc,min_ns,median_ns,p99_ns,max_ns,mean_ns,wrap_beat";
 
 fn ns(cycles: f64, clk_mhz: u32) -> f64 {
     cycles * 1000.0 / f64::from(clk_mhz)
@@ -49,8 +51,9 @@ fn latency_row(
     samples: u64,
 ) -> Option<String> {
     let s = stats::summarize(&h.bins, h.min, h.max, h.sum, samples)?;
+    let wrap = cfg.wrap.map(|b| b.to_string()).unwrap_or_default();
     Some(format!(
-        "{name},{},{},{},{},{},{clk_mhz},{},{},{},{},{},{:.2},{:.1},{},{},{:.1},{:.1}",
+        "{name},{},{},{},{},{},{clk_mhz},{},{},{},{},{},{:.2},{:.1},{},{},{:.1},{:.1},{wrap}",
         cfg.op.name(),
         cfg.beats,
         8 * cfg.beat_bytes(),
@@ -70,28 +73,48 @@ fn latency_row(
     ))
 }
 
-/// B1, B2, B3: `count` bursts of `beats` beats, one at a time, with `gap`
-/// cycles at least from one address handshake to the next issue. Writes one
-/// CSV row for each latency (read: first beat and last beat; write: response),
-/// and one comment with the rate. `width32`: 32-bit beats.
-pub fn latency(
-    dev: &Memprobe,
+/// The configuration of [`latency`]: `count` bursts of `beats` beats in the
+/// first 4 MiB, one at a time, with `gap` cycles at least from one address
+/// handshake to the next issue. `width32`: 32-bit beats.
+///
+/// `wrap` (B3w): the reads are WRAP bursts that start at this beat of their
+/// block. They compare each beat with the data pattern (VERIFY): a data error
+/// shows that the beats did not come in the order of a WRAP burst.
+pub fn latency_config(
     op: Op,
     beats: u32,
     width32: bool,
     count: u32,
     gap: u32,
-    out: &mut impl Write,
-) -> Result<(), Error> {
+    wrap: Option<u32>,
+) -> RunConfig {
+    RunConfig {
+        width32,
+        wrap,
+        verify: wrap.is_some(),
+        ..RunConfig::simple(op, beats, SPAN_LOG2, count, gap, 1)
+    }
+}
+
+/// B1, B2, B3, B3w: the run of `cfg` (from [`latency_config`]). Writes one
+/// CSV row for each latency (read: first beat and last beat; write: response),
+/// and one comment with the rate. With WRAP, the PL first fills the span
+/// with the data pattern.
+pub fn latency(dev: &Memprobe, cfg: &RunConfig, out: &mut impl Write) -> Result<(), Error> {
+    let (op, beats, count, wrap) = (cfg.op, cfg.beats, cfg.count, cfg.wrap);
     if !matches!(op, Op::Read | Op::Write) {
         return Err(Error::Device("latency needs read or write".into()));
     }
-    let cfg = RunConfig {
-        width32,
-        ..RunConfig::simple(op, beats, SPAN_LOG2, count, gap, 1)
-    };
+    // Check the configuration before the fill.
+    cfg.mode()?;
+    dev.supports(cfg)?;
+    if wrap.is_some() {
+        let fill = RunConfig::simple(Op::Fill, 16, SPAN_LOG2, 0, 0, cfg.seed);
+        dev.clear()?;
+        dev.run(&fill, timeout(fill.transactions()))?;
+    }
     dev.clear()?;
-    let st = dev.run(&cfg, timeout(cfg.transactions()))?;
+    let st = dev.run(cfg, timeout(cfg.transactions()))?;
     let r = dev.results();
     if st.resp_err || r.resp_errors != 0 {
         return Err(Error::Device(format!(
@@ -105,22 +128,32 @@ pub fn latency(
             "{done} transactions, expected {count}"
         )));
     }
+    if wrap.is_some() && (st.data_err || r.data_errors != 0) {
+        return Err(Error::Device(format!(
+            "{} data errors in WRAP reads; the first at offset {:#x}, data {:#018x}",
+            r.data_errors, r.first_err_addr, r.first_err_data
+        )));
+    }
     let clk = dev.caps.clk_mhz;
     let rows = match op {
         Op::Read => vec![
-            latency_row("rd_first", &cfg, clk, &r.rd_first, r.reads),
-            latency_row("rd_last", &cfg, clk, &r.rd_last, r.reads),
+            latency_row("rd_first", cfg, clk, &r.rd_first, r.reads),
+            latency_row("rd_last", cfg, clk, &r.rd_last, r.reads),
         ],
-        _ => vec![latency_row("wr_resp", &cfg, clk, &r.wr_resp, r.writes)],
+        _ => vec![latency_row("wr_resp", cfg, clk, &r.wr_resp, r.writes)],
     };
     for row in rows.into_iter().flatten() {
         writeln!(out, "{row}").map_err(io)?;
     }
     let secs = r.run_cycles as f64 / (f64::from(clk) * 1e6);
     let bytes = done as f64 * f64::from(beats) * f64::from(cfg.beat_bytes());
+    let kind = match wrap {
+        Some(b) => format!("WRAP from beat {b}, data checked, 0 errors"),
+        None => "INCR".into(),
+    };
     writeln!(
         out,
-        "# {} {count} x {beats} beats of {} bits: {} cycles, {:.0} transactions/s, {:.1} MiB/s, {} stall cycles, {} samples dropped",
+        "# {} {count} x {beats} beats of {} bits, {kind}: {} cycles, {:.0} transactions/s, {:.1} MiB/s, {} stall cycles, {} samples dropped",
         op.name(),
         8 * cfg.beat_bytes(),
         r.run_cycles,
@@ -360,9 +393,18 @@ mod tests {
         let row = latency_row("rd_first", &cfg, 100, &h, 4).unwrap();
         assert_eq!(
             row,
-            "rd_first,read,1,64,4,0,100,4,1,1,>=3,1200,301.00,10.0,10.0,>=30.0,12000.0,3010.0"
+            "rd_first,read,1,64,4,0,100,4,1,1,>=3,1200,301.00,10.0,10.0,>=30.0,12000.0,3010.0,"
         );
         assert_eq!(LATENCY_HEADER.split(',').count(), row.split(',').count());
+        // B3w: WRAP reads check their data; INCR latency runs do not.
+        let wrap = latency_config(Op::Read, 8, false, 4, 0, Some(7));
+        assert!(wrap.verify && wrap.mode().is_ok());
+        assert!(!latency_config(Op::Read, 8, false, 4, 0, None).verify);
+        let row = latency_row("rd_first", &wrap, 100, &h, 4).unwrap();
+        assert_eq!(
+            row,
+            "rd_first,read,8,64,4,0,100,4,1,1,>=3,1200,301.00,10.0,10.0,>=30.0,12000.0,3010.0,7"
+        );
         assert!(
             latency_row(
                 "x",

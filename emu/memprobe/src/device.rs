@@ -1,5 +1,5 @@
 //! The memory path test design (rtl/memprobe) through its register window.
-//! The register map is the block memprobe of spec/regmap.toml (version 2).
+//! The register map is the block memprobe of spec/regmap.toml (version 3).
 
 use std::thread;
 use std::time::{Duration, Instant};
@@ -49,6 +49,7 @@ pub struct Caps {
     pub order: bool,
     pub patterns: bool,
     pub verify: bool,
+    pub wrap: bool,
 }
 
 impl Caps {
@@ -62,6 +63,7 @@ impl Caps {
             order: mp::caps::ORDER.get(v) != 0,
             patterns: mp::caps::PATTERNS.get(v) != 0,
             verify: mp::caps::VERIFY.get(v) != 0,
+            wrap: mp::caps::WRAP.get(v) != 0,
         }
     }
 }
@@ -167,6 +169,9 @@ pub struct RunConfig {
     pub beats: u32,
     /// 32-bit beats (MODE.SIZE B4, the 32-bit mode of the AFI), else 64-bit.
     pub width32: bool,
+    /// WRAP read bursts (MODE.WRAP) that start at this beat of their block
+    /// (MODE.WRAP_BEAT); `None`: INCR bursts.
+    pub wrap: Option<u32>,
     pub base: u32,
     pub span_log2: u32,
     pub count: u32,
@@ -189,6 +194,7 @@ impl RunConfig {
             order_reverse: false,
             beats,
             width32: false,
+            wrap: None,
             base: 0,
             span_log2,
             count,
@@ -211,6 +217,27 @@ impl RunConfig {
                 self.beats
             )));
         }
+        if let Some(b) = self.wrap {
+            // The checks of memprobe_regs: AXI3 allows 2, 4, 8 or 16 beats.
+            if self.op != Op::Read {
+                return Err(Error::Device(format!(
+                    "WRAP bursts need the operation read, not {}",
+                    self.op.name()
+                )));
+            }
+            if self.beats == 1 || self.width32 {
+                return Err(Error::Device(
+                    "WRAP bursts need 2, 4, 8 or 16 beats of 64 bits".into(),
+                ));
+            }
+            if b >= self.beats {
+                return Err(Error::Device(format!(
+                    "WRAP from beat {b}: a burst of {} beats has the beats 0 to {}",
+                    self.beats,
+                    self.beats - 1
+                )));
+            }
+        }
         let put = |reg: u32, f: Field, v: u32| {
             f.put(reg, v)
                 .ok_or_else(|| Error::Device(format!("{v} too large")))
@@ -229,6 +256,8 @@ impl RunConfig {
         m = put(m, mp::mode::WR_PORT, self.wr_port)?;
         m = put(m, mp::mode::VERIFY, u32::from(self.verify))?;
         m = put(m, mp::mode::ORDER_REVERSE, u32::from(self.order_reverse))?;
+        m = put(m, mp::mode::WRAP, u32::from(self.wrap.is_some()))?;
+        m = put(m, mp::mode::WRAP_BEAT, self.wrap.unwrap_or(0))?;
         Ok(m)
     }
 
@@ -557,6 +586,9 @@ pub fn check_caps(c: &Caps, cfg: &RunConfig) -> Result<(), Error> {
     if cfg.width32 && !c.size32 {
         return Err(Error::Unsupported("32-bit beats (SIZE32)".into()));
     }
+    if cfg.wrap.is_some() && !c.wrap {
+        return Err(Error::Unsupported("WRAP bursts (CAPS.WRAP)".into()));
+    }
     for (what, p) in [("RD_PORT", cfg.rd_port), ("WR_PORT", cfg.wr_port)] {
         if p > 3 || c.ports & (1 << p) == 0 {
             return Err(Error::Unsupported(format!(
@@ -697,6 +729,59 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn wrap() {
+        // WRAP 22, WRAP_BEAT 27:24, LEN 11:8 (docs/regmap.md).
+        let base = RunConfig::simple(Op::Read, 8, 22, 1, 0, 1);
+        let w = RunConfig {
+            wrap: Some(7),
+            ..base
+        };
+        assert_eq!(w.mode().unwrap(), 0x0740_3700);
+        assert_eq!(
+            RunConfig {
+                wrap: Some(0),
+                beats: 2,
+                ..base
+            }
+            .mode()
+            .unwrap(),
+            0x0040_3100
+        );
+        assert_eq!(
+            RunConfig {
+                wrap: Some(15),
+                beats: 16,
+                ..base
+            }
+            .mode()
+            .unwrap(),
+            0x0F40_3F00
+        );
+        // The refusals of memprobe_regs.
+        assert!(RunConfig { wrap: Some(8), ..w }.mode().is_err());
+        assert!(
+            RunConfig {
+                beats: 1,
+                wrap: Some(0),
+                ..w
+            }
+            .mode()
+            .is_err()
+        );
+        assert!(RunConfig { width32: true, ..w }.mode().is_err());
+        for op in [Op::Write, Op::Mixed, Op::Order, Op::Fill, Op::Check] {
+            assert!(RunConfig { op, ..w }.mode().is_err());
+        }
+        // CAPS.WRAP is bit 22: the M2c bitstream does not have it.
+        let v2c = Caps::from_reg(0x0F3E_1064);
+        let v3 = Caps::from_reg(0x0F7E_1064);
+        assert!(!v2c.wrap && v3.wrap);
+        assert!(check_caps(&v2c, &w).is_err());
+        assert!(check_caps(&v3, &w).is_ok());
+        assert!(check_caps(&v2c, &base).is_ok());
     }
 
     #[test]

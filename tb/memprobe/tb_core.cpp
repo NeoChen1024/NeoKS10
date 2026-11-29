@@ -138,6 +138,11 @@ struct HpConfig {
 // drives random values in bits 63:32 of RDATA, and holds WREADY low while no
 // AW handshake waits for W beats (UG585 v1.7, section 5.3.9).
 
+// MODE.WRAP: the reads are WRAP bursts (AXI3). The model gives beat k of a
+// burst at address A from the block of the burst, the aligned block of
+// (beats x beat bytes) that contains A: at block + ((A - block) + k x beat
+// bytes) mod (beats x beat bytes).
+
 // The model has four HP ports with one memory. Each port takes transactions
 // with any IDs, answers them in any order across IDs, and interleaves the R
 // beats of different IDs (AXI3 allows both). The model checks the rules of
@@ -152,7 +157,7 @@ struct Hp {
     std::vector<uint8_t> mem = std::vector<uint8_t>(HP_SIZE);
     uint64_t n = 0;   // number of the next edge of clk_m
 
-    struct Rd { unsigned id; uint32_t off; unsigned len; uint64_t t_hs, ready_at; unsigned beat; bool bad; };
+    struct Rd { unsigned id; uint32_t off; unsigned len; uint64_t t_hs, ready_at; unsigned beat; bool bad; bool wrap; };
     struct Wr { unsigned id; uint32_t off; unsigned len; uint64_t t_hs; };
     struct WBeat { uint64_t data; bool last; unsigned id; };
     struct B { unsigned id; uint64_t t_aw, ready_at; };
@@ -165,7 +170,7 @@ struct Hp {
         int r_cur = -1, b_cur = -1;   // ID of the R beat or B on the bus, or -1
         bool ar_wait = false, aw_wait = false, w_wait = false, r_wait = false, b_wait = false;
         uint32_t ar_addr = 0, aw_addr = 0;
-        unsigned ar_len = 0, aw_len = 0, ar_id = 0, aw_id = 0, w_id = 0;
+        unsigned ar_len = 0, aw_len = 0, ar_id = 0, aw_id = 0, w_id = 0, ar_burst = 0;
         uint64_t w_data = 0;
         bool w_last = false;
     };
@@ -186,6 +191,8 @@ struct Hp {
     uint32_t seed = 0;
     bool exact_stalls = true;
     bool b4 = false;                            // MODE.SIZE B4
+    bool wrap = false;                          // MODE.WRAP
+    unsigned wrap_beat = 0;                     // MODE.WRAP_BEAT
     unsigned beat_bytes() const { return b4 ? 4 : 8; }
     // State of the run.
     uint64_t issued = 0, last_addr_hs = 0, order_mark = 0, order_n = 0;
@@ -195,6 +202,8 @@ struct Hp {
     // the beats of another read, and VALIDs right after a handshake.
     unsigned max_inflight = 0;
     uint64_t interleaved = 0, back_to_back = 0;
+    // WRAP bursts that did not start at beat 0 and whose data was checked.
+    uint64_t wrap_checked = 0;
     int last_r_id = -1;
     // RUN_CYCLES: the design is busy from START to the end of its pipeline.
     // The model knows the edges from the first address handshake to the last
@@ -233,9 +242,11 @@ struct Hp {
 
     void new_run(unsigned gap_, uint64_t total_, unsigned outstanding_, uint32_t base, uint32_t span,
                  bool check, uint32_t seed_, unsigned rd_port_ = 0, unsigned wr_port_ = 0, bool order_ = false,
-                 bool reverse = false, bool b4_ = false) {
+                 bool reverse = false, bool b4_ = false, bool wrap_ = false, unsigned wrap_beat_ = 0) {
         gap = gap_;
         b4 = b4_;
+        wrap = wrap_;
+        wrap_beat = wrap_beat_;
         total = order_ ? 2 * total_ : total_;
         outstanding = order_ ? 2 : outstanding_;
         span_lo = base;
@@ -275,15 +286,34 @@ struct Hp {
         return false;
     }
 
-    void check_addr(uint32_t addr, unsigned len, const char* ch) {
+    // burst: 1 INCR, 2 WRAP (AxBURST).
+    void check_addr(uint32_t addr, unsigned len, unsigned burst, const char* ch) {
         uint32_t bytes = (len + 1) * beat_bytes();
-        CHECK(addr >= HP_BASE && addr - HP_BASE + bytes <= HP_SIZE, "%s address %08x outside the HP memory", ch, addr);
-        uint32_t off = addr - HP_BASE;
+        // The block of the burst: the burst itself for INCR.
+        uint32_t block = burst == 2 ? addr & ~(bytes - 1) : addr;
+        CHECK(block >= HP_BASE && block - HP_BASE + bytes <= HP_SIZE, "%s address %08x outside the HP memory", ch,
+              addr);
+        uint32_t off = block - HP_BASE;
         CHECK(off >= span_lo && off + bytes <= span_hi, "%s offset %06x outside the span %06x..%06x", ch, off,
               span_lo, span_hi);
         CHECK(len == 0 || len == 1 || len == 3 || len == 7 || len == 15, "%s len %u", ch, len);
-        CHECK(addr % bytes == 0, "%s address %08x not aligned to the burst", ch, addr);
-        CHECK((addr & 0xFFF) + bytes <= 0x1000, "%s burst at %08x crosses 4 KiB", ch, addr);
+        CHECK(block % bytes == 0, "%s address %08x not aligned to the burst", ch, addr);
+        CHECK((block & 0xFFF) + bytes <= 0x1000, "%s burst at %08x crosses 4 KiB", ch, addr);
+        if (burst == 2) {
+            // AXI3: a WRAP burst has 2, 4, 8 or 16 beats and an address aligned to the beat.
+            CHECK(len != 0, "%s WRAP burst of 1 beat", ch);
+            CHECK(addr % beat_bytes() == 0, "%s WRAP address %08x not aligned to the beat", ch, addr);
+            CHECK((addr - block) / beat_bytes() == wrap_beat, "%s WRAP address %08x: beat %u, WRAP_BEAT %u", ch, addr,
+                  (addr - block) / beat_bytes(), wrap_beat);
+        }
+    }
+
+    // The offset of the next beat of a read.
+    uint32_t beat_off(const Rd& r) const {
+        uint32_t bb = beat_bytes();
+        if (!r.wrap) return r.off + bb * r.beat;
+        uint32_t bytes = (r.len + 1) * bb, block = r.off & ~(bytes - 1);
+        return block + (r.off - block + bb * r.beat) % bytes;
     }
 
     // A new ARVALID or AWVALID.
@@ -326,7 +356,8 @@ struct Hp {
             return;
         }
         if (!check_on) return;
-        uint32_t off = r.off + beat_bytes() * r.beat;
+        uint32_t off = beat_off(r);
+        if (r.wrap && r.off % ((r.len + 1) * beat_bytes()) != 0 && r.beat == r.len) wrap_checked++;
         uint64_t expect = b4 ? uint64_t(pattern(seed, off)) : pattern64(seed, off);
         bool lo = uint32_t(data) != uint32_t(expect), hi = (data >> 32) != (expect >> 32);
         data_errors += unsigned(lo) + unsigned(hi);
@@ -365,8 +396,12 @@ struct Hp {
 
             // A VALID without READY stays, with the same payload.
             if (p.ar_wait)
-                CHECK(arv && d->hp_araddr[pi] == p.ar_addr && d->hp_arlen[pi] == p.ar_len && d->hp_arid[pi] == p.ar_id,
+                CHECK(arv && d->hp_araddr[pi] == p.ar_addr && d->hp_arlen[pi] == p.ar_len && d->hp_arid[pi] == p.ar_id
+                          && d->hp_arburst[pi] == p.ar_burst,
                       "AR changed before ARREADY");
+            if (arv)
+                CHECK(d->hp_arburst[pi] == (wrap ? 2u : 1u), "ARBURST %u, MODE.WRAP %d", unsigned(d->hp_arburst[pi]),
+                      int(wrap));
             if (p.aw_wait)
                 CHECK(awv && d->hp_awaddr[pi] == p.aw_addr && d->hp_awlen[pi] == p.aw_len && d->hp_awid[pi] == p.aw_id,
                       "AW changed before AWREADY");
@@ -402,6 +437,7 @@ struct Hp {
             p.ar_addr = d->hp_araddr[pi];
             p.ar_len = d->hp_arlen[pi];
             p.ar_id = d->hp_arid[pi];
+            p.ar_burst = d->hp_arburst[pi];
             p.aw_addr = d->hp_awaddr[pi];
             p.aw_len = d->hp_awlen[pi];
             p.aw_id = d->hp_awid[pi];
@@ -423,13 +459,14 @@ struct Hp {
             const bool arr = d->hp_arready[pi], awr = d->hp_awready[pi], wr = d->hp_wready[pi];
             const bool rv = d->hp_rvalid[pi], rr = d->hp_rready[pi], bv = d->hp_bvalid[pi], br = d->hp_bready[pi];
             if (arv && arr) {
-                check_addr(d->hp_araddr[pi], d->hp_arlen[pi], "AR");
+                check_addr(d->hp_araddr[pi], d->hp_arlen[pi], d->hp_arburst[pi], "AR");
                 addr_hs(d->hp_arid[pi], "AR");
-                p.rds.push_back({d->hp_arid[pi], d->hp_araddr[pi] - HP_BASE, d->hp_arlen[pi], n, n + latency(), 0, false});
+                p.rds.push_back({d->hp_arid[pi], d->hp_araddr[pi] - HP_BASE, d->hp_arlen[pi], n, n + latency(), 0, false,
+                                 d->hp_arburst[pi] == 2});
                 if (order && order_reverse) order_mark = n;
             }
             if (awv && awr) {
-                check_addr(d->hp_awaddr[pi], d->hp_awlen[pi], "AW");
+                check_addr(d->hp_awaddr[pi], d->hp_awlen[pi], 1, "AW");
                 addr_hs(d->hp_awid[pi], "AW");
                 p.aws.push_back({d->hp_awid[pi], d->hp_awaddr[pi] - HP_BASE, d->hp_awlen[pi], n});
             }
@@ -524,7 +561,7 @@ struct Hp {
                     auto it = std::find_if(p.rds.begin(), p.rds.end(), [&](const Rd& r) { return int(r.id) == p.r_cur; });
                     d->hp_rvalid[pi] = 1;
                     d->hp_rid[pi] = it->id;
-                    uint32_t off = it->off + beat_bytes() * it->beat;
+                    uint32_t off = beat_off(*it);
                     d->hp_rdata[pi] = b4 ? (rng.next() << 32) | rd32(off) : rd64(off);
                     d->hp_rlast[pi] = (it->beat == it->len);
                     d->hp_rresp[pi] = rng.chance(cfg.p_rerr) ? 2 : 0;
@@ -770,14 +807,23 @@ struct Run {
     uint32_t op = MEMPROBE_MODE_OP_READ, len = 15, base = 0, span_log2 = 22, count = 1, gap = 0;
     uint32_t seed = 1, outstanding = 1, pattern = MEMPROBE_MODE_PATTERN_SEQ, read_share = 0x8000;
     uint32_t rd_port = 0, wr_port = 0;
-    bool verify = false, reverse = false, b4 = false;
+    bool verify = false, reverse = false, b4 = false, wrap = false;
+    uint32_t wrap_beat = 0;
     unsigned beat_bytes() const { return b4 ? 4 : 8; }
     uint32_t mode() const {
         return (op << MEMPROBE_MODE_OP_LSB) | (pattern << MEMPROBE_MODE_PATTERN_LSB)
              | (len << MEMPROBE_MODE_LEN_LSB)
              | ((b4 ? MEMPROBE_MODE_SIZE_B4 : MEMPROBE_MODE_SIZE_B8) << MEMPROBE_MODE_SIZE_LSB)
              | (rd_port << MEMPROBE_MODE_RD_PORT_LSB) | (wr_port << MEMPROBE_MODE_WR_PORT_LSB)
-             | (verify ? BIT(MODE, VERIFY) : 0u) | (reverse ? BIT(MODE, ORDER_REVERSE) : 0u);
+             | (verify ? BIT(MODE, VERIFY) : 0u) | (reverse ? BIT(MODE, ORDER_REVERSE) : 0u)
+             | (wrap ? BIT(MODE, WRAP) : 0u) | (wrap_beat << MEMPROBE_MODE_WRAP_BEAT_LSB);
+    }
+    // The same run without WRAP, for a FILL or a MIXED run from it.
+    Run incr() const {
+        Run r = *this;
+        r.wrap = false;
+        r.wrap_beat = 0;
+        return r;
     }
     bool checks() const {
         return op == MEMPROBE_MODE_OP_CHECK
@@ -804,7 +850,7 @@ static void configure(Sim& s, const Run& r) {
 static void start(Sim& s, const Run& r) {
     configure(s, r);
     s.hp.new_run(r.gap, r.total(), r.outstanding, r.base, 1u << r.span_log2, r.checks(), r.seed, r.rd_port,
-                 r.wr_port, r.op == MEMPROBE_MODE_OP_ORDER, r.reverse, r.b4);
+                 r.wr_port, r.op == MEMPROBE_MODE_OP_ORDER, r.reverse, r.b4, r.wrap, r.wrap_beat);
     s.wr(MEMPROBE_CTRL_OFFSET, BIT(CTRL, START));
 }
 
@@ -881,13 +927,16 @@ static void check_results(Sim& s) {
     }
 }
 
-// size: 4 or 8 bytes in each beat, or 0 for a random size.
-static Run random_run(Rng& rng, uint32_t op, unsigned size = 0) {
+// size: 4 or 8 bytes in each beat, or 0 for a random size. wrap: WRAP bursts
+// (READ only) of 2 to 16 beats of 8 bytes, from a random beat.
+static Run random_run(Rng& rng, uint32_t op, unsigned size = 0, bool wrap = false) {
     static const uint32_t lens[] = {0, 1, 3, 7, 15};
     Run r;
     r.op = op;
-    r.len = lens[rng.below(5)];
-    r.b4 = size ? size == 4 : rng.chance(0.4);
+    r.len = wrap ? lens[1 + rng.below(4)] : lens[rng.below(5)];
+    r.b4 = wrap ? false : size ? size == 4 : rng.chance(0.4);
+    r.wrap = wrap;
+    r.wrap_beat = wrap ? rng.below(r.len + 1) : 0;
     unsigned burst_log2 = (r.b4 ? 2 : 3) + __builtin_popcount(r.len);
     r.span_log2 = burst_log2 + 2 + rng.below(8);       // 4 to 512 bursts
     uint32_t spans = HP_SIZE >> r.span_log2;
@@ -918,7 +967,8 @@ static void test_identity(Sim& s) {
     CHECK(FIELD(caps, CAPS, CLK_MHZ) == 100, "CAPS.CLK_MHZ %u", FIELD(caps, CAPS, CLK_MHZ));
     CHECK(FIELD(caps, CAPS, MAX_OUTSTANDING) == 16, "CAPS.MAX_OUTSTANDING %u", FIELD(caps, CAPS, MAX_OUTSTANDING));
     CHECK(FIELD(caps, CAPS, PORTS) == 0xF, "CAPS.PORTS %u", FIELD(caps, CAPS, PORTS));
-    uint32_t flags = BIT(CAPS, MIXED) | BIT(CAPS, PATTERNS) | BIT(CAPS, VERIFY) | BIT(CAPS, ORDER) | BIT(CAPS, SIZE32);
+    uint32_t flags = BIT(CAPS, MIXED) | BIT(CAPS, PATTERNS) | BIT(CAPS, VERIFY) | BIT(CAPS, ORDER) | BIT(CAPS, SIZE32)
+                   | BIT(CAPS, WRAP);
     CHECK((caps & ~(MEMPROBE_CAPS_CLK_MHZ_MASK | MEMPROBE_CAPS_MAX_OUTSTANDING_MASK | MEMPROBE_CAPS_PORTS_MASK))
               == flags, "CAPS %08x", caps);
     // A burst reads consecutive registers.
@@ -1044,6 +1094,25 @@ static void test_refusals(Sim& s) {
         CHECK(s.status() & BIT(STATUS, CFG_ERR), "SIZE %u accepted", size);
         clear_status(s, BIT(STATUS, CFG_ERR));
     }
+    // WRAP: reads of 2 to 16 beats of 8 bytes, from a beat of the block.
+    auto wrap = [&](uint32_t len, uint32_t beat) {
+        Run r = ok;
+        r.len = len;
+        r.wrap = true;
+        r.wrap_beat = beat;
+        return r;
+    };
+    for (uint32_t op : {MEMPROBE_MODE_OP_WRITE, MEMPROBE_MODE_OP_MIXED, MEMPROBE_MODE_OP_ORDER, MEMPROBE_MODE_OP_FILL,
+                        MEMPROBE_MODE_OP_CHECK}) {
+        Run r = wrap(7, 0);
+        r.op = op;
+        expect_refused(s, r, "WRAP without READ");
+    }
+    expect_refused(s, wrap(0, 0), "WRAP with 1 beat");
+    expect_refused(s, with([&](Run& r) { r = wrap(7, 3); r.b4 = true; }), "WRAP with B4");
+    expect_refused(s, wrap(3, 4), "WRAP_BEAT 4 of 4 beats");
+    expect_refused(s, wrap(1, 15), "WRAP_BEAT 15 of 2 beats");
+    expect_refused(s, with([](Run& r) { r.wrap_beat = 1; }), "WRAP_BEAT without WRAP");
     // With 4-byte beats, a 64-byte burst needs a span of 64 bytes or more.
     expect_refused(s, with([](Run& r) { r.b4 = true; r.span_log2 = 5; r.len = 15; r.base = 0; }), "B4: span < burst");
     // Two commands in one write.
@@ -1110,7 +1179,7 @@ static void test_fill_check(Sim& s, unsigned size) {
     clear_status(s, BIT(STATUS, DATA_ERR));
     // A second run adds to the counters.
     s.hp.new_run(r.gap, r.total(), r.outstanding, r.base, 1u << r.span_log2, r.checks(), r.seed, r.rd_port,
-                 r.wr_port, r.op == MEMPROBE_MODE_OP_ORDER, r.reverse, r.b4);
+                 r.wr_port, r.op == MEMPROBE_MODE_OP_ORDER, r.reverse, r.b4, r.wrap, r.wrap_beat);
     run(s, r);
     CHECK(s.rd(MEMPROBE_DATA_ERRORS_OFFSET) == 2 * errors, "DATA_ERRORS after two runs");
     check_results(s);
@@ -1123,7 +1192,7 @@ static void test_read_write(Sim& s, bool errors, bool long_lat) {
     if (errors) s.hp.cfg.p_rerr = s.hp.cfg.p_berr = 0.1;
     if (long_lat) s.hp.cfg.p_long = 0.1;
     clear(s);
-    Run r = random_run(s.rng, MEMPROBE_MODE_OP_READ);
+    Run r = random_run(s.rng, MEMPROBE_MODE_OP_READ, 0, s.rng.chance(0.3));
     if (long_lat) r.count = 15;
     run(s, r);
     Run w = random_run(s.rng, MEMPROBE_MODE_OP_WRITE);
@@ -1198,11 +1267,12 @@ static void test_concurrent(Sim& s, int runs) {
     g_step = "concurrent";
     for (int i = 0; i < runs; i++) {
         static const uint32_t ops[] = {MEMPROBE_MODE_OP_READ, MEMPROBE_MODE_OP_WRITE, MEMPROBE_MODE_OP_MIXED};
-        Run r = random_run(s.rng, ops[s.rng.below(3)]);
+        uint32_t op = ops[s.rng.below(3)];
+        Run r = random_run(s.rng, op, 0, op == MEMPROBE_MODE_OP_READ && s.rng.chance(0.5));
         r.count = 50 + s.rng.below(300);
         if (s.rng.chance(0.5)) r.gap = 0;
         r.verify = r.op != MEMPROBE_MODE_OP_WRITE;
-        Run f = r;
+        Run f = r.incr();
         f.op = MEMPROBE_MODE_OP_FILL;
         f.pattern = MEMPROBE_MODE_PATTERN_SEQ;
         f.verify = false;
@@ -1231,13 +1301,13 @@ static void test_concurrent(Sim& s, int runs) {
                 s.hp.max_inflight, (unsigned long long)s.hp.interleaved, (unsigned long long)s.hp.back_to_back);
 
     g_step = "concurrent with errors";
-    Run r = random_run(s.rng, MEMPROBE_MODE_OP_READ);
+    Run r = random_run(s.rng, MEMPROBE_MODE_OP_READ, 0, s.rng.chance(0.5));
     r.pattern = MEMPROBE_MODE_PATTERN_RANDOM;
     r.outstanding = 16;
     r.count = 400;
     r.gap = 0;
     r.verify = true;
-    Run f = r;
+    Run f = r.incr();
     f.op = MEMPROBE_MODE_OP_FILL;
     f.pattern = MEMPROBE_MODE_PATTERN_SEQ;
     f.verify = false;
@@ -1254,7 +1324,7 @@ static void test_concurrent(Sim& s, int runs) {
     // The same with MIXED: the writes write the pattern, so a changed word
     // can be repaired before a read; the model counts what the reads saw.
     g_step = "concurrent mixed with errors";
-    Run m = r;
+    Run m = r.incr();
     m.op = MEMPROBE_MODE_OP_MIXED;
     m.read_share = 0xF000;
     clear(s);
@@ -1265,6 +1335,55 @@ static void test_concurrent(Sim& s, int runs) {
     check_results(s);
     CHECK(s.hp.data_errors > 0, "no data error in MIXED after the changes of the memory");
     clear_status(s, BIT(STATUS, DATA_ERR));
+}
+
+// WRAP reads (MODE.WRAP) of each length from the first, the last and a random
+// beat, with each address pattern and up to 16 in progress. The model gives
+// the beats in wrap order; VERIFY must find no error in a filled span, and the
+// errors of changed words with the first error in the order of the beats.
+static void test_wrap(Sim& s) {
+    g_step = "wrap";
+    uint64_t checked = s.hp.wrap_checked;
+    static const uint32_t pats[] = {MEMPROBE_MODE_PATTERN_SEQ, MEMPROBE_MODE_PATTERN_RANDOM,
+                                    MEMPROBE_MODE_PATTERN_FIXED};
+    for (uint32_t len : {1u, 3u, 7u, 15u}) {
+        for (uint32_t beat : {0u, len, s.rng.below(len + 1)}) {
+            Run r;
+            r.op = MEMPROBE_MODE_OP_READ;
+            r.len = len;
+            r.wrap = true;
+            r.wrap_beat = beat;
+            r.span_log2 = 8 + s.rng.below(5);
+            r.base = s.rng.below(HP_SIZE >> r.span_log2) << r.span_log2;
+            r.count = 20 + s.rng.below(60);
+            r.pattern = pats[s.rng.below(3)];
+            r.outstanding = 1 + s.rng.below(16);
+            r.gap = s.rng.chance(0.5) ? 0 : s.rng.below(10);
+            r.seed = uint32_t(s.rng.next()) | 1;
+            r.verify = true;
+            Run f = r.incr();
+            f.op = MEMPROBE_MODE_OP_FILL;
+            f.pattern = MEMPROBE_MODE_PATTERN_SEQ;
+            f.verify = false;
+            clear(s);
+            run(s, f);
+            clear(s);
+            run(s, r);
+            check_results(s);
+            CHECK(s.rd(MEMPROBE_DATA_ERRORS_OFFSET) == 0, "WRAP %u beats from beat %u: DATA_ERRORS %u", len + 1, beat,
+                  s.rd(MEMPROBE_DATA_ERRORS_OFFSET));
+            // Changed words: the model counts the errors and the first one.
+            uint32_t span = 1u << r.span_log2;
+            for (int k = 0; k < 8; k++) s.hp.mem[r.base + s.rng.below(span)] ^= uint8_t(1u << s.rng.below(8));
+            clear(s);
+            run(s, r);
+            check_results(s);
+            clear_status(s, BIT(STATUS, DATA_ERR));
+        }
+    }
+    CHECK(s.hp.wrap_checked > checked, "no WRAP burst from a beat other than 0 was checked");
+    std::printf("wrap: %llu checked bursts from a beat other than 0\n",
+                (unsigned long long)(s.hp.wrap_checked - checked));
 }
 
 // ORDER (B6): a write and then a read of the same address, on the same port
@@ -1371,6 +1490,7 @@ int main(int argc, char** argv) {
     test_read_write(s, true, false);
     test_read_write(s, false, true);
     test_concurrent(s, 12);
+    test_wrap(s);
     test_order(s);
     test_abort_and_busy(s);
     test_irq(s);

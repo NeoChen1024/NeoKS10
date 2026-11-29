@@ -16,7 +16,7 @@ pub mod memprobe {
     /// Value of the ID register.
     pub const ID_VALUE: u32 = 0x4d50_5242;
     /// Version of the register map.
-    pub const VERSION_VALUE: u32 = 2;
+    pub const VERSION_VALUE: u32 = 3;
     /// Bus address of the HP memory. The reserved region of the board interface: docs/pl-interface.md of https://github.com/NeoChen1024/PYNQ-Z2, tag pl-interface-v1.
     pub const HP_BASE: u32 = 0x1f00_0000;
     /// Size of the HP memory in bytes.
@@ -31,7 +31,7 @@ pub mod memprobe {
     /// Version of this register map. Access: ro.
     pub const VERSION: Reg = Reg {
         offset: 0x004,
-        reset: 0x0000_0002,
+        reset: 0x0000_0003,
     };
 
     /// The first 32 bits of the git commit of the build. The Vivado script sets it. Access: ro.
@@ -332,6 +332,12 @@ pub mod memprobe {
             width: 1,
         };
 
+        /// 1: MODE.WRAP can be 1. Access: ro.
+        pub const WRAP: Field = Field {
+            lsb: 22,
+            width: 1,
+        };
+
         /// Bit n is 1 if the design has a master on S_AXI_HPn. MODE.RD_PORT and MODE.WR_PORT accept these ports. Access: ro.
         pub const PORTS: Field = Field {
             lsb: 24,
@@ -470,6 +476,18 @@ pub mod memprobe {
         pub const ORDER_REVERSE: Field = Field {
             lsb: 21,
             width: 1,
+        };
+
+        /// 1: the reads are WRAP bursts (ARBURST 0b10, AXI3). The address sequence gives the start of a block of one burst, as without WRAP. The bus address of the burst is that start plus WRAP_BEAT beats. Beat k of the burst has the offset start + ((WRAP_BEAT + k) mod (LEN + 1)) * 8: the beats wrap at the end of the block. VERIFY expects the data of the pattern in this order. RD_FIRST thus ends at the beat of WRAP_BEAT, and RD_LAST at the beat before it in the block. START is refused if WRAP is 1 and OP is not READ, LEN is 0 (AXI3 allows 2, 4, 8 and 16 beats), or SIZE is not B8. The writes are always INCR bursts. Access: rw.
+        pub const WRAP: Field = Field {
+            lsb: 22,
+            width: 1,
+        };
+
+        /// WRAP only: the beat of the block at which each burst starts, from 0 to LEN. If WRAP is 0, WRAP_BEAT must be 0. Access: rw.
+        pub const WRAP_BEAT: Field = Field {
+            lsb: 24,
+            width: 4,
         };
 
         /// Values of [`OP`].

@@ -510,8 +510,9 @@ Results for the design **[estimate]**:
 
 - The clocks of a microcycle: the timing of the longest path at 100 MHz.
   Step R1a decides it.
-- A WRAP burst on an HP port is not measured on the board yet: memprobe
-  makes INCR bursts only.
+- A WRAP burst on an HP port is not measured on the board yet. memprobe
+  version 3 can make WRAP reads (B3w of
+  [`mem-path-experiment.md`](mem-path-experiment.md)).
 - The speed of Verilator for the ITS boot (904 million microcycles).
 
 These items are also in [`unknowns.md`](unknowns.md).

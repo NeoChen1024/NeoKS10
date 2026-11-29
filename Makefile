@@ -159,9 +159,10 @@ formal:
 	done; exit $$fail
 
 # Mutation test of one module of rtl/memprobe: make mutate MODULE=memprobe_gen
+# MATCH=<regex> mutates only the lines that match it (the code of a new behaviour).
 MUTANTS ?= 20
 mutate:
-	$(PYTHON) tb/mutate.py --module $(MODULE) --count $(MUTANTS)
+	$(PYTHON) tb/mutate.py --module $(MODULE) --count $(MUTANTS) $(if $(MATCH),--match '$(MATCH)')
 
 # Vivado builds of rtl/memprobe. The design is checked at 100 MHz; the other
 # clocks of the HP side (SYNTH_CLOCKS="50 150") are optional: if one does not

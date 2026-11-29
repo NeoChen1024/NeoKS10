@@ -17,6 +17,8 @@
 //   - RRESP and BRESP are OKAY.
 //   - The configuration outputs do not change while busy; cmd_toggle changes
 //     only when a command starts, or when the MMCM is not locked.
+//   - A run (busy, not CLEAR) with MODE.WRAP is a READ of 2 to 16 beats of 8
+//     bytes from a beat of the block; without WRAP, WRAP_BEAT is 0.
 module regs_formal (
     input logic        clk,
     input logic        rst,
@@ -41,7 +43,8 @@ module regs_formal (
     logic [19:0] ext_addr;
     logic [2:0]  cfg_op;
     logic [1:0]  cfg_pattern, cfg_size, cfg_rd_port, cfg_wr_port;
-    logic        cfg_verify, cfg_order_reverse;
+    logic        cfg_verify, cfg_order_reverse, cfg_wrap;
+    logic [3:0]  cfg_wrap_beat;
     logic [4:0]  cfg_outstanding;
     logic [15:0] cfg_read_share;
     logic [3:0]  cfg_len;
@@ -50,7 +53,7 @@ module regs_formal (
     logic [31:0] cfg_count, cfg_seed;
     logic [15:0] cfg_gap;
 
-    memprobe_regs #(.FETCH(FETCH)) dut (
+    memprobe_regs #(.FETCH(FETCH), .CAP_WRAP(1)) dut (
         .clk(clk), .rst(rst),
         .awaddr(awaddr), .awid(awid), .awlen(awlen), .awvalid(awvalid), .awready(awready),
         .wdata(wdata), .wstrb(wstrb), .wlast(wlast), .wvalid(wvalid), .wready(wready),
@@ -63,7 +66,8 @@ module regs_formal (
         .run_hist_drop(run_hist_drop), .busy(busy),
         .cfg_op(cfg_op), .cfg_pattern(cfg_pattern), .cfg_len(cfg_len), .cfg_size(cfg_size),
         .cfg_rd_port(cfg_rd_port), .cfg_wr_port(cfg_wr_port), .cfg_verify(cfg_verify),
-        .cfg_order_reverse(cfg_order_reverse), .cfg_outstanding(cfg_outstanding),
+        .cfg_order_reverse(cfg_order_reverse), .cfg_wrap(cfg_wrap), .cfg_wrap_beat(cfg_wrap_beat),
+        .cfg_outstanding(cfg_outstanding),
         .cfg_read_share(cfg_read_share), .cfg_base(cfg_base), .cfg_span_log2(cfg_span_log2),
         .cfg_count(cfg_count), .cfg_gap(cfg_gap), .cfg_seed(cfg_seed)
     );
@@ -127,6 +131,10 @@ module regs_formal (
             assert(b_wait <= 2'd1);
             if (rvalid) assert(rid == r_id && rlast == (r_beat == r_len) && rresp == 2'b00);
             if (bvalid) assert(bid == w_id && bresp == 2'b00 && w_end);
+            if (busy && !cmd_clear)
+                assert(cfg_wrap ? (cfg_op == memprobe_regmap_pkg::MODE_OP_READ && cfg_len != 4'd0
+                                   && cfg_size == memprobe_regmap_pkg::MODE_SIZE_B8 && cfg_wrap_beat <= cfg_len)
+                                : cfg_wrap_beat == 4'd0);
         end
 
     always_ff @(posedge clk)
@@ -139,6 +147,7 @@ module regs_formal (
                        && cfg_size == $past(cfg_size) && cfg_rd_port == $past(cfg_rd_port)
                        && cfg_wr_port == $past(cfg_wr_port) && cfg_verify == $past(cfg_verify)
                        && cfg_order_reverse == $past(cfg_order_reverse)
+                       && cfg_wrap == $past(cfg_wrap) && cfg_wrap_beat == $past(cfg_wrap_beat)
                        && cfg_outstanding == $past(cfg_outstanding) && cfg_read_share == $past(cfg_read_share)
                        && cfg_base == $past(cfg_base) && cfg_span_log2 == $past(cfg_span_log2)
                        && cfg_count == $past(cfg_count) && cfg_gap == $past(cfg_gap)
@@ -153,5 +162,6 @@ module regs_formal (
             cover(rvalid && rready && rlast && r_len == 4'd2);
             cover(bvalid && bready && w_len == 4'd1);
             cover(busy && !cmd_clear);
+            cover(busy && !cmd_clear && cfg_wrap && cfg_wrap_beat == 4'd7);
         end
 endmodule

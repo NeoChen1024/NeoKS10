@@ -30,6 +30,7 @@ module memprobe_regs #(
     parameter        CAP_ORDER       = 0,
     parameter        CAP_PATTERNS    = 0,
     parameter        CAP_VERIFY      = 0,
+    parameter        CAP_WRAP        = 0,
     parameter        FETCH           = 5,
     parameter        OFF_W           = HP_SIZE_LOG2
 ) (
@@ -87,6 +88,8 @@ module memprobe_regs #(
     output logic [1:0]       cfg_wr_port,
     output logic             cfg_verify,
     output logic             cfg_order_reverse,
+    output logic             cfg_wrap,
+    output logic [3:0]       cfg_wrap_beat,
     output logic [4:0]       cfg_outstanding,
     output logic [15:0]      cfg_read_share,
     output logic [OFF_W-1:0] cfg_base,
@@ -108,7 +111,8 @@ module memprobe_regs #(
                            | (32'(CAP_SIZE32)      << CAPS_SIZE32_LSB)
                            | (32'(CAP_MIXED)       << CAPS_MIXED_LSB)
                            | (32'(CAP_ORDER)       << CAPS_ORDER_LSB)
-                           | (32'(CAP_PATTERNS)    << CAPS_PATTERNS_LSB);
+                           | (32'(CAP_PATTERNS)    << CAPS_PATTERNS_LSB)
+                           | (32'(CAP_WRAP)        << CAPS_WRAP_LSB);
 
     wire [31:0] status = (32'(busy)         << STATUS_BUSY_LSB)
                        | (32'(st_done)      << STATUS_DONE_LSB)
@@ -129,6 +133,8 @@ module memprobe_regs #(
     wire [1:0] m_wrp  = 2'(mode >> MODE_WR_PORT_LSB);
     wire       m_ver  = mode[MODE_VERIFY_LSB];
     wire       m_rev  = mode[MODE_ORDER_REVERSE_LSB];
+    wire       m_wrap = mode[MODE_WRAP_LSB];
+    wire [3:0] m_wbeat = 4'(mode >> MODE_WRAP_BEAT_LSB);
     wire [4:0] m_span = 5'(span_log2);
 
     wire op_ok = (m_op == MODE_OP_READ) || (m_op == MODE_OP_WRITE)
@@ -145,14 +151,18 @@ module memprobe_regs #(
     wire port_ok = CAP_PORTS[m_rdp] && CAP_PORTS[m_wrp];
     wire ver_ok  = !m_ver || CAP_VERIFY != 0;
     wire rev_ok  = !m_rev || m_op == MODE_OP_ORDER;
+    // WRAP: reads of 2 to 16 beats of 8 bytes (AXI3), from a beat of the block.
+    wire wrap_ok = m_wrap ? (CAP_WRAP != 0 && m_op == MODE_OP_READ && m_len != 4'd0
+                             && m_size == MODE_SIZE_B8 && m_wbeat <= m_len)
+                          : (m_wbeat == 4'd0);
     wire [5:0] burst_log2 = 6'(m_size) + 6'(m_len[0]) + 6'(m_len[1]) + 6'(m_len[2]) + 6'(m_len[3]);
     wire span_ok = (6'(m_span) >= burst_log2) && (32'(m_span) <= HP_SIZE_LOG2);
     wire [32:0] span_bytes = 33'd1 << m_span;
     wire base_ok = ((33'(base) & (span_bytes - 1'b1)) == 33'd0)
                 && (33'(base) + span_bytes <= 33'(HP_SIZE));
     wire out_ok = (outstanding >= 32'd1) && (outstanding <= 32'(MAX_OUTSTANDING));
-    wire cfg_ok = op_ok && pat_ok && len_ok && size_ok && port_ok && ver_ok && rev_ok && span_ok
-               && base_ok && out_ok && (seed != 32'd0);
+    wire cfg_ok = op_ok && pat_ok && len_ok && size_ok && port_ok && ver_ok && rev_ok && wrap_ok
+               && span_ok && base_ok && out_ok && (seed != 32'd0);
 
     assign cfg_op        = m_op;
     assign cfg_pattern   = m_pat;
@@ -162,6 +172,8 @@ module memprobe_regs #(
     assign cfg_wr_port   = m_wrp;
     assign cfg_verify    = m_ver;
     assign cfg_order_reverse = m_rev;
+    assign cfg_wrap      = m_wrap;
+    assign cfg_wrap_beat = m_wbeat;
     assign cfg_outstanding = 5'(outstanding);
     assign cfg_read_share  = read_share[15:0];
     assign cfg_base      = base[OFF_W-1:0];
