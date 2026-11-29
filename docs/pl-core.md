@@ -171,6 +171,32 @@ Design decisions of 2026-11-29.
 10. **The console registers are in the PL.** They are the inputs of the
     `Csl` structure of the model: RUN, CONTINUE, EXECUTE, TRAP EN, 1 MSEC
     EN, CACHE EN, the console instruction register and I/O DATA CYCLE.
+11. **The PL cache has 16 Ki words, lines of 8 words, and 2 ways.** A
+    refill is one 8-beat WRAP burst on HP0 that starts at the word of
+    the processor, and the processor continues at the first beat.
+    Reasons:
+    - The microcycles set most of the time of the first core. With the
+      miss rates of Part A (A1 of
+      [`mem-path-experiment.md`](mem-path-experiment.md)), the misses of
+      16 Ki words take about 0.8 % of the time of an instruction, and
+      those of 64 Ki words about 0.4 % **[estimate]** (basis: "Speed").
+    - The first beat comes after 19 cycles for each burst length, then
+      one beat in each cycle **[measured]** (B1 to B3). A longer line
+      thus costs the processor no time with the word first, only time of
+      the port: 26 cycles for 8 beats, 34 cycles for 16.
+    - A line of 8 words is 64 bytes: four bursts of the 16-bit DDR3
+      (burst length 8, 16 bytes) **[manual]** (Micron MT41K data sheet
+      rev. Q, page 1: "8n-bit prefetch", "Fixed burst length (BL) of 8";
+      the 16-bit bus: `3rdparty/PYNQ-Z2/docs/ps.md`, "DDR3"). An aligned
+      line thus fills whole bursts of the DDR3.
+    - Lines of 16 words gave 0.75 % misses against 1.15 % for 8 words
+      (A1), about 0.3 % of the time of an instruction **[estimate]**. A
+      line of 8 words keeps the port and the invalidation at a write of
+      the PS shorter.
+    - 16 Ki words of 36 bits are 16 RAMB36 of the 140 of the part.
+    The pipelined core needs this decision again: its instructions are
+    shorter, so a miss costs more. A trace of the ITS build on the
+    software processor can give its input.
 
 ## Microcycle
 
@@ -296,7 +322,7 @@ the block.
 | Cache directory | 512 × 11 bits | 1 RAMB18 | The same |
 | 2901 registers | 16 × 40 bits | Distributed RAM (RAM32M), 3 read ports | A, B and a port for the PS |
 | Stack | 16 × 12 bits | Flip-flops | |
-| PL cache | parameter, for example 16 Ki words | Block RAM, 16 RAMB36 for 16 Ki × 36 bits plus tags | Size from Part A of the memory path experiment |
+| PL cache | 16 Ki words, lines of 8 words, 2 ways (decision 11) | Block RAM, 16 RAMB36 for 16 Ki × 36 bits; tags of 2 Ki lines | |
 | Trace | parameter, for example 1 Ki microcycles | Block RAM | The last microcycles, for a fault on the board |
 
 The part has 140 RAMB36 **[manual]** (630 KB of block RAM, `docs/fpga.md`
@@ -388,10 +414,9 @@ high register, so the PS reads a value that the core changes in one piece.
   has its response. Thus a read does not pass a queued write to the same
   address ([`AGENTS.md`](../AGENTS.md), "Rules for the logic"), and the
   design does not rely on the order that B6 observed.
-- The size, the line size and the associativity of the PL cache come
-  from Part A of [`mem-path-experiment.md`](mem-path-experiment.md). The
-  model can record the trace of Part A: its reads already exclude AC
-  references and hits of the KS10 cache.
+- The PL cache has 16 Ki words, lines of 8 words and 2 ways
+  (decision 11). A refill is an 8-beat WRAP burst from the word of the
+  processor. A write of the PS invalidates the line of the word.
 
 ### Determinism
 
@@ -485,8 +510,8 @@ Results for the design **[estimate]**:
 
 - The clocks of a microcycle: the timing of the longest path at 100 MHz.
   Step R1a decides it.
-- The size of the PL cache: Part A of the memory path experiment has one
-  workload (A1); the other workloads are not recorded yet.
+- A WRAP burst on an HP port is not measured on the board yet: memprobe
+  makes INCR bursts only.
 - The speed of Verilator for the ITS boot (904 million microcycles).
 
 These items are also in [`unknowns.md`](unknowns.md).

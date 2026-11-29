@@ -153,7 +153,7 @@ struct Result {
 };
 
 const uint32_t SIZES[] = {4096, 16384, 65536};
-const uint32_t LINES[] = {1, 4, 8};
+const uint32_t LINES[] = {1, 4, 8, 16};
 const uint32_t WAYS[] = {1, 2};
 
 std::string name(uint32_t size, uint32_t line, uint32_t ways) {

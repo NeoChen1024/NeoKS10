@@ -61,7 +61,7 @@ From each trace, calculate:
 | Parameter | Values |
 |---|---|
 | Cache size | 4 Ki, 16 Ki, 64 Ki words |
-| Line size | 1, 4, 8 words |
+| Line size | 1, 4, 8, 16 words |
 | Associativity | Direct-mapped, 2-way |
 
 The cache model is a small program. Keep it in `tb/` with a test of its own.
@@ -218,7 +218,7 @@ queue depths of 4, 8, 16 and 32 entries:
 
 | Decision | Input |
 |---|---|
-| Cache size, line size, associativity | Part A, B3, block RAM that remains for the core |
+| Cache size, line size, associativity | Part A, B3, block RAM that remains for the core. For the first core: [`pl-core.md`](pl-core.md), decision 11 |
 | Depth of the write queue | Part C |
 | Data width and clock of the HP port | B7 |
 | One HP port, or one for reads and one for writes | B5, B6 |
@@ -266,6 +266,7 @@ least recently used way. Some rows:
 | 4 Ki | 8 | 5.7 % | 3.7 % |
 | 16 Ki | 4 | 2.8 % | 2.0 % |
 | 16 Ki | 8 | 2.0 % | 1.2 % |
+| 16 Ki | 16 | 2.0 % | 0.75 % |
 | 64 Ki | 8 | 0.7 % | 0.6 % |
 
 Limits:
