@@ -25,7 +25,7 @@
 
 mod common;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use common::{FILLS, label, machine, symbol};
 use ks10_core_uop::alu;
@@ -296,33 +296,73 @@ fn smcpu_dec(what: &str, cram: Result<Vec<Microword>, String>) {
     run_jobs(Ucode::Dec(&cram), &d, &jobs);
 }
 
-/// The DEC microcode V117: KS10.RAM of the diagnostic tape. The file
-/// must have no entry with a bad parity bit or pad.
+/// A DEC microcode from `file` (a RAM file or a listing,
+/// `cram::cram_from_file`; a RAM file must have good parity bits). If
+/// `uld` exists, the MICRO load file of the same assembly, its words must
+/// be the same: two files of one assembly, written by different programs.
+fn dec_cram(file: &Path, uld: &Path) -> Result<Vec<Microword>, String> {
+    let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let (c, form) = cram::cram_from_file(&bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+    match std::fs::read(uld) {
+        Ok(b) => {
+            let u = cram::cram_from_uld(&String::from_utf8_lossy(&b))
+                .unwrap_or_else(|e| panic!("{}: {e}", uld.display()));
+            let differ: Vec<usize> = (0..c.len()).filter(|&a| c[a] != u[a]).collect();
+            assert!(
+                differ.is_empty(),
+                "{} ({form}) and {}: words {} differ",
+                file.display(),
+                uld.display(),
+                differ
+                    .iter()
+                    .map(|a| format!("{a:04o}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
+            println!("{} ({form}) agrees with {}", file.display(), uld.display());
+        }
+        Err(_) => println!("{} ({form}); no {}", file.display(), uld.display()),
+    }
+    Ok(c)
+}
+
+/// A file that an environment variable names, and a file next to it.
+fn env_file(var: &str, next: &str) -> Result<(PathBuf, PathBuf), String> {
+    let p = PathBuf::from(std::env::var_os(var).ok_or_else(|| format!("{var} is not set"))?);
+    let n = p.with_file_name(next);
+    Ok((p, n))
+}
+
+/// The DEC microcode V117: KS10.RAM of the diagnostic tape, checked with
+/// KS10.ULD of the same tape.
 #[test]
 fn smcpu_dec_v117() {
     let cram = dir()
         .ok_or_else(|| "KS10_DIAG_DIR is not set".to_string())
         .and_then(|d| {
-            let p = d.join("diagnostics..ks10.ram");
-            std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))
-        })
-        .and_then(|bytes| {
-            let words = ks10_machine::sav::words(&bytes);
-            let bad = cram::ram_file_errors(&words);
-            assert!(bad.is_empty(), "KS10.RAM: entries with errors {bad:?}");
-            cram::cram_from_ram_file(&words).map_err(|e| format!("KS10.RAM: {e:?}"))
+            dec_cram(
+                &d.join("diagnostics..ks10.ram"),
+                &d.join("diagnostics..ks10.uld"),
+            )
         });
     smcpu_dec("DEC microcode V117", cram);
 }
 
+/// The DEC microcode V123: KS10.RAM of the microcode tape BB-M917A-BK,
+/// which `KS10_UCODE_V123` names (`make diag` extracts it), checked with
+/// KS10.ULD next to it.
+#[test]
+fn smcpu_dec_v123() {
+    let cram = env_file("KS10_UCODE_V123", "ks10.uld").and_then(|(p, u)| dec_cram(&p, &u));
+    smcpu_dec("DEC microcode V123", cram);
+}
+
 /// The DEC microcode V130 from its listing KS10.MCR, which
-/// `KS10_UCODE_V130` names (KS10FPGA, `microcode/V130/ks10.mcr`). The RAM
-/// file next to it lost bit 35 of each word (docs/discrepancies.md).
+/// `KS10_UCODE_V130` names (KS10FPGA, `microcode/V130/ks10.mcr`), checked
+/// with KS10.ULD next to it. The RAM file next to it lost bit 35 of each
+/// word (docs/discrepancies.md).
 #[test]
 fn smcpu_dec_v130() {
-    let cram = std::env::var_os("KS10_UCODE_V130")
-        .ok_or_else(|| "KS10_UCODE_V130 is not set".to_string())
-        .and_then(|p| std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display())))
-        .and_then(|b| cram::cram_from_listing(&String::from_utf8_lossy(&b)));
+    let cram = env_file("KS10_UCODE_V130", "ks10.uld").and_then(|(p, u)| dec_cram(&p, &u));
     smcpu_dec("DEC microcode V130", cram);
 }

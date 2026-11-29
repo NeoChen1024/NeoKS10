@@ -112,7 +112,7 @@ const DISK_FILES: &[&str] = &["dsk"];
 const TAPE_FILES: &[&str] = &["tape", "tap"];
 const SCRIPT_FILES: &[&str] = &["script"];
 const CHECKPOINT_FILES: &[&str] = &["ckpt"];
-const MICROCODE_FILES: &[&str] = &["ram", "mcr"];
+const MICROCODE_FILES: &[&str] = &["ram", "mcr", "uld"];
 
 pub const SPECS: &[Spec] = &[
     Spec {
@@ -225,13 +225,13 @@ pub const SPECS: &[Spec] = &[
     Spec {
         id: Id::MicrocodeLoad,
         toks: &[Lit("microcode"), Lit("load"), File(MICROCODE_FILES)],
-        help: "Load the control RAM from a RAM file or a MICRO listing, then start the microcode (8080 LC, DC, SM); --cpu uop only",
+        help: "Load the control RAM from a RAM file, a MICRO listing or a MICRO load file (.ULD), then start the microcode (8080 LC, DC, SM); --cpu uop only",
         halted: true,
     },
     Spec {
         id: Id::MicrocodeVerify,
         toks: &[Lit("microcode"), Lit("verify"), File(MICROCODE_FILES)],
-        help: "Compare the control RAM with a RAM file or a MICRO listing",
+        help: "Compare the control RAM with a RAM file, a MICRO listing or a MICRO load file",
         halted: false,
     },
     Spec {

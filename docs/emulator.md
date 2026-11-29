@@ -665,7 +665,8 @@ as the 8080 does:
   With `--keep-microcode`, they keep the control RAM (8080 `LB` and
   `MB`). `boot disk --diag` reads the diagnostic pre-boot (8080 `BT 1`).
 - `microcode load FILE` and `run --microcode FILE` load a file of the
-  host: a MICRO listing (its U lines), or a RAM file of 14000 (octal)
+  host: a MICRO listing (its U lines), a MICRO load file (`KS10.ULD`),
+  or a RAM file of 14000 (octal)
   words in 8 bytes, in 5 bytes of 7 bits (the files of `t10backup`), or
   in 5 bytes of the core dump format. A RAM file must have good parity
   bits in all entries.

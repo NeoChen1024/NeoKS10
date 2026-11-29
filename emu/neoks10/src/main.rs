@@ -44,8 +44,8 @@ instructions for each µs of virtual time (default 1, at most 3 decimals,
 up to 1000): it sets the rate of the clock in `fast` and `realtime`, and of
 the idle passes in `normal`. Both override `[machine]` of CONFIG. A replay
 takes both from its record.
-`--microcode FILE` loads the control RAM of `--cpu uop` from a RAM file or
-a MICRO listing before the first instruction, as `microcode load` does;
+`--microcode FILE` loads the control RAM of `--cpu uop` from a RAM file, a
+MICRO listing or a MICRO load file (.ULD) before the first instruction, as `microcode load` does;
 it overrides `[machine] microcode` of CONFIG. Without it, the control RAM
 has the ITS microcode. `boot disk` and `boot tape` load the microcode of
 the disk or the tape, unless they have --keep-microcode.

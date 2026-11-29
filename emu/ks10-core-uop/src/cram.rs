@@ -328,6 +328,54 @@ pub fn cram_from_listing(text: &str) -> Result<Vec<Microword>, String> {
     Ok(cram)
 }
 
+/// The control RAM of a MICRO load file (`KS10.ULD` of the DEC microcode).
+/// A line `[aaaa]=` followed by 36 octal digits gives the 108 bits of
+/// the word at address aaaa **[microcode]** (the U words of the ULD files
+/// of V117, V123 and V130; the field definitions before them have other
+/// forms). The rules of [`cram_from_listing`] apply.
+pub fn cram_from_uld(text: &str) -> Result<Vec<Microword>, String> {
+    let mut cram = vec![Microword::default(); CRAM_WORDS];
+    let mut seen = vec![false; CRAM_WORDS];
+    let mut words = 0;
+    for (n, line) in text.lines().enumerate() {
+        let line = line.trim_end_matches('\r');
+        let Some(rest) = line.strip_prefix('[') else {
+            continue;
+        };
+        let Some((addr, digits)) = rest.split_once("]=") else {
+            continue;
+        };
+        let line_no = n + 1;
+        let addr = usize::from_str_radix(addr, 8)
+            .map_err(|_| format!("line {line_no}: address \"{addr}\" is not octal"))?;
+        if digits.len() != 36 || !digits.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
+            return Err(format!("line {line_no}: 36 octal digits expected"));
+        }
+        let bits =
+            u128::from_str_radix(digits, 8).map_err(|_| format!("line {line_no}: a bad word"))?;
+        if addr >= CRAM_WORDS {
+            return Err(format!(
+                "line {line_no}: address {addr:o} is not in the control RAM"
+            ));
+        }
+        if seen[addr] {
+            return Err(format!("line {line_no}: a second word for {addr:04o}"));
+        }
+        if bits & !ram_mask() != 0 {
+            return Err(format!(
+                "line {line_no}: word {addr:04o} has bits outside the fields of the RAM file"
+            ));
+        }
+        seen[addr] = true;
+        cram[addr] = Microword::from_bits(bits);
+        words += 1;
+    }
+    if words == 0 {
+        return Err("no [aaaa]= lines: not a MICRO load file".into());
+    }
+    Ok(cram)
+}
+
 /// The words of a RAM file in a file of the host, in one of three forms:
 /// 8 bytes for each word, little-endian (the disk image format); 5
 /// bytes of 7 bits with bit 35 in the eighth bit of the fifth byte (the
@@ -388,6 +436,9 @@ pub fn cram_from_file(bytes: &[u8]) -> Result<(Vec<Microword>, &'static str), St
     let text = String::from_utf8_lossy(bytes);
     if text.lines().any(|l| l.starts_with("U ")) && bytes.is_ascii() {
         return Ok((cram_from_listing(&text)?, "MICRO listing"));
+    }
+    if text.lines().any(|l| l.starts_with("[0000]=")) && bytes.is_ascii() {
+        return Ok((cram_from_uld(&text)?, "MICRO load file"));
     }
     let (words, form) = ram_file_words(bytes)?;
     let bad = ram_file_errors(&words);
@@ -487,6 +538,34 @@ mod tests {
             want[usize::from(a)] = Microword::from_bits(w);
         }
         assert_eq!(cram, want);
+    }
+
+    #[test]
+    fn a_load_file_of_the_its_microcode_gives_its_control_ram() {
+        let mut text = String::from("RADIX 8\nFIELD A=<26:29>\n PC=1\nADDRESS J=<0:11>\n");
+        let mut want = vec![Microword::default(); CRAM_WORDS];
+        for &(a, w) in crate::ucode::CRAM {
+            text += &format!("[{a:04o}]={w:036o}\r\n");
+            want[usize::from(a)] = Microword::from_bits(w);
+        }
+        text += "END\n";
+        assert_eq!(cram_from_uld(&text).unwrap(), want);
+        assert_eq!(
+            cram_from_file(text.as_bytes()).unwrap(),
+            (want, "MICRO load file")
+        );
+        assert!(
+            cram_from_uld("[0001]=0123\n")
+                .unwrap_err()
+                .contains("36 octal")
+        );
+        assert!(cram_from_uld("RADIX 8\n").is_err());
+        let one = format!("[0005]={:036o}\n", 0);
+        assert!(
+            cram_from_uld(&format!("{one}{one}"))
+                .unwrap_err()
+                .contains("second")
+        );
     }
 
     #[test]

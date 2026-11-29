@@ -75,8 +75,8 @@ The microcode-level model and the first core follow one configuration of
 the machine:
 
 - The microcode is that of the ITS build, `KSHACK; MCR 262`
-  ([`microcode-model.md`](microcode-model.md)). The DEC microcodes V117
-  and V130 also run on the model. They test the data path with the DEC
+  ([`microcode-model.md`](microcode-model.md)). The DEC microcodes V117,
+  V123 and V130 also run on the model. They test the data path with the DEC
   diagnostics and do not define the behaviour of the target.
 - The data path follows the drawings of MP00540 (KS10 maintenance
   schematics, March 1981). MP00540 has two revisions of several sheets,
@@ -132,7 +132,7 @@ project agree, that is not a proof that one of them is correct.
 | 1 | The Rust emulator with the software processor passes the diagnostics and boots ITS on a host computer | Done ([`emulator.md`](emulator.md), "Device model" and "Diagnostics") |
 | 2 | The same emulator runs on the PS of the board | It builds for the board and passes its tests in qemu-arm; no run on the board yet |
 | 3 | Measurements of the PS/PL memory path: latency of the HP ports, uncached mapping, write queue | The path is measured (Part B of [`mem-path-experiment.md`](mem-path-experiment.md)); the demand of the guest (Parts A and C) is open |
-| 4 | The microcode-level model, then the processor core, which agrees with it in co-simulation | The model runs the microcode that `spec/micro.py` assembles. It passes the DEC diagnostics that apply to the ITS microcode, and boots ITS to a login. With the DEC microcode V117 or V130 in the control RAM, it passes all of SMCPU.CMD but the cache test DSKEB. It gives a record at each instruction, through a C interface for the co-simulation. The model of the 8080 boots ITS on it. Next: a record at each microcycle for the co-simulation, and the processor core ([`microcode-model.md`](microcode-model.md)). The design of the core and of its interface to `neoks10` is in [`pl-core.md`](pl-core.md). Step R1 is done: the data path and the microsequencer in `rtl/ks10/` agree with the model at each microcycle in the single-instruction programs |
+| 4 | The microcode-level model, then the processor core, which agrees with it in co-simulation | The model runs the microcode that `spec/micro.py` assembles. It passes the DEC diagnostics that apply to the ITS microcode, and boots ITS to a login. With the DEC microcode V117, V123 or V130 in the control RAM, it passes all of SMCPU.CMD but the cache test DSKEB. It gives a record at each instruction, through a C interface for the co-simulation. The model of the 8080 boots ITS on it. Next: a record at each microcycle for the co-simulation, and the processor core ([`microcode-model.md`](microcode-model.md)). The design of the core and of its interface to `neoks10` is in [`pl-core.md`](pl-core.md). Step R1 is done: the data path and the microsequencer in `rtl/ks10/` agree with the model at each microcycle in the single-instruction programs |
 | 5 | The core runs on the board with the devices on the PS | Not started; the interface is designed ([`pl-core.md`](pl-core.md), "Interface to `neoks10`") |
 | 6 | Front panel on HDMI, Chaosnet, IMP interface | Not started |
 | 7 | The pipelined core ([`conformance.md`](conformance.md)) | Not started |

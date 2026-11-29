@@ -1482,7 +1482,8 @@ loads any microcode into the control RAM, as the 8080 does. The
 dispatch ROM stays: it is a ROM on the DPEA board, and the console does
 not load it. The 512 D words of the ITS listing 262 and of the DEC
 listings V117 and V130 are the same **[measured]** (2026-11-29, a
-comparison of the D lines of the three listings).
+comparison of the D lines of the three listings). V123 has no listing
+here, and its load file has no D words, so no file shows its D words.
 
 A DEC microcode is also a test of the data path. The DEC diagnostics
 were written for it, so all of SMCPU.CMD applies: the paging tests
@@ -1509,14 +1510,19 @@ table with the KI and KL paging of the DEC microcode.
   `cram::ram_file_errors` lists the entries with a bad parity bit or pad.
 - `cram::cram_from_listing` takes the U lines of a MICRO listing. The
   ITS listing `MCR 262` and the DEC listings `KS10.MCR` have the same
-  format.
+  format. `cram::cram_from_uld` takes the U words of a MICRO load file
+  (`KS10.ULD`, lines `[aaaa]=` with 36 octal digits).
 
 ### The microcodes
 
 | Version | File | Source |
 |---|---|---|
 | V117, 12 January 1979 | `KS10.RAM` and `KS10.MCR` (same tape as the diagnostics) | `ks_diag_gs.tap.bz2` (`third-party.lock`), files `diagnostics..ks10.*` |
-| V130, 7 January 1986 | `ks10.mcr` | KS10FPGA, `microcode/V130/`, commit 5090e7a1 |
+| V123 | `KS10.RAM` and `KS10.ULD` | `bb-m917a-bk_t1020_ks_mcrd_v123.tap.bz2` (`third-party.lock`); `make diag` extracts it |
+| V130, 7 January 1986 | `ks10.mcr` and `ks10.uld` | KS10FPGA, `microcode/V130/`, commit 5090e7a1 |
+
+The tape of V123 has no listing. Its load file gives the version:
+`FIELD MICROCODE VERSION`, `UCV=123` **[microcode]**.
 
 **[measured]** 2026-11-29:
 
@@ -1527,7 +1533,12 @@ table with the KI and KL paging of the DEC microcode.
 - The RAM file of V130 in KS10FPGA lost bit 35 of each word
   ([`discrepancies.md`](discrepancies.md)). The tests take V130 from its
   listing.
-- In both listings, the 2901 register `PC` is 1, as in the ITS
+- Each test checks the microcode with the load file of the same
+  assembly. The U words of `KS10.ULD` agree with `KS10.RAM` for V117
+  (2010 words) and for V123 (2023 words), and with the listing for V130.
+  The RAM file of V123 has no entry with a bad parity bit or pad. V123
+  differs from V117 in 1621 (decimal) control RAM words.
+- In the three load files, the 2901 register `PC` is 1, as in the ITS
   microcode (`KS10.ULD`, `FIELD A`, `PC=1`) **[microcode]**. The model
   reads the PC of a record there.
 
@@ -1547,7 +1558,7 @@ The model keeps a count of the words that differ, at each CRAM write. These func
 
 ### DEC diagnostics on the DEC microcode
 
-`emu/ks10-core-uop/tests/diag.rs` runs SMCPU.CMD on V117 and on V130, with
+`emu/ks10-core-uop/tests/diag.rs` runs SMCPU.CMD on V117, V123 and V130, with
 the pass criteria of "DEC diagnostics on the model". The differences:
 
 - SUBSM gets the left half switches 0. Paging and traps are on, as on a
@@ -1560,7 +1571,7 @@ the pass criteria of "DEC diagnostics on the model". The differences:
 
 **[measured]** 2026-11-29, instructions to the pass criterion:
 
-| Program | V117 | V130 |
+| Program | V117 and V123 | V130 |
 |---|---|---|
 | DSKAA to DSKAG (64 passes) | 34763 to 121483 | 34763 to 121483 |
 | DSKAH (8 passes) | 223427 | 223907 |
@@ -1571,7 +1582,9 @@ the pass criteria of "DEC diagnostics on the model". The differences:
 | DSKEA (`END PASS 1.`) | 4083055 | 4304369 |
 | DSKEC (`END PASS 1.`) | 1232824 | 1340909 |
 
-All 23 programs pass on both microcodes. Tests of the test, 2026-11-29:
+All 23 programs pass on the three microcodes. V117 and V123 give the
+same count for each program. The count is the number of instructions
+of the program, so it changes only if the program takes another path. Tests of the test, 2026-11-29:
 
 - Without the page fail of a write test to a page that is not writable
   (`Machine::page_fails`, DPM6 E41), DSKEC printed an error message on
