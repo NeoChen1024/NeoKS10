@@ -226,6 +226,19 @@ $(BUILD_DIR)/tb/ks10/tb_ks10_load_c%: $(KS10_TB_DEPS)
 # drives it with --sim through the protocol of plio::sim. Cargo builds the
 # program at each run, as the library of the C interface.
 KS10_SYS_CLOCKS ?= 2 3 4
+# The register BUILD of the Verilator builds; a bitstream has its commit.
+KS10_SIM_BUILD = 5eed0001
+# The guest memory alone (tb/ks10/tb_ks10_gmem.cpp): the times of its
+# answers and its data, with a fill word that is not 0.
+TB_KS10_GMEM = $(BUILD_DIR)/tb/ks10/tb_ks10_gmem
+KS10_GMEM_FILL = 123456789
+$(TB_KS10_GMEM): rtl/ks10/ks10_gmem.sv tb/ks10/tb_ks10_gmem.cpp
+	mkdir -p $(BUILD_DIR)/tb/ks10/obj_gmem
+	$(NICE) $(VERILATOR) --cc --exe --build -j 0 -Wall --top-module ks10_gmem \
+	    -GFILL_WORD=36\'h$(KS10_GMEM_FILL) -GWORDS=16384 \
+	    -Mdir $(BUILD_DIR)/tb/ks10/obj_gmem -o ../tb_ks10_gmem \
+	    -CFLAGS -O1 -CFLAGS -std=c++17 -CFLAGS -DFILL_WORD=0x$(KS10_GMEM_FILL)ull \
+	    -CFLAGS -DWORDS=16384 rtl/ks10/ks10_gmem.sv tb/ks10/tb_ks10_gmem.cpp
 TB_KS10_SYS = $(foreach c,$(KS10_SYS_CLOCKS),$(foreach f,$(KS10_FILLS),$(BUILD_DIR)/tb/ks10/tb_ks10_sys_c$(c)_f$(f)))
 KS10_PL = emu/target/release/ks10-pl
 $(KS10_PL): FORCE
@@ -234,7 +247,7 @@ $(BUILD_DIR)/tb/ks10/tb_ks10_sys_c%: $(KS10_SYS_RTL) rtl/gen/ks10_cram.mem rtl/g
                                      tb/ks10/tb_ks10_sys.cpp tb/gen/regmap.h
 	mkdir -p $(BUILD_DIR)/tb/ks10/obj_sys_c$*
 	$(NICE) $(VERILATOR) --cc --exe --build -j 0 -Wall --top-module ks10_sys \
-	    -GCYCLE_CLOCKS=$(call ks10_c,$*) -GFILL=40\'h$(call ks10_f,$*) -GBUILD=32\'h5EED0001 \
+	    -GCYCLE_CLOCKS=$(call ks10_c,$*) -GFILL=40\'h$(call ks10_f,$*) -GBUILD=32\'h$(KS10_SIM_BUILD) \
 	    -Mdir $(BUILD_DIR)/tb/ks10/obj_sys_c$* -o ../tb_ks10_sys_c$* \
 	    -CFLAGS -O1 -CFLAGS -std=c++17 -CFLAGS -DKS10_FILL=0x$(call ks10_f,$*)ull \
 	    -CFLAGS -DKS10_CYCLE_CLOCKS=$(call ks10_c,$*) $(KS10_SYS_RTL) tb/ks10/tb_ks10_sys.cpp
@@ -247,7 +260,7 @@ $(BUILD_DIR)/tb/ks10/tb_ks10_sys_c%: $(KS10_SYS_RTL) rtl/gen/ks10_cram.mem rtl/g
 # microwords; the random microwords also run on the other builds, where
 # the load replaces the ITS microcode.
 cosim: $(TB_CORE) $(TB_HIST4) $(TB_HIST1) $(TB_KS10) $(TB_KS10_LOAD) $(KS10_CASES) $(KS10_SCOPE_CASES) \
-       $(TB_KS10_SYS) $(KS10_PL)
+       $(TB_KS10_SYS) $(KS10_PL) $(TB_KS10_GMEM)
 	for s in $(COSIM_SEEDS); do \
 	    $(NICE) $(TB_HIST4) --banks 4 --seed $$s || exit 1; \
 	    $(NICE) $(TB_HIST1) --banks 1 --seed $$s || exit 1; \
@@ -279,6 +292,7 @@ cosim: $(TB_CORE) $(TB_HIST4) $(TB_HIST1) $(TB_KS10) $(TB_KS10_LOAD) $(KS10_CASE
 	    $(NICE) $$t --fuzz $$(( $(KS10_FUZZ_RUNS) + 1 )) --runs $(KS10_FUZZ_RUNS) \
 	        --limit $(KS10_FUZZ_LIMIT) --min-cycles $(KS10_FUZZ_MIN) || exit 1; \
 	done
+	for s in $(KS10_SEEDS); do $(NICE) $(TB_KS10_GMEM) --seed $$s || exit 1; done
 	$(MAKE) --no-print-directory cosim-sys-quick
 
 # The system of step R1c on its Verilator model, in each build: the
@@ -287,7 +301,7 @@ cosim: $(TB_CORE) $(TB_HIST4) $(TB_HIST1) $(TB_KS10) $(TB_KS10_LOAD) $(KS10_CASE
 # speed; every eighth case in step mode, also after a load of the control
 # RAM and with 5 wait clocks of the memory; each scope case; and the I/O
 # case as a normal case, which must fail.
-SYS_RUN = $(NICE) $(abspath $(KS10_PL)) cases --sim
+SYS_RUN = $(NICE) $(abspath $(KS10_PL)) cases --build $(KS10_SIM_BUILD) --sim
 SYS_LOG = $(BUILD_DIR)/tb/ks10/sys.log
 cosim-sys-quick: $(TB_KS10_SYS) $(KS10_PL) $(KS10_CASES)
 	for t in $(TB_KS10_SYS); do \
@@ -309,11 +323,13 @@ cosim-sys-quick: $(TB_KS10_SYS) $(KS10_PL) $(KS10_CASES)
 	    grep -q "^NOT RUN \[IORDI\]" $(SYS_LOG) || { tail -n 5 $(SYS_LOG); exit 1; }; \
 	done
 
-# The full sessions of ks10-pl on the Verilator model of each build of the
+# The sessions of ks10-pl on the Verilator model of each build of the
 # bitstreams: both passes over all cases, with 0 and 5 wait clocks of the
-# memory, and after a load of the control RAM. The output of a session is
-# the expected text of the same session on the board:
-# build/tb/ks10/sys-c<CYCLE_CLOCKS>_f<FILL>-w<WAIT>.txt and -load.txt.
+# memory, and after a load of the control RAM; and each scope case after
+# every eighth case. The output of a session is the expected text of the
+# same session on the board (docs/pl-core.md, "Step R1c"):
+# build/tb/ks10/sys-c<CYCLE_CLOCKS>_f<FILL>-w<WAIT>.txt, -load.txt,
+# -iordi.txt and -wrhsb.txt.
 cosim-sys: $(TB_KS10_SYS) $(KS10_PL)
 	for t in $(TB_KS10_SYS); do \
 	    b=$${t##*tb_ks10_sys_}; \
@@ -324,6 +340,12 @@ cosim-sys: $(TB_KS10_SYS) $(KS10_PL)
 	    done; \
 	    o=$(BUILD_DIR)/tb/ks10/sys-$$b-load.txt; \
 	    $(SYS_RUN) $$t --load-cram > $$o || { tail -n 20 $$o; exit 1; }; \
+	    tail -n 1 $$o; \
+	    o=$(BUILD_DIR)/tb/ks10/sys-$$b-iordi.txt; \
+	    $(SYS_RUN) $$t --quick --scope-case IORDI > $$o || { tail -n 20 $$o; exit 1; }; \
+	    tail -n 1 $$o; \
+	    o=$(BUILD_DIR)/tb/ks10/sys-$$b-wrhsb.txt; \
+	    $(SYS_RUN) $$t --quick --scope-case WRHSB > $$o || { tail -n 20 $$o; exit 1; }; \
 	    tail -n 1 $$o; \
 	done
 

@@ -49,9 +49,10 @@ module ks10_gmem #(
   logic we_q = 1'b0;
   logic [35:0] wd_q = '0;
 
-  logic in_mem, in_model;
+  logic in_mem, in_model, take;
   assign in_mem = 32'(a_q) < WORDS;
   assign in_model = 32'(a_q) < NXM_WORDS;
+  assign take = state == IDLE && mem_req;
 
   assign mem_ack = state == ACK;
   assign nxm = state == ACK && !in_model;
@@ -76,8 +77,11 @@ module ks10_gmem #(
   logic [4:0] first;
   assign first = 5'(wait_clocks) + (mem_we || mem_address[21:AW] != '0 ? 5'd0 : 5'd3);
 
+  // The data register is 0 from the clock after the request of a word
+  // outside the memory, so that its answer 1 clock after the request has
+  // data 0.
   always_ff @(posedge clk) begin
-    mem_rdata <= in_mem ? a_dout : 36'h0;
+    mem_rdata <= (take ? mem_address[21:AW] == '0 : in_mem) ? a_dout : 36'h0;
     case (state)
       IDLE:
       if (mem_req) begin

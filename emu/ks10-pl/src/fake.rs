@@ -9,7 +9,8 @@
 //! so STATUS.RUNNING is always 0 when the driver reads it. Its scope bits
 //! come from the record of the model: bit 1 for an I/O cycle or a device
 //! event, bit 2 and NXM when NXM ERR of the model (a latch of the record)
-//! goes to 1, bit 5 for a processor write from MEM_WORDS to 1777777.
+//! goes to 1, bit 5 for a processor write from MEM_WORDS to 1777777; a
+//! fault can add a scope bit.
 
 use ks10_core_uop::alu::W40;
 use ks10_core_uop::cram::{Microword, ram_mask};
@@ -32,6 +33,8 @@ pub enum Target {
     Signature,
     RamFile(usize),
     Guest(usize),
+    /// A scope bit of the core that no event of the model gives.
+    Scope,
 }
 
 /// One bit of `target`, flipped in what the fake reports: at microcycle
@@ -249,6 +252,9 @@ impl FakeKs10 {
             self.nxm = true;
         } else if u.writes & 2 != 0 && u.mem_address as usize >= MEM_WORDS {
             self.scope |= 0o40;
+        }
+        if let Some(b) = self.active(Target::Scope) {
+            self.scope |= 1 << b;
         }
         if self.scope != 0 {
             Some(cause::SCOPE)

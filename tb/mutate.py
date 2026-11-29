@@ -18,6 +18,8 @@ Usage: mutate.py --module NAME [--count N] [--seed S] [--jobs J] [--match REGEX]
   tb/ks10/tb_ks10_sys.cpp, built twice (CYCLE_CLOCKS 2 with the fill
   a5a5a5a5a5, CYCLE_CLOCKS 3 with the fill 0): its selftest (seed 1), then
   a session of emu/target/release/ks10-pl on it (--quick, both passes).
+  For ks10_gmem, the testbench of the memory alone (tb/ks10/tb_ks10_gmem.cpp,
+  seeds 1 to 3) runs first.
   The test of the other modules of rtl/ks10 is the co-simulation tb/ks10/tb_ks10.cpp, built
   twice: CYCLE_CLOCKS 1 with the fill a5a5a5a5a5, and CYCLE_CLOCKS 3 with
   the fill 0. First all cases of build/tb/ks10/cases.txt (seed 1); for a
@@ -81,6 +83,7 @@ KS10_SYS_MODULES = ("ks10_regs", "ks10_gmem", "ks10_sig", "ks10_sys")
 KS10_SYS_RTL = (["rtl/gen/regmap_pkg.sv", "rtl/gen/ks10_sig_pkg.sv"] + KS10_RTL
                 + [f"rtl/ks10/{m}.sv" for m in KS10_SYS_MODULES])
 KS10_SYS_BUILDS = ((2, "a5a5a5a5a5"), (3, "0000000000"))
+GMEM_FILL = "123456789"  # KS10_GMEM_FILL of the Makefile
 KS10_PL = ROOT / "emu/target/release/ks10-pl"
 KS10_CASES = "build/tb/ks10/cases.txt"
 CAPI_LIB = ROOT / "emu/target/release/libks10_capi.a"
@@ -188,6 +191,22 @@ def test_ks10_sys_mutant(module, text, workdir):
         (tree / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / rel, tree / rel)
     (tree / f"rtl/ks10/{module}.sv").write_text(text)
+    if module == "ks10_gmem":
+        shutil.copy(ROOT / "tb/ks10/tb_ks10_gmem.cpp", tree / "tb/ks10")
+        rc, out = run(["nice", "-n", "19", "verilator", "--cc", "--exe", "--build", "-j", "2",
+                       "-Wno-fatal", "--top-module", "ks10_gmem", f"-GFILL_WORD=36'h{GMEM_FILL}",
+                       "-GWORDS=16384", "-Mdir", "obj_gmem", "-o", "../tb_ks10_gmem", "-CFLAGS", "-O1",
+                       "-CFLAGS", "-std=c++17", "-CFLAGS", f"-DFILL_WORD=0x{GMEM_FILL}ull",
+                       "-CFLAGS", "-DWORDS=16384", "rtl/ks10/ks10_gmem.sv", "tb/ks10/tb_ks10_gmem.cpp"],
+                      tree, 600)
+        if rc != 0:
+            return "invalid: does not compile"
+        for s in COSIM_SEEDS:
+            rc, out = run(["./tb_ks10_gmem", "--seed", str(s)], tree, 120)
+            if rc != 0:
+                first = next((l for l in out.splitlines() if l.startswith("FAIL")), out[-200:])
+                return f"killed: tb_ks10_gmem seed {s}: {first.strip()}" if rc is not None \
+                    else "killed: tb_ks10_gmem timeout"
     for clocks, fill in KS10_SYS_BUILDS:
         name = f"tb_ks10_sys_c{clocks}_f{fill}"
         rc, out = run(["nice", "-n", "19", "verilator", "--cc", "--exe", "--build", "-j", "2",

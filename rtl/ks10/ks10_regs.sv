@@ -27,8 +27,12 @@
 //     clock of a port write.
 //
 // The core has no reset (decision 14 of docs/pl-core.md). The PL reset
-// `rst` clears the AXI state and the registers of the run control; it does
-// not end a microcycle in progress.
+// `rst` clears the registers of the run control; it does not end a
+// microcycle in progress. It does not clear the AXI state: the master of
+// M_AXI_GP0 does not reset with the PL, so the slave must not lose a
+// request. While `rst` is 1, ARREADY, AWREADY and WREADY are 0: a new
+// request or a write beat waits for the end of the reset, and the R or B
+// answer of a request in progress still comes.
 
 // yosys reads a package import only at the level of the file.
 /* verilator lint_off IMPORTSTAR */
@@ -169,9 +173,9 @@ module ks10_regs #(
     logic [19:0] wa_q = '0;
     logic [31:0] wd_q = '0;
 
-    assign arready = st == S_IDLE;
-    assign awready = st == S_IDLE && !arvalid;
-    assign wready  = st == S_WDATA;
+    assign arready = !rst && st == S_IDLE;
+    assign awready = !rst && st == S_IDLE && !arvalid;
+    assign wready  = !rst && st == S_WDATA;
     assign bvalid  = st == S_WRESP;
     assign rvalid  = st == S_RDATA;
     assign rlast   = rleft == 4'd0;
@@ -202,24 +206,15 @@ module ks10_regs #(
 
     always_ff @(posedge clk) begin
         wv_q <= 1'b0;
-        if (rst) begin
-            st    <= S_IDLE;
-            ra    <= '0;
-            wa    <= '0;
-            rleft <= '0;
-            rwait <= '0;
-            rid   <= '0;
-            bid   <= '0;
-            rdata <= '0;
-        end else case (st)
+        case (st)
             S_IDLE:
-                if (arvalid) begin
+                if (arvalid && arready) begin
                     ra    <= {araddr[19:2], 2'b00};
                     rleft <= arlen;
                     rid   <= arid;
                     rwait <= 3'(FETCH - 1);
                     st    <= S_RFETCH;
-                end else if (awvalid) begin
+                end else if (awvalid && awready) begin
                     wa  <= {awaddr[19:2], 2'b00};
                     bid <= awid;
                     st  <= S_WDATA;
@@ -249,7 +244,7 @@ module ks10_regs #(
                     end
                 end
             S_WDATA:
-                if (wvalid) begin
+                if (wvalid && wready) begin
                     wv_q <= 1'b1;
                     wa_q <= wa;
                     wd_q <= wdata & bmask;

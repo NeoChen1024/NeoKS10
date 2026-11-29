@@ -12,7 +12,9 @@
 //!
 //! A difference or a NOT RUN ends the sequence: the state of the core no
 //! longer follows the model. The text output is the same on the board and
-//! on the Verilator model of the same build; times go to the second writer.
+//! on the Verilator model of the same design. The value of BUILD and the
+//! times go to the second writer: BUILD differs between the bitstream and
+//! the Verilator model (`Options::build` checks it).
 
 use std::collections::VecDeque;
 use std::fmt::Write as _;
@@ -79,6 +81,9 @@ pub struct Options {
     /// A scope case at the end of the list of normal cases: the session
     /// must not pass (the check that NOT RUN fails).
     pub scope_as_normal: Option<ScopeCase>,
+    /// The expected value of the register BUILD: the session refuses a
+    /// core with another value.
+    pub build: Option<u32>,
 }
 
 impl Default for Options {
@@ -93,6 +98,7 @@ impl Default for Options {
             mem_wait: 0,
             scope_case: None,
             scope_as_normal: None,
+            build: None,
         }
     }
 }
@@ -168,8 +174,11 @@ impl<R: Regs> Pair<'_, R> {
     }
 
     /// The scope checks of a stop of the core after the microcycle `u` of
-    /// the model.
-    fn scope(&self, u: &UCycle, st: &Status) -> Step<()> {
+    /// the model; `before` is the microcycle of the model before it. The
+    /// expected scope bit of a scope case is the end of that case only if
+    /// the model has the same event in the same microcycle
+    /// ([`model_scope`]).
+    fn scope(&self, before: &UCycle, u: &UCycle, st: &Status) -> Step<()> {
         if st.scope & 0o40 != 0 {
             return Err(End::NotRun(format!(
                 "microcycle {}: a word outside the guest memory of the board",
@@ -184,8 +193,13 @@ impl<R: Regs> Pair<'_, R> {
         }
         let model_out = in_scope(u).err();
         if model_out.is_some() || st.scope != 0 {
+            let nxm_text = if model_scope(before, u) & 0o4 != 0 {
+                "; NXM ERR of the model rises"
+            } else {
+                ""
+            };
             let text = format!(
-                "microcycle {}: scope {:02o} of the core{}",
+                "microcycle {}: scope {:02o} of the core{}{nxm_text}",
                 u.cycles,
                 st.scope,
                 model_out.map_or(String::new(), |t| format!("; {t}"))
@@ -193,6 +207,16 @@ impl<R: Regs> Pair<'_, R> {
             if let Some(bit) = self.expect_scope
                 && st.scope & bit != 0
             {
+                if model_scope(before, u) & bit == 0 {
+                    return Err(self.differ(
+                        u,
+                        format!(
+                            "scope {:02o} of the core; the model has no {} in this microcycle",
+                            st.scope,
+                            scope_event(bit)
+                        ),
+                    ));
+                }
                 return Err(End::Scope(text));
             }
             return Err(End::NotRun(text));
@@ -202,9 +226,10 @@ impl<R: Regs> Pair<'_, R> {
 
     /// One microcycle on both, with each field compared.
     fn step_both(&mut self) -> Step<UCycle> {
+        let before = self.last;
         let u = self.model_step()?;
         let st = self.core.step().map_err(|e| self.differ(&u, e))?;
-        self.scope(&u, &st)?;
+        self.scope(&before, &u, &st)?;
         let c = self.core.read_state().map_err(|e| self.differ(&u, e))?;
         if let Err(d) = compare(&u, &c) {
             return Err(self.differ(
@@ -351,8 +376,9 @@ impl<R: Regs> Pair<'_, R> {
         let st = self.core.run(CASE_LIMIT).map_err(End::Differ)?;
         // The model: the same stop rule, with the scope checks.
         let mut model_end = None;
+        let mut before = self.last;
         for _ in 0..CASE_LIMIT {
-            let before = self.last;
+            before = self.last;
             let u = self.model_step()?;
             self.last = u;
             if let Err(t) = in_scope(&u) {
@@ -365,7 +391,7 @@ impl<R: Regs> Pair<'_, R> {
         }
         let u = self.last;
         if st.cause == rm::status::cause::SCOPE || model_end.is_some() {
-            self.scope(&u, &st)?;
+            self.scope(&before, &u, &st)?;
             return Err(End::NotRun(format!(
                 "microcycle {}: the model leaves the scope{}, the core stops with {}",
                 u.cycles,
@@ -412,9 +438,7 @@ impl<R: Regs> Pair<'_, R> {
         let entries = &trace[trace.len() - n..];
         for (k, (e, (u, s))) in entries.iter().zip(self.history.iter()).enumerate() {
             if e[3] != *s {
-                let w0 = u.upc | u.sp << 12 | u.writes << 16 | u.csl << 20 | (u.e603 & 1) << 28;
-                let w1 = u.dp.get() as u32;
-                let w2 = (u.dp.get() >> 32) as u32 | u.mem_address << 4;
+                let [w0, w1, w2, _] = trace_entry(u, *s);
                 let mut t = format!(
                     "SIGNATURE at the halt: model {:08x} core {core_sig:08x}; the trace differs first at microcycle {} upc {:04o}",
                     self.chain,
@@ -563,7 +587,8 @@ fn load_cram<R: Regs>(core: &mut PlCore<R>, out: &mut dyn Write) -> Result<bool,
 }
 
 /// A session of `ks10-pl cases`. `out` gets the text that must be the same
-/// on the board and on the Verilator model; `times` gets the wall times.
+/// on the board and on the Verilator model; `times` gets BUILD and the wall
+/// times.
 pub fn run<R: Regs>(
     core: &mut PlCore<R>,
     opts: &Options,
@@ -580,14 +605,22 @@ pub fn run<R: Regs>(
             u8::from(st.fresh)
         ));
     }
+    if let Some(b) = opts.build
+        && b != info.build
+    {
+        return Err(format!(
+            "BUILD {:08x}, not {b:08x}: load the bitstream of that build",
+            info.build
+        ));
+    }
     let fill = FILLS
         .into_iter()
         .find(|f| f.get() == info.fill)
         .ok_or_else(|| format!("FILL {:o} is not a fill of the tests", info.fill))?;
+    let _ = writeln!(times, "BUILD {:08x}", info.build);
     let _ = writeln!(
         out,
-        "ks10-pl cases: BUILD {:08x} CYCLE_CLOCKS {} FILL {:o} MEM_WORDS {:o} MEM_WAIT {} passes {}{}",
-        info.build,
+        "ks10-pl cases: CYCLE_CLOCKS {} FILL {:o} MEM_WORDS {:o} MEM_WAIT {} passes {}{}",
         info.cycle_clocks(),
         info.fill,
         info.mem_words,
@@ -791,7 +824,9 @@ impl<R: Regs> Pair<'_, R> {
                 cause_name(st.cause)
             )));
         }
+        let mut before = self.last;
         while self.last.cycles < cycles {
+            before = self.last;
             let u = self.model_step()?;
             self.last = u;
             if self.last.cycles < cycles && in_scope(&u).is_err() {
@@ -802,7 +837,56 @@ impl<R: Regs> Pair<'_, R> {
             }
         }
         let u = self.last;
-        self.scope(&u, &st)?;
+        // The core ran the microcycles before the stop as the model did: the
+        // entry of the trace of the microcycle before the stop (its record
+        // gives the address of the word of the stop).
+        let trace = self.core.trace();
+        let n = self.history.len();
+        if n >= 2 && trace.len() >= 2 {
+            let (m, chain) = self.history[n - 2];
+            let want = trace_entry(&m, chain);
+            let got = trace[trace.len() - 2];
+            if got != want {
+                return Err(End::Differ(format!(
+                    "the trace of microcycle {} before the scope stop: model {:08x?} core {got:08x?}",
+                    m.cycles, want
+                )));
+            }
+        }
+        self.scope(&before, &u, &st)?;
         Ok(0)
+    }
+}
+
+/// The entry of the trace of the microcycle `u` with the signature `chain`
+/// after it (decision 23; ks10_sig).
+fn trace_entry(u: &UCycle, chain: u32) -> [u32; 4] {
+    [
+        u.upc | u.sp << 12 | u.writes << 16 | u.csl << 20 | (u.e603 & 1) << 28,
+        u.dp.get() as u32,
+        (u.dp.get() >> 32) as u32 | u.mem_address << 4,
+        chain,
+    ]
+}
+
+/// The scope bits of the core that an event of the model in the microcycle
+/// `u` gives: bit 1 for an I/O cycle or a device event ([`in_scope`]), bit
+/// 2 when NXM ERR (bit 6 of the latches of the record) goes from 0 to 1.
+fn model_scope(before: &UCycle, u: &UCycle) -> u32 {
+    const NXM_ERR: u32 = 1 << 6;
+    let io = if in_scope(u).is_err() { 0o2 } else { 0 };
+    let nxm = if u.latches & NXM_ERR != 0 && before.latches & NXM_ERR == 0 {
+        0o4
+    } else {
+        0
+    };
+    io | nxm
+}
+
+fn scope_event(bit: u32) -> &'static str {
+    match bit {
+        0o2 => "I/O cycle or device event",
+        0o4 => "rise of NXM ERR",
+        _ => "event for this scope bit",
     }
 }

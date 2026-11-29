@@ -823,7 +823,7 @@ Results for the design **[estimate]**:
   `KS10_CYCLE_CLOCKS`. Its memory answers after a random number of clocks
   from the seed. The case list comes from the Rust side
   (`emu/ks10-core-uop/examples/cosim_cases.rs`), from the same file as
-  the test of the model (`tests/common/cases.rs`). It adds RDTIME, which
+  the test of the model (`emu/ks10-core-uop/src/cases.rs`). It adds RDTIME, which
   the test of the model does not compare with `ks10-core-soft`: its
   result depends on the time base. `make cosim` writes the case files and
   links the testbenches again when the model changes.
@@ -849,9 +849,10 @@ Results for the design **[estimate]**:
   leave the scope of R1: an I/O read (IORDI), and a halt status block at
   the nonexistent address 2000000 (WRHSB). Each build must end the first
   with scope bit 1 and the second with scope bit 2
-  (`tb_ks10 --expect-scope`). A run of IORDI without that option must
-  fail. If the core asks for a nonexistent address without scope bit 2,
-  the run differs.
+  (`tb_ks10 --expect-scope`). The model must have the same event in the
+  same microcycle: an I/O cycle for bit 1, and NXM ERR going to 1 for
+  bit 2. A run of IORDI without that option must fail. If the core asks
+  for a nonexistent address without scope bit 2, the run differs.
 - **On the board.** `neoks10 run --cpu pl` records a run; the replay on
   `uop` must give the same CTY output and the same instruction count.
 
@@ -1049,13 +1050,19 @@ the checks on the host of this section.
   answers each one. It has the run control (CTRL.RUN, STEP, STOP,
   HALT_NOW, TICK, RUN_LIMIT), the stop causes, the ports of the state, the
   reads of the state after the last microcycle (`S_*`), and the interrupt.
+  The PL reset clears the run control, and it does not end a request
+  (2026-11-30). While the reset is 1, the block takes no read address,
+  write address or write beat; a request in progress gets its answer.
+  Reason: the master of M_AXI_GP0 does not reset with the PL, and a
+  request without an answer stops the PS.
 - `ks10_core`: the core of step R1, with the read ports of decision 22.
 - `ks10_gmem`: 16 Ki words of guest memory in block RAM, with the fill
   word in each word at power on. It answers a read 4 clocks after the
   request and a write 1 clock after it, each from a register, plus
   `MEM_WAIT` clocks. A word from 40000 to 1777777 (octal) gets an answer
   without data and `STATUS.SCOPE` bit 5; a word at 2000000 or above gets
-  `STATUS.NXM`.
+  `STATUS.NXM`. An answer without data comes 1 clock after the request,
+  plus `MEM_WAIT` clocks, with data 0, and a write to such a word is lost.
 - `ks10_sig`: the signature and the trace (decision 23).
 
 FCLK0 at 100 MHz clocks all of it (decision 1). The design has no HP port.
@@ -1084,14 +1091,22 @@ memory clocks, and a word of the long form 2 × CYCLE_CLOCKS + 1 clocks
   signature differs, the trace gives the first microcycle that differs.
   After each pass, it compares the whole RAM file and the guest memory.
   The console actions of a case are those of `tb/ks10/tb_ks10.cpp`.
+  With `--scope-case IORDI` or `WRHSB`, that case runs last and must end
+  with its scope bit (1 or 2). The model must have the same event in the
+  same microcycle, as in `tb_ks10 --expect-scope`. In pass `fast`, the
+  entry of the trace of the microcycle before the stop must also be
+  equal.
 - `dry-run`: the session on a model of the block (`FakeKs10`), without the
   PL.
 
 `--sim TB` drives the Verilator model `tb/ks10/tb_ks10_sys.cpp` in place
-of the board, through the same trait `plio::Regs`. The text on standard
-output is the same for the board and for the model of the same build;
-the times go to standard error. `make cosim-sys` writes the expected text
-of each session into `build/tb/ks10/`.
+of the board, through the same trait `plio::Regs`. The text that `cases`
+writes on standard output is the same for the board and for the model of
+the same `CYCLE_CLOCKS` and fill. `BUILD` differs: it is the commit in a
+bitstream and `5eed0001` in the model. So `cases` writes `BUILD` and the
+times to standard error, and `--build HEX` refuses a core with another
+value. `make cosim-sys` writes the expected text of each session into
+`build/tb/ks10/`.
 
 **The sequence.** `ks10-pl dry-run` runs both passes of all 415 cases in
 sequence for each fill **[measured]** 2026-11-29: no case leaves the scope
@@ -1107,13 +1122,68 @@ microcycles after the 642 microcycles of the power-up.
   10 microcycles of the long form. Random microwords: 800 runs in each
   build and set, no difference (fill 0, seeds 1 to 800: 1 461 433
   microcycles, 79 435 of the long form). Each microcycle takes the
-  clocks of decision 26. Then the quick system runs: the selftest of
-  `tb_ks10_sys` (246 checks, 2 seeds) and the sessions of `ks10-pl`, in
-  each of the 6 builds.
-- `make cosim-sys`: 18 sessions (CYCLE_CLOCKS 2, 3 and 4, both fills, 0
-  and 5 wait clocks, and after a load of the control RAM), each 830
-  cases equal (both passes of 415 cases), none NOT RUN.
-- `make formal MODULE=ks10_regs`: prove PASS, cover PASS.
+  clocks of decision 26. IORDI and WRHSB end with their scope bit and the
+  same event of the model in each build. The testbench of the guest
+  memory: 20 000 requests for each of the seeds 1 to 3, each answer at
+  its time. Then the quick system runs: the selftest of `tb_ks10_sys`
+  (2 seeds) and the sessions of `ks10-pl`, in each of the 6 builds.
+- `make cosim-sys`: 30 sessions in the 6 builds (CYCLE_CLOCKS 2, 3 and
+  4, both fills). The sessions with 0 and 5 wait clocks and after a load
+  of the control RAM have 830 cases equal each (both passes of 415
+  cases), none NOT RUN. The sessions of IORDI and WRHSB have 104 cases
+  equal each, and the scope case ends as expected.
+- `make formal MODULE=ks10_regs`: prove PASS, cover PASS. The proof has
+  no bound on the length of a microcycle, and the PL reset can come in
+  any clock.
+
+**Mutants** **[measured]** 2026-11-30 (`tb/mutate.py` of `make mutate`,
+mutation seed 1). A mutant of a system module runs the selftest of
+`tb_ks10_sys` and a session `ks10-pl cases --quick`, in the builds with
+`CYCLE_CLOCKS` 2 and the fill `a5a5a5a5a5`, and with 3 and the fill 0.
+For `ks10_gmem`, the testbench of the memory alone
+(`tb/ks10/tb_ks10_gmem.cpp`, seeds 1 to 3) runs first. The other modules
+run the co-simulation of step R1b. "Lines" names the mutated lines
+(`--match`).
+
+| Module | Lines | Mutants | Killed | Surviving |
+|---|---|---|---|---|
+| `ks10_regs` | PL reset of the AXI handshakes, `strobe` | 17 of 17 | 16 | 1 (killed in the next row) |
+| `ks10_regs` | `awready`, `start_pending` | 9 of 9 | 7 | 2 |
+| `ks10_regs` | all | 20 of 225 | 16 | 4 |
+| `ks10_gmem` | all | 24 of 24 | 19 | 5 |
+| `ks10_sig` | all | 3 of 3 | 1 | 2 |
+| `ks10_seq` | read, write and long form (decisions 26 and 27) | 20 | 14 | 6 |
+| `ks10_core` | the register of the long form | 20 | 17 | 3 |
+| `ks10_ramfile` | the read port of the PS | 3 of 3 | 3 | 0 |
+
+`ks10_dbus` has no mutable operator in the lines of decision 26. The
+surviving mutants have no effect that the design defines:
+
+- Power-on values that the design loads before each use: `ra`, `wa` and
+  `hold_clocks` of `ks10_regs` (a read of RUN_CLOCKS_HI before a read of
+  RUN_CLOCKS_LO has no defined value); `a_q`, `we_q`, `wd_q` and `count`
+  of `ks10_gmem`; the register of the long form of `ks10_core`; the
+  registers of `ks10_seq` that the step loads.
+- `start_pending` set to 1 by the PL reset or at the end of a run in
+  `ks10_regs`. The PL reset and the end of a run clear RUNNING. Only
+  `step` and the end of a run read `start_pending`, both with RUNNING 1,
+  and an accepted start sets it.
+- `v64` of `ks10_regs` without a 64-bit offset: the read register then
+  takes the other multiplexer.
+- `take` of `ks10_gmem` as `state == IDLE || mem_req`: the core holds the
+  address until the answer, so the data register gets the same value.
+- The power-on contents of the trace and its power-on pointer in
+  `ks10_sig`: the PS reads the trace relative to the pointer, and only the
+  last min(MICROCYCLES, 1024) entries are defined (`spec/regmap.toml`).
+- `mem_we = last | wq` in `ks10_seq`: no word reads and writes.
+
+The tests that kill the new behaviour: the selftest of `tb_ks10_sys`
+checks the AXI handshakes during and after a PL reset, FRESH after the
+first write of each of the 7 ports from a new power on, and the clocks of
+a run against the rule of "The run control". From one power on, 640
+microcycles in one run must take 639 clocks fewer than 640 steps. The
+testbench of the memory checks the time of each answer, its data and
+`nxm` and `range` against the description of `ks10_gmem`.
 
 **Timing** **[measured]** 2026-11-30. Method: `make synth-ks10` with
 `KS10_SYNTH_CLOCKS` 3, 2 and 4, Vivado 2025.2.1, `xc7z020clg400-1`,
@@ -1149,13 +1219,33 @@ guest memory are in `paths_ps.rpt`.
 - Resources (3 clocks, fill 0): 5496 LUTs (1636 of them distributed RAM),
   10.3 % of the part.
 
-**On the board.** Not run yet. The bitstream is
-`build/fpga/ks10-c3-f0000000000/ks10-c3-f0000000000.bit` of `make synth`.
-Each session starts with a new load of the bitstream: first `info`,
-`rom` and `cases`, then `cases --load-cram`, and one session for each
-scope case. The output of each session must be the text of the same
-session of `make cosim-sys` (`build/tb/ks10/sys-c3_f0000000000-w0.txt`
-and `-load.txt`).
+**On the board.** Not run yet. The procedure:
+
+1. Build the bitstreams from a commit with no changes: `make synth`. Its
+   first 8 hexadecimal digits are `BUILD` (B below). Then run
+   `make cosim-sys` and `make cross`. The program is
+   `emu/target/armv7-unknown-linux-musleabihf/release/ks10-pl`. Copy it
+   to the board.
+2. Before each session, load the bitstream with `jtag/load.sh` of the
+   board repository: `sh 3rdparty/PYNQ-Z2/jtag/load.sh
+   build/fpga/ks10-c3-f0000000000/ks10-c3-f0000000000.bit`. A session
+   needs the core at its power on (decision 21).
+3. Run each session on the board as root. Save the standard output, and
+   compare it with `diff` against the file of `make cosim-sys`. The two
+   texts must be equal, and the exit status must be 0.
+
+| Session (after a new load) | Expected text in `build/tb/ks10/` |
+|---|---|
+| `ks10-pl info --build B`, then `ks10-pl cases --build B` | `sys-c3_f0000000000-w0.txt` (for `cases`) |
+| `ks10-pl cases --build B --mem-wait 5` | `sys-c3_f0000000000-w5.txt` |
+| `ks10-pl cases --build B --load-cram` | `sys-c3_f0000000000-load.txt` |
+| `ks10-pl cases --build B --quick --scope-case IORDI` | `sys-c3_f0000000000-iordi.txt` |
+| `ks10-pl cases --build B --quick --scope-case WRHSB` | `sys-c3_f0000000000-wrhsb.txt` |
+
+`info` has no expected text: its exit status checks `BUILD`, and it must
+show FRESH 1. The bitstream
+`build/fpga/ks10-c3-fa5a5a5a5a5/ks10-c3-fa5a5a5a5a5.bit` then runs the
+same sessions against the files `sys-c3_fa5a5a5a5a5-*.txt`.
 
 ## Plan
 
@@ -1199,4 +1289,8 @@ and `-load.txt`).
 - The path of the state of a checkpoint to the copies in the hardware
   ("Registers", the open item there).
 
-These items are also in [`unknowns.md`](unknowns.md).
+Five of these items are also in [`unknowns.md`](unknowns.md), section
+"The first core in the PL": the timing with 2 clocks, the share of the
+long form, the read of a block RAM in the clock of a write, the speed of
+Verilator and the path of the checkpoint state. The others are work of
+later steps, not unknown values.

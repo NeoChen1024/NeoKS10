@@ -5,30 +5,35 @@
 // The board interface requires that the design answers each request in the
 // register window; a request without an answer stops the PS. These
 // properties show it for any address, length, ID and ready pattern of the
-// master. The outputs of the core, the guest memory and the signature are
-// free, with these assumptions on the core (ks10_seq):
+// master, and for a PL reset at any clock: the master of M_AXI_GP0 does not
+// reset with the PL, so the model of the requests below keeps a request
+// through a reset. The outputs of the core, the guest memory and the
+// signature are free, with these assumptions on the core (ks10_seq):
 //   - busy rises exactly in the clock after `step`, and only then;
-//   - ce comes only while busy, within K clocks of the rise of busy;
+//   - ce comes only while busy, after any number of clocks;
 //   - busy falls in the clock after ce;
 //   - settled is the idle count of ks10_seq: 0 for CYCLE_CLOCKS - 1 clocks
 //     without a microcycle after ce, then 1.
 // Properties:
-//   - AXI: AWREADY and ARREADY when no request is in progress; one request
-//     at a time; each R beat within FETCH + 1 clocks; RID is ARID; RLAST on
-//     beat ARLEN only; BVALID 1 clock after WLAST, BID is AWID; R and B do
-//     not change before READY; OKAY responses.
+//   - AXI: AWREADY and ARREADY when no request is in progress and no PL
+//     reset; no handshake of AR, AW or W during a PL reset; one request at a
+//     time; each R beat within FETCH + 1 clocks; RID is ARID; RLAST on beat
+//     ARLEN only; BVALID 1 clock after WLAST, BID is AWID; R and B do not
+//     change before READY; OKAY responses. These hold also during and
+//     after a PL reset.
 //   - P1: a port write into the core only while RUNNING is 0 and no
 //     microcycle is in progress.
 //   - P2: step only without a microcycle in progress, never in the clock of
 //     a port write; the first step of a run only with settled.
 //   - P3: a run of CTRL.STEP that ends without HALT_NOW and without a PL
 //     reset had exactly one step.
-//   - P4: RUNNING falls at most K + 2 clocks after the clock of a write of
-//     HALT_NOW: (a) in the clock after the beat, the run ends at once if no
-//     microcycle is in progress, else HALT_NOW waits; (b) a waiting HALT_NOW
-//     ends the run in the clock after the end of the microcycle (ce_q);
-//     (c) it waits only while a microcycle is in progress. With the bound K
-//     on a microcycle, these give the bound.
+//   - P4: after a write of HALT_NOW, RUNNING falls in the clock after the
+//     end of the microcycle in progress, or 2 clocks after the beat if no
+//     microcycle is in progress: (a) in the clock after the beat, the run
+//     ends at once if no microcycle is in progress, else HALT_NOW waits;
+//     (b) a waiting HALT_NOW ends the run in the clock after the end of the
+//     microcycle (ce_q); (c) it waits only while a microcycle is in
+//     progress. The proof has no bound on the length of a microcycle.
 //   - P5: CAUSE, NXM and SCOPE do not change while RUNNING stays 0, except by
 //     an accepted start.
 //   - P6: BAD_WRITE rises only in the clock after a write beat while the
@@ -70,7 +75,6 @@ module ks10_regs_formal (
 );
     localparam int FETCH = 5;
     localparam int CC = 3;
-    localparam int K = 4;
 
     logic init = 1'b1, init2 = 1'b1;
     always_ff @(posedge clk) begin
@@ -142,25 +146,23 @@ module ks10_regs_formal (
     assign strobe = cram_we || ram_we || alu_we || flags_we || csl_we || tick || gmem_we;
 
     // ---- The core (ks10_seq) ------------------------------------------------------------
-    logic [3:0] bcnt = '0;   // clocks of the microcycle in progress
     logic [2:0] idle = 3'(CC - 1);
     always_ff @(posedge clk) begin
         if (ce) idle <= '0;
         else if (!busy && idle != 3'(CC - 1)) idle <= idle + 3'd1;
-        bcnt <= busy && !ce ? bcnt + 4'd1 : 4'd0;
     end
     always_comb begin
         if (init) assume(!busy);
         assume(!ce || busy);
-        assume(bcnt < 4'(K) || ce);
         assume(settled == (idle == 3'(CC - 1)));
     end
     always_ff @(posedge clk)
         if (!init) assume(busy == ($past(busy) ? !$past(ce) : $past(step)));
 
     // ---- The master ---------------------------------------------------------------------
+    // The master holds a request until its handshake, also during a PL reset.
     always_ff @(posedge clk)
-        if (!init && !$past(rst)) begin
+        if (!init) begin
             if ($past(arvalid && !arready))
                 assume(arvalid && araddr == $past(araddr) && arid == $past(arid) && arlen == $past(arlen));
             if ($past(awvalid && !awready))
@@ -176,11 +178,9 @@ module ks10_regs_formal (
     logic [3:0]  r_wait = '0;
     logic [1:0]  b_wait = '0;
     logic [19:0] r_addr = '0, w_addr = '0;
+    // A PL reset does not end a request.
     always_ff @(posedge clk)
-        if (rst) begin
-            rd_act <= 1'b0; wr_act <= 1'b0; w_end <= 1'b0;
-            r_wait <= '0; b_wait <= '0; w_beat <= '0;
-        end else begin
+        begin
             if (arvalid && arready) begin
                 rd_act <= 1'b1; r_len <= arlen; r_beat <= '0; r_id <= arid; r_wait <= '0;
                 r_addr <= {araddr[19:2], 2'b00};
@@ -205,7 +205,7 @@ module ks10_regs_formal (
             if (bvalid && bready) begin wr_act <= 1'b0; w_end <= 1'b0; end
         end
     always_comb
-        if (!rst && wvalid && wr_act) assume(wlast == (w_beat == w_len));
+        if (wvalid && wr_act) assume(wlast == (w_beat == w_len));
 
     // ---- The run control ----------------------------------------------------------------
     // A write beat of HALT_NOW to CTRL; the steps of a run.
@@ -244,25 +244,21 @@ module ks10_regs_formal (
 
     // ---- Properties ---------------------------------------------------------------------
     always_comb
-        if (!init && !rst) begin
-            if (!rd_act && !wr_act) assert(arready);
-            if (!rd_act && !wr_act && !arvalid) assert(awready);
+        if (!init) begin
+            // AXI, also during a PL reset.
+            if (rst) assert(!arready && !awready && !wready);
+            if (!rd_act && !wr_act && !rst) assert(arready);
+            if (!rd_act && !wr_act && !arvalid && !rst) assert(awready);
             if (!rd_act) assert(!rvalid);
             if (!wr_act) assert(!wready && !bvalid);
-            if (wr_act && !w_end) assert(wready && !bvalid);
+            if (wr_act && !w_end && !rst) assert(wready);
+            if (wr_act && !w_end) assert(!bvalid);
             if (rd_act || wr_act) assert(!arready && !awready);
             assert(!(rd_act && wr_act));
             assert(r_wait <= 4'(FETCH));
             assert(b_wait <= 2'd1);
             if (rvalid) assert(rid == r_id && rlast == (r_beat == r_len) && rresp == 2'b00);
             if (bvalid) assert(bid == w_id && bresp == 2'b00 && w_end);
-            // P1
-            if (strobe) assert(!running && !busy);
-            // P2
-            if (step) assert(!busy && !strobe);
-            if (step && first) assert(settled);
-            // P7
-            assert(irq == (irq_en0 && !running));
             // P8
             if (rvalid && 32'(r_addr) == ks10_regmap_pkg::MICROCYCLES_HI_OFFSET && exp_ok) assert(rdata == exp_hi);
             // Invariants that tie the AXI state of the block to the model of
@@ -282,16 +278,30 @@ module ks10_regs_formal (
                 assert(rmux == hold_cycles);
             if (d_st == S_RDATA && 32'(d_ra) == ks10_regmap_pkg::MICROCYCLES_HI_OFFSET)
                 assert(rdata == hold_cycles);
+        end
+    always_comb
+        if (!init && !rst) begin
+            // P1
+            if (strobe) assert(!running && !busy);
+            // P2
+            if (step) assert(!busy && !strobe);
+            if (step && first) assert(settled);
+            // P7
+            assert(irq == (irq_en0 && !running));
             // P4c: a HALT_NOW waits only for the end of a microcycle.
             if (halt_now_req && running && !busy) assert(ce_q);
             if (halt_now_req) assert(running);
         end
 
+    // R and B hold until READY, also through a PL reset.
     always_ff @(posedge clk)
-        if (!init && !$past(rst) && !rst) begin
+        if (!init) begin
             if ($past(rvalid && !rready))
                 assert(rvalid && rdata == $past(rdata) && rlast == $past(rlast) && rid == $past(rid));
             if ($past(bvalid && !bready)) assert(bvalid && bid == $past(bid));
+        end
+    always_ff @(posedge clk)
+        if (!init && !$past(rst) && !rst) begin
             // P3
             if ($past(running) && !running && $past(step_mode) && !$past(hn_seen)
                 && !$past(rst_seen))

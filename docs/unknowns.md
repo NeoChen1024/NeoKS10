@@ -231,6 +231,11 @@ then, the model takes each value as a parameter, or stops.
   the PS to the same word: Verilator does not model it. The design does
   not use the value ([`pl-core.md`](pl-core.md), decision 22); the run
   on the board covers it.
+- **Design open.** The share of the microcycles of the long form in the
+  ITS boot ([`pl-core.md`](pl-core.md), decision 26). Each takes
+  CYCLE_CLOCKS more clocks. In the single-instruction cases of the
+  co-simulation, the share is 0.32 % **[measured]** 2026-11-30; the boot
+  is not measured.
 - **Answer not found.** The miss rate of the PL cache for the workloads
   other than the ITS boot (Part A of
   [`mem-path-experiment.md`](mem-path-experiment.md); the boot is A1).

@@ -9,7 +9,7 @@
 //
 // The runs: the power-up sequence to the halt loop, then for each case of
 // the case file (written by emu/ks10-core-uop/examples/cosim_cases.rs from
-// tests/common/cases.rs) the single instruction of tests/instructions.rs:
+// emu/ks10-core-uop/src/cases.rs) the single instruction of tests/instructions.rs:
 // power-up to HALTLP, the ACs, the instruction and its operands, PC in the
 // 2901 register A/PC, a tick of the 1 ms timer, the flags, and CONTINUE
 // without RUN; then the microcode runs to the halt loop again. Both sides
@@ -58,7 +58,9 @@
 //                   fields of the random words (CRAM is not read)
 //   --expect-scope  the check of the scope edge (the cases of
 //                   `scope_cases`): each case must end as NOT RUN, with a
-//                   bit of the octal MASK in the scope bits of the core
+//                   bit of the octal MASK in the scope bits of the core;
+//                   for bit 1 (I/O) and bit 2 (a nonexistent address), the
+//                   model must have the same event in that microcycle
 //   --load-cram     load the control RAM file CRAM (the form of
 //                   rtl/gen/ks10_cram.mem) through the port before each run
 //   --fuzz          random microwords: runs SEED to SEED + N - 1 (--runs,
@@ -391,6 +393,11 @@ struct Run {
     bool nxm = false;  // the core asked for a nonexistent address in this microcycle
     uint32_t nxm_address = 0;
     unsigned scope_bits = 0;  // the scope bits of the core at the end of the run
+    // The scope bits that the events of the model give in the microcycle of
+    // the end of the run: bit 1 for an I/O cycle or a device event, bit 2
+    // when NXM ERR (bit 6 of the latches) goes from 0 to 1. An expected
+    // scope bit 1 or 2 of the core counts only with the same bit here.
+    unsigned model_scope = 0;
     uint64_t last_upc = 0;  // the address of the word of the last microcycle
     uint64_t compared = 0;  // microcycles compared
     uint64_t reads = 0, writes = 0, waits = 0;  // memory requests and their wait clocks
@@ -667,6 +674,7 @@ struct Run {
     // One microcycle on both sides.
     End step(ks10_ucycle& u) {
         last_upc = u.upc;
+        const bool nxm_before = u.latches & 0100;
         int s = ks10_uop_step(m, &u);
         if (s == KS10_STOP) {
             char text[256];
@@ -700,6 +708,8 @@ struct Run {
         }
         if (!in_scope(u)) {
             scope_bits = core->o_scope;
+            model_scope = (u.io || u.io_word || u.events || u.bus_req || u.device_writes ? 02u : 0u) |
+                          ((u.latches & 0100) && !nxm_before ? 04u : 0u);
             return End::Scope;
         }
         if (!compare(u)) return End::Differ;
@@ -912,6 +922,14 @@ struct Uw {
 // without a stop of the model and in the scope of R1, or end the scope
 // with an expected scope bit. The microcode functions are those of
 // `Machine::step_word`.
+// The end of a run outside the scope with one of the scope bits of `mask`:
+// a scope bit 1 or 2 of the core counts only if the model has the same event
+// in that microcycle (Run::model_scope).
+bool scope_end(End e, unsigned bits, unsigned model, unsigned mask) {
+    unsigned hit = bits & mask;
+    return e == End::Scope && hit && (hit & 06u & ~model) == 0;
+}
+
 struct Directed {
     const char* name;
     std::vector<std::pair<uint32_t, u128>> words;
@@ -1084,7 +1102,7 @@ int directed_main(uint64_t limit, uint32_t max_wait) {
         Run r(none, waits, max_wait, d.name, cov, &c);
         End e = r.fuzz(limit);
         compared += r.compared;
-        bool ok = d.expect_scope ? e == End::Scope && (r.scope_bits & d.expect_scope)
+        bool ok = d.expect_scope ? scope_end(e, r.scope_bits, r.model_scope, d.expect_scope)
                                  : e == End::Limit;
         if (!ok) {
             failed++;
@@ -1258,17 +1276,18 @@ int main(int argc, char** argv) {
     std::vector<std::string> not_run;
     int unexpected = 0;  // --expect-scope: cases that did not end as expected
     // --expect-scope: a case must end outside the scope with a bit of the mask.
-    auto expected = [&](const std::string& name, End e, const std::string& why, unsigned bits) {
+    auto expected = [&](const std::string& name, End e, const std::string& why, unsigned bits,
+                        unsigned model) {
         runs++;
-        if (e == End::Scope && (bits & expect_mask)) {
+        if (scope_end(e, bits, model, expect_mask)) {
             passed++;
-            std::printf("SCOPE [%s] fill %" PRIo64 ": scope bits %02o: %s\n", name.c_str(), FILL,
-                        bits, why.c_str());
+            std::printf("SCOPE [%s] fill %" PRIo64 ": scope bits %02o, of the model %02o: %s\n",
+                        name.c_str(), FILL, bits, model, why.c_str());
         } else {
             unexpected++;
             std::printf("FAIL [%s] fill %" PRIo64 ": not the end outside the scope with scope bits %02o"
-                        " (end %d, scope bits %02o): %s\n",
-                        name.c_str(), FILL, expect_mask, int(e), bits, why.c_str());
+                        " (end %d, scope bits %02o, of the model %02o): %s\n",
+                        name.c_str(), FILL, expect_mask, int(e), bits, model, why.c_str());
         }
         std::fflush(stdout);
     };
@@ -1304,7 +1323,7 @@ int main(int argc, char** argv) {
         if (only && c.name.find(only) == std::string::npos) continue;
         Run r(cf, rng, max_wait, c.name, cov, cram);
         End e = r.single(c);
-        if (expect) expected(c.name, e, r.reason, r.scope_bits);
+        if (expect) expected(c.name, e, r.reason, r.scope_bits, r.model_scope);
         else report(c.name, e, r.reason);
         count(r);
     }

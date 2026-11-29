@@ -4,17 +4,24 @@
 //! drives the Verilator model of the same design (tb/ks10/tb_ks10_sys.cpp)
 //! instead.
 //!
-//!   ks10-pl info [--sim TB]
+//!   ks10-pl info [--build HEX] [--sim TB]
 //!   ks10-pl rom [--sim TB]
 //!   ks10-pl cases [--passes step,fast] [--quick] [--case TEXT] [--first N] [--count N]
 //!                 [--load-cram] [--mem-wait W] [--scope-case IORDI|WRHSB]
-//!                 [--scope-as-normal IORDI|WRHSB] [--sim TB]
+//!                 [--scope-as-normal IORDI|WRHSB] [--build HEX] [--sim TB]
 //!   ks10-pl dry-run [CASES OPTIONS] [--fill 0|a5a5a5a5a5]
 //!
 //! --scope-case runs that case of `cases::scope_cases` last; it must end
 //! with its scope bit. --scope-as-normal puts it at the end of the normal
 //! cases instead, where it must end the session as NOT RUN (the check that
 //! NOT RUN fails).
+//!
+//! --build gives the expected value of the register BUILD in hexadecimal:
+//! the first 8 digits of the commit of the bitstream, or 5eed0001 for the
+//! Verilator model. `info` then fails, and `cases` refuses to start, if
+//! the core has another value. `cases` writes BUILD to standard error, so
+//! that its standard output is the same on the board and on the Verilator
+//! model.
 //!
 //! `cases` needs a core at its power on: load the bitstream again before
 //! each session. The exit status is 0 only if each case is equal and none
@@ -34,11 +41,11 @@ use plio::regmap::ks10 as rm;
 use plio::sim::PipeRegs;
 
 const USAGE: &str = "usage:
-  ks10-pl info [--sim TB]
+  ks10-pl info [--build HEX] [--sim TB]
   ks10-pl rom [--sim TB]
   ks10-pl cases [--passes step,fast] [--quick] [--case TEXT] [--first N] [--count N]
                 [--load-cram] [--mem-wait W] [--scope-case IORDI|WRHSB]
-                [--scope-as-normal IORDI|WRHSB] [--sim TB]
+                [--scope-as-normal IORDI|WRHSB] [--build HEX] [--sim TB]
   ks10-pl dry-run [CASES OPTIONS] [--fill 0|a5a5a5a5a5]";
 
 struct Args {
@@ -105,6 +112,11 @@ fn parse(argv: &[String]) -> Result<Args, String> {
                     _ => return Err("--scope-as-normal is IORDI or WRHSB".into()),
                 })
             }
+            "--build" => {
+                let b = it.next().ok_or("--build needs a value")?;
+                a.opts.build =
+                    Some(u32::from_str_radix(b, 16).map_err(|_| format!("not a BUILD: {b}"))?);
+            }
             "--fill" => {
                 let f = it.next().ok_or("--fill needs a value")?;
                 a.fill = u64::from_str_radix(f, 16).map_err(|_| format!("not a fill: {f}"))?;
@@ -115,7 +127,11 @@ fn parse(argv: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-fn info<R: Regs>(core: &mut PlCore<R>, out: &mut dyn Write) -> Result<bool, String> {
+fn info<R: Regs>(
+    core: &mut PlCore<R>,
+    build: Option<u32>,
+    out: &mut dyn Write,
+) -> Result<bool, String> {
     let i = core.info()?;
     let st = core.status();
     let (mc, tk, ins) = core.counts();
@@ -140,6 +156,12 @@ fn info<R: Regs>(core: &mut PlCore<R>, out: &mut dyn Write) -> Result<bool, Stri
         cause_name(st.cause),
         core.signature()
     );
+    if let Some(b) = build
+        && b != i.build
+    {
+        let _ = writeln!(out, "BUILD {:08x} differs from --build {b:08x}", i.build);
+        return Ok(false);
+    }
     Ok(true)
 }
 
@@ -147,7 +169,7 @@ fn command<R: Regs>(a: &Args, core: &mut PlCore<R>) -> Result<bool, String> {
     let mut out = io::stdout().lock();
     let mut err = io::stderr();
     let ok = match a.command.as_str() {
-        "info" => info(core, &mut out)?,
+        "info" => info(core, a.opts.build, &mut out)?,
         "rom" => {
             core.info()?;
             session::check_rom(core, &mut out)?

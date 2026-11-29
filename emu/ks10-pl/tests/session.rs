@@ -281,6 +281,116 @@ fn fast_mode_finds_each_fault() {
                 )
             }
             Target::RamFile(_) | Target::Guest(_) => assert!(p.contains(&name), "{name}: {p}"),
+            Target::Scope => unreachable!("faults() has no scope fault"),
         }
     }
+}
+
+/// The microcycle of the scope stop of a scope case on the model of the
+/// block, from the line "SCOPE [..] as expected: microcycle N: ...".
+fn scope_stop(sc: session::ScopeCase, pass: Pass) -> u64 {
+    let opts = Options {
+        passes: vec![pass],
+        count: Some(1),
+        scope_case: Some(sc),
+        ..Options::default()
+    };
+    let (o, out) = session(FakeKs10::new(FILLS[0]), &opts).unwrap();
+    assert!(o.passed(true), "{out}");
+    let line = out.lines().find(|l| l.starts_with("SCOPE [")).unwrap();
+    let t = line.split("as expected: microcycle ").nth(1).unwrap();
+    t.split(':').next().unwrap().parse().unwrap()
+}
+
+// A core that gives the expected scope bit of a scope case one microcycle
+// before the event of the model does not pass: the model must have the I/O
+// cycle (bit 1) or the rise of NXM ERR (bit 2) in the same microcycle.
+#[test]
+fn an_early_scope_bit_does_not_pass() {
+    use ks10_pl::session::ScopeCase;
+    for (sc, bit) in [(ScopeCase::Iordi, 1), (ScopeCase::Wrhsb, 2)] {
+        for pass in [Pass::Step, Pass::Fast] {
+            let at = scope_stop(sc, pass) - 1;
+            let fault = Fault {
+                target: Target::Scope,
+                at,
+                bit,
+                persistent: false,
+            };
+            let opts = Options {
+                passes: vec![pass],
+                count: Some(1),
+                scope_case: Some(sc),
+                ..Options::default()
+            };
+            let (o, out) = session(FakeKs10::with_fault(FILLS[0], fault), &opts).unwrap();
+            assert!(
+                !o.passed(true),
+                "{sc:?} {pass:?}: an early scope bit passes:\n{out}"
+            );
+            assert!(
+                out.contains(&format!("microcycle {at}")) && out.contains("the model has no"),
+                "{sc:?} {pass:?}:\n{out}"
+            );
+        }
+    }
+}
+
+// Pass `fast` of a scope case: a difference in the microcycle before the
+// scope stop is found by the trace of that microcycle.
+#[test]
+fn fast_scope_checks_the_microcycle_before_the_stop() {
+    use ks10_pl::session::ScopeCase;
+    for sc in [ScopeCase::Iordi, ScopeCase::Wrhsb] {
+        let at = scope_stop(sc, Pass::Fast) - 1;
+        let fault = Fault {
+            target: Target::Field("dp"),
+            at,
+            bit: 5,
+            persistent: false,
+        };
+        let opts = Options {
+            passes: vec![Pass::Fast],
+            count: Some(1),
+            scope_case: Some(sc),
+            ..Options::default()
+        };
+        let (o, out) = session(FakeKs10::with_fault(FILLS[0], fault), &opts).unwrap();
+        assert!(!o.passed(true), "{sc:?}: passes:\n{out}");
+        assert!(
+            out.contains(&format!(
+                "the trace of microcycle {at} before the scope stop"
+            )),
+            "{sc:?}:\n{out}"
+        );
+    }
+}
+
+// The text of a session does not depend on BUILD, which differs between a
+// bitstream and the Verilator model; BUILD goes to the second writer, and
+// `Options::build` refuses a core with another value.
+#[test]
+fn build_is_not_in_the_compared_text() {
+    let opts = Options {
+        passes: vec![Pass::Fast],
+        count: Some(1),
+        build: Some(0),
+        ..Options::default()
+    };
+    let mut core = PlCore::new(FakeKs10::new(FILLS[0]));
+    let (mut out, mut times) = (Vec::new(), Vec::new());
+    let o = session::run(&mut core, &opts, &mut out, &mut times).unwrap();
+    let (out, times) = (
+        String::from_utf8(out).unwrap(),
+        String::from_utf8(times).unwrap(),
+    );
+    assert!(o.passed(false), "{out}");
+    assert!(!out.contains("BUILD"), "{out}");
+    assert!(times.contains("BUILD 00000000"), "{times}");
+    let opts = Options {
+        build: Some(0x5eed_0001),
+        ..opts
+    };
+    let e = session(FakeKs10::new(FILLS[0]), &opts).unwrap_err();
+    assert!(e.contains("BUILD 00000000, not 5eed0001"), "{e}");
 }
