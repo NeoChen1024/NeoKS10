@@ -33,9 +33,11 @@ octal. Bits have DEC numbers.
 | Home block: cylinder 0, sector 1, else sector 10; word 0 must be `SIXBIT /HOM/` | `cmds.m80`, `FILEINIT`, `CHKHOM` | same (`boot.rs`, `boot_disk`) |
 | Word 103 of the home block points to the front-end directory page | `cmds.m80`, `GOODPK` | same |
 | The first page of the monitor pre-boot (directory entry 4) goes to 1000 | `cmds.m80`, `LBINT`, `FILEINIT`; pointer format in `BLKRDR` | same |
-| The diagnostic pre-boot (entry 6), `B2` (entry 12) and `FI` (entry 22) | `cmds.m80`, `BTCMD`, `B2CMD`, `FICMD` | not done: the boot of ITS uses entry 4 only |
+| The diagnostic pre-boot (entry 6) of `BT n` and `LB n` | `cmds.m80`, `BTCHOICE`, `LBCMD` | same (`boot_disk_with`, `boot disk --diag`) |
+| `LB`: the pre-boot without the microcode | `cmds.m80`, `LBCMD` | same (`boot disk --keep-microcode`) |
+| `B2` (entry 12) and `FI` (entry 22) | `cmds.m80`, `B2CMD`, `FICMD` | not done |
 | The channel program: UBA map word 763001 of the adapter takes 140001; the RH11 and RP06 registers in the order of the list | `dr.m80`, `DSKSEQ`, `QXFR` | same |
-| The microcode: directory entry 2, three memory words for each control RAM word, loaded through registers 204, 205, 210 and 103–113 | `cmds.m80`, `MICROP`, `DMEM2CR`, `MEM2CR`, `CADWR`, `WFUNC` | not done: `ks10-core-soft` has no control RAM, and `ks10-core-uop` takes the microcode that `spec/micro.py` assembles. `tests/ram_file.rs` reads the RAM file in the way of the 8080 |
+| The microcode: directory entry 2, three memory words for each control RAM word, loaded through registers 204, 205, 210 and 103–113 | `cmds.m80`, `MICROP`, `DMEM2CR`, `MEM2CR`, `CADWR`, `WFUNC` | `ks10-core-uop`: the same pages through memory 1000 to 1777, and the same control RAM words (`Machine::load_cram`), without the diagnostic writes. `ks10-core-soft`: not done; it has no control RAM. Different: if the file has only zero words, the console stops with an error and keeps the control RAM (`BootError::NoMicrocode`); the 8080 loads it |
 | Master reset: in each `FILEINIT`, and again in `BT.GO` (`SM1`) after the transfers. The last bus RESET comes after the last transfer | `cmds.m80`, `FILEINIT`, `BT.GO`, `SM1`, `MRCMD`; `hcore.m80`, `MRINT` | simpler: one reset, before the transfers. If the bus RESET clears the UBA paging RAM, the 8080 leaves map entry 1 clear and the high-level console leaves it set ([`unknowns.md`](unknowns.md)) |
 | Word 36: the RH11 base with the adapter number (1,,776700) | `cmds.m80`, `PASSSRC`; ksdefs, `8RHBAS` | same |
 | Word 37: the unit | `cmds.m80`, `PASSSRC`; ksdefs, `8QNUM` | same |
@@ -46,7 +48,7 @@ octal. Bits have DEC numbers.
 | Effect | 8080 source | High-level console |
 |---|---|---|
 | The channel program: UBA map word takes 040001; TC takes `DEN.SLV`; rewind | `dr.m80`, `MTASEQ`, `QTXFR` | same |
-| The first file (the microcode) goes into the control RAM | `cmds.m80`, `MTCMD`, `MEM2CR` | not done, as for the disk |
+| The first file (the microcode) goes into the control RAM: one record of at most 512 words for each page; a frame count error is not fatal | `cmds.m80`, `MTCMD`, `MEM2CR`, `TAPDEV`, `NONFATAL` | `ks10-core-uop`: same (`read_microcode_tape`), with the difference for a file of zero words as for the disk. `ks10-core-soft`: not done. `MB` (`boot tape --keep-microcode`) skips it |
 | Space forward over the first file; the frame count error is expected and cleared | `cmds.m80`, `MBINT`; `dr.m80`, `MTARST` | same |
 | One record of the second file goes to 1000 | `cmds.m80`, `MBINT` | same |
 | Words 36, 37 and 40: 3,,772440, the formatter, `DEN.SLV` | `cmds.m80`, `PASSSRC` | same for formatter 0 (`boot.rs`, `boot_tape`) |

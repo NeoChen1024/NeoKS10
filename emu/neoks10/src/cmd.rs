@@ -72,6 +72,9 @@ pub enum Id {
     WatchClear,
     BootDisk,
     BootTape,
+    MicrocodeLoad,
+    MicrocodeVerify,
+    MicrocodeShow,
     DiskAttach,
     DiskDetach,
     TapeMount,
@@ -109,6 +112,7 @@ const DISK_FILES: &[&str] = &["dsk"];
 const TAPE_FILES: &[&str] = &["tape", "tap"];
 const SCRIPT_FILES: &[&str] = &["script"];
 const CHECKPOINT_FILES: &[&str] = &["ckpt"];
+const MICROCODE_FILES: &[&str] = &["ram", "mcr"];
 
 pub const SPECS: &[Spec] = &[
     Spec {
@@ -197,14 +201,43 @@ pub const SPECS: &[Spec] = &[
     },
     Spec {
         id: Id::BootDisk,
-        toks: &[Lit("boot"), Lit("disk"), OptUnit(Kind::Disk)],
-        help: "Boot from a disk unit (8080 BT)",
+        toks: &[
+            Lit("boot"),
+            Lit("disk"),
+            OptUnit(Kind::Disk),
+            Flag("--diag"),
+            Flag("--keep-microcode"),
+        ],
+        help: "Boot from a disk unit: the microcode, then the monitor pre-boot (8080 BT); --diag the diagnostic pre-boot (BT 1); --keep-microcode keeps the control RAM (LB)",
         halted: false,
     },
     Spec {
         id: Id::BootTape,
-        toks: &[Lit("boot"), Lit("tape"), OptUnit(Kind::Tape)],
-        help: "Boot from a tape transport (8080 MT)",
+        toks: &[
+            Lit("boot"),
+            Lit("tape"),
+            OptUnit(Kind::Tape),
+            Flag("--keep-microcode"),
+        ],
+        help: "Boot from a tape transport: the microcode of the first file, then the pre-boot of the second (8080 MT); --keep-microcode keeps the control RAM (MB)",
+        halted: false,
+    },
+    Spec {
+        id: Id::MicrocodeLoad,
+        toks: &[Lit("microcode"), Lit("load"), File(MICROCODE_FILES)],
+        help: "Load the control RAM from a RAM file or a MICRO listing, then start the microcode (8080 LC, DC, SM); --cpu uop only",
+        halted: true,
+    },
+    Spec {
+        id: Id::MicrocodeVerify,
+        toks: &[Lit("microcode"), Lit("verify"), File(MICROCODE_FILES)],
+        help: "Compare the control RAM with a RAM file or a MICRO listing",
+        halted: false,
+    },
+    Spec {
+        id: Id::MicrocodeShow,
+        toks: &[Lit("microcode"), Lit("show")],
+        help: "Show where the control RAM came from, and its SHA-256",
         halted: false,
     },
     Spec {
@@ -376,6 +409,7 @@ pub const NOUNS: &[(&str, &str)] = &[
     ("expect", "Wait for text in the CTY output"),
     ("help", "List the commands"),
     ("mem", "The memory: examine, deposit, inject an error"),
+    ("microcode", "The control RAM: load, verify, show"),
     ("quit", "End the program"),
     ("record", "The record file"),
     ("script", "Run a script file while the machine runs"),
@@ -421,8 +455,18 @@ pub enum Command {
         write: bool,
     },
     WatchClear,
-    BootDisk(usize),
-    BootTape(usize),
+    BootDisk {
+        unit: usize,
+        diag: bool,
+        keep_microcode: bool,
+    },
+    BootTape {
+        unit: usize,
+        keep_microcode: bool,
+    },
+    MicrocodeLoad(String),
+    MicrocodeVerify(String),
+    MicrocodeShow,
     DiskAttach {
         unit: usize,
         path: String,
@@ -471,6 +515,7 @@ impl Command {
             Command::CpuStart(..) => Id::CpuStart,
             Command::MemDeposit(..) => Id::MemDeposit,
             Command::MemInject(..) => Id::MemInject,
+            Command::MicrocodeLoad(_) => Id::MicrocodeLoad,
             _ => return false,
         };
         SPECS.iter().any(|s| s.id == id && s.halted)
@@ -893,8 +938,18 @@ fn build(id: Id, v: Vec<Val>) -> Result<Command, String> {
             }
         }
         Id::WatchClear => Command::WatchClear,
-        Id::BootDisk => Command::BootDisk(unit()),
-        Id::BootTape => Command::BootTape(unit()),
+        Id::BootDisk => Command::BootDisk {
+            unit: unit(),
+            diag: flag("--diag"),
+            keep_microcode: flag("--keep-microcode"),
+        },
+        Id::BootTape => Command::BootTape {
+            unit: unit(),
+            keep_microcode: flag("--keep-microcode"),
+        },
+        Id::MicrocodeLoad => Command::MicrocodeLoad(path()),
+        Id::MicrocodeVerify => Command::MicrocodeVerify(path()),
+        Id::MicrocodeShow => Command::MicrocodeShow,
         Id::DiskAttach => Command::DiskAttach {
             unit: unit(),
             path: path(),
@@ -1204,8 +1259,47 @@ mod tests {
                 create: true
             })
         );
-        assert_eq!(parse("boot disk").unwrap(), Some(Command::BootDisk(0)));
-        assert_eq!(parse("boot tape 1").unwrap(), Some(Command::BootTape(1)));
+        assert_eq!(
+            parse("boot disk").unwrap(),
+            Some(Command::BootDisk {
+                unit: 0,
+                diag: false,
+                keep_microcode: false
+            })
+        );
+        assert_eq!(
+            parse("boot disk 1 --keep-microcode --diag").unwrap(),
+            Some(Command::BootDisk {
+                unit: 1,
+                diag: true,
+                keep_microcode: true
+            })
+        );
+        assert_eq!(
+            parse("boot tape 1").unwrap(),
+            Some(Command::BootTape {
+                unit: 1,
+                keep_microcode: false
+            })
+        );
+        assert_eq!(
+            parse("boot tape --keep-microcode").unwrap(),
+            Some(Command::BootTape {
+                unit: 0,
+                keep_microcode: true
+            })
+        );
+        assert!(parse("boot tape 0 --diag").is_err());
+        assert_eq!(
+            parse("microcode load ks10.ram").unwrap(),
+            Some(Command::MicrocodeLoad("ks10.ram".into()))
+        );
+        assert!(Command::MicrocodeLoad("x".into()).needs_halt());
+        assert!(!Command::MicrocodeVerify("x".into()).needs_halt());
+        assert_eq!(
+            parse("microcode show").unwrap(),
+            Some(Command::MicrocodeShow)
+        );
         assert_eq!(
             parse("mem examine exec:1000..1003").unwrap(),
             Some(Command::MemExamine(Space::Exec, 0o1000, 0o1003))
@@ -1315,7 +1409,12 @@ mod tests {
         assert_eq!(values("watch set 2000 ", &units), ["--read", "--write"]);
         assert_eq!(values("boot ", &units), ["disk", "tape"]);
         assert_eq!(values("script ", &units), ["run", "stop", "show"]);
-        assert_eq!(values("boot tape ", &units), ["0", "2"]);
+        assert_eq!(values("boot tape ", &units), ["0", "2", "--keep-microcode"]);
+        assert_eq!(
+            values("boot disk 0 ", &units),
+            ["--diag", "--keep-microcode"]
+        );
+        assert_eq!(values("microcode ", &units), ["load", "verify", "show"]);
         assert_eq!(values("mem examine ", &units), ["phys:", "exec:", "user:"]);
         assert_eq!(values("expect x ", &units), ["--steps"]);
         assert_eq!(values("expect x --steps ", &units), Vec::<String>::new());

@@ -10,10 +10,12 @@
 //!    check `SIXBIT /HOM/` in its word 0 (CHKHOM, HOMEWD).
 //! 3. Word 103 of the home block points to the page of file pointers; read
 //!    it to 1000 (GOODPK, BLKRDR).
-//! 4. Word 2 points to the microcode (MICROP, DMEM2CRAM). `BT` does not
-//!    load it; [`read_microcode`] reads it for `ks10-core-uop`. Word 4
-//!    points to the monitor pre-boot; read its first page to 1000 (LBINT
-//!    with RM100 = 4).
+//! 4. Word 2 points to the microcode (MICROP, DMEM2CRAM). If the processor
+//!    has a control RAM ([`Processor::has_control_ram`]), `BT` loads it
+//!    from there ([`read_microcode`]); the software processor has none.
+//!    Word 4 points to the monitor pre-boot, word 6 to the diagnostic
+//!    pre-boot (`BT n`, BTCHOICE); read its first page to 1000 (LBINT with
+//!    RM100 = 4 or 6). `LB` reads only the pre-boot.
 //! 5. Words 36 to 40: the RH11 base address with the adapter number, the
 //!    unit, the density and slave (PASSSRC). Start at 1000.
 //!
@@ -42,6 +44,33 @@ pub trait Processor {
     fn master_reset(&mut self);
     /// The program starts at `addr` when the processor runs.
     fn start_at(&mut self, addr: u32);
+    /// The processor has a control RAM that the console loads (MEM2CRAM).
+    fn has_control_ram(&self) -> bool {
+        false
+    }
+    /// Load the control RAM from a RAM file of [`RAM_FILE_WORDS`] words,
+    /// as MEM2CRAM does. Only called if [`Processor::has_control_ram`].
+    fn load_control_ram(&mut self, _ram_file: &[W36]) {}
+}
+
+/// The pre-boot program that `BT` and `LB` load: the pointer word of the
+/// page of file pointers **[its]** (cmds.m80, BTCHOICE: 4 without an
+/// argument, 6 with one; the page of pointers, "+4 POINTER TO MONITOR
+/// PRE-BOOT", "+6 POINTER TO DIAG PRE-BOOT").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PreBoot {
+    #[default]
+    Monitor,
+    Diagnostic,
+}
+
+impl PreBoot {
+    fn pointer(self) -> u32 {
+        match self {
+            PreBoot::Monitor => 0o1004,
+            PreBoot::Diagnostic => 0o1006,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +87,31 @@ pub enum BootError {
     NoTape,
     /// The tape formatter reported an error.
     Tape { cs1: u16, fs: u16, er: u16 },
+    /// The microcode file has only zero words. The 8080 would load it; the
+    /// console stops instead and keeps the control RAM
+    /// (docs/console-interface.md).
+    NoMicrocode,
+}
+
+impl std::fmt::Display for BootError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BootError::NoDrive => write!(f, "the drive does not exist or has no image"),
+            BootError::Disk { cs1, ds, er1 } => {
+                write!(f, "disk error: CS1 {cs1:06o}, DS {ds:06o}, ER1 {er1:06o}")
+            }
+            BootError::NoHomeBlock => write!(f, "no home block in block 1 or block 10"),
+            BootError::NoFile(loc) => write!(f, "the file pointer at {loc:o} is 0"),
+            BootError::NoTape => write!(f, "the tape formatter or the transport is not there"),
+            BootError::Tape { cs1, fs, er } => {
+                write!(f, "tape error: CS1 {cs1:06o}, FS {fs:06o}, ER {er:06o}")
+            }
+            BootError::NoMicrocode => write!(
+                f,
+                "the microcode file has only zero words; the control RAM is not changed (boot with --keep-microcode)"
+            ),
+        }
+    }
 }
 
 /// SIXBIT /HOM/ (cmds.m80, HOMEWD).
@@ -186,8 +240,36 @@ pub fn read_microcode(m: &mut impl Processor, unit: u16) -> Result<Vec<W36>, Boo
     }
 }
 
-/// The `BT` command for disk unit `unit`.
+/// Load the control RAM from a RAM file, unless the file has only zero
+/// words.
+fn load_microcode(m: &mut impl Processor, words: &[W36]) -> Result<(), BootError> {
+    if words.iter().all(|w| *w == W36::ZERO) {
+        return Err(BootError::NoMicrocode);
+    }
+    m.load_control_ram(words);
+    Ok(())
+}
+
+/// The `BT` command for disk unit `unit`: the microcode, then the monitor
+/// pre-boot.
 pub fn boot_disk(m: &mut impl Processor, unit: u16) -> Result<(), BootError> {
+    boot_disk_with(m, unit, true, PreBoot::Monitor)
+}
+
+/// `BT` (`microcode`) or `LB` (not `microcode`) for disk unit `unit`, with
+/// the pre-boot `pre`. The 8080 loads the microcode, then reads the
+/// pre-boot, then starts the microcode (BTCMD: MICROP, DMEM2CRAM, LB.GO;
+/// LBINT: FILEINIT, BT.GO).
+pub fn boot_disk_with(
+    m: &mut impl Processor,
+    unit: u16,
+    microcode: bool,
+    pre: PreBoot,
+) -> Result<(), BootError> {
+    if microcode && m.has_control_ram() {
+        let words = read_microcode(m, unit)?;
+        load_microcode(m, &words)?;
+    }
     m.master_reset();
     read_page(m, unit, 0, 1)?;
     if m.bus().0[0o1000].get() != HOM {
@@ -197,7 +279,7 @@ pub fn boot_disk(m: &mut impl Processor, unit: u16) -> Result<(), BootError> {
         }
     }
     read_pointer(m, unit, 0o1103)?;
-    read_pointer(m, unit, 0o1004)?;
+    read_pointer(m, unit, pre.pointer())?;
     let d = devregs::DISK;
     m.bus()
         .0
@@ -275,13 +357,54 @@ fn tape_reset(m: &mut impl Processor) {
     twr(m, t::FC, 0);
 }
 
-/// The `MB` command (MBINT): rewind, skip the first file (the microcode;
-/// the frame count error at its tape mark is expected), read the first
-/// record of the second file (the pre-boot) to 1000 to 1777, pass the
-/// controller, the formatter and DEN.SLV in words 36 to 40 (PASSSRC),
-/// and start at 1000. `MT` also loads the microcode from the first file;
-/// this emulator does not need it.
+/// Read the RAM file of the microcode from the first file of the tape on
+/// transport `slave`, as `MT` does **[its]** (cmds.m80, MTCMD: MTXFR with
+/// READ.TAPE rewinds and reads the first record to 1000; MEM2CRAM with
+/// MT.BIT reads each next page with QTXFR, TAPDEV). Each read takes one
+/// record of at most 512 words. A frame count error is not fatal
+/// (NONFATAL): the 8080 resets the formatter (MTRESET) and goes on.
+pub fn read_microcode_tape(m: &mut impl Processor, slave: u16) -> Result<Vec<W36>, BootError> {
+    m.master_reset();
+    tape_setup(m, slave)?;
+    let mut words = Vec::with_capacity(RAM_FILE_WORDS);
+    loop {
+        let (cs1, fs, er) = tape_op(m, t::cs1_cmd::READF);
+        if er & !(t::er::FCE as u16) != 0 || cs1 & t::cs1::MCPE as u16 != 0 {
+            return Err(BootError::Tape { cs1, fs, er });
+        }
+        if er != 0 {
+            tape_reset(m);
+            twr(m, t::TC, den_slv(slave));
+        }
+        words.extend_from_slice(&m.bus().0[0o1000..0o2000]);
+        if words.len() >= RAM_FILE_WORDS {
+            words.truncate(RAM_FILE_WORDS);
+            return Ok(words);
+        }
+    }
+}
+
+/// The `MT` command for transport `slave`: the microcode from the first
+/// file, then `MB`.
 pub fn boot_tape(m: &mut impl Processor, slave: u16) -> Result<(), BootError> {
+    boot_tape_with(m, slave, true)
+}
+
+/// `MT` (`microcode`) or `MB` (not `microcode`). If the processor has no
+/// control RAM, both are `MB`. `MB` (MBINT): rewind, skip the first file
+/// (the microcode; the frame count error at its tape mark is expected),
+/// read the first record of the second file (the pre-boot) to 1000 to
+/// 1777, pass the controller, the formatter and DEN.SLV in words 36 to 40
+/// (PASSSRC), and start at 1000.
+pub fn boot_tape_with(
+    m: &mut impl Processor,
+    slave: u16,
+    microcode: bool,
+) -> Result<(), BootError> {
+    if microcode && m.has_control_ram() {
+        let words = read_microcode_tape(m, slave)?;
+        load_microcode(m, &words)?;
+    }
     m.master_reset();
     tape_setup(m, slave)?;
     let (cs1, fs, er) = tape_op(m, t::cs1_cmd::SPACEF);

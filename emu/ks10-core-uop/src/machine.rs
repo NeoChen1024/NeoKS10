@@ -526,14 +526,14 @@ impl Decoded {
     }
 }
 
-/// The control RAM of the ITS microcode (`ucode`): the U words, and 0 at
-/// the other addresses.
-fn its_cram() -> &'static [Microword] {
-    static CRAM: std::sync::OnceLock<Vec<Microword>> = std::sync::OnceLock::new();
+/// The control RAM of the ITS microcode (`ucode`): the U words at their
+/// addresses, and `None` at the other addresses.
+fn its_cram() -> &'static [Option<Microword>] {
+    static CRAM: std::sync::OnceLock<Vec<Option<Microword>>> = std::sync::OnceLock::new();
     CRAM.get_or_init(|| {
-        let mut cram = vec![Microword::from_bits(0); crate::cram::CRAM_WORDS];
+        let mut cram = vec![None; crate::cram::CRAM_WORDS];
         for &(a, w) in crate::ucode::CRAM {
-            cram[usize::from(a)] = Microword::from_bits(w);
+            cram[usize::from(a)] = Some(Microword::from_bits(w));
         }
         cram
     })
@@ -554,7 +554,8 @@ impl Machine {
     /// microcode (`ucode`, assembled by spec/micro.py). `fill` as in
     /// [`Machine::new`].
     pub fn its(fill: W40) -> Self {
-        Machine::new(its_cram().to_vec(), crate::ucode::DROM.to_vec(), fill)
+        let cram = its_cram().iter().map(|w| w.unwrap_or_default()).collect();
+        Machine::new(cram, crate::ucode::DROM.to_vec(), fill)
     }
 
     /// The machine with the given control RAM, for example a DEC
@@ -567,7 +568,10 @@ impl Machine {
         Machine::new(cram, crate::ucode::DROM.to_vec(), fill)
     }
 
-    /// The control RAM has the ITS microcode of `ucode`. Functions that
+    /// The control RAM has the ITS microcode of `ucode`: each word of
+    /// `ucode` at its address. The other addresses do not count: the
+    /// microcode does not reach them, and a RAM file can have any words
+    /// there. Functions that
     /// read the state of the processor from the places where the ITS
     /// microcode keeps it need this: the checkpoints
     /// ([`Machine::processor_state`]) and the passes of the ITS idle loop
@@ -579,9 +583,10 @@ impl Machine {
     /// Put a control RAM word, and keep the decoded word and the count of
     /// [`Machine::its_microcode`].
     fn set_cram_word(&mut self, a: usize, mw: Microword) {
-        let its = its_cram()[a];
-        self.its_mismatch -= usize::from(self.cram[a] != its);
-        self.its_mismatch += usize::from(mw != its);
+        if let Some(its) = its_cram()[a] {
+            self.its_mismatch -= usize::from(self.cram[a] != its);
+            self.its_mismatch += usize::from(mw != its);
+        }
         self.cram[a] = mw;
         self.decoded[a] = Decoded::new(mw);
     }
@@ -641,7 +646,10 @@ impl Machine {
             io_byte: p,
             extended: p,
         };
-        let its_mismatch = cram.iter().zip(its_cram()).filter(|(a, b)| a != b).count();
+        let its_mismatch = crate::ucode::CRAM
+            .iter()
+            .filter(|&&(a, w)| cram[usize::from(a)] != Microword::from_bits(w))
+            .count();
         Machine {
             decoded: cram.iter().map(|&w| Decoded::new(w)).collect(),
             cram,
@@ -2965,6 +2973,16 @@ impl boot::Processor for Machine {
             self.pending_stop = Some(s);
         }
     }
+
+    fn has_control_ram(&self) -> bool {
+        true
+    }
+
+    fn load_control_ram(&mut self, ram_file: &[W36]) {
+        let cram = crate::cram::cram_from_ram_file_unchecked(ram_file)
+            .expect("the boot commands read a whole RAM file");
+        self.load_cram(&cram);
+    }
 }
 
 #[cfg(test)]
@@ -3256,6 +3274,14 @@ mod tests {
         assert!(m.processor_state().unwrap_err().contains("ITS microcode"));
         m.cram_write(0, piece(old)).unwrap();
         assert_eq!(m.cram()[a], old);
+        assert!(m.its_microcode());
+        // A word at an address that `ucode` does not use does not count.
+        let unused = (0..CRAM_WORDS)
+            .find(|a| crate::ucode::CRAM.iter().all(|w| usize::from(w.0) != *a))
+            .unwrap();
+        let mut other = m.cram().to_vec();
+        other[unused] = Microword::from_bits(1);
+        m.load_cram(&other);
         assert!(m.its_microcode());
         // A whole control RAM.
         let mut other = m.cram().to_vec();

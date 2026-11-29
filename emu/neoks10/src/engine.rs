@@ -64,9 +64,23 @@ pub enum Input {
         kind: Kind,
         unit: usize,
     },
+    /// A boot command: `BT` or `MT`, or with `keep_microcode` `LB` or
+    /// `MB`; `diag` selects the diagnostic pre-boot of a disk (`BT 1`).
     Boot {
         kind: Kind,
         unit: usize,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        diag: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        keep_microcode: bool,
+    },
+    /// Load the control RAM from a file of the host (`microcode load`,
+    /// `run --microcode`), then start the microcode.
+    Microcode {
+        path: PathBuf,
+        /// The SHA-256 of the file; a record has it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sha256: Option<String>,
     },
     Halt,
     Continue,
@@ -318,6 +332,8 @@ pub struct Engine {
     skipped: u64,
     /// An input other than `Input::Cpu` came: the processor stays.
     configured: bool,
+    /// Where the control RAM came from (`microcode show`).
+    microcode: String,
     /// The instruction count at the start of the run: that of the
     /// checkpoint, if one was loaded.
     first_count: u64,
@@ -356,7 +372,9 @@ impl Engine {
                 let line = line.map_err(|e| format!("{}: {e}", p.display()))?;
                 let mut s: Stamped = serde_json::from_str(&line)
                     .map_err(|e| format!("{}:{}: {e}", p.display(), n + 1))?;
-                if let Input::Attach { path, .. } | Input::Load { path, .. } = &mut s.input
+                if let Input::Attach { path, .. }
+                | Input::Load { path, .. }
+                | Input::Microcode { path, .. } = &mut s.input
                     && path.is_relative()
                 {
                     *path = p.parent().unwrap_or(Path::new("")).join(&*path);
@@ -384,6 +402,7 @@ impl Engine {
             answers: VecDeque::new(),
             skipped: 0,
             configured: false,
+            microcode: BUILT_IN.into(),
             first_count: 0,
             quit: false,
             exit: 0,
@@ -443,7 +462,9 @@ impl Engine {
                     create,
                     ..
                 } => Some((path, sha256, *create)),
-                Input::Load { path, sha256 } => Some((path, sha256, false)),
+                Input::Load { path, sha256 } | Input::Microcode { path, sha256 } => {
+                    Some((path, sha256, false))
+                }
                 _ => None,
             };
             if let Some((path, sha256, create)) = target {
@@ -530,12 +551,45 @@ impl Engine {
                 self.images[kind_index(kind)][unit] = None;
                 Ok(format!("{} {unit}: no image", kind_name(kind)))
             }
-            Input::Boot { kind, unit } => {
+            Input::Boot {
+                kind,
+                unit,
+                diag,
+                keep_microcode,
+            } => {
+                if diag && kind == Kind::Tape {
+                    return Err("boot: --diag is for a disk".into());
+                }
                 self.m
-                    .boot(kind == Kind::Disk, unit as u16)
-                    .map_err(|e| format!("boot: {e:?}"))?;
+                    .boot(kind == Kind::Disk, unit as u16, !keep_microcode, diag)
+                    .map_err(|e| format!("boot: {e}"))?;
+                let loaded = !keep_microcode && self.m.control_ram().is_some();
+                if loaded {
+                    self.microcode = format!("{} {unit}", kind_name(kind));
+                }
                 self.start_running();
-                Ok(format!("booted from {} {unit}", kind_name(kind)))
+                Ok(format!(
+                    "booted from {} {unit}{}",
+                    kind_name(kind),
+                    if loaded {
+                        microcode_note(self.m.its_microcode())
+                    } else {
+                        ""
+                    }
+                ))
+            }
+            Input::Microcode { path, .. } => {
+                let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                let (cram, form) = ks10_core_uop::cram::cram_from_file(&bytes)
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                self.m.load_microcode(&cram)?;
+                self.running = false;
+                self.microcode = path.display().to_string();
+                Ok(format!(
+                    "microcode: {} ({form}){}; the processor is halted",
+                    path.display(),
+                    microcode_note(self.m.its_microcode())
+                ))
             }
             Input::Halt => {
                 self.running = false;
@@ -604,6 +658,7 @@ impl Engine {
                 }
                 self.m = Cpu::new(kind);
                 self.m.set_wall_clock(self.opts.pace == Pace::Normal);
+                self.microcode = BUILT_IN.into();
                 Ok(format!("processor {}", kind.name()))
             }
             Input::Rate { per_ms } => {
@@ -927,14 +982,31 @@ impl Engine {
                 self.m.debug().set_watch(None);
                 Reply::ok("no watch address", Value::Null)
             }
-            Command::BootDisk(u) => r(self.input(Input::Boot {
+            Command::BootDisk {
+                unit,
+                diag,
+                keep_microcode,
+            } => r(self.input(Input::Boot {
                 kind: Kind::Disk,
-                unit: u,
+                unit,
+                diag,
+                keep_microcode,
             })),
-            Command::BootTape(u) => r(self.input(Input::Boot {
+            Command::BootTape {
+                unit,
+                keep_microcode,
+            } => r(self.input(Input::Boot {
                 kind: Kind::Tape,
-                unit: u,
+                unit,
+                diag: false,
+                keep_microcode,
             })),
+            Command::MicrocodeLoad(p) => r(self.input(Input::Microcode {
+                path: absolute(&p),
+                sha256: None,
+            })),
+            Command::MicrocodeVerify(p) => self.microcode_verify(&absolute(&p)),
+            Command::MicrocodeShow => self.microcode_show(),
             Command::DiskAttach {
                 unit,
                 path,
@@ -1150,6 +1222,69 @@ impl Engine {
             words.push(j);
         }
         Reply::ok(text, json!({"words": words}))
+    }
+
+    /// `microcode show`: where the control RAM came from, the SHA-256 of
+    /// its RAM file (8-byte little-endian words, as the test of the ITS
+    /// microcode computes it), and whether it is the ITS microcode.
+    fn microcode_show(&self) -> Reply {
+        let Some(cram) = self.m.control_ram() else {
+            return Reply::err("the software processor has no control RAM");
+        };
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        for w in ks10_core_uop::cram::ram_file_of(cram) {
+            h.update(w.get().to_le_bytes());
+        }
+        let sha: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        let its = self.m.its_microcode() == Some(true);
+        Reply::ok(
+            format!(
+                "control RAM from {}\nSHA-256 of its RAM file: {sha}\nthe ITS microcode: {}\n",
+                self.microcode,
+                if its {
+                    "yes"
+                } else {
+                    "no (no checkpoints, no idle passes at once)"
+                }
+            ),
+            json!({"source": self.microcode, "sha256": sha, "its": its}),
+        )
+    }
+
+    /// `microcode verify FILE`: the words of the control RAM that differ
+    /// from those of the file (8080 VD and VT compare with a disk or a
+    /// tape; this command compares with a file of the host).
+    fn microcode_verify(&self, path: &Path) -> Reply {
+        let Some(cram) = self.m.control_ram() else {
+            return Reply::err("the software processor has no control RAM");
+        };
+        let result = std::fs::read(path)
+            .map_err(|e| e.to_string())
+            .and_then(|b| ks10_core_uop::cram::cram_from_file(&b));
+        let want = match result {
+            Ok((c, _)) => c,
+            Err(e) => return Reply::err(format!("{}: {e}", path.display())),
+        };
+        let differ: Vec<usize> = (0..cram.len()).filter(|&a| cram[a] != want[a]).collect();
+        let mut text = format!(
+            "{} of {} words differ from {}\n",
+            differ.len(),
+            cram.len(),
+            path.display()
+        );
+        for a in differ.iter().take(8) {
+            text += &format!(
+                "  {a:04o}: {:036o}, the file has {:036o}\n",
+                cram[*a].bits(),
+                want[*a].bits()
+            );
+        }
+        Reply {
+            ok: differ.is_empty(),
+            text,
+            result: json!({"differ": differ}),
+        }
     }
 
     fn show_devices(&self) -> Reply {
@@ -1742,6 +1877,10 @@ fn check_image(i: &Input) -> Result<(), String> {
     | Input::Load {
         path,
         sha256: Some(want),
+    }
+    | Input::Microcode {
+        path,
+        sha256: Some(want),
     }) = i
     else {
         return Ok(());
@@ -1804,7 +1943,20 @@ fn changes_guest(c: &Command) -> bool {
             | Command::WatchSet { .. }
             | Command::WatchClear
             | Command::CheckpointSave(_)
+            | Command::MicrocodeVerify(_)
+            | Command::MicrocodeShow
     )
+}
+
+/// The source of the control RAM of a new model.
+const BUILT_IN: &str = "the ITS microcode built into the program";
+
+/// The note of a boot or a load of the control RAM.
+fn microcode_note(its: Option<bool>) -> &'static str {
+    match its {
+        Some(false) => ", not the ITS microcode",
+        _ => "",
+    }
 }
 
 fn break_text(b: Break) -> String {
@@ -2628,6 +2780,76 @@ mod tests {
         e.input(Input::Step(1)).unwrap();
         assert_eq!(e.m.count(), n + 1);
         assert_eq!(e.m.pc().get(), 0o1002);
+    }
+
+    // `microcode load` puts a file into the control RAM of the model;
+    // `microcode show` and `verify` see it; the record has the file with
+    // its SHA-256, and a replay loads it again. The software processor
+    // has no control RAM.
+    #[test]
+    fn the_control_ram_loads_from_a_file_and_replays() {
+        use ks10_core_uop::cram::{self, Microword};
+        let dir = std::env::temp_dir().join(format!("neoks10-ucode-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut a = Engine::new(options(Some(dir.join("run.rec")), None)).unwrap();
+        a.input(Input::Cpu(cpu::Kind::Uop)).unwrap();
+        let built_in = cmd(&mut a, "microcode show");
+        assert!(
+            built_in.ok && built_in.result["its"] == true,
+            "{}",
+            built_in.text
+        );
+        // The ITS microcode with a mark at an address that it does not use.
+        let mut c = a.m.control_ram().unwrap().to_vec();
+        let unused = (0..c.len())
+            .find(|k| {
+                ks10_core_uop::ucode::CRAM
+                    .iter()
+                    .all(|w| usize::from(w.0) != *k)
+            })
+            .unwrap();
+        c[unused] = Microword::from_bits(0o7777 << 96);
+        let bytes: Vec<u8> = cram::ram_file_of(&c)
+            .iter()
+            .flat_map(|w| w.get().to_le_bytes())
+            .collect();
+        let file = dir.join("marked.ram");
+        std::fs::write(&file, &bytes).unwrap();
+        let r = cmd(&mut a, &format!("microcode load {}", file.display()));
+        assert!(r.ok, "{}", r.text);
+        assert_eq!(a.m.control_ram().unwrap()[unused], c[unused]);
+        let shown = cmd(&mut a, "microcode show");
+        assert_eq!(shown.result["source"], file.display().to_string());
+        assert_ne!(shown.result["sha256"], built_in.result["sha256"]);
+        assert!(cmd(&mut a, &format!("microcode verify {}", file.display())).ok);
+        let other = dir.join("its.ram");
+        let its: Vec<u8> = cram::ram_file_of(Cpu::new(cpu::Kind::Uop).control_ram().unwrap())
+            .iter()
+            .flat_map(|w| w.get().to_le_bytes())
+            .collect();
+        std::fs::write(&other, its).unwrap();
+        let v = cmd(&mut a, &format!("microcode verify {}", other.display()));
+        assert!(!v.ok);
+        assert_eq!(v.result["differ"], json!([unused]));
+        a.input(Input::Quit).unwrap();
+        drop(a);
+        let text = std::fs::read_to_string(dir.join("run.rec")).unwrap();
+        assert!(
+            text.contains("\"microcode\"") && text.contains("sha256"),
+            "{text}"
+        );
+
+        let mut b = Engine::new(options(None, Some(dir.join("run.rec")))).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<Request>();
+        drop(tx);
+        b.serve(&rx);
+        assert_eq!(b.exit, 0);
+        assert_eq!(b.m.control_ram().unwrap()[unused], c[unused]);
+
+        let mut s = Engine::new(options(None, None)).unwrap();
+        assert!(!cmd(&mut s, &format!("microcode load {}", file.display())).ok);
+        assert!(!cmd(&mut s, "microcode show").ok);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The engine with `kind` at PC 1000 of: MOVEI 1,5; MOVEM 1,2000;

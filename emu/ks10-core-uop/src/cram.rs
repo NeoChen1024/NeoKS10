@@ -328,10 +328,142 @@ pub fn cram_from_listing(text: &str) -> Result<Vec<Microword>, String> {
     Ok(cram)
 }
 
+/// The words of a RAM file in a file of the host, in one of three forms:
+/// 8 bytes for each word, little-endian (the disk image format); 5
+/// bytes of 7 bits with bit 35 in the eighth bit of the fifth byte (the
+/// files that `t10backup` writes, `ks10_machine::sav::words`); 5 bytes of
+/// the core dump format (a word of a tape image: bits 0 to 31 in four
+/// bytes, bits 32 to 35 in the low half of the fifth). The two forms of 5
+/// bytes have the same length, so the form is the one in which all
+/// entries have good parity bits and pads.
+fn ram_file_words(bytes: &[u8]) -> Result<(Vec<W36>, &'static str), String> {
+    let n = 3 * CRAM_WORDS;
+    if bytes.len() == 8 * n {
+        let words = bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|b| W36::wrap(u64::from_le_bytes(*b)))
+            .collect();
+        return Ok((words, "RAM file, 8 bytes for each word"));
+    }
+    if bytes.len() != 5 * n {
+        return Err(format!(
+            "{} bytes: a MICRO listing, or a RAM file of {n} words ({} or {} bytes) expected",
+            bytes.len(),
+            5 * n,
+            8 * n
+        ));
+    }
+    let seven = ks10_machine::sav::words(bytes);
+    let dump: Vec<W36> = bytes
+        .as_chunks::<5>()
+        .0
+        .iter()
+        .map(|b| {
+            W36::wrap(
+                (u64::from(b[0]) << 28)
+                    | (u64::from(b[1]) << 20)
+                    | (u64::from(b[2]) << 12)
+                    | (u64::from(b[3]) << 4)
+                    | u64::from(b[4] & 0o17),
+            )
+        })
+        .collect();
+    let (e7, ed) = (ram_file_errors(&seven).len(), ram_file_errors(&dump).len());
+    match (e7, ed) {
+        (0, _) => Ok((seven, "RAM file, 5 bytes of 7 bits for each word")),
+        (_, 0) => Ok((dump, "RAM file, core dump format")),
+        _ => Err(format!(
+            "a RAM file of 5 bytes for each word, but {e7} entries (7-bit bytes) or {ed} entries (core dump) have a bad parity bit or pad"
+        )),
+    }
+}
+
+/// The control RAM of a file of the host: a MICRO listing (U lines), or a
+/// RAM file ([`ram_file_words`]). A RAM file must have good parity bits
+/// and pads in all entries: a file with errors is most likely a bad copy.
+/// The second value names the form.
+pub fn cram_from_file(bytes: &[u8]) -> Result<(Vec<Microword>, &'static str), String> {
+    let text = String::from_utf8_lossy(bytes);
+    if text.lines().any(|l| l.starts_with("U ")) && bytes.is_ascii() {
+        return Ok((cram_from_listing(&text)?, "MICRO listing"));
+    }
+    let (words, form) = ram_file_words(bytes)?;
+    let bad = ram_file_errors(&words);
+    if let Some((addr, e)) = bad.first() {
+        return Err(format!(
+            "{form}: {} entries have a bad parity bit or pad, the first at {addr:04o} ({e:?})",
+            bad.len()
+        ));
+    }
+    Ok((
+        cram_from_ram_file_unchecked(&words).map_err(|e| format!("{e:?}"))?,
+        form,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fields::u;
+
+    #[test]
+    fn a_file_of_the_host_gives_the_control_ram_in_each_form() {
+        let mut c = vec![Microword::default(); CRAM_WORDS];
+        for &(a, w) in crate::ucode::CRAM {
+            c[usize::from(a)] = Microword::from_bits(w);
+        }
+        let words = ram_file_of(&c);
+        let eight: Vec<u8> = words.iter().flat_map(|w| w.get().to_le_bytes()).collect();
+        let seven: Vec<u8> = words
+            .iter()
+            .flat_map(|w| {
+                let v = w.get();
+                [
+                    (v >> 29) as u8 & 0o177,
+                    (v >> 22) as u8 & 0o177,
+                    (v >> 15) as u8 & 0o177,
+                    (v >> 8) as u8 & 0o177,
+                    ((v >> 1) as u8 & 0o177) | ((v as u8 & 1) << 7),
+                ]
+            })
+            .collect();
+        let dump: Vec<u8> = words
+            .iter()
+            .flat_map(|w| {
+                let v = w.get();
+                [
+                    (v >> 28) as u8,
+                    (v >> 20) as u8,
+                    (v >> 12) as u8,
+                    (v >> 4) as u8,
+                    v as u8 & 0o17,
+                ]
+            })
+            .collect();
+        for (bytes, form) in [(eight, "8 bytes"), (seven, "7 bits"), (dump, "core dump")] {
+            let (got, f) = cram_from_file(&bytes).unwrap();
+            assert!(f.contains(form), "{f}");
+            assert_eq!(got, c, "{form}");
+        }
+        // A copy that lost bit 35 of each word.
+        let lost: Vec<u8> = words
+            .iter()
+            .flat_map(|w| {
+                let v = w.get() & !1;
+                [
+                    (v >> 29) as u8 & 0o177,
+                    (v >> 22) as u8 & 0o177,
+                    (v >> 15) as u8 & 0o177,
+                    (v >> 8) as u8 & 0o177,
+                    (v >> 1) as u8 & 0o177,
+                ]
+            })
+            .collect();
+        assert!(cram_from_file(&lost).unwrap_err().contains("bad parity"));
+        assert!(cram_from_file(&[0; 7]).unwrap_err().contains("expected"));
+    }
 
     /// The U line of a word, as MICRO writes it.
     fn u_line(addr: usize, w: u128) -> String {

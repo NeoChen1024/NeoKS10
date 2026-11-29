@@ -22,7 +22,7 @@ const USAGE: &str = "\
 usage: neoks10 run [CONFIG] [--control PATH | --no-control] [--record FILE]
                    [--replay FILE] [--script FILE] [--pace normal|fast|realtime]
                    [--no-idle] [--cpu soft|uop] [--mips N] [--stats]
-                   [--checkpoint FILE]
+                   [--checkpoint FILE] [--microcode FILE]
        neoks10 console [--control PATH]
        neoks10 ctl [--control PATH] [--json] COMMAND...
        neoks10 help [--markdown]
@@ -44,6 +44,11 @@ instructions for each µs of virtual time (default 1, at most 3 decimals,
 up to 1000): it sets the rate of the clock in `fast` and `realtime`, and of
 the idle passes in `normal`. Both override `[machine]` of CONFIG. A replay
 takes both from its record.
+`--microcode FILE` loads the control RAM of `--cpu uop` from a RAM file or
+a MICRO listing before the first instruction, as `microcode load` does;
+it overrides `[machine] microcode` of CONFIG. Without it, the control RAM
+has the ITS microcode. `boot disk` and `boot tape` load the microcode of
+the disk or the tape, unless they have --keep-microcode.
 `--checkpoint FILE` starts the run from a checkpoint (`checkpoint save`):
 it takes the images, the rate and the state from it, so CONFIG and the
 options must not give images, a boot or a rate. A writable image runs on
@@ -95,6 +100,7 @@ struct RunArgs {
     script: Option<PathBuf>,
     stats: bool,
     checkpoint: Option<PathBuf>,
+    microcode: Option<PathBuf>,
 }
 
 fn run_args(args: &[String]) -> Result<RunArgs, String> {
@@ -111,6 +117,7 @@ fn run_args(args: &[String]) -> Result<RunArgs, String> {
         script: None,
         stats: false,
         checkpoint: None,
+        microcode: None,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -138,6 +145,7 @@ fn run_args(args: &[String]) -> Result<RunArgs, String> {
             "--no-control" => r.no_control = true,
             "--script" => r.script = Some(value("--script")?),
             "--checkpoint" => r.checkpoint = Some(value("--checkpoint")?),
+            "--microcode" => r.microcode = Some(value("--microcode")?),
             "--trace" => {
                 return Err(format!("{a} is not in this version yet"));
             }
@@ -158,6 +166,11 @@ fn run_args(args: &[String]) -> Result<RunArgs, String> {
     }
     if r.cpu.is_some() && r.replay.is_some() {
         return Err("--cpu with --replay is not possible: the record has the processor".into());
+    }
+    if r.microcode.is_some() && r.replay.is_some() {
+        return Err(
+            "--microcode with --replay is not possible: the record has the microcode".into(),
+        );
     }
     Ok(r)
 }
@@ -240,6 +253,20 @@ fn run(args: &[String]) -> Result<i32, String> {
         if let Some(n) = a.per_ms.or(cfg.machine.instructions_per_ms) {
             e.input(Input::Rate { per_ms: n })?;
         }
+        let microcode = a
+            .microcode
+            .clone()
+            .or_else(|| cfg.machine.microcode.as_ref().map(|p| cfg.path(p)));
+        if let Some(p) = microcode {
+            if a.checkpoint.is_some() {
+                return Err("--checkpoint needs the ITS microcode; --microcode and [machine] microcode are not possible with it".into());
+            }
+            let path = std::path::absolute(p).map_err(|x| x.to_string())?;
+            eprintln!(
+                "neoks10: {}",
+                e.input(Input::Microcode { path, sha256: None })?
+            );
+        }
         for (kind, map) in [(Kind::Disk, &cfg.disk), (Kind::Tape, &cfg.tape)] {
             for (unit, img) in Config::units(map) {
                 let path = std::path::absolute(cfg.path(&img.image)).map_err(|x| x.to_string())?;
@@ -261,6 +288,8 @@ fn run(args: &[String]) -> Result<i32, String> {
             e.input(Input::Boot {
                 kind,
                 unit: usize::from(b.unit),
+                diag: b.diag,
+                keep_microcode: b.keep_microcode,
             })?;
         }
     }

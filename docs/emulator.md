@@ -191,8 +191,9 @@ the files with a Python script):
   the size of the microcode file in `ksdefs.194`, `88RAM`). The second file
   is the program.
 
-The emulator implements the microcode behaviour in software, so it skips
-the microcode file.
+The software processor implements the microcode behaviour in software,
+so it skips the microcode file. The microcode-level model loads it into
+its control RAM ("The control RAM" below).
 
 This console is a high-level model of the 8080 program.
 [`console-interface.md`](console-interface.md) lists each effect that
@@ -218,9 +219,9 @@ each difference.
   and the IMP comes later.
 - The 8080 `BT` command runs the channel command list `DSKSEQ`
   (`dr.m80`) on the emulated RH11. The `MB` command runs `MTASEQ` and
-  `QTXFR` on the emulated TM03 (`emu/ks10-machine/src/boot.rs`). `MT` gives the
-  same result in the emulator, because the emulator does not load
-  microcode.
+  `QTXFR` on the emulated TM03 (`emu/ks10-machine/src/boot.rs`). `MT`
+  first reads the microcode file with the same lists; only a processor
+  with a control RAM takes it.
 
 **[measured]** 2026-11-27 (`cargo test --release -p ks10-core-soft --test idle` with
 `KS10_ITS_DISK` naming the step 0 `rp0.dsk`): `BT`, then `its` and ESC G
@@ -482,7 +483,7 @@ neoks10 run [CONFIG] [--control PATH | --no-control] [--record FILE]
             [--replay FILE] [--script FILE]
             [--pace normal|fast|realtime]
             [--no-idle] [--cpu soft|uop|pl] [--mips N] [--stats]
-            [--trace FILE]
+            [--checkpoint FILE] [--microcode FILE] [--trace FILE]
 neoks10 console [--control PATH]
 neoks10 ctl [--control PATH] [--json] COMMAND...
 neoks10 help [--markdown]
@@ -502,6 +503,10 @@ neoks10 trace diff A B
 - `--cpu` selects the processor, and `--mips` the rate of virtual time
   (see [Time](#time)). They override `[machine]` of the configuration
   file. With `--replay`, both are errors: the record has them.
+- `--microcode` loads the control RAM of `--cpu uop` before the first
+  instruction, as `microcode load` does. It overrides `[machine]
+  microcode`. With `--replay` it is an error: the record has the file
+  and its SHA-256.
 - `--trace` writes one record for each completed instruction, in the
   format that the co-simulation compares.
 - `--stats` writes one line to stderr at the end of the run: the
@@ -523,7 +528,8 @@ neoks10 trace diff A B
   it also ends when the processor stops.
 
 The first version (2026-11-27) has `run`, `console`, `ctl` and `help`.
-`image create` came on 2026-11-28, and `--cpu soft|uop` on 2026-11-29.
+`image create` came on 2026-11-28, `--cpu soft|uop` on 2026-11-29, and
+`--microcode` on 2026-11-29.
 `--trace`, `--cpu pl`, `image info`, `image convert` and the subcommands
 `tape` and `trace` come later.
 `docs/console.md` lists the commands that exist.
@@ -646,6 +652,31 @@ replay thus gives the same run without the terminal or the socket.
 and lists `SYS;` gave identical record files (7 inputs, `quit` at
 instruction 137519396) and identical CTY output. A replay of the record
 on a fresh copy of the disk gave the same CTY output.
+
+### The control RAM
+
+With `--cpu uop`, the control RAM is state of the machine, as the
+memory is. It has the ITS microcode at the start
+([`microcode-model.md`](microcode-model.md)). The operator replaces it
+as the 8080 does:
+
+- `boot disk` loads the microcode file of the front-end file system
+  (8080 `BT`), and `boot tape` the first file of the tape (8080 `MT`).
+  With `--keep-microcode`, they keep the control RAM (8080 `LB` and
+  `MB`). `boot disk --diag` reads the diagnostic pre-boot (8080 `BT 1`).
+- `microcode load FILE` and `run --microcode FILE` load a file of the
+  host: a MICRO listing (its U lines), or a RAM file of 14000 (octal)
+  words in 8 bytes, in 5 bytes of 7 bits (the files of `t10backup`), or
+  in 5 bytes of the core dump format. A RAM file must have good parity
+  bits in all entries.
+- `microcode verify FILE` compares the control RAM with a file, and
+  `microcode show` gives its source and the SHA-256 of its RAM file.
+
+A boot or a load is an input of the record: a replay loads the same
+file, or boots from the same image. With a control RAM that is not the
+ITS microcode, `checkpoint save` gives an error, and the idle loop runs
+instruction by instruction. The software processor has no control RAM:
+it skips the microcode file of a boot, and `microcode load` is an error.
 
 ### Debug stops
 
@@ -999,6 +1030,7 @@ in TOML:
 memory_kwords = 512
 cpu = "soft"
 instructions_per_ms = 1000
+# microcode = "ks10.ram"   # cpu = "uop" only
 
 [disk.0]
 type = "rp06"
@@ -1014,6 +1046,10 @@ listen = "127.0.0.1:10004"
 [chaosnet]
 enabled = false
 ```
+
+`[boot]` names the device of a boot at the start: `device = "disk"` or
+`"tape"`, `unit`, and the flags `diag` and `keep_microcode` of `boot disk`
+and `boot tape`.
 
 The defaults keep all network listeners on the loopback address. A
 listener on a LAN needs an explicit address.
@@ -1420,6 +1456,14 @@ Open:
   halt (`inout.50`, WRTHSB: "TURN OFF PI SYSTEM"), and the 8080 CO does
   not turn it on (`cmds.m80`, `COCMD`) **[its]**. `emu/ks10-core-soft`
   does not model a continue after a halt.
+- The disk of `make its-build` has no microcode. **[measured]**
+  2026-11-29: `KSFEDR` printed "File too small. Nothing was written." for
+  `.;RAM RAM`, and the log of the build has no run of MICRO. Thus the
+  microcode file of the front-end file system has only zero words, and
+  `boot disk` on `--cpu uop` stops with an error. On the same disk,
+  `boot disk --keep-microcode` on `--cpu uop` and `boot disk` on
+  `--cpu soft` stop with halt code 1 at PC 777721. The disk of the SIMH
+  build has both.
 
 ## Open items
 

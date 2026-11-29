@@ -61,6 +61,10 @@ pub struct MachineCfg {
     /// Instructions for each millisecond of virtual time (`run --mips`).
     #[serde(default)]
     pub instructions_per_ms: Option<u64>,
+    /// A RAM file or a MICRO listing for the control RAM of `cpu = "uop"`
+    /// (`run --microcode`).
+    #[serde(default)]
+    pub microcode: Option<PathBuf>,
 }
 
 fn default_memory() -> usize {
@@ -73,6 +77,7 @@ impl Default for MachineCfg {
             memory_kwords: default_memory(),
             cpu: None,
             instructions_per_ms: None,
+            microcode: None,
         }
     }
 }
@@ -101,6 +106,12 @@ pub struct BootCfg {
     pub device: BootDevice,
     #[serde(default)]
     pub unit: u16,
+    /// The diagnostic pre-boot of a disk (`boot disk --diag`).
+    #[serde(default)]
+    pub diag: bool,
+    /// Keep the control RAM (`--keep-microcode`).
+    #[serde(default)]
+    pub keep_microcode: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]

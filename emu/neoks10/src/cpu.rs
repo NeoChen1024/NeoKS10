@@ -348,12 +348,58 @@ impl Cpu {
         }
     }
 
-    pub fn boot(&mut self, disk: bool, unit: u16) -> Result<(), BootError> {
+    /// A boot command: `BT` or `MT` with `microcode`, else `LB` or `MB`;
+    /// `diag` selects the diagnostic pre-boot of a disk (`BT 1`). The
+    /// software processor has no control RAM, so it skips the microcode.
+    pub fn boot(
+        &mut self,
+        disk: bool,
+        unit: u16,
+        microcode: bool,
+        diag: bool,
+    ) -> Result<(), BootError> {
+        let pre = if diag {
+            boot::PreBoot::Diagnostic
+        } else {
+            boot::PreBoot::Monitor
+        };
         match (self, disk) {
-            (Cpu::Soft(m), true) => boot::boot_disk(m.as_mut(), unit),
-            (Cpu::Soft(m), false) => boot::boot_tape(m.as_mut(), unit),
-            (Cpu::Uop(m), true) => boot::boot_disk(m.as_mut(), unit),
-            (Cpu::Uop(m), false) => boot::boot_tape(m.as_mut(), unit),
+            (Cpu::Soft(m), true) => boot::boot_disk_with(m.as_mut(), unit, microcode, pre),
+            (Cpu::Soft(m), false) => boot::boot_tape_with(m.as_mut(), unit, microcode),
+            (Cpu::Uop(m), true) => boot::boot_disk_with(m.as_mut(), unit, microcode, pre),
+            (Cpu::Uop(m), false) => boot::boot_tape_with(m.as_mut(), unit, microcode),
+        }
+    }
+
+    /// The control RAM, if the processor has one.
+    pub fn control_ram(&self) -> Option<&[ks10_core_uop::cram::Microword]> {
+        match self {
+            Cpu::Soft(_) => None,
+            Cpu::Uop(m) => Some(m.cram()),
+        }
+    }
+
+    /// The control RAM has the ITS microcode; `None` without a control RAM.
+    pub fn its_microcode(&self) -> Option<bool> {
+        match self {
+            Cpu::Soft(_) => None,
+            Cpu::Uop(m) => Some(m.its_microcode()),
+        }
+    }
+
+    /// Load the control RAM as the 8080 does (MEM2CRAM), then start the
+    /// microcode (SM): the processor is in the halt loop after it.
+    pub fn load_microcode(
+        &mut self,
+        cram: &[ks10_core_uop::cram::Microword],
+    ) -> Result<(), String> {
+        match self {
+            Cpu::Soft(_) => Err("the software processor has no control RAM: use --cpu uop".into()),
+            Cpu::Uop(m) => {
+                m.load_cram(cram);
+                boot::Processor::master_reset(m.as_mut());
+                Ok(())
+            }
         }
     }
 

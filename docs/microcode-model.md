@@ -1496,6 +1496,13 @@ table with the KI and KL paging of the DEC microcode.
   `Machine::load_cram` loads a control RAM into a running model, as
   MEM2CRAM does (cmds.m80): the 8080 then starts the microcode again
   (BT.GO, SM1).
+- The boot commands of `ks10_machine::boot` load the control RAM of a
+  processor that has one: `BT` from the file of pointer word 2 of the
+  disk, `MT` from the first file of the tape (`read_microcode_tape`).
+  `LB` and `MB` keep it. `neoks10` gives these commands and
+  `microcode load` ([`emulator.md`](emulator.md), "The control RAM").
+  `emu/ks10-core-uop/tests/boot_microcode.rs` tests them on a disk and a
+  tape that the test makes, with the ITS microcode and with V117.
 - The 8080 sends the eight 12-bit segments of each RAM file entry and
   does not look at the parity bits or the pads **[its]** (cmds.m80,
   MEM2CRAM, BBLOOP). `cram::cram_from_ram_file_unchecked` does the same.
@@ -1526,9 +1533,10 @@ table with the KI and KL paging of the DEC microcode.
 
 ### Functions for the ITS microcode only
 
-`Machine::its_microcode` is true if each control RAM word is the word of
-`ucode`. The model keeps a count of the words that differ, at each CRAM
-write. These functions need the ITS microcode:
+`Machine::its_microcode` is true if each word of `ucode` is in the
+control RAM at its address. The other addresses do not count: the
+microcode does not reach them, and a RAM file can have any words there.
+The model keeps a count of the words that differ, at each CRAM write. These functions need the ITS microcode:
 
 - The processor state of a checkpoint (`processor_state`,
   `set_processor_state`). `spec/state.toml` gives the places where the
