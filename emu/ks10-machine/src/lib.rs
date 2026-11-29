@@ -14,6 +14,7 @@
 pub mod boot;
 pub mod ch11;
 pub mod console;
+pub mod debug;
 #[rustfmt::skip]
 pub mod devregs;
 pub mod diag;

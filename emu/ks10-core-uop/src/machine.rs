@@ -376,6 +376,11 @@ pub struct Machine {
     /// The record of the last completed instruction (`record`). `step`
     /// sets it at the end of a `NICOND` word; a caller can take it.
     pub record: Option<Record>,
+    /// The breakpoint, the watch address and the stop count of the
+    /// operator. The model compares the addresses of the memory cycles, as
+    /// the watch registers of a core in the PL do (docs/memory-word.md,
+    /// "Watch registers"); a caller does the stops (`neoks10`).
+    pub debug: ks10_machine::debug::Debug,
     /// A `NICOND` word is in progress: `step` takes the record at its end.
     record_due: bool,
     /// The last `step` ended an instruction ([`Machine::step_idle`]).
@@ -613,6 +618,7 @@ impl Machine {
             cache_hits: 0,
             ticks: 0,
             record: None,
+            debug: ks10_machine::debug::Debug::default(),
             record_due: false,
             at_boundary: false,
             pc_register: crate::ucode::symbol("A", "PC").expect("the symbol A/PC") as usize,
@@ -1184,6 +1190,12 @@ impl Machine {
             }
             self.nonexistent_memory(mw);
             return Ok(());
+        }
+        // The memory references for the stops of the operator: a cycle of
+        // the program to memory, also with a cache hit, not one that the
+        // microcode makes with VMA PHYSICAL (the page tables, the vectors).
+        if self.debug.on && memory_delay && !io_cycle && !ac_ref && !self.vma_flags.physical {
+            self.debug_ref(address);
         }
         // A read gives MB on DBM MEM. For an AC reference, FORCE RAMFILE
         // makes the DBus take the RAM file (DPM5 E14, DPE3 E70).
@@ -2216,6 +2228,21 @@ impl Machine {
         let c = &mut self.csl;
         (c.one_ms_en, c.cache_en, c.trap_en) = (true, true, true);
         Ok(())
+    }
+
+    /// A memory reference of the program at `address`, for
+    /// [`Machine::debug`]: a fetch for the breakpoint on a physical
+    /// address, a read or a write for the watch address.
+    fn debug_ref(&mut self, address: usize) {
+        let a = address as u32;
+        if self.cycle.read && self.vma_flags.fetch {
+            let pc = self.vma.field(18, 35) as u32;
+            self.debug.fetch_ref(self.now(), a, pc);
+        } else if self.cycle.read {
+            self.debug.data_ref(a, false);
+        } else if self.cycle.write {
+            self.debug.data_ref(a, true);
+        }
     }
 
     /// The console command HA **[its]** (cmds.m80, HACMD, HLTCM): RUN,

@@ -25,6 +25,7 @@ use crate::cmd::{Command, Space, Units};
 use crate::cpu::{self, Cpu};
 use crate::dz;
 use crate::script::Script;
+use ks10_machine::debug::{Break, Mode, Watch};
 
 /// The instructions between two looks at the requests.
 const BATCH: u64 = 10_000;
@@ -454,6 +455,18 @@ impl Engine {
         // An input can change the state of the devices or of the 8080.
         self.m.wake();
         self.configured |= !matches!(i, Input::Cpu(_));
+        // An input that starts or stops the processor ends a stop of the
+        // operator: `cpu continue` after it is the 8080 CO again.
+        if matches!(
+            i,
+            Input::Halt
+                | Input::Continue
+                | Input::Step(_)
+                | Input::Start { .. }
+                | Input::Boot { .. }
+        ) {
+            self.m.debug().hit = None;
+        }
         match i {
             Input::Cty(b) => {
                 self.m.console_mut().input.extend(b);
@@ -595,6 +608,69 @@ impl Engine {
         }
     }
 
+    /// Continue after a stop of the operator; with `steps`, stop again
+    /// after that number of instructions.
+    fn debug_resume(&mut self, steps: Option<u64>) -> Reply {
+        let count = self.m.count();
+        let d = self.m.debug();
+        d.hit = None;
+        if let Some(n) = steps {
+            d.set_stop_at(Some(count.saturating_add(n)));
+        }
+        self.start_running();
+        Reply::ok(format!("running from PC {}", self.m.pc()), Value::Null)
+    }
+
+    fn stop_at(&mut self, n: u64) -> Result<String, String> {
+        let count = self.m.count();
+        if n <= count {
+            return Err(format!(
+                "cpu stop-at: {count} instructions are done already"
+            ));
+        }
+        self.m.debug().set_stop_at(Some(n));
+        Ok(format!("stop before instruction {n}"))
+    }
+
+    fn break_set(&mut self, space: Space, addr: u32) -> Result<String, String> {
+        let b = match space {
+            Space::Phys => Break::Phys(addr),
+            Space::Exec | Space::User if addr > 0o777777 => {
+                return Err(format!("break set: {addr:o} is not an 18-bit PC"));
+            }
+            Space::Exec => Break::Pc {
+                pc: addr,
+                mode: Mode::Exec,
+            },
+            Space::User => Break::Pc {
+                pc: addr,
+                mode: Mode::User,
+            },
+        };
+        self.m.debug().set_break(Some(b));
+        Ok(format!("breakpoint: {}", break_text(b)))
+    }
+
+    fn watch_set(
+        &mut self,
+        space: Space,
+        addr: u32,
+        read: bool,
+        write: bool,
+    ) -> Result<String, String> {
+        if space != Space::Phys {
+            return Err("watch set: give a physical address".into());
+        }
+        if addr < 0o20 {
+            return Err("watch set: an AC is not memory (docs/memory-word.md)".into());
+        }
+        self.m.debug().set_watch(Some(Watch { addr, read, write }));
+        Ok(format!(
+            "watch: {}",
+            watch_text(Watch { addr, read, write })
+        ))
+    }
+
     fn start_running(&mut self) {
         self.running = true;
         self.stopped = None;
@@ -647,6 +723,14 @@ impl Engine {
         from: usize,
         tx: &Sender<(Reply, usize)>,
     ) -> Option<(Reply, usize)> {
+        // After a stop of the operator, the processor continues as if it
+        // had not stopped: no input for the record, also in a replay.
+        let debug_stop = !self.running && self.m.debug_ref().hit.is_some();
+        match cmd {
+            Command::CpuContinue if debug_stop => return Some((self.debug_resume(None), from)),
+            Command::CpuStep(n) if debug_stop => return Some((self.debug_resume(Some(n)), from)),
+            _ => {}
+        }
         if cmd.needs_halt() && self.running {
             return Some((
                 Reply::err("the processor runs: give \"cpu halt\" first"),
@@ -677,6 +761,22 @@ impl Engine {
             Command::CpuContinue => r(self.input(Input::Continue)),
             Command::CpuStep(n) => r(self.input(Input::Step(n))),
             Command::CpuStart(space, addr) => r(self.input(Input::Start { space, addr })),
+            Command::CpuStopAt(n) => r(self.stop_at(n)),
+            Command::BreakSet(space, addr) => r(self.break_set(space, addr)),
+            Command::BreakClear => {
+                self.m.debug().set_break(None);
+                Reply::ok("no breakpoint", Value::Null)
+            }
+            Command::WatchSet {
+                space,
+                addr,
+                read,
+                write,
+            } => r(self.watch_set(space, addr, read, write)),
+            Command::WatchClear => {
+                self.m.debug().set_watch(None);
+                Reply::ok("no watch address", Value::Null)
+            }
             Command::BootDisk(u) => r(self.input(Input::Boot {
                 kind: Kind::Disk,
                 unit: u,
@@ -818,8 +918,20 @@ impl Engine {
             )
         };
         let (more, fields) = self.m.show();
+        let d = self.m.debug_ref();
+        let stops = [
+            d.brk.map(|b| format!("breakpoint {}", break_text(b))),
+            d.watch.map(|w| format!("watch {}", watch_text(w))),
+            d.stop_at.map(|n| format!("stop at instruction {n}")),
+        ];
+        let stops: Vec<String> = stops.into_iter().flatten().collect();
+        let stops = if stops.is_empty() {
+            "none".to_string()
+        } else {
+            stops.join(", ")
+        };
         let text = format!(
-            "PC {}  {state}  processor {}\ninstructions {} ({} idle passes at once)  {more}",
+            "PC {}  {state}  processor {}\ninstructions {} ({} idle passes at once)  {more}\nstops: {stops}",
             self.m.pc(),
             self.m.kind().name(),
             self.m.count(),
@@ -832,6 +944,7 @@ impl Engine {
             "stopped": self.stopped,
             "instructions": self.m.count(),
             "idle_skipped": self.skipped,
+            "stops": stops,
         });
         for (k, v) in fields {
             result[k] = v;
@@ -1505,7 +1618,35 @@ fn changes_guest(c: &Command) -> bool {
             | Command::DzShow
             | Command::DzListen(..)
             | Command::DzClose(_)
+            | Command::CpuStopAt(_)
+            | Command::BreakSet(..)
+            | Command::BreakClear
+            | Command::WatchSet { .. }
+            | Command::WatchClear
     )
+}
+
+fn break_text(b: Break) -> String {
+    match b {
+        Break::Phys(a) => format!("the fetch from {a:o}"),
+        Break::Pc { pc, mode } => {
+            let m = match mode {
+                Mode::Any => "",
+                Mode::Exec => "exec:",
+                Mode::User => "user:",
+            };
+            format!("PC {m}{pc:06o}")
+        }
+    }
+}
+
+fn watch_text(w: Watch) -> String {
+    let kind = match (w.read, w.write) {
+        (true, true) => "reads and writes",
+        (true, false) => "reads",
+        _ => "writes",
+    };
+    format!("{kind} of {:o}", w.addr)
 }
 
 /// The end of the first match of `pat` in `hay`.
@@ -1595,6 +1736,65 @@ mod tests {
         assert_eq!(b.m.soft().count, count);
         assert_eq!(b.m.soft().mem[0o32], w32);
         assert!(!b.running);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // A replay takes the stops of the operator: it stops at a count and
+    // at the device write of the first key into word 32 (the guest does
+    // not clear the word, so the later keys do not change it), continues
+    // after each stop, refuses an input, and ends with the state of the
+    // run.
+    #[test]
+    fn a_replay_stops_and_continues() {
+        let dir = std::env::temp_dir().join(format!("neoks10-dbgrep-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rec = dir.join("run.rec");
+        let mut a = Engine::new(options(Some(rec.clone()), None)).unwrap();
+        a.input(Input::Deposit {
+            space: Space::Phys,
+            addr: 0o1000,
+            word: 0o254000_001000,
+        })
+        .unwrap();
+        a.input(Input::Start {
+            space: Space::Phys,
+            addr: 0o1000,
+        })
+        .unwrap();
+        for _ in 0..3 {
+            for _ in 0..1777 {
+                a.m.step().unwrap();
+            }
+            a.input(Input::Cty(b"x".to_vec())).unwrap();
+        }
+        for _ in 0..5000 {
+            a.m.step().unwrap();
+        }
+        a.input(Input::Halt).unwrap();
+        let (count, w32) = (a.m.count(), a.m.phys_read(0o32));
+        drop(a);
+        let mut b = Engine::new(options(None, Some(rec))).unwrap();
+        assert!(cmd(&mut b, "cpu stop-at 1000").ok);
+        run_to_stop(&mut b);
+        assert_eq!(b.m.count(), 1000);
+        assert!(
+            !cmd(&mut b, "mem deposit 1000 0").ok,
+            "an input in a replay"
+        );
+        assert!(cmd(&mut b, "cpu step 100").ok);
+        run_to_stop(&mut b);
+        assert_eq!(b.m.count(), 1100);
+        assert!(cmd(&mut b, "watch set 32 --write").ok);
+        assert!(cmd(&mut b, "cpu continue").ok);
+        run_to_stop(&mut b);
+        assert_eq!(b.stopped.as_deref(), Some("watch: a device wrote 32"));
+        // The first key comes at count 1777; the 8080 writes it there.
+        assert!((1777..1800).contains(&b.m.count()), "{}", b.m.count());
+        assert!(cmd(&mut b, "watch clear").ok);
+        assert!(cmd(&mut b, "cpu continue").ok);
+        run_to_stop(&mut b);
+        assert_eq!((b.m.count(), b.m.phys_read(0o32)), (count, w32));
+        assert_eq!(b.stopped.as_deref(), Some("halted by the operator"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1842,6 +2042,158 @@ mod tests {
         e.input(Input::Step(1)).unwrap();
         assert_eq!(e.m.count(), n + 1);
         assert_eq!(e.m.pc().get(), 0o1002);
+    }
+
+    /// The engine with `kind` at PC 1000 of: MOVEI 1,5; MOVEM 1,2000;
+    /// MOVE 2,2000; JRST 1003.
+    fn debug_program(kind: cpu::Kind) -> Engine {
+        use pdp10::instructions::OPS;
+        let op = |n: &str| u64::from(OPS.iter().find(|o| o.name == n).unwrap().code) << 27;
+        let mut e = Engine::new(options(None, None)).unwrap();
+        e.input(Input::Cpu(kind)).unwrap();
+        for (addr, word) in [
+            (0o1000, op("MOVEI") | 1 << 23 | 5),
+            (0o1001, op("MOVEM") | 1 << 23 | 0o2000),
+            (0o1002, op("MOVE") | 2 << 23 | 0o2000),
+            (0o1003, op("JRST") | 0o1003),
+        ] {
+            e.input(Input::Deposit {
+                space: Space::Phys,
+                addr,
+                word,
+            })
+            .unwrap();
+        }
+        e
+    }
+
+    /// A console command, with its reply.
+    fn cmd(e: &mut Engine, line: &str) -> Reply {
+        let c = crate::cmd::parse(line).unwrap().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        e.command(c, 0, tx);
+        rx.try_recv().unwrap().0
+    }
+
+    /// Run until the processor stops (no requests can come). A test that
+    /// expects another stop sets a stop count as a limit, so that a stop
+    /// that does not come fails the test and does not hang it.
+    fn run_to_stop(e: &mut Engine) {
+        let (tx, rx) = std::sync::mpsc::channel::<Request>();
+        drop(tx);
+        e.serve(&rx);
+    }
+
+    // The stops of the operator on both processors. The expected state
+    // follows from the instructions: before MOVE 2,2000 (PC 1002), AC 1
+    // and location 2000 are 5 and AC 2 is 0; after it, AC 2 is 5. A watch
+    // stops after the instruction that makes the reference; the CTY
+    // input word 32 is written by the 8080, a device.
+    #[test]
+    fn breakpoints_and_watches_stop_both_processors() {
+        for kind in [cpu::Kind::Soft, cpu::Kind::Uop] {
+            for brk in ["break set exec:1002", "break set phys:1002"] {
+                let mut e = debug_program(kind);
+                assert!(cmd(&mut e, brk).ok, "{kind:?} {brk}");
+                assert!(cmd(&mut e, "cpu stop-at 1000000").ok);
+                e.input(Input::Start {
+                    space: Space::Phys,
+                    addr: 0o1000,
+                })
+                .unwrap();
+                run_to_stop(&mut e);
+                assert_eq!(
+                    e.stopped.as_deref(),
+                    Some("breakpoint at PC 001002"),
+                    "{kind:?} {brk}"
+                );
+                assert_eq!(e.m.pc().get(), 0o1002, "{kind:?} {brk}");
+                assert_eq!((e.m.ac(1).get(), e.m.ac(2).get()), (5, 0), "{kind:?} {brk}");
+                assert_eq!(e.m.phys_read(0o2000).map(|w| w.get()), Some(5));
+                // The step after the stop does MOVE and stops again; the
+                // breakpoint does not stop it at once.
+                let n = e.m.count();
+                assert!(cmd(&mut e, "cpu step 1").ok);
+                run_to_stop(&mut e);
+                assert_eq!(e.m.count(), n + 1, "{kind:?} {brk}");
+                assert_eq!(e.m.ac(2).get(), 5, "{kind:?} {brk}");
+                assert_eq!(e.m.pc().get(), 0o1003, "{kind:?} {brk}");
+            }
+            for (watch, pc, text) in [
+                (
+                    "watch set 2000 --write",
+                    0o1002,
+                    "watch: write of 2000 by the instruction at PC 001001",
+                ),
+                (
+                    "watch set 2000 --read",
+                    0o1003,
+                    "watch: read of 2000 by the instruction at PC 001002",
+                ),
+            ] {
+                let mut e = debug_program(kind);
+                assert!(cmd(&mut e, watch).ok);
+                assert!(cmd(&mut e, "cpu stop-at 1000000").ok);
+                e.input(Input::Start {
+                    space: Space::Phys,
+                    addr: 0o1000,
+                })
+                .unwrap();
+                run_to_stop(&mut e);
+                assert_eq!(e.stopped.as_deref(), Some(text), "{kind:?} {watch}");
+                assert_eq!(e.m.pc().get(), pc, "{kind:?} {watch}");
+            }
+            let mut e = debug_program(kind);
+            assert!(cmd(&mut e, "watch set 32 --write").ok);
+            assert!(cmd(&mut e, "cpu stop-at 1000000").ok);
+            assert!(!cmd(&mut e, "watch set 17").ok, "an AC");
+            assert!(!cmd(&mut e, "watch set exec:2000").ok, "a virtual address");
+            e.input(Input::Start {
+                space: Space::Phys,
+                addr: 0o1000,
+            })
+            .unwrap();
+            e.input(Input::Cty(b"x".to_vec())).unwrap();
+            run_to_stop(&mut e);
+            assert_eq!(
+                e.stopped.as_deref(),
+                Some("watch: a device wrote 32"),
+                "{kind:?}"
+            );
+            assert_ne!(e.m.phys_read(0o32).map(|w| w.get()), Some(0));
+        }
+    }
+
+    // A stop count stops before the instruction with that count, and a
+    // stop of the operator is not an input of the record.
+    #[test]
+    fn a_stop_count_stops_and_is_not_recorded() {
+        let dir = std::env::temp_dir().join(format!("neoks10-stop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rec = dir.join("run.rec");
+        let mut e = Engine::new(options(Some(rec.clone()), None)).unwrap();
+        e.input(Input::Cpu(cpu::Kind::Soft)).unwrap();
+        e.input(Input::Start {
+            space: Space::Phys,
+            addr: 0o1003,
+        })
+        .unwrap();
+        e.m.phys_write(0o1003, W36::wrap(0o254000_001003)).unwrap();
+        assert!(cmd(&mut e, "cpu stop-at 100").ok);
+        run_to_stop(&mut e);
+        assert_eq!(e.stopped.as_deref(), Some("stop at instruction 100"));
+        assert_eq!(e.m.count(), 100);
+        assert!(!cmd(&mut e, "cpu stop-at 50").ok, "a count that is done");
+        assert!(cmd(&mut e, "cpu step 20").ok);
+        run_to_stop(&mut e);
+        assert_eq!(e.m.count(), 120);
+        drop(e);
+        let text = std::fs::read_to_string(&rec).unwrap();
+        assert!(
+            !text.contains("step") && !text.contains("continue"),
+            "{text}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     // At 30 instructions for each µs, 30 instructions are 1 µs, and 1 ms

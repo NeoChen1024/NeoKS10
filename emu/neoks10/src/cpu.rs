@@ -4,6 +4,7 @@
 
 use ks10_machine::boot::{self, BootError};
 use ks10_machine::console::Console;
+use ks10_machine::debug::{Debug, Hit};
 use ks10_machine::unibus::Io;
 use pdp10::{Half, W36};
 use serde::{Deserialize, Serialize};
@@ -144,6 +145,13 @@ impl Cpu {
             Cpu::Soft(m) => m.step().map_err(soft_stop),
             Cpu::Uop(m) if halted(m) => m.console_single().map_err(|s| s.to_string()),
             Cpu::Uop(m) => {
+                if m.debug.on {
+                    let (pc, user) = (m.pc().field(18, 35) as u32, m.flags.user);
+                    let word = m.debug.watched(&m.memory);
+                    if let Some(h) = m.debug.boundary(m.now(), pc, user, None, word) {
+                        return Err(h.to_string());
+                    }
+                }
                 let start = m.instructions;
                 let cycles = m.cycles;
                 while m.instructions == start {
@@ -154,9 +162,36 @@ impl Cpu {
                             m.upc
                         ));
                     }
+                    // A breakpoint on a physical address stops at the
+                    // fetch, before the instruction does more.
+                    if m.debug.on
+                        && let Some(h @ Hit::Break { .. }) = m.debug.hit
+                    {
+                        return Err(h.to_string());
+                    }
+                }
+                if m.debug.on
+                    && let Some(h) = m.debug.end(m.debug.watched(&m.memory))
+                {
+                    return Err(h.to_string());
                 }
                 Ok(())
             }
+        }
+    }
+
+    /// The stop conditions of the operator.
+    pub fn debug(&mut self) -> &mut Debug {
+        match self {
+            Cpu::Soft(m) => &mut m.debug,
+            Cpu::Uop(m) => &mut m.debug,
+        }
+    }
+
+    pub fn debug_ref(&self) -> &Debug {
+        match self {
+            Cpu::Soft(m) => &m.debug,
+            Cpu::Uop(m) => &m.debug,
         }
     }
 
@@ -165,7 +200,16 @@ impl Cpu {
     pub fn step_idle(&mut self, limit: u64) -> Result<u64, String> {
         match self {
             Cpu::Soft(m) => m.step_idle(limit).map_err(soft_stop),
-            Cpu::Uop(m) if m.in_idle_loop() => uop_step(m, |m| m.step_idle(limit)),
+            // The passes at once must not pass a stop of the operator, as
+            // in `ks10-core-soft`.
+            Cpu::Uop(m) if m.debug.brk.is_some() || m.debug.watch.is_some() => {
+                self.step().map(|()| 0)
+            }
+            Cpu::Uop(m) if m.debug.stop_at.is_some_and(|n| n <= m.now()) => self.step().map(|()| 0),
+            Cpu::Uop(m) if m.in_idle_loop() => {
+                let limit = limit.min(m.debug.stop_at.unwrap_or(u64::MAX));
+                uop_step(m, |m| m.step_idle(limit))
+            }
             Cpu::Uop(_) => self.step().map(|()| 0),
         }
     }
@@ -354,6 +398,7 @@ fn soft_stop(s: ks10_core_soft::Stop) -> String {
             )
         }
         Stop::Limit => "step limit".into(),
+        Stop::Debug(h) => h.to_string(),
     }
 }
 

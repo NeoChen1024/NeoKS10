@@ -28,6 +28,8 @@ pub enum Tok {
     Text,
     /// An optional decimal number at the end (default 1).
     OptCount,
+    /// A decimal number.
+    Count,
     /// An optional flag.
     Flag(&'static str),
     /// An optional flag with a decimal number.
@@ -63,6 +65,11 @@ pub enum Id {
     CpuContinue,
     CpuStep,
     CpuStart,
+    CpuStopAt,
+    BreakSet,
+    BreakClear,
+    WatchSet,
+    WatchClear,
     BootDisk,
     BootTape,
     DiskAttach,
@@ -148,6 +155,42 @@ pub const SPECS: &[Spec] = &[
         toks: &[Lit("cpu"), Lit("start"), Addr],
         help: "Start at an address (8080 ST)",
         halted: true,
+    },
+    Spec {
+        id: Id::CpuStopAt,
+        toks: &[Lit("cpu"), Lit("stop-at"), Count],
+        help: "Stop before the instruction with count N (the instructions done)",
+        halted: false,
+    },
+    Spec {
+        id: Id::BreakSet,
+        toks: &[Lit("break"), Lit("set"), Addr],
+        help: "Stop before an instruction: phys: (the default) at its fetch, exec: or user: at its PC",
+        halted: false,
+    },
+    Spec {
+        id: Id::BreakClear,
+        toks: &[Lit("break"), Lit("clear")],
+        help: "Remove the breakpoint",
+        halted: false,
+    },
+    Spec {
+        id: Id::WatchSet,
+        toks: &[
+            Lit("watch"),
+            Lit("set"),
+            Addr,
+            Flag("--read"),
+            Flag("--write"),
+        ],
+        help: "Stop after an instruction that reads or writes a physical address, or a device write that changes it (both kinds without a flag)",
+        halted: false,
+    },
+    Spec {
+        id: Id::WatchClear,
+        toks: &[Lit("watch"), Lit("clear")],
+        help: "Remove the watch address",
+        halted: false,
     },
     Spec {
         id: Id::BootDisk,
@@ -306,7 +349,11 @@ pub const SPECS: &[Spec] = &[
 /// The nouns, with their help text for the completion menu.
 pub const NOUNS: &[(&str, &str)] = &[
     ("boot", "Boot from a disk or a tape"),
-    ("cpu", "The processor: show, halt, continue, step, start"),
+    ("break", "The breakpoint: set, clear"),
+    (
+        "cpu",
+        "The processor: show, halt, continue, step, start, stop-at",
+    ),
     ("cty", "The console terminal"),
     ("disk", "The RP06 disk units"),
     ("dz", "The DZ11 lines: Telnet listeners and connections"),
@@ -319,6 +366,7 @@ pub const NOUNS: &[(&str, &str)] = &[
     ("send", "Type text on the CTY"),
     ("show", "Show the devices"),
     ("tape", "The TU45 tape transports"),
+    ("watch", "The watch address: set, clear"),
 ];
 
 /// An address space of `mem` and `cpu start`.
@@ -347,6 +395,16 @@ pub enum Command {
     CpuContinue,
     CpuStep(u64),
     CpuStart(Space, u32),
+    CpuStopAt(u64),
+    BreakSet(Space, u32),
+    BreakClear,
+    WatchSet {
+        space: Space,
+        addr: u32,
+        read: bool,
+        write: bool,
+    },
+    WatchClear,
     BootDisk(usize),
     BootTape(usize),
     DiskAttach {
@@ -529,6 +587,7 @@ fn tok_name(t: Tok) -> String {
         Word => "WORD".into(),
         Text => "TEXT".into(),
         OptCount => "[N]".into(),
+        Count => "N".into(),
         Flag(f) => format!("[{f}]"),
         Num(f) => format!("[{f} N]"),
     }
@@ -597,6 +656,11 @@ fn match_spec(s: &Spec, w: &[String]) -> Result<Vec<Val>, (usize, String)> {
                 word(x).ok_or((i, format!("\"{x}\": an octal word or LH,,RH expected")))?,
             )),
             Text => Some(Val::Text(x.clone())),
+            Count => {
+                Some(Val::Count(x.parse().map_err(|_| {
+                    (i, format!("\"{x}\": a decimal number expected"))
+                })?))
+            }
             _ => None,
         };
         vals.extend(v);
@@ -781,6 +845,34 @@ fn build(id: Id, v: Vec<Val>) -> Result<Command, String> {
             let (s, a) = addr();
             Command::CpuStart(s, a)
         }
+        Id::CpuStopAt => Command::CpuStopAt(
+            v.iter()
+                .find_map(|x| {
+                    if let Val::Count(n) = x {
+                        Some(*n)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(0),
+        ),
+        Id::BreakSet => {
+            let (s, a) = addr();
+            Command::BreakSet(s, a)
+        }
+        Id::BreakClear => Command::BreakClear,
+        Id::WatchSet => {
+            let (space, addr) = addr();
+            // Without a flag, both kinds.
+            let (r, w) = (flag("--read"), flag("--write"));
+            Command::WatchSet {
+                space,
+                addr,
+                read: r || !w,
+                write: w || !r,
+            }
+        }
+        Id::WatchClear => Command::WatchClear,
         Id::BootDisk => Command::BootDisk(unit()),
         Id::BootTape => Command::BootTape(unit()),
         Id::DiskAttach => Command::DiskAttach {
@@ -1177,7 +1269,12 @@ mod tests {
         assert_eq!(values("tape ", &units), ["0", "2"]);
         assert_eq!(values("tape 2 ", &units), ["mount", "unmount"]);
         assert_eq!(values("tape 2 m", &units), ["mount"]);
-        assert_eq!(values("cpu s", &units), ["show", "step", "start"]);
+        assert_eq!(
+            values("cpu s", &units),
+            ["show", "step", "start", "stop-at"]
+        );
+        assert_eq!(values("break ", &units), ["set", "clear"]);
+        assert_eq!(values("watch set 2000 ", &units), ["--read", "--write"]);
         assert_eq!(values("boot ", &units), ["disk", "tape"]);
         assert_eq!(values("script ", &units), ["run", "stop", "show"]);
         assert_eq!(values("boot tape ", &units), ["0", "2"]);

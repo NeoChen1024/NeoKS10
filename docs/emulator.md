@@ -634,6 +634,59 @@ and lists `SYS;` gave identical record files (7 inputs, `quit` at
 instruction 137519396) and identical CTY output. A replay of the record
 on a fresh copy of the disk gave the same CTY output.
 
+### Debug stops
+
+The operator has three stop conditions, one of each
+(`ks10_machine::debug`). Design decision 2026-11-29: the processors in
+software have them now, with the commands below. A core in the PL gets
+the same function through its watch registers
+([`memory-word.md`](memory-word.md), "Watch registers").
+
+| Command | The processor stops |
+|---|---|
+| `break set exec:ADDR`, `break set user:ADDR` | Before the instruction at the PC ADDR, in that mode |
+| `break set ADDR` (`phys:`) | Before the instruction that it fetches from the physical address ADDR |
+| `watch set ADDR [--read] [--write]` | After an instruction that reads or writes the physical address ADDR; with `--write`, also after a device write that changes the word. Without a flag, both kinds |
+| `cpu stop-at N` | Before the instruction with the count N (N instructions are done) |
+
+`break clear` and `watch clear` remove a condition. A stop count stops
+once and is then removed. `cpu show` lists the conditions.
+
+- **The guest sees nothing.** A stop changes no guest state, and the
+  instruction count does not move while the processor is stopped. The
+  conditions and the stops are not inputs of the record. After a stop,
+  `cpu continue` continues and `cpu step N` sets a stop count N
+  instructions later; neither is an input of the record. So a run with
+  stops has the record of the same run without them.
+- **A replay takes the stop commands.** The commands that change the
+  guest are refused in a replay; the stop commands, `cpu continue` and
+  `cpu step` after a stop, `mem examine` and `cpu show` work. With the
+  control socket, `neoks10 console` from a second terminal debugs a
+  replay at any instruction count.
+- **A breakpoint stops once.** After a stop at a breakpoint, the
+  instruction runs when the processor continues.
+- **The references that a watch address sees** are those of the
+  program: data reads and writes, also with a cache hit in the
+  microcode-level model. The fetch, an accumulator (0 to 17), and the
+  references of the processor or of the microcode to the page tables,
+  the interrupt vectors and the process tables (VMA PHYSICAL) do not
+  match. A device write matches if it changes the word: the processor
+  compares the word before and after each instruction. A device write
+  of the same value does not stop it.
+- **The microcode-level model** compares the PC with a breakpoint on
+  the PC at each instruction boundary. A breakpoint on a physical
+  address matches at the memory cycle of the fetch, which ends in the
+  first microinstruction of the instruction: the model stops there,
+  before the instruction does more. The software processor compares the
+  physical address of the fetch before the instruction.
+- **The passes of the idle loop at once** do not pass a stop. With a
+  breakpoint or a watch address, the passes run one by one; a stop count
+  limits the passes at once.
+
+**[measured]** 2026-11-29, x86-64 host, `make mips`: 27.65 to 27.93
+MIPS before the stop conditions (commit bd870e6), 26.38 to 28.62 MIPS
+after, with no condition set, and the same count of instructions.
+
 ### Scripts
 
 A script file has operator commands, one for each line. A line that

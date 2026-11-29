@@ -18,6 +18,7 @@ use pdp10::{Half, W36};
 
 use ks10_machine::MEMORY_WORDS;
 use ks10_machine::console::Console;
+use ks10_machine::debug::{Debug, Hit};
 use ks10_machine::unibus::Io;
 
 use crate::apr::{Apr, Pi, flag};
@@ -46,6 +47,8 @@ pub enum Stop {
     Unimplemented { pc: Half, word: W36 },
     /// The step limit of [`Machine::run`] was reached.
     Limit,
+    /// A stop of the operator ([`Machine::debug`]).
+    Debug(Hit),
 }
 
 /// The kind of a memory reference, for XCTR (ks10.47, PXCT field).
@@ -135,6 +138,9 @@ pub struct Machine {
     /// devices last ran. They change only where the devices can change:
     /// where [`Machine::wake`] is called, and the next step runs them.
     io_requests: u8,
+    /// The breakpoint, the watch address and the stop count of the
+    /// operator.
+    pub debug: Debug,
 }
 
 impl Default for Machine {
@@ -241,6 +247,7 @@ impl Machine {
             next_event: 0,
             devices_each_step: false,
             io_requests: 0,
+            debug: Debug::default(),
         }
     }
 
@@ -385,6 +392,9 @@ impl Machine {
             return Ok(self.ac_get(k, prev));
         }
         let p = self.map(a, user, false)?;
+        if self.debug.on && r != Ref::Fetch {
+            self.debug.data_ref(p as u32, false);
+        }
         Ok(self.mem[p])
     }
 
@@ -396,6 +406,9 @@ impl Machine {
             return Ok(());
         }
         let p = self.map(a, user, true)?;
+        if self.debug.on {
+            self.debug.data_ref(p as u32, true);
+        }
         self.mem[p] = w;
         Ok(())
     }
@@ -748,6 +761,33 @@ impl Machine {
     /// Do one instruction, or take an interrupt or a trap. `Ok(())` if the
     /// processor can continue.
     pub fn step(&mut self) -> Result<(), Stop> {
+        if self.debug.on {
+            return self.step_debug();
+        }
+        self.step_inner()
+    }
+
+    /// [`Machine::step`] with the stop conditions of the operator. The
+    /// stop count and the breakpoint stop before the instruction; a watch
+    /// address stops after it.
+    fn step_debug(&mut self) -> Result<(), Stop> {
+        let pc = self.pc;
+        let user = self.flags.is_user();
+        let fetch = pager::peek(self, pc, user);
+        let word = self.debug.watched(&self.mem);
+        let pc18 = pc.get() as u32;
+        if let Some(h) = self.debug.boundary(self.count, pc18, user, fetch, word) {
+            return Err(Stop::Debug(h));
+        }
+        self.step_inner()?;
+        let word = self.debug.watched(&self.mem);
+        match self.debug.end(word) {
+            Some(h) => Err(Stop::Debug(h)),
+            None => Ok(()),
+        }
+    }
+
+    fn step_inner(&mut self) -> Result<(), Stop> {
         // Input for the CTY: `Console::deadline` depends on word 32, which
         // the processor writes; and a caller (a script) adds input. While
         // there is input, the 8080 runs at each step.
@@ -889,7 +929,17 @@ impl Machine {
     /// steps. The step before the passes makes sure that the devices have
     /// seen the last I/O of the processor. The RTL has no such shortcut;
     /// `step` stays the model for it.
-    pub fn step_idle(&mut self, limit: u64) -> Result<u64, Stop> {
+    pub fn step_idle(&mut self, mut limit: u64) -> Result<u64, Stop> {
+        // The passes at once must not pass a stop of the operator: with a
+        // breakpoint or a watch address, the passes run one by one, and a
+        // stop count limits them.
+        if self.debug.on {
+            if self.debug.brk.is_some() || self.debug.watch.is_some() {
+                self.step()?;
+                return Ok(0);
+            }
+            limit = limit.min(self.debug.stop_at.unwrap_or(u64::MAX));
+        }
         let before = self.idle_loop();
         let start = self.count;
         let printed = self.console.output.len();
@@ -1569,5 +1619,40 @@ mod tests {
         assert_eq!(m.step_idle(1000).unwrap(), 0);
         assert_eq!(m.step_idle(1000).unwrap(), 0);
         assert_eq!(m.count, 2);
+    }
+
+    // The passes at once stop at a stop count, and do not run with a
+    // breakpoint or a watch address: the loop AOJA 0,17 in AC 17 then goes
+    // one pass at a time.
+    #[test]
+    fn idle_skip_stops_at_the_stops_of_the_operator() {
+        use ks10_machine::debug::{Hit, Watch};
+        let loop_machine = || {
+            let mut m = Machine::new();
+            m.ac[0o17] = W36::from_halves(Half::wrap(0o344000), Half::wrap(0o17));
+            m.pc = Half::wrap(0o17);
+            m
+        };
+        let mut m = loop_machine();
+        m.debug.set_stop_at(Some(500));
+        let mut r = Ok(0);
+        for _ in 0..10 {
+            r = m.step_idle(u64::MAX);
+            if r.is_err() {
+                break;
+            }
+        }
+        assert_eq!(r, Err(Stop::Debug(Hit::Count(500))));
+        assert_eq!((m.count, m.ac[0].get()), (500, 500));
+        let mut m = loop_machine();
+        m.debug.set_watch(Some(Watch {
+            addr: 0o2000,
+            read: true,
+            write: true,
+        }));
+        for _ in 0..10 {
+            assert_eq!(m.step_idle(u64::MAX), Ok(0));
+        }
+        assert_eq!(m.count, 10);
     }
 }
