@@ -742,8 +742,7 @@ The rest stops (the `unmodelled` branches of `machine.rs`):
   ("DBus and DBM inputs"); SCAD on DBM where SCAD depends on DP; a byte
   loop whose undefined bits reach a result;
 - `RAMADR` 3 and 5, and `ACALU` other than `B` and `AC+N`;
-- `SPEC` group 40 code 2; group 20 codes 2 and 3 (code 2 has no name in
-  ks10);
+- `SPEC` group 40 code 2; group 20 code 2 (it has no name in ks10);
 - the dispatch PAGE FAIL, and `DISP/MUL` with `J`
   bit 10 clear;
 - `MULTI SHIFT` with a memory function, `FMWRITE` or a special function

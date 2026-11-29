@@ -141,6 +141,28 @@ schematics (MP00540):
   Whether the cited gates differ between the revisions is not checked.
   The code cites CRA1 rev A1; the CRA1 sheet on page 172 of MP00540 is
   rev B, and a sheet of rev A1 was not looked for.
+- **Answer not found.** Three orders of effects in one microcycle of the
+  model that the drawings do not decide. In each, the core of step R1
+  follows the model, and no word of the microcode can show a difference
+  **[measured]** 2026-11-29 (a scan of the assembly in the review of step
+  R1; `docs/pl-core.md`, "Step R1"):
+  - `load_vma` takes USER and PCU of the program flags after the flag
+    load of the same word. The flip-flops of DPE9 change at the clock, so
+    the hardware probably takes the old flags **[estimate]**. No word
+    loads the flags and VMA together.
+  - `spec` computes TRAP CYCLE after the loads of the APR enables and the
+    flags in the same word. No word combines those functions.
+  - In a `MULTI SHIFT` word with FE SIGN 0, the DPE/M clock is off, but
+    the model still loads the copy of the 1 ms flag for `SKIP/-1 MS`,
+    PAGE WRITE EN and the strobes of the page table and the cache
+    directory. Its page fail path holds them. DPMC E3 is in the DPM
+    group, so one of the two paths is probably wrong **[estimate]**.
+- **Answer not found.** The master reset sets the CRAM address to 0 in
+  the model (`console_reset`). MRINT gives CRAM RESET, which the model
+  elsewhere treats as a microword of all 0 bits that dispatches on the
+  diagnostic address (hcore.m80, MRINT; EK-OKS10-TM-002 5.4.6). The
+  result is the same address 0. A master reset in the co-simulation of
+  step R2 needs one of the two forms in both the model and the core.
 - **Answer not found.** The D input of CSL5 E53 (FS (1)). While `MULTI SHIFT` and FE SIGN are
   both 1, the DPE/M clock needs FS (1) (CSL5 rev D, E52, E45). The model
   clocks the data path at each repeat, as the manual describes

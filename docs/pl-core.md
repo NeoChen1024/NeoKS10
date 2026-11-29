@@ -732,6 +732,12 @@ the ITS boot of step R2 use them.
   (decision 13). Step R4 decides it.
 - A formal proof of the stack of the CRA ("Verification"). Step R1 has
   none.
+- The core gives the testbench all 16 registers of the 2901 unit and the
+  16 places of the stack as parallel outputs (`o_r`, `o_stack` of
+  `ks10_core.sv`). A synthesis would then need a copy of each register
+  outside the distributed RAM **[estimate]** (basis: the RAM16X1D cells
+  of the timing experiment have two read ports). Before step R4, these
+  outputs become simulation access or one read port.
 - The speed of Verilator for the ITS boot (904 million microcycles).
 - The path of the state of a checkpoint to the copies in the hardware
   ("Registers", the open item there).
