@@ -1542,6 +1542,37 @@ The tape of V123 has no listing. Its load file gives the version:
   microcode (`KS10.ULD`, `FIELD A`, `PC=1`) **[microcode]**. The model
   reads the PC of a record there.
 
+### A DEC tape: TOPS-10 7.04
+
+The TOPS-10 7.04 KS bootable tape BB-X138C-BB (`third-party.lock`) has
+the layout that `MT` expects **[measured]** (2026-11-29, a list of the
+records of the SIMH image):
+
+| File | Records | Contents |
+|---|---|---|
+| 0 | 12 of 512 words | The microcode: a RAM file of 6144 (decimal) words |
+| 1 | 11 of 512 words | The pre-boot; its first word is `JRST 1005` |
+| 2 | 32 of 512 words | A program in the `.EXE` format |
+| 3, 4 | records of 544 words | BACKUP save sets: `SYSTEM.EXE`, then `KSBOOT.EXE`, `SMFILE`, `T10KL.RAM` and `T10KL.ULD` |
+
+`emu/ks10-core-uop/tests/tops10_tape.rs` boots it with `MT` on the
+model **[measured]** (2026-11-29):
+
+- The control RAM after `MT` is the V130 listing `T10KL.MCR` of
+  KS10FPGA, in all 2048 (decimal) words: the V130 microcode with KL
+  paging. `T10KL.ULD` gives the same words.
+- The pre-boot prints `BOOT V4(76)` and `BOOT>`. With `/TM03`, BOOT loads
+  `SYSTEM.EXE` from the save set of the tape. In BOOT, a controller
+  switch selects the tape (BOOT.MAC of the TOPS-10 tools of 1988,
+  `CMDSWU`); `MTA0:` names a disk structure.
+- The monitor prints `KS10 07-Oct-88` and `Why reload:` after 687836
+  instructions in total. `neoks10` gives the same count.
+- The monitor sends each character with even parity in bit 7. A test
+  compares the CTY text without bit 7, as `expect` of `neoks10` does.
+- In `neoks10`, the monitor went on: the date and the time, then
+  `?Stopcode NODISK`, because no disk had a TOPS-10 structure. The CPU
+  status block gave `APRID = 450130,,010001`.
+
 ### Functions for the ITS microcode only
 
 `Machine::its_microcode` is true if each word of `ucode` is in the
