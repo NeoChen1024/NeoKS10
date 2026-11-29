@@ -1,7 +1,8 @@
 # Global time
 
-State (2026-11-29): a proposal, under discussion. Nothing here is a
-design decision yet. The present design is in
+State (2026-11-29): a proposal, under discussion. The section "Points
+decided" lists the design decisions of 2026-11-29; the rest is not
+decided yet. The present design is in
 [`emulator.md`](emulator.md), "Time", and in decision 7 of
 [`pl-core.md`](pl-core.md).
 
@@ -43,6 +44,19 @@ From EK-OKS10-TM-002, 5.2.1 and 5.2.2 (pages 5-8 to 5-12) **[manual]**:
 - The MSEC counter of DPMC counts 4.1 MHz in 12 bits
   (`Machine::dbm_exp`, M8621-0-DPMC).
 
+From EK-OKS10-TM-002, 5.7.3 to 5.7.6 and figures 5-27 and 5-28 (pages
+5-62 to 5-65) **[manual]**:
+
+- A read: BUS DATA CYCLE comes 750 ns (5 T clocks) after the start of
+  the command/address cycle. If the data needs a correction, it comes
+  150 ns later.
+- A write: the processor sends the data in the data cycle after the
+  command/address. It waits for the bus grant, not for the memory. The
+  memory keeps BUS MEM BUSY until about 600 to 750 ns after the
+  command/address **[estimate]** (basis: a reading of figure 5-27), and
+  the next bus cycle waits for it.
+- A read-pause-write keeps BUS MEM BUSY from the read to the write.
+
 ## Proposal
 
 ### One counter, two sources
@@ -52,7 +66,7 @@ on). Two modes set how it advances:
 
 | Mode | Source of `time_ns` | Repeatable |
 |---|---|---|
-| Device time (tests, record, replay, `--pace fast` and `realtime`) | Each processor cycle adds its length: (2 + T) × `tick_ns`, or `tick_ns` for a fast shift cycle, plus a fixed time for each memory cycle | Yes |
+| Device time (tests, record, replay, `--pace fast` and `realtime`) | Each processor cycle adds its length: (2 + T) × `tick_ns`, or `tick_ns` for a fast shift cycle, and the stops for memory ("Memory in device time") | Yes |
 | Wall clock (`--pace normal`, `TICK_MODE` "wall clock" of the PL) | The host clock, or a counter of the PL clock (10 ns at 100 MHz) | No |
 
 - In device time, `time_ns` is a function of the microcycles that ran.
@@ -64,9 +78,49 @@ on). Two modes set how it advances:
   build needs a machine that is faster than a KS10 ([`emulator.md`](emulator.md),
   "Time", the decision of 2026-11-28). With `tick_ns` 15, the guest sees
   a machine about 10 times as fast as a KS10.
-- The time of a memory cycle in device time is a setting too
-  (`mem_ns`), default 0. A source for the stop of the KS10 memory is
-  open.
+
+### Memory in device time
+
+The stops of the processor for memory are a function of the microcycles
+too, so that device time stays repeatable. They use the typical times of
+the figures above, in T clocks, so that they scale with `tick_ns`:
+
+- The command/address cycle starts at the clock of the word that starts
+  the memory cycle **[estimate]** (basis: DPM5 loads START CYCLE at that
+  clock; [`microcode-model.md`](microcode-model.md), "The cycle in the
+  registers").
+- A read: the word that completes the read ends no earlier than 5 T
+  clocks after the end of the word that started it, and 6 T clocks if
+  the memory corrects the data. Example: a start word, then the word
+  that completes the read with `T` 0: 2 + 5 T clocks in place of 2 + 2,
+  so the read stops the processor for 3 T clocks (450 ns) **[estimate]**
+  (basis: figure 5-28).
+- A write: no stop of the processor. The next memory cycle of the
+  processor starts no earlier than 5 T clocks after the end of the word
+  that started the write **[estimate]** (basis: figure 5-27).
+- A cycle that the cache of the KS10 answers, and an AC reference, have
+  no bus cycle and no stop.
+- The time of the bus arbitration is 0 **[estimate]** (basis: a single
+  processor; the Unibus adapters are rare masters).
+
+### The core in the PL
+
+The clocks of a microcycle in the PL (`CYCLE_CLOCKS`, decision 13 of
+[`pl-core.md`](pl-core.md)) and `tick_ns` do not depend on each other:
+
+| Mode of the PL | `TIME` | The guest sees |
+|---|---|---|
+| Device time | Adds the length of each microcycle in device time, as the model does | A machine with `tick_ns`. The core runs ahead of this time; `--pace realtime` holds it with `DEADLINE` |
+| Wall clock | Adds 10 ns at each clock | The speed of the core: about 10 times a KS10 ([`pl-core.md`](pl-core.md), "Speed") |
+| Wall clock with a governor | Adds 10 ns at each clock | A machine with `tick_ns` in real time |
+
+The governor holds the clock enable of a microcycle until real time
+reaches the device time of the end of that microcycle. It keeps the
+difference of the two times in an accumulator, so the rate stays exact
+over a long run if `tick_ns` is not a multiple of 10 ns. If a
+microcycle of `tick_ns` is shorter than the clocks of the core, the core
+cannot follow, and runs at its own speed. A miss of the PL cache is
+hidden while the real wait is shorter than the stop in device time.
 
 ### Who reads the counter
 
@@ -88,7 +142,7 @@ on). Two modes set how it advances:
 ### Constants that change their unit
 
 - `INSTRUCTIONS_PER_MS`, `--mips`, `[machine] instructions_per_ms` and
-  the field `rate` of the record: replaced by `tick_ns` (and `mem_ns`).
+  the field `rate` of the record: replaced by `tick_ns`.
 - The delays of `ks10-machine`: the output and input gaps of the CTY
   (`OUTPUT_DELAY`, `INPUT_GAP`), the timing of the RH11, the TM03, the
   DZ11, the CH11 and the IMP.
@@ -107,21 +161,29 @@ model at each instruction use that time on both sides.
 
 ## Open questions
 
-1. The time of a memory cycle of the KS10 (`mem_ns`): the MOS memory
-   timing of EK-OKS10-TM-002, figures 5-27 and 5-28, can give it.
-2. The time of an I/O cycle: the bus timing of the I/O cycles is in
+1. The time of an I/O cycle: the bus timing of the I/O cycles is in
    microcycles today ([`microcode-model.md`](microcode-model.md), "I/O
    cycles"). In device time, a cycle with I/O BUSY could add the time of
    the Unibus.
-3. Whether a device event inside a long instruction is necessary. The
+2. Whether a device event inside a long instruction is necessary. The
    KS10 does a DMA at any time; the model does it at boundaries. No test
    needs it now.
-4. The form of the records: a record of today has the rate; a record of
-   the new form has `tick_ns` and `mem_ns`. Old records then need a
+3. The form of the records: a record of today has the rate; a record of
+   the new form has `tick_ns`. Old records then need a
    conversion or the old time base.
-5. The rate of the wall clock mode with the PL: the core runs about 10
-   times as fast as a KS10 ([`pl-core.md`](pl-core.md), "Speed"). The
-   guest then sees a fast machine, as the ITS build needs.
+4. The default mode of the PL for daily use: the wall clock without a
+   governor (fast, as the ITS build needs), or with one.
+
+## Points decided
+
+Design decisions of 2026-11-29:
+
+1. `tick_ns` is a whole number of nanoseconds. A value of 1 gives 150
+   times the speed of a KS10, which is enough.
+2. Device time includes the stops for memory, with the typical times of
+   the KS10 memory ("Memory in device time").
+3. The work on the model and `ks10-machine` follows the merge of the
+   branch of the DEC microcode.
 
 ## Work
 

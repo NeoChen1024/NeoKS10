@@ -1,7 +1,8 @@
 # One processor in software
 
-State (2026-11-29): a proposal, under discussion. Nothing here is a
-design decision yet. Today the project has two processors in software:
+State (2026-11-29): a proposal, under discussion. The section "Points
+decided" lists the design decisions of 2026-11-29; the rest is not
+decided yet. Today the project has two processors in software:
 `ks10-core-soft` and the microcode-level model `ks10-core-uop`
 ([`emulator.md`](emulator.md), "Processor model";
 [`microcode-model.md`](microcode-model.md)).
@@ -121,9 +122,9 @@ start: the fast path checks all conditions before it changes the state.
 - Its code for the instructions becomes the fast path, where it gives the
   results of the microcode. The cases of [`impldef.md`](impldef.md)
   where it follows the PRM in place of the microcode (for example
-  `trap-flags-clear`, `dmovn-carry`, `dmul-carry`) leave the fast path,
-  or follow the microcode. This reverses the decision of 2026-11-28 for
-  the fast path: the one processor follows the microcode.
+  `trap-flags-clear`, `dmovn-carry`, `dmul-carry`) change to follow the
+  microcode. This reverses the decision of 2026-11-28 for the fast path:
+  the one processor follows the microcode.
 - Its own page table, trap cycle, 1 ms clock and halt status block go
   away: the microcode does these.
 - `neoks10 --cpu soft` becomes the fast mode.
@@ -143,6 +144,14 @@ start: the fast path checks all conditions before it changes the state.
    (`spec/` or `tb/`), with its own tests.
 4. The idle passes of `Machine::step_idle` and the fast path: both
    change the counts by tables or by the passes; they must agree.
-5. The order of the work against the PL: the PL needs only the
-   reference mode. This work can wait until the core in the PL runs ITS
-   ([`pl-core.md`](pl-core.md), "Plan").
+
+## Points decided
+
+Design decisions of 2026-11-29:
+
+1. The work waits until the core in the PL runs ITS
+   ([`pl-core.md`](pl-core.md), "Plan"). The PL needs only the reference
+   mode. Until then, `ks10-core-soft` gets no new functions, and it keeps
+   the instruction count as its time.
+2. With the one processor, the cases of [`impldef.md`](impldef.md) in
+   which `ks10-core-soft` follows the PRM change to follow the microcode.
