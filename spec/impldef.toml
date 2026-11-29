@@ -6,8 +6,8 @@
 #
 # A case comes from a section of docs/discrepancies.md (`discrepancy`, the
 # heading), from an item of docs/unknowns.md (`unknown`, a part of its
-# text), or from docs/emulator.md, "Differences from the microcode"
-# (`difference`, a part of its text). Do not add a case without one of them.
+# text), or from docs/emulator.md, "Processor model" (`difference`, a part
+# of its text). Do not add a case without one of them.
 # A case never takes a value from the code under test: each `does` comes
 # from its source.
 #
@@ -395,7 +395,8 @@ instructions = "all"
 when = { pred = "start_flags", flags = ["TRAP1", "TRAP2"] }
 differs = ["flags:TRAP1,TRAP2"]
 sources = [
-  { who = "DPE9", mark = "microcode", ref = "M8620-0-DPE9 rev B, E60, E85, E78; ks10.47, MACROS -- PC FLAGS", does = "each word with SPEC/FLAGS loads Trap 1 and Trap 2, so it clears a trap flag that it does not set" },
+  { who = "DPE9", mark = "manual", ref = "M8620-0-DPE9 rev B, E60, E85, E78", does = "Trap 1 and Trap 2 have no hold term: each word with SPEC/FLAGS loads them, so it clears a trap flag that it does not set" },
+  { who = "microcode", mark = "microcode", ref = "ks10.47, MACROS -- PC FLAGS", does = "the flag macros give the words with SPEC/FLAGS" },
   { who = "PRM", mark = "manual", ref = "PRM 1982, p. 2-78, overflow trapping", does = "an overflow sets Trap 1; the trap instruction clears the trap flags; nothing else clears them" },
   { who = "SIMH", mark = "emulator", ref = "sims 9556eca0, kx10_cpu.c", does = "as the PRM" },
   { who = "KLH10", mark = "emulator", ref = "KLH10 6d733f2, kn10ops.c", does = "as the PRM" },
@@ -423,7 +424,8 @@ instructions = ["ASH", "ASHC"]
 when = { pred = "lost_bit_before_last_step" }
 differs = ["flags:TRAP1"]
 sources = [
-  { who = "DPE9", mark = "microcode", ref = "M8620-0-DPE9 rev B, E85, E78; simple.42, ASHL, ASHCL", does = "each step loads Trap 1 with its own overflow, so Trap 1 is the overflow of the last step; Overflow holds" },
+  { who = "DPE9", mark = "manual", ref = "M8620-0-DPE9 rev B, E85, E78", does = "each word with SPEC/ASHOV loads Trap 1 with its overflow; Overflow holds" },
+  { who = "microcode", mark = "microcode", ref = "simple.42, ASHL, ASHCL", does = "each step of the shift has SPEC/ASHOV, so Trap 1 is the overflow of the last step" },
   { who = "PRM", mark = "manual", ref = "PRM 1982, p. 2-41, ASH, ASHC", does = "Overflow and Trap 1 if any bit of significance is lost" },
   { who = "SIMH", mark = "emulator", ref = "sims 9556eca0, kx10_cpu.c, ASH", does = "as the PRM" },
   { who = "KLH10", mark = "emulator", ref = "KLH10 6d733f2, kn10ops.c, x_ashflg", does = "as the PRM" },

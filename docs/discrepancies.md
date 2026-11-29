@@ -105,9 +105,9 @@ error.
   ASH 13,160614 (140 places) of 717711,,575334 gives 515753,,340000 in
   SIMH. That word is the shift by 140 mod 64 = 12 places.
 
-The project uses the microcode. The differential run does not compare
+The project uses the microcode. The run against SIMH does not compare
 ASH left shifts of more than 28 places, or ASHC left shifts of more than
-29 places (`emu/ks10-core-soft/tests/oracle.rs`, `skip`).
+29 places (case `ash-left-many` of [`impldef.md`](impldef.md)).
 
 ## Shift count -256
 
@@ -118,8 +118,9 @@ ASH left shifts of more than 28 places, or ASHC left shifts of more than
   `SC = ((0377 ^ AB) + 1) & 0377` is 0 for this E, so nothing shifts. ROT
   and ROTC use 0400 for this case.
 
-The project uses the microcode (`emu/ks10-core-soft/src/shift.rs`, `count`). The
-differential run does not compare this count.
+The project uses the microcode (`emu/ks10-core-soft/src/shift.rs`,
+`count`). The run against SIMH does not compare this count (case
+`shift-count-minus-256` of [`impldef.md`](impldef.md)).
 
 ## CIRC
 
@@ -161,8 +162,8 @@ CIRC cases of the differential run agree with KLH10.
   a dividend of 0 stores 0 in the AC, but SIMH leaves E unchanged.
 
 The project uses the diagnostic for P7700, and the microcode for the
-quotient of normalized operands and for the store. The differential run
-does not compare FDV with SIMH.
+quotient of normalized operands and for the store. The run against SIMH
+does not compare FDV (case `fdv-quotient` of [`impldef.md`](impldef.md)).
 
 ## IMUL: a negative product that does not fit
 
@@ -174,8 +175,8 @@ does not compare FDV with SIMH.
   not set Overflow. **[measured]** 2026-11-27: IMULB 5,2 of 17 by
   750330,,434634 (product -47466848220) sets no flag in SIMH.
 
-The project uses the microcode. The differential run does not compare
-these products.
+The project uses the microcode. The run against SIMH does not compare
+these products (case `imul-negative-overflow` of [`impldef.md`](impldef.md)).
 
 ## IDIV of -2^35 by 1 or -1
 
@@ -186,8 +187,8 @@ these products.
 - **[emulator]** sims 9556eca0, `kx10_cpu.c`, IDIV (230): a dividend of
   -2^35 and a divisor of magnitude 1 set No Divide.
 
-The project uses the microcode and the PRM. The differential run does not
-compare these cases.
+The project uses the microcode and the PRM. The run against SIMH does
+not compare these cases (case `idiv-min-by-unit` of [`impldef.md`](impldef.md)).
 
 ## DIV of -2^70 by 0
 
@@ -200,8 +201,8 @@ compare these cases.
   14,2044 with AC 14 = 400000,,0, AC 15 = 0 and a divisor of 0 sets no
   flag and stores 400000,,1.
 
-The project uses the microcode. The differential run does not compare
-this case.
+The project uses the microcode. The run against SIMH does not compare
+this case (case `div-min-by-zero` of [`impldef.md`](impldef.md)).
 
 ## HLLE in KLH10
 
@@ -215,8 +216,9 @@ this case.
   `H10ONES` has the type `uint19`, so its complement has 32 bits and
   clears bits 32 to 35 of the 64-bit integer word.
 
-The project uses the microcode. The differential run does not compare
-HLLE, HLLEM and HLLES of a positive source with a bit of 1 to 3 set.
+The project uses the microcode. The run against KLH10 does not compare
+HLLE, HLLEM and HLLES of a positive source with a bit of 1 to 3 set (case
+`hlle-klh10` of [`impldef.md`](impldef.md)).
 
 ## DIV in KLH10: a high word equal to the divisor
 
@@ -233,9 +235,10 @@ HLLE, HLLEM and HLLES of a positive source with a bit of 1 to 3 set.
   400000,,0 and no flag. DIVM 3,2041 with AC 3,4 = 1 400000,,0 (2^35)
   and a divisor of -1 stores 400000,,0 and sets no flag.
 
-The project uses the microcode and the PRM. The differential run does
+The project uses the microcode and the PRM. The run against KLH10 does
 not compare DIV when the high word of the magnitude of the dividend
-equals the magnitude of the divisor.
+equals the magnitude of the divisor (case `div-high-equals-divisor` of
+[`impldef.md`](impldef.md)).
 
 ## SCAD: seven or eight functions
 
@@ -281,7 +284,7 @@ stack holds at most 5 places ([`pl-core.md`](pl-core.md), "Step R1").
 
 ## Trap 1 and Trap 2: each flag word loads them
 
-- **[microcode]** Trap 1 and Trap 2 have no hold term (M8620-0-DPE9 rev
+- **[manual]** Trap 1 and Trap 2 have no hold term (M8620-0-DPE9 rev
   B). E60 loads Trap 2 from DBM 07 OR (DBM 15 AND DP 09), at each word
   with `SPEC/FLAGS`. E85 and E78 load Trap 1 from the ASH overflow, the
   overflow of `AD FLAGS`, SCAD 01 at `SPEC/EXPTST`, DP 10 at `LOAD FLAGS`
@@ -312,9 +315,9 @@ stack holds at most 5 places ([`pl-core.md`](pl-core.md), "Step R1").
 - With traps on, the microcode takes the trap at the next instruction.
   So the clear of a trap flag by a later word shows only with traps off
   (case `trap-flags-clear` of [`impldef.md`](impldef.md)). The boot
-  loader of ITS runs with traps off. An ADD of the loader clears a Trap 1 of an earlier
-  instruction (a boot of ITS on the model in step with
-  `emu/ks10-core-soft`, 2026-11-27).
+  loader of ITS runs with traps off. An ADD of the loader clears a Trap
+  1 of an earlier instruction **[measured]** (2026-11-27, a boot of ITS
+  on the model in step with `emu/ks10-core-soft`).
 - **[measured]** 2026-11-27, the microcode-level model
   (`emu/ks10-core-uop/tests/instructions.rs`, `flag_cases`). 36 cases
   start with the two trap flags set, and again with all flags of
@@ -342,15 +345,15 @@ stack holds at most 5 places ([`pl-core.md`](pl-core.md), "Step R1").
   sets Trap 1, not the state of the Overflow flag (p. 2-78). **[emulator]** sims 9556eca0,
   `kx10_cpu.c`, ASH (240), and KLH10 6d733f2, `kn10ops.c`, `x_ashflg`, do
   this.
-- No DEC KS10 diagnostic tests the case (a reading of the KLAD sources,
-  2026-11-27). DSKAJ tests AROV with ASH and ASHC by 1 place, and DSKEA
+- No DEC KS10 diagnostic tests the case **[manual]** (a reading of the
+  KLAD sources, 2026-11-27). DSKAJ tests AROV with ASH and ASHC by 1 place, and DSKEA
   the trap with ASH by 1 place: there, the only step is the last step.
   DSKDA compares random instructions with a simulator, but the case does
   not show there. It clears TRAP 1 and TRAP 2 in the simulated flags
   before the comparison (DSKDAM, `SENTRY`, `CHECK`). It enables the traps
   with `WREBR` 020000 (`LTRPEN`), so a trap clears the flags of the
-  machine, and the arithmetic trap instruction in 421 is a JFCL (seen in
-  a run on `emu/ks10-core-soft`, 2026-11-27). DSKCF clears the flags with
+  machine, and the arithmetic trap instruction in 421 is a JFCL
+  **[measured]** (2026-11-27, a run of DSKDA on `emu/ks10-core-soft`). DSKCF clears the flags with
   `JFCL 17` before each of its two DMUL instructions (DSKCFM, `MSUBR`;
   DSKCFT, "DMUL - TEST E"), so it does not test an Overflow from before.
 
@@ -394,9 +397,10 @@ alone (`emu/ks10-core-uop/tests/instructions.rs`).
   `i_dmovn`) set no flag here **[measured]** 2026-11-27: with
   `emu/ks10-core-soft` on the microcode rule, the differential run gave
   11 differences with each emulator, all DMOVN and DMOVNM.
-- The DEC diagnostics do not test the case. DSKCC tests the flags of
-  DMOVN and DMOVNM with the low words 0 and 400000,,0 (`DMVNF`,
-  `DMVNMF`): the magnitude is 0, so the high word is negated.
+- No DEC KS10 diagnostic tests the case **[manual]** (a reading of the
+  KLAD sources, 2026-11-27). DSKCC tests the flags of DMOVN and DMOVNM
+  with the low words 0 and 400000,,0 (`DMVNF`, `DMVNMF`): the magnitude
+  is 0, so the high word is negated.
 
 The microcode-level model uses the microcode and the data path (rank 1).
 `emu/ks10-core-soft` follows the PRM, SIMH and KLH10, and sets no flag
@@ -431,9 +435,9 @@ word loads them").
   no carry flag. **[measured]** 2026-11-27: with `emu/ks10-core-soft` on
   the microcode rule, the differential run gave 3 differences with each
   emulator, all DMUL.
-- DSKCF checks only Overflow after DMUL. `MULTF` tests the PC word with
-  `TLZE SCR2,AROV` (DSKCFT, "DMUL - TEST C"), and "DMUL - TEST E"
-  expects Overflow for (-2^70)^2 (a reading of the KLAD sources,
+- DSKCF checks only Overflow after DMUL **[manual]**. `MULTF` tests the
+  PC word with `TLZE SCR2,AROV` (DSKCFT, "DMUL - TEST C"), and
+  "DMUL - TEST E" expects Overflow for (-2^70)^2 (a reading of the KLAD sources,
   2026-11-28). No DEC diagnostic tests the carry flags of DMUL.
 
 The microcode-level model uses the microcode (rank 1).
@@ -452,7 +456,7 @@ The microcode-level model uses the microcode (rank 1).
   STATUS LOAD EN with bit 12 at 0 clears POWER FAILED.
 
 The project uses KSDEFS (rank 1): a write of 1 clears the bit
-(`emu/ks10-machine/src/unibus.rs`, `MemStatus`). ITS writes the
+(`emu/ks10-machine/src/memory.rs`, `MemStatus`). ITS writes the
 register only after a memory error: `%KEHLD` and `%KEREF`, with bit 12
 at 0 (`its.1652`, after `PARSCN`).
 
@@ -489,7 +493,7 @@ The project uses Figure 5-29: 156 (`spec/ecc.toml`).
 
 The project uses the microcode on the data path (rank 1): AC block 7
 word 0 takes 0. `ks10-core-soft` stores 0 too
-(`ks10-core-soft/src/machine.rs`, `read_word`). ITS reads the word in its
+(`emu/ks10-core-soft/src/machine.rs`, `read_word`). ITS reads the word in its
 scan of memory (`its.1652`, `PARSCN`, `UMOVE C,0` with `AC7CTX`).
 
 ## Register 210 bit 7 (MEM) and the NXM check
@@ -497,7 +501,7 @@ scan of memory (`its.1652`, `PARSCN`, `UMOVE C,0` with `AC7CTX`).
 - **[manual]** EK-OKS10-TM-002 Table 5-9, CSL3 MEM (register 210):
   "Enable reception of DATA CYCLE on KS10 bus. When 0, allows check of
   nonexistent memory (NXM) circuit."
-- **[its]** KNS10.PNT (version 5.2), `EMCONT` and `DMGO`: the value 343
+- **[manual]** KNS10.PNT (version 5.2), `EMCONT` and `DMGO`: the value 343
   and 362 set bit 7, with the comment "CHECK NXM".
 - **[manual]** MP00540 CSL3 rev D: E135 takes CSL3 MEM H at CSL4 GRANT (1),
   and its output starts the counter E134. After four R clocks, NON XMEM
@@ -508,7 +512,7 @@ check (`emu/ks10-csl/src/ks10.rs`).
 
 ## The clear of NEXM
 
-- **[its]** KNS10.PNT, `NIXOM`: `OUT BUSCTL` with 0, "CLR NXM BIT AFTR
+- **[manual]** KNS10.PNT, `NIXOM`: `OUT BUSCTL` with 0, "CLR NXM BIT AFTR
   REPORT".
 - **[manual]** MP00540 CSL3 rev D, E145: only CSL3 CSL REG WRT 114 L
   clears NEXM. A write to 210 changes E135, the start of the NXM counter.
@@ -519,16 +523,20 @@ The project uses the drawing: a write to 114 or 115 clears NEXM.
 
 - **[manual]** EK-OKS10-TM-002 Table 5-10: a memory write sets BUS REQ,
   XMIT ADR and XMIT DATA.
-- **[its]** KNS10.PNT, `DMGO`: 362 also sets MEM and LATCH DATA, with the
-  comment "LATCH DATA SENT PREVENTS FALSE PAR ERR".
+- **[manual]** KNS10.PNT, `DMGO`: 362 also sets MEM and LATCH DATA, with
+  the comment "LATCH DATA SENT PREVENTS FALSE PAR ERR".
+- **[its]** `src/kshack/cmds.m80`, `DMGO`: the same value 362, with the
+  same comment.
 
-The model follows the program for a memory write: it accepts 362 and the
-same bits without MEM. An I/O write is 160, as in Table 5-10 (`DI`,
+The model of the board (`emu/ks10-csl/src/ks10.rs`) follows the program
+for a memory write: it accepts 362 and the same bits without MEM. The
+8080 source of the ITS tree is rank 1, and Table 5-10 is rank 3, so the
+program decides. An I/O write is 160, as in Table 5-10 (`DI`,
 `DIFLAG`).
 
 ## The RAM file of the DEC microcode V130 in KS10FPGA
 
-- **[microcode]** The DEC listing V130 (`microcode/V130/ks10.mcr` of
+- **[manual]** The DEC listing V130 (`microcode/V130/ks10.mcr` of
   KS10FPGA, commit 5090e7a1, header `KS10 MICROCODE V130, 7-JAN-86`): the
   U lines give 2024 (decimal) control RAM words.
 - **[emulator]** The RAM file next to it (`microcode/V130/ks10.ram`, the

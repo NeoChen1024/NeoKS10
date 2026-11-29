@@ -28,16 +28,18 @@ cases:
 - Results and flags that the PRM defines.
 - Each behaviour that ITS relies on: ITS paging and the page fail word,
   traps, interrupts, the I/O instructions, one-proceed (its.15,
-  `.SET/1PROC=1`) and `XCTR` (ksdefs, opcode 103) **[its]**.
+  `.SET/1PROC=1`) **[microcode]**, and `XCTR` (ksdefs, opcode 103)
+  **[its]**.
 - The values that the DEC diagnostics check
   ([`emulator.md`](emulator.md), "Diagnostics", lists the diagnostics
   that apply).
 - Self-modifying code, and instructions that run in the ACs.
 - The order of a page failure and a change of the flags that a program can
   see. At AREAD, before the instruction runs, the microcode checks the
-  reference to E as the DROM fields READ, TEST and WRITE give. So a page
-  failure comes before a change of the flags ([`emulator.md`](emulator.md),
-  "Processor model").
+  reference to E as the DROM fields READ, TEST and WRITE give
+  **[microcode]** (ks10.47, the fields `READ`, `TEST` and `WRITE`, the
+  macro `AREAD`). So a page failure comes before a change of the flags
+  ([`emulator.md`](emulator.md), "Processor model").
 - Indirect chains and `XCT` chains that an interrupt stops. An interrupt
   request makes the next virtual read of the chain page-fail, and the page
   fail routine takes the interrupt **[manual]** (M8621-0-DPM6 rev C, E9)
@@ -68,17 +70,19 @@ gives.
 A processor does not have to keep these:
 
 - The internal state of the microcode: the temporaries in the halt status
-  block (`inout.50`, DUMP: AR, ARX, BR, BRX, FLG, T0, VMA). Their values
-  come from the microcode steps before the halt. The 8080 reads only
+  block (`inout.50`, DUMP: AR, ARX, BR, BRX, FLG, T0, VMA) **[microcode]**.
+  Their values come from the microcode steps before the halt. The 8080 reads only
   words 0 and 1 after a halt (`cmds.m80`, `HLTCM`, `SMVER`) **[its]**.
   `emu/ks10-core-soft` writes 0 into them.
 - The instruction times.
 - The microcode step at which a long instruction takes an interrupt. For
-  example, BLT stops in `CLEANUP AND TRAP` (itspag, `PF-INT`).
+  example, BLT stops in `CLEANUP AND TRAP` **[microcode]** (itspag,
+  `PF-INT`).
 - The work that an instruction keeps after a page failure inside it, if
   the instruction starts again with a correct result. For example,
   `emu/ks10-core-soft` sets the ACs of EXTEND back to their start values;
-  the microcode keeps the work (`extend.4`, "PAGE FAIL CLEANUP").
+  the microcode keeps the work **[microcode]** (`extend.4`, "PAGE FAIL
+  CLEANUP").
 
 The state that an interrupted instruction leaves must be a correct state
 for its restart.

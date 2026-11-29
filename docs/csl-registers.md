@@ -3,10 +3,15 @@
 The bits of the console registers of the M8616 (CSL) board, read from
 the drawings of MP00540 (KS10 maintenance schematics, March 1981;
 `third-party.lock`), PDF pages 11 to 23. Each statement is **[manual]**
-MP00540 with the sheet and the element number, unless it says
-"datasheet" or "derived". The model in `emu/ks10-csl/src/ks10.rs` uses
-these tables; [`console-interface.md`](console-interface.md) gives the
-model, and [`unknowns.md`](unknowns.md) the open items.
+MP00540 with the sheet and the element number. A conclusion from the
+wiring is a reading of MP00540 and has the same mark. A statement from
+the Intel data sheets has **[manual]** with a page of 98-153B (Intel
+8080 Microcomputer Systems User's Manual, September 1975). The other
+statements from data sheets are not in a source of this project. Each
+of them points to U9 in "Items that the drawings do not settle". The
+model in `emu/ks10-csl/src/ks10.rs` uses these tables;
+[`console-interface.md`](console-interface.md) gives the model, and
+[`unknowns.md`](unknowns.md) the open items.
 
 Read on 2026-11-28 from renders of the PDF at 220 to 600 dpi.
 
@@ -38,7 +43,7 @@ Read on 2026-11-28 from renders of the PDF at 220 to 600 dpi.
 - `CSL6 CSL BUF k H` exists only for k = 0..5. It comes from the 8097 3-state buffer E130 (CSL6).
   E130 sections: BUS 4->BUF 4, BUS 1->BUF 1, BUS 2->BUF 2, BUS 5->BUF 5, BUS 0->BUF 0, BUS 3->BUF 3.
   Both enables are on GND (always on). The outputs have no bubble.
-  So `BUF k` = `BUS k`, same polarity. That the 8097 is non-inverting is datasheet knowledge, not on the drawing.
+  So `BUF k` = `BUS k`, same polarity. That the 8097 is non-inverting is datasheet knowledge, not on the drawing (U9).
 
 ### 0.2 Leading minus sign in a signal name
 
@@ -67,7 +72,7 @@ Likewise `-X H` is the same wire as `X L`. Evidence on the drawings:
 | Element | Inputs | Outputs |
 |---|---|---|
 | E169 74LS138 | A,B,C = ADR 1,2,3 H; G2A, G2B = `CSL2 CSL REG WRT L` (8228 I/O W); G1 = `CSL2 ADR 6 H` | Y0..Y7 = `CSL3 CSL REG WRT 100,102,104,106,110,112,114,116 L` |
-| E108 74LS138 | A,B,C = ADR 1,2,3 H; G1 = `CSL2 ADR 7 H`; G2A (4), G2B (5) = lines from the E169 enable net (see UNCLEAR U1) | Y0 = WRT 200 L, Y1 = WRT 202 L, Y2 -> E143 (204/205), Y3 -> E71 -> WRT 206 H, Y4 -> E136 -> WRT 210 H, Y5 -> E136 -> WRT 212 H, Y6/Y7 unused |
+| E108 74LS138 | A,B,C = ADR 1,2,3 H; G1 = `CSL2 ADR 7 H`; G2A (4), G2B (5) = lines from the E169 enable net (U1 in "Items that the drawings do not settle") | Y0 = WRT 200 L, Y1 = WRT 202 L, Y2 -> E143 (204/205), Y3 -> E71 -> WRT 206 H, Y4 -> E136 -> WRT 210 H, Y5 -> E136 -> WRT 212 H, Y6/Y7 unused |
 | E143 7402 | NOR(WRT 100 L, -CSL2 ADR 0 B L) | `CSL3 CSL REG WRT 100 H` (A0 = 0 only) |
 | E143 7402 | NOR(WRT 100 L, CSL6 ADR 0 L) | `CSL3 CSL REG WRT 101 H` (A0 = 1 only) |
 | E143 7402 | NOR(E108 Y2, -CSL2 ADR 0 B L) | `CSL3 CSL REG WRT 204 H` (A0 = 0) |
@@ -88,8 +93,8 @@ A4 and A5 are not decoded.
 | 4 | E138 D3, Q pin 15 (CSL3) | `CSL3 DP PE DETECT H` | true |
 | 3 | E151 74LS74 (pins 12/11/9) (CSL3) | `CSL3 CACHE EN H` | true; PRE/CLR on +3VB (no reset) |
 | 2 | E142 74LS74 (pins 2/3/5) (CSL4) | `CSL4 1 MSEC EN H` | true; PRE/CLR on +3VB |
-| 1 | none found | - | see UNCLEAR U2 |
-| 0 | none found | - | see UNCLEAR U2 |
+| 1 | none found | - | U2 in "Items that the drawings do not settle" |
+| 0 | none found | - | U2 in "Items that the drawings do not settle" |
 
 Bits 2-6 use `CSL CSL BUS k H` (not BUF). Clock of all of them: `CSL3 CSL REG WRT 100 H`.
 CONDEF.M80 `DEFLTE = 174` (cache, 1 ms, all parity) matches bits 6..2.
@@ -116,7 +121,7 @@ Reset chain (CSL5):
 
 How 101 differs from 100: different decode (E143 with `CSL6 ADR 0 L`), different register (E107),
 it uses `CSL6 CSL BUF 0..3` instead of `CSL CSL BUS 2..7`, it has no reset, and it does not touch the E145 reset flop
-(that flop is preset by `WRT 100 L`, which is active for both 100 and 101: see UNCLEAR U3).
+(that flop is preset by `WRT 100 L`, which is active for both 100 and 101: U3 in "Items that the drawings do not settle").
 `CSL3 DTR L` goes to CSL9 as `-CSL3 DTR H` -> E182 1488 -> `CSL9 EIA REM DIAG DIR H` and E110 7437 -> `CSL9 TTL REM DIAG DIR H` (KLINIK line).
 CONDEF.M80: `LIGHTS = 101`, `DTR = 101`, `STBIT = 4` (state light = bit 2) agree.
 
@@ -129,7 +134,7 @@ Wiring common to every 74LS170 (CSL6, CSL7, CSL8):
 - Effect: an EVEN port writes the word that is read while `CSL4 DATA CYCLE H` = 1.
   An ODD port writes the word that is read while DATA CYCLE = 0 (the COM/ADR cycle).
   The program agrees: CONDEF.M80 `W2835 = 102` ... `W0003 = 112` (data), `A2835 = 103` ... `A0003 = 113` (address).
-- Pin 13 is the WB input of a 74LS170 by its datasheet (not on the drawing). Read and write both use the B bit. So the two locations are 0 and 2 by datasheet numbering.
+- Pin 13 is the WB input of a 74LS170 by its datasheet (not on the drawing). Read and write both use the B bit. So the two locations are 0 and 2 by datasheet numbering (U9).
 - Which port writes which location: the ODD port (A0 = 1, select pin 13 low) writes the location that is read when `CSL4 DATA CYCLE H` = 0 (COM/ADR cycle). The EVEN port (A0 = 0, select pin 13 high) writes the location that is read when DATA CYCLE = 1 (data cycle).
 - Outputs (open collector, pulled up 1 kOhm) go to 8646 `TRN Dn`. 8646 bus pins `BUS Dn` (bubbled) = `BUS DATA nn L` on the KS10 bus. 8646 `REC Dn` = `CSLx R DATA nn H`.
 - 8646: TRN EN = `CSL4 T ENB L` / `CSL4 T ENB A L`; TRN CLK = `CSLA T CLK A/B H`; REC LCH = `CSL9 R CLK A/B L` (E68 uses `-CSL9 R CLK L`).
@@ -222,7 +227,7 @@ MAINT ENB and CLK 0 select the master clock source on CSL1 (section 4).
 | 1 (BUF 1) | E55 74LS74 (pins 2/3/5, CLR `CSL5 ENABLE+RESET L`) -> E48 74S175 (CLK `CSL1 T CLK H`) -> E49 74S175 -> Q pin 7 | `CSL5 SINGLE CLK (1) H` |
 | 2-7 | - | not stored |
 
-E55 is cleared by `CSL5 ENABLE+RESET L`, so bit 1 requests one clock enable. (Interpretation of the pulse length: see UNCLEAR U6.)
+E55 is cleared by `CSL5 ENABLE+RESET L`, so bit 1 requests one clock enable. (Interpretation of the pulse length: U6 in "Items that the drawings do not settle".)
 
 ### 1.9 Write 210 (CSL4 and CSL3), CLK = `CSL3 CSL REG WRT 210 H`
 
@@ -280,11 +285,11 @@ A2..A5 are not decoded for reads.
 - 0-3 and 100-103 use 74LS353 (dual 4-to-1, outputs drawn with bubbles); 300-303 use 74LS258 (quad 2-to-1, outputs drawn with bubbles).
 - Output nets are named `-CSL CSL BUS k L` (= `CSL CSL BUS k H`).
 - So the 8080 reads the COMPLEMENT of the electrical level of the named input.
-  "bit = NOT(input)" in the tables below. (Inverting outputs of LS353/LS258 are datasheet knowledge; the drawing shows the bubbles.)
+  "bit = NOT(input)" in the tables below. (Inverting outputs of LS353/LS258 are datasheet knowledge; the drawing shows the bubbles: U9.)
 - 74LS353 select: pin 2 (drawn "2") = `-CSL2 ADR 1 H` (= A1 L), pin 14 (drawn "1") = `-CSL2 ADR 0 H` or `-CSL6 ADR 0 H` (= A0 L).
   The selected input number is 3 - (port & 3): port x0 -> input 3, x1 -> input 2, x2 -> input 1, x3 -> input 0.
 - 74LS258 select pin 1 = `-CSL2 ADR 0 H` / `-CSL6 ADR 0 H` (= A0 L): even port -> inputs "1-Dx", odd port -> inputs "0-Dx".
-  The pin numbers on the drawing match the datasheet (I0a = 2, I1a = 3, ... S = 1, OE = 15).
+  The pin numbers on the drawing match the datasheet (I0a = 2, I1a = 3, ... S = 1, OE = 15) (U9).
 
 ### 2.3 Reads 0-3: KS10 data from the 8646 receive latches (E119, E112, E148, E113, E127, E120, E126, all EN = RD 0 L)
 
@@ -337,7 +342,7 @@ Notes:
 | 2 | E157 YD | `REMOTE DIAG ENB\#400\ H` (FS1, pulled up by E148) | `CSLA CRAM CLK ENB H` (E71 inverse of `CSL5 CRA/M CLK ENABLE L`) |
 | 1 | E157 YC | `CSL9 TERMINAL CARRIER H` (CTY) | `-CSL5 DPE/M CLK ENABLE H` |
 | 0 | E157 YA | `CSL9 CARRIER H` (KLINIK) | `-CSL3 RAM ERROR H` |
-| 4-7 | - | not driven by any element on CSL1-CSLD | see UNCLEAR U4 |
+| 4-7 | - | not driven by any element on CSL1-CSLD | U4 in "Items that the drawings do not settle" |
 
 Switch polarity: each E173 switch connects its net to GND when ON; the net has a 1 kOhm pull-up (E165).
 ON -> net low -> 8080 bit = 1 before the program's CMA. The CMA after IN 300/301 turns this into "ON = 0".
@@ -373,8 +378,8 @@ XE17 note on CSL9: "XE17 IS NOT USED, SOCKET IS FOR GR TEST".
 ### 3.2 Interrupt acknowledge
 
 8228 E50 (CSL2): INTA pin 23 goes to +12.0 V through R32 1 kOhm. BUSEN pin 22 goes to a short stub (U5).
-By the Intel 8228 data sheet (not on the drawing), INTA tied to +12 V through 1 kOhm makes the 8228 put RST 7 (377 octal) on the data bus during interrupt acknowledge.
-No other driver on the drawings answers INTA. So the instruction is RST 7 [manual: 8228 datasheet behaviour; wiring from MP00540 CSL2].
+By the Intel 8228 data sheet (not on the drawing), INTA tied to +12 V through 1 kOhm makes the 8228 put RST 7 (377 octal) on the data bus during interrupt acknowledge **[manual]** (98-153B, page 5-8).
+No other driver on the drawings answers INTA. So the instruction is RST 7 **[manual]** (98-153B, page 5-8; the wiring of MP00540 CSL2).
 
 ### 3.3 8251 wiring
 
@@ -406,8 +411,9 @@ Carrier inputs: `CSL8 TERMINAL CARRIER L` -> E124 -> `CSL9 TERMINAL CARRIER H`;
 - 8224 OSC (pin 12) -> E72 74LS161 CLK.
   E72: D8 = GND, D2 = GND, D4 and D1 = `CSL2 2.45 MHZ H` (its own QD).
   LOAD = E65 NAND(QD pin 11, QB pin 13). CLR, ENP, ENT on +3VA.
-  This counts 5,6,7,8,9,10 and reloads 5: divide by 6. QD = `CSL2 2.45 MHZ H` = 14.7456 MHz / 6 = 2.4576 MHz [derived from the drawing].
-- 8080 clock: by the 8224 data sheet, PH1/PH2 = crystal / 9 = 1.6384 MHz (610 ns state) [datasheet, not on the drawing].
+  The wiring is **[manual]** (MP00540 CSL2, E72 and E65). With the synchronous load and the count order of the 74LS161 (U9),
+  this counts 5,6,7,8,9,10 and reloads 5: divide by 6. QD = `CSL2 2.45 MHZ H` = 14.7456 MHz / 6 = 2.4576 MHz.
+- 8080 clock: by the 8224 data sheet, PH1/PH2 = crystal / 9 = 1.6384 MHz (610 ns state) **[manual]** (98-153B, page 5-2; not on the drawing).
 - 34702 E4 (CTY) and E11 (KLINIK): CLK IN (5) = `CSL2 2.45 MHZ H`, CLK EN (4) = GND, XTAL pins open.
 
 ### 3.5 Baud rate
@@ -457,11 +463,11 @@ E173 #2/#3 (CTY) and #4/#7 (KLINIK) are the switches read on port 300 bits 6/7 a
   - Normal: both selects high -> oscillator. Port 205 bit 6 = 1 -> MAINT ENB L low -> select 0/1 -> the 8080 clocks the KS10 by writing 205 bit 7.
 - E27 YA -> CLK of both halves of E14 74S74. Half 2 (pins 12/11/9/8): D = `CSL1 MASTER R CLK (0) H` (half 1 pin 5), Q pin 9 = `CSL1 MASTER T CLK (1) H`.
   Half 1 (pins 2/3/5): D = half 2 Q-bar (pin 8), pin 5 = `CSL1 MASTER R CLK (1) L`.
-  This is a 2-stage Johnson ring: divide by 4. MASTER T and MASTER R clocks have a period of 4 x 37.5 ns = 150 ns (6.67 MHz) and are 37.5 ns apart [derived from the drawing].
+  This is a 2-stage Johnson ring: divide by 4. MASTER T and MASTER R clocks have a period of 4 x 37.5 ns = 150 ns (6.67 MHz) and are 37.5 ns apart **[manual]** (a reading of the wiring).
 - T and R clocks to the boards pass through PDLT delay lines E38, E31, E9, E26, E2 (drawn "15-30 NS", factory-set taps, "NOTE 1: FACTORY ADJUSTMENT ONLY!") and 74S37 drivers (`CSL1 T CLK CRA/CRM/DPE/DPM/...`, `CSL1 R CLK ...`).
 - CSL5: the microcycle is gated, not fixed. E29 74S74 (CLK `CSL1 R CLK H`) makes `CSL5 ENABLE (1) H/L` from E34 74S64 (AND-OR-INVERT) with terms: `SINGLE CLK (1)`; `FS (1)`; `PAGE FAIL START (1)`; and AND of E70(`CLK RUN H`, `ENABLE (0) H`, `CSL3 PE (0) H`), `-CSL5 WRT DLY H`, `-CSL5 READ DLY H`, `CSL5 T COUNT DONE (1) H`.
   `T COUNT DONE` comes from E15 74LS153 selected by the CRAM T field (`-CRA6 T00 L`, `-CRA6 T01 L` via E28/E44) and the E16 74LS74 "+2" counter clocked by `CSL1 R CLK H`.
-  So a microinstruction lasts a number of 150 ns master periods set by its T field. (The exact count per T value: U6.)
+  So a microinstruction lasts a number of 150 ns master periods set by its T field. The manual gives 2 + T periods for T = 0 to 3 **[manual]** (EK-OKS10-TM-002 5.2.1; [`time.md`](time.md)).
 - The 8080 crystal (14.746 MHz, CSL2) and the KS10 oscillator (26.666 MHz, CSL1) are separate. No drawing shows a phase or frequency relation between them.
 
 ## 5. 8080 memory decode (CSL2 rev E)
@@ -476,7 +482,7 @@ E173 #2/#3 (CTY) and #4/#7 (KLINIK) are the switches read on port 300 bits 6/7 a
 | A14, A15 | 8080 pins 39 and 36: no wire drawn |
 | `CSL2 8 ENB H` | 1 kOhm pull-up, otherwise only test socket XE17 pin 5. Normally high |
 
-Consequences [derived from the drawing]:
+Consequences **[manual]** (a reading of the wiring):
 - ROM: 8 KiB at 000000-017777. It repeats wherever A13 = 0, because A14/A15 are not decoded: 040000-057777, 100000-117777, 140000-157777.
 - RAM: 1 KiB at 020000-021777. It repeats on every address with A13 = 1: 8 copies in 020000-037777, and again in 060000-077777, 120000-137777, 160000-177777.
 - The RAM chip enable is not qualified by MEMR or by a memory cycle. It is on whenever A13 = 1 and the 2114 drives the bus when its WE is high.
@@ -485,17 +491,17 @@ Consequences [derived from the drawing]:
 
 ## 6. Check of the read polarity against the 8080 program
 
-Source: `3rdparty/its/src/kshack/*.m80` (rank 1 [its]). Each line: port, what the program does, and the drawing result.
+Source: `3rdparty/its/src/kshack/*.m80` (rank 1) **[its]**. Each line: port, what the program does, and the drawing result.
 
-| Port (symbol) | Program (file:line) | Drawing (section 2) | Agrees |
+| Port (symbol) | Program (file, label) | Drawing (section 2) | Agrees |
 |---|---|---|---|
-| 0-3, 103 (D2835..D0003) | `IN`, then `CMA` (subrtn.m80:894-912; cmds.m80:735-741); 103 then `ANI 17` | NOT R DATA; 103 bits 4-7 are not data | yes |
-| 102 (R.BUSY) | `CMA`, `ANI 60` = I/O BUSY, MEM BUSY (subrtn.m80:35) | 102 bit 4 R I/O BUSY, bit 5 R MEM BUSY, inverted | yes |
-| 101 (REFERR) | `CMA`, `ANI 1` (subrtn.m80:39); hcore.m80:497 "TRUE .LO." | 101 bit 0 NOT MMC9 REF ERR B | yes |
-| 100 (SMPAR) | `CMA` "FIX THE HARDWARE INVERSION" (subrtn.m80:53) | 100 inverted | yes |
-| 300 (TTYSW/RUNFP) | `CMA` (hcore.m80:131); bit 3 HALT LOOP "TRUE .LO." (hcore.m80:478); bit 2 RUN "TRUE LO" (cmds.m80:624); bit 0 CONTINUE after `CMA` (cmds.m80:1148) | bits 3/2/0 = NOT HALT LOOP/RUN/CONTINUE | yes |
-| 301 (SMSTS/BOOTSW) | `CMA` (subrtn.m80:719); bit 1 BOOT "TRUE .LO." (hcore.m80:367); bit 3 parity error "TRUE .LO." (hcore.m80:464); bit 2 console enable "LO if enabled" (hcore.m80:1310); bit 7 minus = 10 interrupt pending (hcore.m80:578) | bit 1 NOT(inverted BOOT L), bit 3 NOT PE(1), bit 2 NOT CONSOLE ENABLE, bit 7 NOT 10 INT | yes |
-| 302 (CARRIER) | `ANI 1`; high = carrier false -> HANGUP (hcore.m80:449) | bit 0 NOT CSL9 CARRIER H | yes |
+| 0-3, 103 (D2835..D0003) | `IN`, then `CMA` (subrtn.m80, `RDATP`; cmds.m80, `READC`); 103 then `ANI 17` | NOT R DATA; 103 bits 4-7 are not data | yes |
+| 102 (R.BUSY) | `CMA`, `ANI 60` = I/O BUSY, MEM BUSY (subrtn.m80, `RPTPAR`) | 102 bit 4 R I/O BUSY, bit 5 R MEM BUSY, inverted | yes |
+| 101 (REFERR) | `CMA`, `ANI 1` (subrtn.m80, `RPTPAR`); hcore.m80, `N3`, "TRUE .LO." | 101 bit 0 NOT MMC9 REF ERR B | yes |
+| 100 (SMPAR) | `CMA` "FIX THE HARDWARE INVERSION" (subrtn.m80, `HRDERR`) | 100 inverted | yes |
+| 300 (TTYSW/RUNFP) | `CMA` (hcore.m80, the UART setup after `CLRLP`); bit 3 HALT LOOP "TRUE .LO." (hcore.m80, `N2`); bit 2 RUN "TRUE LO" (cmds.m80, `SICMD`); bit 0 CONTINUE after `CMA` (cmds.m80, `DNF`) | bits 3/2/0 = NOT HALT LOOP/RUN/CONTINUE | yes |
+| 301 (SMSTS/BOOTSW) | `CMA` (subrtn.m80, `BUSRESP`); bit 1 BOOT "TRUE .LO." (hcore.m80, `SYSUP1`); bit 3 parity error "TRUE .LO." (hcore.m80, `N1`); bit 2 console enable "LO if enabled" (hcore.m80, `END.USR`); bit 7 minus = 10 interrupt pending (hcore.m80, `LIVE10`) | bit 1 NOT(inverted BOOT L), bit 3 NOT PE(1), bit 2 NOT CONSOLE ENABLE, bit 7 NOT 10 INT | yes |
+| 302 (CARRIER) | `ANI 1`; high = carrier false -> HANGUP (hcore.m80, `N00`) | bit 0 NOT CSL9 CARRIER H | yes |
 
 No read in this list contradicts the drawing. The CONDEF.M80 port symbols (section 0.2, 2.3-2.5) also agree.
 
@@ -506,7 +512,7 @@ No read in this list contradicts the drawing. The CONDEF.M80 port symbols (secti
 - U3: `CSL3 CSL REG WRT 100 L` (E169 Y0) also responds to port 101. The E145 PRE on CSL5 uses this unqualified signal. So a write to 101 likely also ends the power-up reset. This follows from the wiring; it is not stated on the drawing.
 - U4: port 302/303 bits 4-7: no driver found. Their value depends on the 8228/8080 input with a floating bus.
 - U5: 8228 E50 BUS EN pin 22: drawn to a short line with a tick mark; its source is not clear (probably GND).
-- U6: the exact pulse width of `SINGLE CLK` (206 bit 1) and the T-field-to-count mapping of E15/E16 on CSL5. The drawing gives the parts, not the timing.
+- U6: the exact pulse width of `SINGLE CLK` (206 bit 1). The drawing gives the parts, not the timing. The count of each T value comes from the manual (section 4).
 - U7: KLINIK E11 R0..R3 to E10 #8/#7/#2/#1: the individual crossing wires near the pull-ups are not clear. The CTY E4 mapping (#6->R0, #5->R1, #4->R2, #3->R3) is clear. E4/E11 pin 15 (R EXT) wiring is not clear.
 - U8: duplicate element number: CSL4 labels the port-204 register "6 D FF 74LS174 E156"; CSL6 labels the port-205 bits 6/7 register "4 D FF 74LS175 E156". Read at 600 dpi; both labels say E156. The 206 bit 0 flop on CSL5 (74LS74, pins 1-6) reads "E48" or "E40": the last glyph is not clear at 600 dpi. CSL5 also has a 74S175 E48 (SINGLE CLK, T COUNT DONE). CSL1 has a 74LS74 E40 that uses only pins 8-13, so "E40" fits better.
-- U9: the 74LS170 location numbers (0 vs 2) and the inverting outputs of 8097 (non-inverting), 74LS353, 74LS258 come from data sheets, not from the drawing. The drawing shows bubbles only on the LS353/LS258 outputs and on the 8646 bus pins.
+- U9: these facts come from data sheets, not from the drawing: the 74LS170 location numbers (0 vs 2); the outputs of the 8097 (non-inverting), 74LS353 and 74LS258 (inverting); the pin numbers of the 74LS353 and 74LS258 (section 2.2); the synchronous load and the count order of the 74LS161 E72 (section 3.4). The drawing shows bubbles only on the LS353/LS258 outputs and on the 8646 bus pins.

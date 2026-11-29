@@ -526,7 +526,7 @@ neoks10 trace diff A B
 - `console` opens the operator console from another terminal, through the
   control socket of a running `run`.
 - `ctl` sends one command to the control socket and prints the reply. It
-  is for scripts and coding agents.
+  is for scripts and other programs.
 - `--cpu` selects the processor, and `--mips` the rate of virtual time
   (see [Time](#time)). They override `[machine]` of the configuration
   file. With `--replay`, both are errors: the record has them.
@@ -1046,7 +1046,7 @@ connects to the same port again thus gets the same ITS terminal.
   the listing. ITS sent 7-bit characters. After a new connection to the
   same port, a CR gave `Flushed` and the DDT prompt of the same job.
 - The `telnet` program of the host, in a pseudo terminal: each typed
-  character came back once, and Enter gave one new line. The session
+  character came back once, and Enter gave one new line. The user
   logged in and copied a file (`:copy`).
 - That run with `--pace fast --record`, and its replay on a fresh copy
   of the disk: the same CTY output and the same disk image.
@@ -1162,7 +1162,7 @@ its record, not from the file.
   - The run to `:KILL` takes 137.7 s on SIMH and 0.77 s on `neoks10`.
     In about 140 s of KS10 time, ITS waits (for the time from the
     network, for example). SIMH waits in host time. `neoks10` does the
-    idle passes at once (see "The idle loop").
+    idle passes at once (see "The idle loop" in [Time](#time)).
 - `make its-build`: build ITS from source with the scripts of `its/`.
 
 ### Differential runs
@@ -1338,12 +1338,13 @@ that date, `make diag` ran the programs on the software processor only):
   not microcycles, so a page takes the same time with and without hits
   ([`microcode-model.md`](microcode-model.md), "DEC diagnostics on the
   model").
-- `DSKCG` test 9 (page fail recovery) sets up a DEC page table (DSKCGM.MAC,
-  PAGSET).
-- `SUBSM` clears UBR with `DATAO PAG,[LLDUSB,,400000]` (SUBSM.SEQ, line
-  1959). In the DEC format, bits 23 to 35 are a page number, so the UPT is
-  at 0 (PARAM.KSM, "DATAO PAG 010 ASSIGMENTS"). The ITS microcode takes
-  bits 16 to 35 as the address, so the UPT is at 400000. The `DSKCG` test
+- `DSKCG` test 9 (page fail recovery) sets up a DEC page table
+  **[manual]** (DSKCGM.MAC, PAGSET).
+- `SUBSM` clears UBR with `DATAO PAG,[LLDUSB,,400000]` **[manual]**
+  (SUBSM.SEQ, line 1959). In the DEC format, bits 23 to 35 are a page
+  number, so the UPT is at 0 (PARAM.KSM, "DATAO PAG 010 ASSIGMENTS"). The
+  ITS microcode takes bits 16 to 35 as the address **[microcode]**
+  (inout.50, WRUBR), so the UPT is at 400000. The `DSKCG` test
   writes the ITS form, 100000,,0, into the literal at 7103.
 
 `make diag` leaves out the programs and tests that do not apply. On the
@@ -1387,7 +1388,7 @@ from the files of `ks_diag_gs.tap.bz2`:
   74 files, from `SMTAPE.RAM` (the microcode), `SMTAPE.RDI` (the
   read-in bootstrap), `SMBC2`, `SMMAG` and the directory itself to the
   diagnostics. A record of the directory has the number of its first
-  file, three words for each file, and a checksum word **[its]**
+  file, three words for each file, and a checksum word **[manual]**
   (`SMMAG.MAC` of the KLAD sources, `LOOKUP`, `LDDIR`, `DIRCK`).
 - Each file is a tape file of records of 512 words (`MAGRCD`), in the core
   dump format. `SMMAG` finds a file by the number of tape marks from the
@@ -1405,14 +1406,17 @@ from the files of `ks_diag_gs.tap.bz2`:
   loads `SUBSM`, then each program of the list in order, from DSKAA to
   DSKEA, with no error message, in 17494651 instructions in total.
   DSKEB fails its first cache test, "CACHE HITS WHEN MISSES EXPECTED",
-  for the reason of "Which programs apply", and `SMMAG` halts.
+  for the reason of "Which programs apply" in
+  [Diagnostics](#diagnostics), and `SMMAG` halts.
 - A test of the test: without the check of the user bit of a page table
   entry (`page_fails`), the microcode did no instruction for 10 million
   microcycles in DSKEA, and the test failed. The test stops a run after
   10 million microcycles without an instruction, as `tests/diag.rs`
   does: without that limit, a run of this kind did not end.
 
-A record of odd length has a pad byte in the SIMH format; without it,
+A record of odd length has a pad byte in the SIMH format **[emulator]**
+(sims 9556eca0, `sim_tape.c`, `sim_tape_wrrecf`). **[measured]**
+2026-11-29, the first version of `tests/dsxla.rs`: without the pad byte,
 the bootstrap read the tape out of step and halted at 1002.
 
 ### Processor model

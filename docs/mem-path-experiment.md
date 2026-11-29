@@ -573,14 +573,14 @@ without traffic. Data:
 `docs/data/mem-path-m2c-rate-100mhz.csv` and
 `docs/data/mem-path-m2c-order-100mhz.csv`.
 
-**The AFI cannot go back to 64-bit data.** In the first board session,
+**The AFI cannot go back to 64-bit data.** In the first run on the board,
 the program wrote 0 to `32BitEn` after each 32-bit run. The next run with
 64-bit writes on HP0 stopped after three or four writes. Then the whole PS
 stopped. This happened twice in two attempts. A change of `32BitEn` without
 32-bit traffic had no effect. `docs/unknowns.md` has the details. The
 program now sets `32BitEn` only from 0 to 1. It refuses a 64-bit run on a
-channel with `32BitEn` 1. In the second session, all 64-bit runs came
-first, and the PS did not stop.
+channel with `32BitEn` 1. In a second run after a reset of the PS, all
+64-bit runs came first, and the PS did not stop.
 
 - A design must use one data width on an HP port from a reset of the PS.
 - A write that gets no response stops the whole PS, not only the design.

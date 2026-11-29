@@ -409,7 +409,8 @@ Trap 1 and Trap 2: a later flag word clears them.
 
 Sources:
 
-- DPE9 **[microcode]** (M8620-0-DPE9 rev B, E60, E85, E78; ks10.47, MACROS -- PC FLAGS): each word with SPEC/FLAGS loads Trap 1 and Trap 2, so it clears a trap flag that it does not set.
+- DPE9 **[manual]** (M8620-0-DPE9 rev B, E60, E85, E78): Trap 1 and Trap 2 have no hold term: each word with SPEC/FLAGS loads them, so it clears a trap flag that it does not set.
+- microcode **[microcode]** (ks10.47, MACROS -- PC FLAGS): the flag macros give the words with SPEC/FLAGS.
 - PRM **[manual]** (PRM 1982, p. 2-78, overflow trapping): an overflow sets Trap 1; the trap instruction clears the trap flags; nothing else clears them.
 - SIMH **[emulator]** (sims 9556eca0, kx10_cpu.c): as the PRM.
 - KLH10 **[emulator]** (KLH10 6d733f2, kn10ops.c): as the PRM.
@@ -437,7 +438,8 @@ ASH and ASHC: Trap 1 from the last step only.
 
 Sources:
 
-- DPE9 **[microcode]** (M8620-0-DPE9 rev B, E85, E78; simple.42, ASHL, ASHCL): each step loads Trap 1 with its own overflow, so Trap 1 is the overflow of the last step; Overflow holds.
+- DPE9 **[manual]** (M8620-0-DPE9 rev B, E85, E78): each word with SPEC/ASHOV loads Trap 1 with its overflow; Overflow holds.
+- microcode **[microcode]** (simple.42, ASHL, ASHCL): each step of the shift has SPEC/ASHOV, so Trap 1 is the overflow of the last step.
 - PRM **[manual]** (PRM 1982, p. 2-41, ASH, ASHC): Overflow and Trap 1 if any bit of significance is lost.
 - SIMH **[emulator]** (sims 9556eca0, kx10_cpu.c, ASH): as the PRM.
 - KLH10 **[emulator]** (KLH10 6d733f2, kn10ops.c, x_ashflg): as the PRM.

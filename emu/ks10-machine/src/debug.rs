@@ -75,7 +75,7 @@ impl std::fmt::Display for Hit {
 }
 
 /// An accumulator is not memory: a reference to the addresses 0 to 17
-/// does not match (docs/memory-word.md, "Limits").
+/// does not match (docs/emulator.md, "Debug stops").
 const FIRST_MEMORY: u32 = 0o20;
 
 #[derive(Clone, Debug, Default)]

@@ -80,11 +80,12 @@ The memory status register (I/O address 100000; Figure 5-30;
 - An error sets HOLD. While HOLD is 1, the register keeps the error
   address and the correction code of the first error. A write with bit
   0 set clears HOLD **[manual]** (KSREF rev 4, page 2-17).
-- BAD DATA (bit 1) shows that the held error was uncorrectable.
+- BAD DATA (bit 1) shows that the held error was uncorrectable
+  **[manual]** (KSREF rev 4, page 2-17).
 - The correction code (bits 5 to 11) is the code of the read, not the
   stored check bits **[manual]** (EK-0KS10-TM-001 page 5-57).
 - Each status write loads the force check bits (bits 28 to 34) and ECC
-  OFF (bit 35) (MMC3 E144, E131; `unibus.rs`, `MemStatus`). At a memory
+  OFF (bit 35) **[manual]** (MP00540 MMC3, E144, E131). At a memory
   write, each force bit complements its check bit **[manual]**
   (EK-0KS10-TM-001 page 5-56: the force bits are the input of the parity
   network). So the force bits apply to each write until the next status
@@ -98,8 +99,9 @@ The memory status register (I/O address 100000; Figure 5-30;
   stored with BUS DATA CYCLE only, and BAD DATA of the status register
   stays 0.
 - A code of one check bit, or a code with odd parity of no data bit,
-  complements no data bit. It still gives CORRECTED DATA (MMC2 rev A1:
-  the decoders cover the codes of the data bits only).
+  complements no data bit. It still gives CORRECTED DATA **[manual]**
+  (MP00540 MMC2 rev A1: the decoders cover the codes of the data bits
+  only).
 
 The processor **[manual]** (EK-OKS10-TM-002 5.6, pages 5-55 and 5-56;
 KSREF rev 4; MP00540 DPMC rev D, DPMB rev B):
@@ -258,14 +260,10 @@ An error must not stay silent. Each event goes to three places:
 
 A core in the PL has the stop conditions of the processors in software
 ([`emulator.md`](emulator.md), "Debug stops"): one breakpoint, one watch
-address and a stop count. The PL has one register for each:
-
-| Register | Contents |
-|---|---|
-| Breakpoint | Kind (executive PC, user PC, physical fetch address), the address, enable |
-| Watch | The physical address, READ, WRITE, enable |
-| Stop count | The instruction count of the stop, enable |
-| Hit | The condition, the address, the kind of access, the PC |
+address and a stop count. The register block of the core has one
+register for each, and the registers of the hit: `BREAKPOINT`, `WATCH`,
+`STOP_AT_LO`, `STOP_AT_HI`, `HIT` and `HIT_PC` in
+[`regmap.md`](regmap.md), "Block `ks10`".
 
 - The comparators are on the address path of the processor, before the
   PL cache. A hit of the KS10 cache in the RAM file matches too.

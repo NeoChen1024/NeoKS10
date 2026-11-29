@@ -16,8 +16,8 @@ kinds:
 - **Answer not found.** The instruction times of the KS10, for the virtual time of the emulator.
   docs/emulator.md.
 - **Answer not found.** The time of a reference to nonexistent memory. NXM ERR sets three
-  bus cycles after COM/ADR (EK-OKS10-TM-002 5.6.5; M8621-0-DPMC rev
-  D, E4). The microcode-level model adds no time for the wait.
+  bus cycles after COM/ADR **[manual]** (EK-OKS10-TM-002 5.6.5;
+  M8621-0-DPMC rev D, E4). The microcode-level model adds no time for the wait.
 - **Implementation-defined.** Device times in `emu/ks10-machine`, all estimates in instructions at 1 µs each (the default rate of `run --mips`):
   the RP06 seek and transfer time (`rh11.rs`, DELAY = 100), the DZ11
   character time (`dz11.rs`, 9600 baud), the CH11 transmission time
@@ -28,7 +28,7 @@ kinds:
   "operation incomplete" (OPI) and attention.
 - **Answer not found.** How the TM03 packs a record in reverse order if its frame count is not
   a multiple of the frames of a word. `emu/ks10-machine` reverses the order of
-  the words only. ITS does not use Read Reverse (`nmtape.30`).
+  the words only. ITS does not use Read Reverse **[its]** (`nmtape.30`).
 - **Answer not found.** The serial number of the TM03 and the TM03 check character. `emu/ks10-machine`
   gives 0.
 - **Answer not found.** The parity bits of the UBA paging RAM as read (%UPPAR, %UPPVL), the
@@ -37,10 +37,12 @@ kinds:
   0 or leaves the register as it is.
 - **Answer not found.** The time of the SHA-256 of a disk image on the board (`--record`,
   `--replay`). On the x86-64 host, 317 MB take about 0.25 s
-  **[measured]**; the Cortex-A9 has no SHA instructions.
+  **[measured]** (2026-11-27, the ITS boot script with `--record`: 1.26 s
+  instead of 1.01 s without the hash); the Cortex-A9 has no SHA
+  instructions.
 - **Answer not found.** The line speed of the CTY, and the time of the 8080 for one character.
-  `emu/ks10-machine/src/console.rs` uses 1000 instructions (an estimate: 9600 baud
-  at 1 µs for each instruction). The 8080 program sets the mode of its
+  `emu/ks10-machine/src/console.rs` uses 1000 instructions **[estimate]**
+  (basis: 9600 baud at 1 µs for each instruction). The 8080 program sets the mode of its
   UART from switches but gives no baud rate (`hcore.m80`, `PWRUP`). For
   each output character it waits for the transmitter before it clears
   word 33 (`CTYPCHR`) **[its]**.
@@ -69,8 +71,8 @@ disagree:
 
 - **Implementation-defined.** Floating point instructions with unnormalized operands, and FAD with an
   exponent difference of 61 or more. The KS10 microcode handles them in
-  its own way (`flt.5`). SIMH follows the KL10; KLH10 is not yet run
-  with such operands. The cases `float-unnormalized` and
+  its own way **[microcode]** (`flt.5`). SIMH follows the KL10; KLH10 is
+  not yet run with such operands. The cases `float-unnormalized` and
   `fad-large-exponent-difference` of [`impldef.md`](impldef.md) hold
   them; the level of each is open.
 
@@ -84,7 +86,7 @@ schematics (MP00540):
   trace: NICOND inputs 0, 4 and 6 (EA1, EF1, EK1), the MUL dispatch input
   FK2, and the page fail dispatch inputs EU1, FE2, FL2, FS2. The ITS
   microcode depends on EA1, EF1 and EK1 being inactive, and does not read
-  the others **[measured]** 2026-11-27 (the ITS listing 262): the NICOND
+  the others **[microcode]** (the ITS listing 262, read 2026-11-27): the NICOND
   block (60–77) has its words at 61, 62, 63, 65, 67, 71, 72, 73, 75 and
   77, and the assembler put other words at 60, 64, 66, 70, 74 and 76;
   every `DISP/MUL` word has `J` bit 10 set; no word uses `DISP/PAGE
@@ -110,20 +112,24 @@ schematics (MP00540):
   effect of a read are still not known.
 - **Answer not found.** The time from the command/address of a status read to its data cycle.
   The microcode-level model takes 2 microcycles, as for the console.
-- **Answer not found.** Which registers DP RESET and CRAM RESET clear (hcore.m80, MRINT). DP
-  RESET clears the APR flags (DPMA E23, E87; DPMB). The model also sets
+- **Answer not found.** Which registers DP RESET and CRAM RESET clear
+  **[its]** (hcore.m80, MRINT). DP RESET clears the APR flags
+  **[manual]** (MP00540 DPMA E23, E87; DPMB). The model also sets
   the CRAM address to 0 and leaves the rest; the power-up sequence sets
   the state that the microcode uses.
-- **Answer not found.** The inputs 0 of DBM bits 33–35 (DPM2 E187, E165, E188, pin 12) have
-  no connection on the drawing. The model takes them as 1, as an open
+- **Answer not found.** The inputs 0 of DBM bits 33–35 have no
+  connection on the drawing **[manual]** (MP00540 DPM2 E187, E165, E188,
+  pin 12). The model takes them as 1, as an open
   TTL input **[estimate]**. The ITS microcode masks these bits in each
   use of `DBM/APR FLAGS` (inout, `RDAPR`, `APRSZ`, `APRSO`; `WRAPR` and
   `TOCK` load only bits 24–31) **[microcode]**.
 - **Answer not found.** The tick at which CSL5 E32 takes PAGE FAIL DELAY. VMA JUST LOADED is 1
-  for one tick after a word that loads VMA (DPMC E10). The model takes it
+  for one tick after a word that loads VMA **[manual]** (MP00540 DPMC
+  E10). The model takes it
   as 0 in the word that completes the cycle, so a page fail takes place
   in that word also if the word before it loaded VMA **[estimate]**. The
-  same holds for CACHE HIT (DPM7 E41), which needs VMA JUST LOADED 0.
+  same holds for CACHE HIT, which needs VMA JUST LOADED 0 **[manual]**
+  (DPM7 E41).
 - **Implementation-defined.** The content of the page table and the cache directory at power on,
   and its parity (DPM6, DPM7, DPM9). The model keeps no parity bits and
   marks an entry that nothing wrote. The ITS boot loader sweeps both
@@ -135,12 +141,12 @@ schematics (MP00540):
   flags in `emu/ks10-core-uop`, rev B for PCU in `emu/ks10-core-soft`.
   Whether the cited gates differ between the revisions is not checked.
   The code cites CRA1 rev A1; the CRA1 sheet on page 172 of MP00540 is
-  rev B, and a sheet of rev A1 was not looked for.
+  rev B **[manual]**, and a sheet of rev A1 was not looked for.
 - **Answer not found.** Three orders of effects in one microcycle of the
   model that the drawings do not decide. In each, the core of step R1
   follows the model, and no word of the microcode can show a difference
-  **[measured]** 2026-11-29 (a scan of the assembly in the review of step
-  R1; `docs/pl-core.md`, "Step R1"):
+  **[microcode]** (a scan of the words that `spec/micro.py` assembles, in
+  the review of step R1, 2026-11-29):
   - `load_vma` takes USER and PCU of the program flags after the flag
     load of the same word. The flip-flops of DPE9 change at the clock, so
     the hardware probably takes the old flags **[estimate]**. No word
@@ -155,7 +161,8 @@ schematics (MP00540):
 - **Answer not found.** The master reset sets the CRAM address to 0 in
   the model (`console_reset`). MRINT gives CRAM RESET, which the model
   elsewhere treats as a microword of all 0 bits that dispatches on the
-  diagnostic address (hcore.m80, MRINT; EK-OKS10-TM-002 5.4.6). The
+  diagnostic address **[its]** (hcore.m80, MRINT) **[manual]**
+  (EK-OKS10-TM-002 5.4.6). The
   result is the same address 0. A master reset in the co-simulation of
   step R2 needs one of the two forms in both the model and the core.
 - **Answer not found.** Two results of the model in words where DP
@@ -174,9 +181,9 @@ schematics (MP00540):
     the KS10 the loop goes through the RAM file address and the RAM file,
     not through DBM into D **[estimate]**.
 - **Answer not found.** The D input of CSL5 E53 (FS (1)). While `MULTI SHIFT` and FE SIGN are
-  both 1, the DPE/M clock needs FS (1) (CSL5 rev D, E52, E45). The model
-  clocks the data path at each repeat, as the manual describes
-  (EK-OKS10-TM-002 5.4.1, bit 79).
+  both 1, the DPE/M clock needs FS (1) **[manual]** (MP00540 CSL5 rev D,
+  E52, E45). The model clocks the data path at each repeat, as the
+  manual describes **[manual]** (EK-OKS10-TM-002 5.4.1, bit 79).
 
 ## CSL board
 
@@ -186,12 +193,12 @@ then, the model takes each value as a parameter, or stops.
 - **Answer not found.** The level of the bits 4 to 7 of the ports 302 and
   303, and of port 100 bit 5. No element of the CSL drawings drives the
   first, and the multiplexer input of the second has no connection
-  (MP00540 CSLA rev C, E157, E112). The model reads the bits 4 to 7 as 1,
+  **[manual]** (MP00540 CSLA rev C, E157, E112). The model reads the bits 4 to 7 as 1,
   and the input of port 100 bit 5 as high.
 - **Answer not found.** If CSL5 ENABLE (0) H runs while the KS10 clock is
   stopped. If it does, INT 10, RUN, EXECUTE and CONTINUE reach the KS10
-  through E170 and E163 at once. The model holds INT 10 until the clock
-  runs (MP00540 CSL4 rev C, CSL5 rev D).
+  through E170 and E163 at once **[manual]** (MP00540 CSL4 rev C, CSL5
+  rev D). The model holds INT 10 until the clock runs.
 - **Answer not found.** The groups of control RAM bits that each
   diagnostic write function selects on the drawings (CRA4, CRM3). The
   model takes them from the 8080 program and `.RAMFILE`
@@ -202,10 +209,10 @@ then, the model takes each value as a parameter, or stops.
 - **Answer not found.** Why the disk program loses ESC that arrives in
   word 32 during the load of ITS, without an echo
   ([`console-interface.md`](console-interface.md)). In `dskdmp`, only
-  `LOADG1` clears word 32 without `TYI`.
+  `LOADG1` clears word 32 without `TYI` **[its]**.
 - **Answer not found.** The baud rate of a board. DIP switches set it
-  (MP00540 CSL2 rev E, E10 and the 34702 E4; CSL9 rev D, E11), and the
-  8080 cannot read it. The model takes the time of one character as a
+  **[manual]** (MP00540 CSL2 rev E, E10 and the 34702 E4; CSL9 rev D,
+  E11), and the 8080 cannot read it. The model takes the time of one character as a
   parameter. The place of a bell in the CTY output of ITS changes with
   it ([`console-interface.md`](console-interface.md)).
 
@@ -215,7 +222,8 @@ then, the model takes each value as a parameter, or stops.
 
 - **Design open.** Whether the whole core meets timing with a
   microcycle of 2 clocks of 100 MHz. The path alone has a slack of
-  0.18 ns at 2 clocks; the core uses 3 clocks until step R4
+  0.18 ns at 2 clocks **[measured]** (2026-11-29, step R1a, the routed
+  path in Vivado); the core uses 3 clocks until step R4
   ([`pl-core.md`](pl-core.md), decision 13, and "Timing experiment" in
   "Microcycle"). Since step R1b, the copy of the 2901 function with
   D = 0 puts two sums in series on the paths of the D input and of the
@@ -251,6 +259,6 @@ the PS twice in two attempts.
 back to 0 without 32-bit traffic had no effect: three 64-bit B9 passes
 gave 0 mismatches after it.
 
-UG585 v1.7 does not say when `32BitEn` can change. The cause is not known.
+UG585 v1.7 does not say when `32BitEn` can change **[manual]**. The cause is not known.
 The PS program therefore never sets `32BitEn` back to 0 (`plio::afi`), and
 a design uses one data width on a port from a reset of the PS.
