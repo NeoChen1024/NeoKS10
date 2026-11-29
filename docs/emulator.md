@@ -1341,6 +1341,43 @@ the DZ11, the time-out bit and the wrap-around of the Unibus adapter,
 and registers of the RH11 and the RP06. Each one needs a check against
 the DEC manuals before a change ("To do").
 
+**The diagnostic magtape DSXLA.** On a real KS10, the monitor `SMMAG`
+loads the diagnostics from the diagnostic magtape DSXLA, which `SMTAPE`
+writes (`DSXLA.INP`). `emu/ks10-core-uop/tests/dsxla.rs` makes that tape
+from the files of `ks_diag_gs.tap.bz2`:
+
+- The order of the files is the directory `SMTAPE.MTA` of the same tape:
+  74 files, from `SMTAPE.RAM` (the microcode), `SMTAPE.RDI` (the
+  read-in bootstrap), `SMBC2`, `SMMAG` and the directory itself to the
+  diagnostics. A record of the directory has the number of its first
+  file, three words for each file, and a checksum word **[its]**
+  (`SMMAG.MAC` of the KLAD sources, `LOOKUP`, `LDDIR`, `DIRCK`).
+- Each file is a tape file of records of 512 words (`MAGRCD`), in the core
+  dump format. `SMMAG` finds a file by the number of tape marks from the
+  load point. Text files are 7-bit bytes, five to a word.
+
+**[measured]** 2026-11-29, the microcode-level model:
+
+- `MT` loads `SMTAPE.RAM` into the control RAM: the words of `KS10.RAM`
+  (V117). The read-in bootstrap spaces to the next file, loads `SMBC2`
+  and starts it at 3000; `SMBC2` loads `SMMAG` and starts it at 20004.
+  `SMMAG` prints `* SMMAG [DSQDE] - DECSYSTEM 2020 DIAGNOSTIC MAGTAPE
+  MONITOR - VER 0.3 *`.
+- At `SMMAG CMD -`, the answer `SMCPU.CMD` runs that command list from
+  the tape, with the switch "halt on error" (`SMMAG.TXT`, 3.3). `SMMAG`
+  loads `SUBSM`, then each program of the list in order, from DSKAA to
+  DSKEA, with no error message, in 17494651 instructions in total.
+  DSKEB fails its first cache test, "CACHE HITS WHEN MISSES EXPECTED",
+  for the reason of "Which programs apply", and `SMMAG` halts.
+- A test of the test: without the check of the user bit of a page table
+  entry (`page_fails`), the microcode did no instruction for 10 million
+  microcycles in DSKEA, and the test failed. The test stops a run after
+  10 million microcycles without an instruction, as `tests/diag.rs`
+  does: without that limit, a run of this kind did not end.
+
+A record of odd length has a pad byte in the SIMH format; without it,
+the bootstrap read the tape out of step and halted at 1002.
+
 ### Processor model
 
 The software processor in `emu/ks10-core-soft` follows the contract of

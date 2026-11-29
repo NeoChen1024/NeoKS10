@@ -454,6 +454,8 @@ microcode-test: $(if $(KS10_ITS_DISK),$(MICROCODE_LISTING))
 # BB-M917A-BK (also from `make references`), and with V130 from its listing
 # in the submodule 3rdparty/KS10FPGA (SKIPPED without it). tests/tops10_tape.rs
 # boots the TOPS-10 7.04 KS tape BB-X138C-BB with MT, up to the monitor.
+# tests/dsxla.rs makes the diagnostic magtape DSXLA from the files of the
+# diagnostic tape and runs SMCPU.CMD under its monitor SMMAG.
 # The files are extracted again only if the tape is newer than the stamp.
 DIAG_DIR = $(abspath $(BUILD_DIR))/diag
 DIAG_TAPE = references/trailing-edge/tapes/ks_diag_gs.tap.bz2
@@ -496,7 +498,7 @@ diag-uop: $(DIAG_STAMP) $(UCODE_V123_STAMP) $(TOPS10_TAPE)
 	cd emu && KS10_DIAG_DIR=$(DIAG_DIR)/files KS10_UCODE_V130=$(UCODE_V130) \
 	    KS10_UCODE_V123=$(UCODE_V123_DIR)/files/ks10.ram KS10_TOPS10_TAPE=$(TOPS10_TAPE) \
 	    $(NICE) $(CARGO) test --locked --release -p ks10-core-uop \
-	    --test diag --test tops10_tape -- --nocapture
+	    --test diag --test tops10_tape --test dsxla -- --nocapture
 
 # The DEC 8080 console program for the model of the CSL board
 # (emu/ks10-csl, docs/console-interface.md, "Comparison"): the ROM images

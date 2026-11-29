@@ -20,6 +20,10 @@ use common::{FILLS, machine};
 use ks10_core_uop::cram;
 use ks10_machine::boot;
 
+/// The most microcycles without an instruction: more stops the test (as
+/// in tests/diag.rs).
+const STALL_CYCLES: u64 = 10_000_000;
+
 /// The model after `MT` from the tape, with `per_ms` instructions for
 /// each ms of the 1 ms clock.
 fn booted(tape: &std::ffi::OsStr, per_ms: u64) -> ks10_core_uop::machine::Machine {
@@ -51,11 +55,18 @@ fn the_loops_at_once_give_the_same_run() {
         script.answer("BOOT>", "/tm03\r");
         let (mut last, mut at_once) = (u64::MAX, 0);
         let t = std::time::Instant::now();
+        let mut progress = m.cycles;
         while m.instructions < END {
             if m.instructions != last {
                 last = m.instructions;
+                progress = m.cycles;
                 script.tick(m.now(), &mut m.cty);
             }
+            assert!(
+                m.cycles - progress < STALL_CYCLES,
+                "no instruction at {:04o}",
+                m.upc
+            );
             if idle {
                 let limit = script.due(&m.cty).unwrap_or(u64::MAX).min(END);
                 at_once += m.step_idle(limit).expect("a step");
@@ -129,9 +140,11 @@ fn mt_boots_the_tops10_tape() {
     };
     let mut last = u64::MAX;
     let mut seen = 0;
+    let mut progress = m.cycles;
     while m.instructions < 3_000_000 {
         if m.instructions != last {
             last = m.instructions;
+            progress = m.cycles;
             script.tick(m.now(), &mut m.cty);
             if m.cty.output.len() != seen {
                 seen = m.cty.output.len();
@@ -140,6 +153,11 @@ fn mt_boots_the_tops10_tape() {
                 }
             }
         }
+        assert!(
+            m.cycles - progress < STALL_CYCLES,
+            "no instruction at {:04o}",
+            m.upc
+        );
         m.step().expect("a step");
         assert!(!(m.csl.halt_loop && !m.csl.cont), "a halt");
     }
