@@ -1,14 +1,18 @@
 # Experiment: the memory path between the PL and the PS
 
-The sections before "Record of results" are the plan. Each number in them
-is an **[estimate]** or a parameter to measure. The results are in "Record
-of results".
+State (2026-11-30): Part B is measured (M1 to M3), except the ECC
+variations of B8 and B9. Part A is measured for the ITS boot (A1).
+Part C and the other workloads of Part A are open.
+
+Parts A, B and C give the plan. Each number in the plan is a parameter
+to measure or an **[estimate]**. "Inputs to decisions" names the design
+decisions that use the results. "Record of results" has the results.
 
 ## Purpose
 
-The processor is in the PL. The guest memory is in the PS DDR3. The plan
-puts a cache and a write queue in the PL (`architecture.md`). Before the
-design of the cache, these questions need answers:
+The processor is in the PL. The guest memory is in the PS DDR3. The PL
+core keeps a cache and a write queue ([`pl-core.md`](pl-core.md),
+decision 8). The experiment answers these questions:
 
 1. How many reads and writes does the guest make, and where?
 2. How much time does one read and one write through an HP port take?
@@ -17,12 +21,15 @@ design of the cache, these questions need answers:
 5. How fast can the PS program use the same memory through a non-cached
    mapping?
 
-The answers give the cache size, the line size, the depth of the write
-queue, and the data width of the HP port. They also show if a write-through
-cache is sufficient.
+The answers give the clock of the HP port, the cache size, the line size
+and the refill order of the first core ([`pl-core.md`](pl-core.md),
+decisions 1, 8 and 11). They also give the evidence for the non-cached
+mapping on the PS ([`architecture.md`](architecture.md), "Parts"). The
+depth of the write queue needs Part C, which is open.
 
-The experiment has two parts. Part A uses software only. Part B uses the
-board, and it needs no PDP-10 logic.
+The experiment has three parts. Part A uses software only. Part B uses
+the board, and it needs no PDP-10 logic. Part C combines the results of
+Parts A and B.
 
 ## Conditions
 
@@ -75,10 +82,27 @@ records the trace of the ITS boot and runs the model.
 The PL design is `rtl/memprobe/`, and a program on the PS controls it. The
 register map is the block `memprobe` of `spec/regmap.toml` (`docs/regmap.md`).
 
+Design decision of 2026-11-26: the test design is a probe. Its checks and
+measurements use 100 MHz. Builds at 50 MHz and 150 MHz are optional, and
+the design does not grow in complexity to meet timing at 150 MHz. A build
+that does not meet timing is recorded, not fixed. Reasons:
+
+- The design measures the path. It is not a part of the core, so more
+  logic for a higher clock gives no new answer to the questions of
+  "Purpose".
+- The M1 results already give B7 at 50 MHz and 150 MHz.
+- At 150 MHz the margin is small: a build of the M2b design met timing
+  with a setup slack of 0.050 ns only **[measured]** (M2b, "Timing at
+  150 MHz").
+
+The first core also runs the HP port at 100 MHz
+([`pl-core.md`](pl-core.md), decision 1).
+
 - The registers on M_AXI_GP0 use FCLK0 (100 MHz). They answer also when the
   MMCM is not locked.
 - An MMCM makes `clk_m` from FCLK0 for the HP side. A bitstream has one
-  frequency: 50, 100 or 150 MHz (B7). `CAPS.CLK_MHZ` gives it.
+  frequency: 100 MHz, or 50 MHz or 150 MHz as an option (B7).
+  `CAPS.CLK_MHZ` gives it.
 - A traffic generator is an AXI3 master. Its reads use the HP port of
   `MODE.RD_PORT`, and its writes the port of `MODE.WR_PORT` (HP0 to HP3).
   Registers set the operation (read, write, mixed, order, fill, check), the
@@ -171,6 +195,42 @@ Verification of the test design (`tb/memprobe/`):
 - `regs.sby` also proves that a run with WRAP has a configuration that
   the generator accepts.
 
+### Measurements
+
+| Number | Measurement | Variations |
+|---|---|---|
+| B1 | Latency of a 1-beat read | PS idle; PS with memory load; PS with SD card and network load |
+| B2 | Latency of a 1-beat write | The same |
+| B3 | Latency of a burst read to the first beat and to the last beat | 1, 2, 4, 8, 16 beats |
+| B3w | Latency of a WRAP read burst to the first beat and to the last beat, with a check of the order of the beats | 2, 4, 8, 16 beats; start at beat 0 and at the last beat |
+| B4 | Continuous write rate, random addresses in the 4 MiB | 1, 2, 4, 8 transactions in progress |
+| B5 | Continuous rate of mixed reads and writes | Read share 50%, 80%, 95% |
+| B6 | Order of a write and an immediate read of the same word, with no wait for the write response | Same port; read and write on two ports |
+| B7 | B1 to B5 again | Data width 32 bits and 64 bits; PL clock 100 MHz, and 50 MHz and 150 MHz as an option |
+| B8 | PS access to the region through the non-cached mapping: time for each word read, each word write, and the rate of `pread` from a file into the region | One core; both cores; with the ECC encoder of the PS side ([`memory-word.md`](memory-word.md)) |
+| B9 | Consistency: the PS writes and the PL reads, then the PL writes and the PS reads | 10^9 words each direction, expected mismatches: 0; again with the ECC of [`memory-word.md`](memory-word.md) |
+
+Notes:
+
+- Give the latency as minimum, median, 99th percentile and maximum, in clock
+  cycles and in nanoseconds.
+- B6 shows if the path keeps the order of a write and a later read. If
+  it does not, the cache must hold a read until the write to the same
+  word has its response. The PL cache holds such a read in each case
+  ([`pl-core.md`](pl-core.md), "Memory").
+- B3w decides the refill of the PL cache ([`pl-core.md`](pl-core.md),
+  decision 11). The DDR controller takes INCR and WRAP bursts (UG585
+  10.1.1); B3w shows if the AFI of an HP port passes them. If WRAP does
+  not work, a refill starts at the start of the line, and the processor
+  waits for the beats before its word.
+- B3w uses 64-bit beats only. The PL cache uses them, and the 32-bit mode
+  of the AFI changes the bursts (UG585 v1.7, Table 5-8).
+- B8 limits the device models. Compare the `pread` rate with the read rate
+  of the SD card that the board repository gives.
+- B9 is the evidence for the map of the region without the CPU cache.
+- If B1 or B8 is not sufficient, examine the ACP port as an alternative.
+  That is a separate experiment.
+
 ### Procedure on the board
 
 1. Build the bitstream from a commit with no changes: `make synth`. The
@@ -198,39 +258,6 @@ Verification of the test design (`tb/memprobe/`):
 `memprobe gp0` uses the same design for the time of a register access and
 of the interrupt ([`pl-core.md`](pl-core.md), "Stop cost").
 
-
-| Number | Measurement | Variations |
-|---|---|---|
-| B1 | Latency of a 1-beat read | PS idle; PS with memory load; PS with SD card and network load |
-| B2 | Latency of a 1-beat write | The same |
-| B3 | Latency of a burst read to the first beat and to the last beat | 1, 2, 4, 8, 16 beats |
-| B3w | Latency of a WRAP read burst to the first beat and to the last beat, with a check of the order of the beats | 2, 4, 8, 16 beats; start at beat 0 and at the last beat |
-| B4 | Continuous write rate, random addresses in the 4 MiB | 1, 2, 4, 8 transactions in progress |
-| B5 | Continuous rate of mixed reads and writes | Read share 50%, 80%, 95% |
-| B6 | Order of a write and an immediate read of the same word, with no wait for the write response | Same port; read and write on two ports |
-| B7 | B1 to B5 again | Data width 32 bits and 64 bits; PL clock 50, 100 and 150 MHz |
-| B8 | PS access to the region through the non-cached mapping: time for each word read, each word write, and the rate of `pread` from a file into the region | One core; both cores; with the ECC encoder of the PS side ([`memory-word.md`](memory-word.md)) |
-| B9 | Consistency: the PS writes and the PL reads, then the PL writes and the PS reads | 10^9 words each direction, expected mismatches: 0; again with the ECC of [`memory-word.md`](memory-word.md) |
-
-Notes:
-
-- Give the latency as minimum, median, 99th percentile and maximum, in clock
-  cycles and in nanoseconds.
-- B6 decides a design rule. If the path does not keep the order, the cache
-  must hold a read until the write to the same word has its response.
-- B3w decides the refill of the PL cache ([`pl-core.md`](pl-core.md),
-  decision 11). The DDR controller takes INCR and WRAP bursts (UG585
-  10.1.1); B3w shows if the AFI of an HP port passes them. If WRAP does
-  not work, a refill starts at the start of the line, and the processor
-  waits for the beats before its word.
-- B3w uses 64-bit beats only. The PL cache uses them, and the 32-bit mode
-  of the AFI changes the bursts (UG585 v1.7, Table 5-8).
-- B8 limits the device models. Compare the `pread` rate with the read rate
-  of the SD card that the board repository gives.
-- B9 is the proof for the decision to map the region without the CPU cache.
-- If B1 or B8 is not sufficient, examine the ACP port as an alternative.
-  That is a separate experiment.
-
 ## Part C: the two parts together
 
 Run the traces of Part A through a model of the write queue. Use the write
@@ -241,27 +268,59 @@ queue depths of 4, 8, 16 and 32 entries:
 - The share of cycles that it stops for a cache miss (from B3 and the miss
   rate of Part A).
 
-## Decisions that the results give
+Part C is not done. The write-through cache was chosen before it ("Inputs
+to decisions"). Part C gives the depth of the write queue. It also gives
+the stop time for a full queue and for a cache miss. The write-through
+design needs a small stop time. I set the limit when the numbers exist.
 
-| Decision | Input |
-|---|---|
-| Cache size, line size, associativity | Part A, B3, block RAM that remains for the core. For the first core: [`pl-core.md`](pl-core.md), decision 11 |
-| Depth of the write queue | Part C |
-| Data width and clock of the HP port | B7 |
-| One HP port, or one for reads and one for writes | B5, B6 |
-| Write-through cache, or a different design | Part C: the stop time must be small. I set the limit when the numbers exist |
-| Non-cached mapping on the PS, or the ACP port | B8, B9 |
+## Inputs to decisions
+
+Each item names the decision that used the results, and the results it
+used.
+
+- **Cache size, line size, associativity, refill order.** Decided:
+  16 Ki words, lines of 8 words, 2 ways, and a WRAP refill from the word
+  of the processor ([`pl-core.md`](pl-core.md), decision 11). Inputs:
+  A1, B1 to B3, B3w (M3), and the block RAM that remains for the core
+  (decision 11 gives the RAMB36 count).
+- **Clock of the HP port.** Decided: 100 MHz, the clock of the core
+  ([`pl-core.md`](pl-core.md), decision 1). Inputs: M1 to M3 at
+  100 MHz; B7 at 50 MHz and 150 MHz.
+- **Data width of the HP port.** Decided: 64-bit beats. A word is one
+  64-bit value ([`pl-core.md`](pl-core.md), decision 8), and a line of
+  8 words is one 8-beat burst (decision 11). Inputs: B7 at 32 bits
+  (M2c): 1-beat 32-bit reads do not overlap, and a port keeps one data
+  width from a reset of the PS.
+- **One HP port, or one for reads and one for writes.** Decided: one
+  port, HP0 ([`pl-core.md`](pl-core.md), decision 11 and "Parts of the
+  core"). Inputs: B4, B5, B6 (M2a, M2b). The design does not rely on the
+  order that B6 observed ([`pl-core.md`](pl-core.md), "Memory").
+- **Write-through cache, or a different design.** Decided before Part C:
+  write-through ([`pl-core.md`](pl-core.md), "Memory"). These results
+  and facts support it:
+  - With a write-through cache, the guest memory is current when the
+    write queue is empty. The PS reads guest memory only in that state
+    ([`pl-core.md`](pl-core.md), decision 8), so it needs no flush of
+    the PL cache.
+  - The writes use a small part of the port **[estimate]**. Basis: 0.19
+    writes for each active instruction (A1), at 3.2 to 4.6 million
+    instructions in each second ([`pl-core.md`](pl-core.md), "Speed" in
+    "Microcycle"),
+    give less than 1 million writes in each second. One port accepted
+    about 57 million 1-beat writes in each second (M2b).
+- **Depth of the write queue.** Open. Part C gives it. Step R3 of
+  [`pl-core.md`](pl-core.md) builds the memory bridge.
+- **Non-cached mapping on the PS, or the ACP port.** Decided: the
+  non-cached mapping ([`architecture.md`](architecture.md), "Parts").
+  Inputs: B8 (the B8 entry) and the full B9 (M1). The ACP port is not
+  examined.
 
 ## Record of results
 
-Put the results into this file, below this section, when they exist. Each
-result has the mark **[measured]** with the date, the commit of the test
-design, the kernel version, and the method. Small tables of data go to
-`docs/data/`. Raw traces stay outside the repository.
-
-Do not replace a planned value with a result silently. If a result
-contradicts an estimate in `architecture.md` or in a design note, correct that text
-in the same commit.
+Each result has the mark **[measured]** with the date, the commit or
+build of the test design, the kernel version and the method. Small
+tables of data are in `docs/data/`. Raw traces stay outside the
+repository.
 
 ### A1: the ITS boot on the microcode-level model
 
@@ -561,6 +620,14 @@ write, GAP 0):
   The PS was idle, the seed was the same, and the system repeats its timing
   closely; the reverse runs and B4 show that the port setting works.
 
+**Timing at 150 MHz.** **[measured]** 2026-11-26. Method: the Vivado
+2025.2.1 timing report of a 150 MHz build of the M2b
+design. The build was made from the working tree before commit 4f237f1,
+so its `BUILD` register is 586a845e, the commit before. Its synthesis
+log has the four HP ports of M2b, which 586a845e does not have. The
+setup slack was 0.050 ns, and the hold slack 0.030 ns. This build did
+not run on the board.
+
 ### M2c: 32-bit beats (B7)
 
 **[measured]** 2026-11-26. Design `rtl/memprobe` at commit a4249ad7
@@ -662,11 +729,6 @@ row, writes on HP0:
   during a 32-bit read run with `--rd-port 2` and 16 in progress, devmem2
   read `AFI_RDDEBUG.OutRdCmds` 1 on HP2 and 0 on HP0. It also showed only
   one read command in flight, as the blocking of expanded reads gives.
-
-The test design is a probe: its checks and measurements use 100 MHz. The
-M1 results give B7 at 50 MHz and 150 MHz. Builds at those clocks are
-optional; the design does not grow to meet timing at 150 MHz (the M2b
-build met it with 0.050 ns of slack).
 
 ### M3: WRAP read bursts (B3w)
 
