@@ -13,6 +13,8 @@ pub const KS10_OK: c_int = 0;
 pub const KS10_LIMIT: c_int = 1;
 /// The model stopped on a function that it does not have. ks10_uop_stop_text gives the reason. The machine stays stopped.
 pub const KS10_STOP: c_int = 2;
+/// ks10_uop_take_record: no record that a call did not take yet.
+pub const KS10_NONE: c_int = 3;
 /// A pointer argument is NULL.
 pub const KS10_NULL: c_int = -1;
 /// An address outside memory, or a word with bits above bit 0 (more than 36 bits).
@@ -20,7 +22,7 @@ pub const KS10_BAD_ARG: c_int = -2;
 /// An error of the model. The machine is not usable after it; free it.
 pub const KS10_PANIC: c_int = -3;
 
-/// The record of a completed instruction (`ks10_record`).
+/// The record of a completed instruction (docs/microcode-model.md). (`ks10_record`)
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Ks10Record {
@@ -40,6 +42,74 @@ pub struct Ks10Record {
     pub write_hash: u64,
 }
 
+/// The record of a microcycle (docs/pl-core.md, "Verification"). (`ks10_ucycle`)
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Ks10Ucycle {
+    /// The microcycles from power on, this one included.
+    pub cycles: u64,
+    /// The ticks from power on: 2 + T for each microcycle.
+    pub ticks: u64,
+    /// The completed instructions.
+    pub instructions: u64,
+    /// The control RAM address of the next microword.
+    pub upc: u64,
+    /// The counter of the subroutine stack (4 bits).
+    pub sp: u64,
+    /// The 16 places of the subroutine stack (12 bits each).
+    pub stack: [u64; 16],
+    /// The 16 registers of the 2901 unit (40 bits each).
+    pub r: [u64; 16],
+    /// The Q register of the 2901 unit (40 bits).
+    pub q: u64,
+    /// DP in the microcycle: bits 0 to 35 of the output of the 2901 unit, whose 40 bits are numbered -2 to 37.
+    pub dp: u64,
+    /// SC (10 bits).
+    pub sc: u64,
+    /// FE (10 bits).
+    pub fe: u64,
+    /// The opcode of IR (9 bits) in bits 4 to 12, the AC field in bits 0 to 3.
+    pub ir: u64,
+    /// XR (4 bits) in bits 0 to 3, the indirect bit in bit 4.
+    pub xr: u64,
+    /// The current AC block in bits 0 to 2, the previous AC block in bits 3 to 5.
+    pub blocks: u64,
+    /// VMA (36 bits).
+    pub vma: u64,
+    /// The VMA flags: bit 0 user, 1 fetch, 2 physical, 3 previous, 4 I/O, 5 WRU, 6 vector, 7 I/O byte, 8 extended.
+    pub vma_flags: u64,
+    /// The cycle type: bit 0 read, 1 write test, 2 write, 3 cache inhibit; bit 4 MEMORY CYCLE.
+    pub cycle: u64,
+    /// The memory buffer (36 bits).
+    pub mb: u64,
+    /// The program flags, as the left half of a PC word.
+    pub flags: u64,
+    /// The APR enables (36 bits).
+    pub apr_enables: u64,
+    /// The APR flags 24 to 31: bit 7 is flag 24, bit 0 is flag 31.
+    pub apr_flags: u64,
+    /// The PI register (36 bits).
+    pub pi: u64,
+    /// The bus state: bit 0 I/O LATCH, bit 1 its copy for SKIP/-IO BUSY, bits 8 to 15 the microcycles of I/O BUSY, bits 16 to 23 the microcycles to the data cycle (0: none), bit 24 the data cycle is an I/O DATA CYCLE, bit 25 a read word waits.
+    pub bus: u64,
+    /// The writes of the microcycle: bit 0 the RAM file (ram_address), bit 1 main memory by the processor (mem_address, the word is dp), bit 2 the page table, bit 3 the cache directory.
+    pub writes: u64,
+    /// The address of the RAM file write.
+    pub ram_address: u64,
+    /// The address of the main memory write.
+    pub mem_address: u64,
+    /// The I/O cycle of the microcycle: bit 0 an I/O read, WRU or vector cycle started, bit 1 a controller answered it, bit 2 the data cycle is an I/O DATA CYCLE, bit 3 an I/O write, bits 8 to 15 the microcycles of I/O BUSY (of the answer or of the write), bits 16 to 23 the microcycles to the data cycle (0: no data cycle).
+    pub io: u64,
+    /// The word of the answer.
+    pub io_word: u64,
+    /// The events of the devices in the microcycle: bit 0 INT 10 from the CTY service, bit 1 a device read of corrected data (APR flag 29).
+    pub events: u64,
+    /// The bus request lines of the devices after the microcycle: level n (1 to 7) in bit 7 - n.
+    pub bus_req: u64,
+    /// The main memory words that the devices wrote in the microcycle; ks10_uop_device_writes gives them.
+    pub device_writes: u64,
+}
+
 /// `ks10_uop_new`.
 pub type UopNew = unsafe extern "C" fn(u64) -> *mut Ks10Uop;
 /// `ks10_uop_free`.
@@ -56,3 +126,9 @@ pub type UopStart = unsafe extern "C" fn(*mut Ks10Uop, u32) -> c_int;
 pub type UopNextRecord = unsafe extern "C" fn(*mut Ks10Uop, u64, *mut Ks10Record) -> c_int;
 /// `ks10_uop_stop_text`.
 pub type UopStopText = unsafe extern "C" fn(*const Ks10Uop, *mut c_char, usize) -> usize;
+/// `ks10_uop_step`.
+pub type UopStep = unsafe extern "C" fn(*mut Ks10Uop, *mut Ks10Ucycle) -> c_int;
+/// `ks10_uop_take_record`.
+pub type UopTakeRecord = unsafe extern "C" fn(*mut Ks10Uop, *mut Ks10Record) -> c_int;
+/// `ks10_uop_device_writes`.
+pub type UopDeviceWrites = unsafe extern "C" fn(*const Ks10Uop, *mut u64, *mut u64, usize) -> usize;

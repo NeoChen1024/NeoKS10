@@ -3,7 +3,7 @@
 
 Source: spec/capi.toml. Output (paths relative to the repository root):
   tb/gen/ks10_capi.h        the C header
-  emu/ks10-capi/src/capi.rs  the record, the status codes, and a function
+  emu/ks10-capi/src/capi.rs  the records, the status codes, and a function
                             pointer type for each function
 
 The crate emu/ks10-capi assigns each of its functions to the pointer type
@@ -39,7 +39,16 @@ TYPES = {
     "ks10_uop *": "*mut Ks10Uop",
     "const ks10_uop *": "*const Ks10Uop",
     "ks10_record *": "*mut Ks10Record",
+    "ks10_ucycle *": "*mut Ks10Ucycle",
 }
+# The structures of the interface: the key in spec/capi.toml, the C name,
+# the Rust name, and the comment.
+STRUCTS = [
+    ("record", "ks10_record", "Ks10Record",
+     "The record of a completed instruction (docs/microcode-model.md)."),
+    ("ucycle", "ks10_ucycle", "Ks10Ucycle",
+     "The record of a microcycle (docs/pl-core.md, \"Verification\")."),
+]
 NAME = re.compile(r"[a-z][a-z0-9_]*")
 
 
@@ -51,19 +60,20 @@ def load(path: Path) -> dict:
     data = tomllib.loads(path.read_text())
     if data.get("prefix") != "ks10":
         raise CapiError("prefix must be ks10")
-    names = set()
     for s in data["status"]:
         if not re.fullmatch(r"[A-Z][A-Z0-9_]*", s["name"]) or not isinstance(s["value"], int):
             raise CapiError(f"status {s!r}")
     values = [s["value"] for s in data["status"]]
     if len(set(values)) != len(values) or 0 not in values:
         raise CapiError("status values must differ, and 0 must be one of them")
-    for r in data["record"]:
-        if not NAME.fullmatch(r["name"]) or r["name"] in names:
-            raise CapiError(f"record field {r['name']!r}")
-        names.add(r["name"])
-        if r.get("count", 1) < 1:
-            raise CapiError(f"record field {r['name']}: count")
+    for key, *_ in STRUCTS:
+        names = set()
+        for r in data.get(key, []):
+            if not NAME.fullmatch(r["name"]) or r["name"] in names:
+                raise CapiError(f"{key} field {r['name']!r}")
+            names.add(r["name"])
+            if r.get("count", 1) < 1:
+                raise CapiError(f"{key} field {r['name']}: count")
     fnames = set()
     for f in data["function"]:
         if not NAME.fullmatch(f["name"]) or f["name"] in fnames:
@@ -95,14 +105,17 @@ def render_h(data: dict) -> str:
     for s in data["status"]:
         out.append(f"/* {s['doc']} */")
         out.append(f"#define KS10_{s['name']} ({s['value']})")
-    out += ["", "/* The record of a completed instruction (docs/microcode-model.md). */",
-            "typedef struct ks10_record {"]
-    for r in data["record"]:
-        n = r.get("count", 1)
-        dim = f"[{n}]" if n > 1 else ""
-        out.append(f"    /* {r['doc']} */")
-        out.append(f"    uint64_t {r['name']}{dim};")
-    out += ["} ks10_record;", ""]
+    out.append("")
+    for key, cname, _, doc in STRUCTS:
+        if key not in data:
+            continue
+        out += [f"/* {doc} */", f"typedef struct {cname} {{"]
+        for r in data[key]:
+            n = r.get("count", 1)
+            dim = f"[{n}]" if n > 1 else ""
+            out.append(f"    /* {r['doc']} */")
+            out.append(f"    uint64_t {r['name']}{dim};")
+        out += [f"}} {cname};", ""]
     for f in data["function"]:
         args = ", ".join(c_decl(t, n) for t, n in f["args"]) or "void"
         out.append(f"/* {f['doc']} */")
@@ -120,15 +133,19 @@ def render_rs(data: dict) -> str:
     for s in data["status"]:
         out.append(f"/// {s['doc']}")
         out.append(f"pub const KS10_{s['name']}: c_int = {s['value']};")
-    out += ["", "/// The record of a completed instruction (`ks10_record`).",
-            "#[repr(C)]", "#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]",
-            "pub struct Ks10Record {"]
-    for r in data["record"]:
-        n = r.get("count", 1)
-        t = f"[u64; {n}]" if n > 1 else "u64"
-        out.append(f"    /// {r['doc']}")
-        out.append(f"    pub {r['name']}: {t},")
-    out += ["}", ""]
+    out.append("")
+    for key, cname, rsname, doc in STRUCTS:
+        if key not in data:
+            continue
+        out += [f"/// {doc} (`{cname}`)",
+                "#[repr(C)]", "#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]",
+                f"pub struct {rsname} {{"]
+        for r in data[key]:
+            n = r.get("count", 1)
+            t = f"[u64; {n}]" if n > 1 else "u64"
+            out.append(f"    /// {r['doc']}")
+            out.append(f"    pub {r['name']}: {t},")
+        out += ["}", ""]
     for f in data["function"]:
         args = ", ".join(TYPES[t] for t, _ in f["args"])
         ret = "" if f["returns"] == "void" else f" -> {TYPES[f['returns']]}"

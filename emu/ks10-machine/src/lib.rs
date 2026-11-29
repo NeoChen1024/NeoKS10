@@ -8,10 +8,13 @@
 //! - [`devregs`]: the device registers, generated from spec/devices.toml.
 //! - [`console`]: the 8080 console words.
 //! - [`boot`]: the 8080 boot commands.
+//! - [`bus`]: the answers to the I/O cycles of the processor, in
+//!   microcycles.
 //! - [`sav`]: the SAV loader for stand-alone programs; [`diag`]: the run
 //!   file of the DEC diagnostics.
 
 pub mod boot;
+pub mod bus;
 
 /// A `[u64; 64]` as a sequence in the serialized form (serde has arrays
 /// of up to 32 values).

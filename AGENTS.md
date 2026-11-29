@@ -119,7 +119,9 @@ directory that `.gitignore` excludes.
 `emu/ks10-machine/src/devregs.rs`, `docs/regmap.md`, `docs/instructions.md` and
 `docs/devices.md`. It also writes `emu/ks10-core-uop/src/fields.rs` from the
 field definitions of the ITS microcode, and `emu/ks10-core-uop/src/ucode.rs`
-from the microcode that `spec/micro.py` assembles. It writes
+from the microcode that `spec/micro.py` assembles, and from the same
+assembly `rtl/gen/ks10_ucode_pkg.sv` (the fields for the logic) and the
+memory files `rtl/gen/ks10_cram.mem` and `rtl/gen/ks10_drom.mem`. It writes
 `tb/gen/ks10_capi.h` and `emu/ks10-capi/src/capi.rs` from `spec/capi.toml`,
 `docs/impldef.md` from `spec/impldef.toml`, and
 `emu/ks10-machine/src/state.rs` and `docs/state.md` from `spec/state.toml`,
@@ -246,6 +248,10 @@ fails.
   (`docs/console-interface.md`). The DEC 8080 program runs only in a model
   of the 8080, in tests. The core is multi-cycle. Do not add a pipeline to
   it. The pipelined core is a second core, after the first core runs ITS.
+- The first core keeps the structure of the microcode machine: the
+  registers and the functions that the microword fields name. A part gives
+  the results of the KS10 part only for the values that the assembled
+  microcode uses (`docs/pl-core.md`, decision 12). Do not copy the chips.
 - The co-simulation compares the first core with the microcode-level model
   at each microcycle. The core also gives a record at each completed
   instruction.

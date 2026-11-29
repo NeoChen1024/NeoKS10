@@ -78,6 +78,7 @@ check-oracle:
 check-rtl:
 	$(VERILATOR) --lint-only -Wall rtl/gen/regmap_pkg.sv
 	$(VERILATOR) --lint-only -Wall rtl/gen/ks10_ecc_pkg.sv
+	$(VERILATOR) --lint-only -Wall rtl/gen/ks10_ucode_pkg.sv
 	$(VERILATOR) --lint-only -Wall --top-module memprobe_top \
 	    tb/memprobe/lint_stubs.sv $(MEMPROBE_RTL) $(MEMPROBE_TOP)
 

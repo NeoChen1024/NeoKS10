@@ -53,6 +53,18 @@ class Render(unittest.TestCase):
             'pub type UopExamine = unsafe extern "C" fn(*const Ks10Uop, u32, *mut u64) -> c_int;', rs
         )
 
+    def test_the_microcycle_record(self):
+        text = SMALL + '[[ucycle]]\nname = "r"\ncount = 16\ndoc = "regs"\n'
+        data = load(text)
+        h = gc.render_h(data)
+        self.assertIn("typedef struct ks10_ucycle {\n    /* regs */\n    uint64_t r[16];\n} ks10_ucycle;", h)
+        rs = gc.render_rs(data)
+        self.assertIn("pub struct Ks10Ucycle {\n    /// regs\n    pub r: [u64; 16],\n}", rs)
+        # Without [[ucycle]], no structure.
+        self.assertNotIn("ks10_ucycle {", gc.render_h(load(SMALL)))
+        with self.assertRaisesRegex(gc.CapiError, "ucycle field"):
+            load(text + '[[ucycle]]\nname = "r"\ndoc = "again"\n')
+
     def test_rejects(self):
         cases = [
             (SMALL.replace('"uint32_t", "address"', '"long", "address"'), "type"),

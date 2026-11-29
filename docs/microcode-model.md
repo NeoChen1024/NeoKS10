@@ -1427,6 +1427,13 @@ differs does not compile.
 - `ks10_uop_next_record` runs to the next instruction record, or stops
   after a number of microcycles (`KS10_LIMIT`, for example in the halt
   loop).
+- `ks10_uop_step` runs one microcycle and writes a microcycle record
+  (`ks10_ucycle`): the state after the microcycle, the writes of the
+  microcycle, and the log of the bus and the devices (the answer to an
+  I/O cycle, INT 10, the bus request lines, the device writes to main
+  memory). `ks10_uop_take_record` gives the instruction record of the
+  last step, and `ks10_uop_device_writes` the words of the device
+  writes. The model keeps the log in `Machine::log` (`CycleLog`).
 - A stop of the model gives `KS10_STOP`, and `ks10_uop_stop_text` gives
   its reason. A NULL pointer gives `KS10_NULL`. A panic does not cross
   the interface: it gives `KS10_PANIC`.

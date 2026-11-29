@@ -2,7 +2,8 @@
 
 This document is the design of the first processor core in the PL and of
 its interface to `neoks10`. The core runs the assembled ITS microcode on
-the KS10 data path. Its reference is the microcode-level model
+a data path with the structure of the KS10 data path (decision 12). Its
+reference is the microcode-level model
 `emu/ks10-core-uop` ([`microcode-model.md`](microcode-model.md)): the two
 are compared at each microcycle, exactly.
 
@@ -200,6 +201,28 @@ Design decisions of 2026-11-29.
     The pipelined core needs this decision again: its instructions are
     shorter, so a miss costs more. A trace of the ITS build on the
     software processor can give its input.
+12. **The structure of the microcode machine, not of the chips.** The
+    core keeps the registers, the stores and the functions that the
+    microword fields name, and the order of their effects in a
+    microcycle. A part must give the results of the KS10 part only for
+    the field values and the combinations that the assembled microcode
+    uses. It does not copy the chips, their internal signals, or their
+    results for other inputs. Reasons:
+    - The comparison with the model is at the end of each microcycle, on
+      the state that the microcode can see. The signals inside a chip
+      are not in it.
+    - A structure for the FPGA gives shorter paths and less logic. Examples:
+      one 40-bit adder in place of ten 2901 slices, one wide multiplexer in
+      place of a chain of 74-series parts, block RAM in place of
+      registers.
+    - The microcode is fixed. `make gen` writes, for each short field,
+      the set of values that the assembly uses
+      (`rtl/gen/ks10_ucode_pkg.sv`, `USED_*`). The logic can treat the
+      other values as "don't care", and an assertion of the simulation
+      finds a microword that has one.
+    Decisions 4 and 5 are cases of this decision. If the PS writes a
+    control RAM word with an unused value (decision 9), the result of the
+    core is not defined.
 
 ## Microcycle
 
@@ -242,6 +265,12 @@ one row:
 | One microcycle each 2 clocks of 100 MHz, with a multicycle constraint for the paths between core registers | 20 ns | No second clock domain. The constraints must cover each path between core registers |
 | Two phases at 100 MHz: the RAM file, the DBus and the sum in the first; the skip, the dispatch, the next address and the load in the second | 20 ns | A register holds F, DP and the carries between the phases |
 | Three phases at 100 MHz: the RAM file address, then the RAM file, the DBus and the sum, then the rest | 30 ns | The RAM file can then be a block RAM |
+
+Decision 12 permits a different structure inside a microcycle, if the
+state at its end does not change. Examples: the next address for each
+value of the skip condition, with a late selection; AD=0 from a
+comparison without the carry chain. The experiment tries such changes on
+the longest path.
 
 A longer path than 20 ns gives a microcycle of 3 or more clocks with the
 first candidate. The candidates differ only in the clocks. The state at
@@ -309,16 +338,22 @@ exists.
 | `ks10_regs.sv` | Register block on M_AXI_GP0, from `spec/regmap.toml` | |
 | `ks10_top.sv` | PS7, GP0, HP0, the interrupt | |
 
-`make gen` writes into `rtl/gen/`: a package with the microword fields
-(the same source as `emu/ks10-core-uop/src/fields.rs`), the memory files
-of the control RAM and of the dispatch ROM, and the register package of
-the block.
+`make gen` writes into `rtl/gen/`:
+
+- `ks10_ucode_pkg.sv`: a function for each field of the microword and of
+  the dispatch ROM word, the symbols of the fields, and the used values
+  (decision 12). The source is the assembly that also gives
+  `emu/ks10-core-uop/src/fields.rs`.
+- `ks10_cram.mem` and `ks10_drom.mem`: the words of the control RAM (108
+  bits, bit 0 of MICRO in bit 107) and of the dispatch ROM, for
+  `$readmemh`.
+- `regmap_pkg.sv`: the register package of the block.
 
 ## Storage
 
 | Store | Size | Kind | Note |
 |---|---|---|---|
-| Control RAM | 2048 × 96 bits | Block RAM, 6 RAMB36 (2 Ki × 18 each) | Port B for the PS |
+| Control RAM | 2048 × 108 bits (93 bits carried, `CRAM_CARRIED`) | Block RAM, 6 RAMB36 (2 Ki × 18 each) | Port B for the PS |
 | Dispatch ROM | 512 × 36 bits | 1 RAMB18 | Contents in the bitstream |
 | RAM file | 1024 × 36 bits | Distributed RAM, about 600 LUTs and the read multiplexers | A second read port for the PS: ACs, workspace |
 | Page table | 512 × 15 bits | 1 RAMB18 | Read address at the VMA load |
@@ -371,10 +406,11 @@ The processor is the core in the PL. The loop of the machine thread:
   (`Console::deadline`). The model runs the service at each instruction.
   The core stops after a processor write to a watched address, so the PS
   sees each change of word 32 at the next instruction boundary.
-- The answers to I/O cycles need one function for the model and for the
-  run on the PL. The function of `ks10-core-uop` (`io_command`, `answer`)
-  moves to `ks10-machine`. It returns the word and the times in
-  microcycles, and both callers use it.
+- The answers to I/O cycles come from one module for the model and for
+  the run on the PL: `ks10_machine::bus`. `bus::read` gives the word, the
+  I/O BUSY time, the time to the data cycle and I/O DATA CYCLE (the
+  fields of `IO_REPLY`). `bus::write` gives the I/O BUSY time of a
+  write.
 
 ### Registers
 
@@ -498,11 +534,12 @@ Results for the design **[estimate]**:
 
 - **Co-simulation at each microcycle.** Verilator runs the core, and the
   testbench runs the model through `ks10-capi`. After each microcycle,
-  the testbench compares the state of the core with the record of the
-  model. The C interface needs new functions: one microcycle, a
-  microcycle record, and the log of the bus answers and bus request
-  lines that the devices of the model gave. The testbench gives the same
-  answers to the core.
+  the testbench compares the state of the core with the microcycle
+  record of the model (`ks10_uop_step`, `ks10_ucycle` of
+  `spec/capi.toml`). The record also has the log of the bus and the
+  devices: the answers to I/O cycles, INT 10, the bus request lines and
+  the device writes to main memory. The testbench gives the same answers
+  to the core at the same microcycles.
 - **Programs.** The single-instruction programs of
   `emu/ks10-core-uop/tests/`, then the DEC diagnostics of `make diag`,
   then the ITS boot.

@@ -18,8 +18,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 pub use capi::*;
 use ks10_core_uop::alu::W40;
-use ks10_core_uop::machine::Machine;
-use ks10_core_uop::record::Record;
+use ks10_core_uop::machine::{CycleLog, Machine};
+use ks10_core_uop::record::{self, Record};
 use ks10_machine::boot::Processor;
 use pdp10::W36;
 
@@ -30,6 +30,11 @@ pub struct Ks10Uop {
     stop: Option<String>,
     /// A panic happened in a call.
     broken: bool,
+    /// The memory keeps the log of the device writes: `ks10_uop_step`
+    /// turns it on, `ks10_uop_next_record` turns it off.
+    logging: bool,
+    /// The device writes of the last `ks10_uop_step`: address and word.
+    device: Vec<(u32, u64)>,
 }
 
 // Each function has the type of spec/capi.toml.
@@ -41,6 +46,88 @@ const _: UopExamine = ks10_uop_examine;
 const _: UopStart = ks10_uop_start;
 const _: UopNextRecord = ks10_uop_next_record;
 const _: UopStopText = ks10_uop_stop_text;
+const _: UopStep = ks10_uop_step;
+const _: UopTakeRecord = ks10_uop_take_record;
+const _: UopDeviceWrites = ks10_uop_device_writes;
+
+/// A bit of a field of `ks10_ucycle`.
+fn bit(on: bool, n: u32) -> u64 {
+    u64::from(on) << n
+}
+
+/// The record of the microcycle that `m` just ran (spec/capi.toml,
+/// `ks10_ucycle`). `log` is the log of that microcycle.
+fn ucycle(m: &Machine, log: &CycleLog, device_writes: usize) -> Ks10Ucycle {
+    let f = m.vma_flags;
+    let c = m.cycle;
+    let b = &m.bus;
+    let (data_at, data_io) = b.data_in.unwrap_or((0, false));
+    let (io, io_word) = match (log.io_read, log.io_write) {
+        (Some(Some(a)), _) => (
+            1 | bit(true, 1)
+                | bit(a.io_data_cycle, 2)
+                | u64::from(a.busy.min(255)) << 8
+                | u64::from(a.data_at.unwrap_or(0).min(255)) << 16,
+            a.word.get(),
+        ),
+        (Some(None), _) => (1, 0),
+        (None, Some(busy)) => (bit(true, 3) | u64::from(busy.min(255)) << 8, 0),
+        (None, None) => (0, 0),
+    };
+    Ks10Ucycle {
+        cycles: m.cycles,
+        ticks: m.ticks,
+        instructions: m.instructions,
+        upc: u64::from(m.upc),
+        sp: u64::from(m.sp),
+        stack: m.stack.map(u64::from),
+        r: m.alu.reg.map(|w| w.get()),
+        q: m.alu.q.get(),
+        dp: log.dp.get(),
+        sc: u64::from(m.sc),
+        fe: u64::from(m.fe),
+        ir: u64::from(m.ir) << 4 | u64::from(m.ac),
+        xr: u64::from(m.xr) | bit(m.indirect, 4),
+        blocks: u64::from(m.cur_block) | u64::from(m.prev_block) << 3,
+        vma: m.vma.get(),
+        vma_flags: bit(f.user, 0)
+            | bit(f.fetch, 1)
+            | bit(f.physical, 2)
+            | bit(f.previous, 3)
+            | bit(f.io, 4)
+            | bit(f.wru, 5)
+            | bit(f.vector, 6)
+            | bit(f.io_byte, 7)
+            | bit(f.extended, 8),
+        cycle: bit(c.read, 0)
+            | bit(c.write_test, 1)
+            | bit(c.write, 2)
+            | bit(c.cache_inhibit, 3)
+            | bit(m.memory_cycle, 4),
+        mb: m.mb.get(),
+        flags: record::flag_half(m.flags).get(),
+        apr_enables: m.apr_enables.get(),
+        apr_flags: u64::from(m.apr_flags),
+        pi: m.pi.get(),
+        bus: bit(b.io_latch, 0)
+            | bit(b.io_latch_skip, 1)
+            | u64::from(b.io_busy.min(255)) << 8
+            | u64::from(data_at.min(255)) << 16
+            | bit(data_io, 24)
+            | bit(b.reply.is_some(), 25),
+        writes: bit(log.ram_write.is_some(), 0)
+            | bit(log.mem_write.is_some(), 1)
+            | bit(log.page_write, 2)
+            | bit(log.cache_write, 3),
+        ram_address: log.ram_write.map_or(0, u64::from),
+        mem_address: log.mem_write.map_or(0, u64::from),
+        io,
+        io_word,
+        events: bit(log.int_10, 0) | bit(log.corrected, 1),
+        bus_req: u64::from(m.io.requests()),
+        device_writes: device_writes as u64,
+    }
+}
 
 impl From<Record> for Ks10Record {
     fn from(r: Record) -> Self {
@@ -97,6 +184,8 @@ pub extern "C" fn ks10_uop_new(fill: u64) -> *mut Ks10Uop {
             m: Machine::its(W40::wrap(fill)),
             stop: None,
             broken: false,
+            logging: false,
+            device: Vec::new(),
         }))
     })
     .unwrap_or(std::ptr::null_mut())
@@ -221,6 +310,10 @@ pub unsafe extern "C" fn ks10_uop_next_record(
         if u.stop.is_some() {
             return KS10_STOP;
         }
+        if u.logging {
+            u.m.memory.log_device_writes(false);
+            u.logging = false;
+        }
         for _ in 0..max_cycles {
             if let Err(s) = u.m.step() {
                 u.stop = Some(s.to_string());
@@ -237,6 +330,99 @@ pub unsafe extern "C" fn ks10_uop_next_record(
     };
     // SAFETY: the contract of this function.
     unsafe { with_mut(m, run) }
+}
+
+/// `ks10_uop_step` (spec/capi.toml).
+///
+/// # Safety
+/// Each pointer is NULL or valid: `m` from `ks10_uop_new` and not freed,
+/// and not used by another thread at the same time; an output pointer to
+/// memory of the caller of the size of its type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ks10_uop_step(m: *mut Ks10Uop, ucycle: *mut Ks10Ucycle) -> c_int {
+    if ucycle.is_null() {
+        return KS10_NULL;
+    }
+    let run = |u: &mut Ks10Uop| {
+        if u.stop.is_some() {
+            return KS10_STOP;
+        }
+        if !u.logging {
+            u.m.memory.log_device_writes(true);
+            u.logging = true;
+        }
+        u.m.log = CycleLog::default();
+        let r = u.m.step();
+        u.device.clear();
+        for a in u.m.memory.take_device_log() {
+            let w = u.m.memory.get(a as usize).map_or(0, W36::get);
+            u.device.push((a, w));
+        }
+        if let Err(s) = r {
+            u.stop = Some(s.to_string());
+            return KS10_STOP;
+        }
+        let log = u.m.log;
+        // SAFETY: `ucycle` is not NULL and points to a ks10_ucycle of the
+        // caller (the contract of this function).
+        unsafe { ucycle.write(self::ucycle(&u.m, &log, u.device.len())) };
+        KS10_OK
+    };
+    // SAFETY: the contract of this function.
+    unsafe { with_mut(m, run) }
+}
+
+/// `ks10_uop_take_record` (spec/capi.toml).
+///
+/// # Safety
+/// Each pointer is NULL or valid: `m` from `ks10_uop_new` and not freed,
+/// and not used by another thread at the same time; an output pointer to
+/// memory of the caller of the size of its type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ks10_uop_take_record(m: *mut Ks10Uop, record: *mut Ks10Record) -> c_int {
+    if record.is_null() {
+        return KS10_NULL;
+    }
+    let take = |u: &mut Ks10Uop| match u.m.record.take() {
+        Some(r) => {
+            // SAFETY: `record` is not NULL and points to a ks10_record of the
+            // caller (the contract of this function).
+            unsafe { record.write(r.into()) };
+            KS10_OK
+        }
+        None => KS10_NONE,
+    };
+    // SAFETY: the contract of this function.
+    unsafe { with_mut(m, take) }
+}
+
+/// `ks10_uop_device_writes` (spec/capi.toml).
+///
+/// # Safety
+/// Each pointer is NULL or valid: `m` from `ks10_uop_new` and not freed,
+/// and not used by another thread at the same time; `addresses` and
+/// `words` point to `size` values of the caller, or are NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ks10_uop_device_writes(
+    m: *const Ks10Uop,
+    addresses: *mut u64,
+    words: *mut u64,
+    size: usize,
+) -> usize {
+    // SAFETY: as in `with_mut`, for reading.
+    let Some(u) = (unsafe { m.as_ref() }) else {
+        return 0;
+    };
+    if !addresses.is_null() && !words.is_null() {
+        for (k, &(a, w)) in u.device.iter().take(size).enumerate() {
+            // SAFETY: k < size, and each pointer points to `size` values.
+            unsafe {
+                addresses.add(k).write(u64::from(a));
+                words.add(k).write(w);
+            }
+        }
+    }
+    u.device.len()
 }
 
 /// `ks10_uop_stop_text` (spec/capi.toml).
@@ -318,6 +504,135 @@ mod tests {
         assert_eq!(unsafe { with_mut(m, |_| panic!("test")) }, KS10_PANIC);
         assert_eq!(unsafe { ks10_uop_master_reset(m) }, KS10_PANIC);
         assert_eq!(unsafe { ks10_uop_examine(m, 0, &mut 0) }, KS10_PANIC);
+        // SAFETY: from ks10_uop_new, freed once.
+        unsafe { ks10_uop_free(m) };
+    }
+
+    /// A program at 1000 for the records of the microcycles. The
+    /// instructions are those of the I/O test of the model
+    /// (ks10-core-uop/tests/console.rs) and of ITS (ksdefs, `80INT`).
+    fn ucycle_program() -> Vec<(u32, u64)> {
+        let sta = u64::from(ks10_machine::devregs::uba::STA);
+        let i = |op: u64, ac: u64, e: u64| op << 27 | ac << 23 | e;
+        vec![
+            (0o1000, i(0o201, 1, 0o13)),          // MOVEI 1,13
+            (0o1001, i(0o714, 1, sta)),           // IOWRI 1,UBASTA (adapter 3)
+            (0o1002, i(0o710, 2, sta)),           // IORDI 2,UBASTA
+            (0o1003, i(0o201, 3, 0o400 | 0o101)), // MOVEI 3,400+"A"
+            (0o1004, i(0o202, 3, 0o33)),          // MOVEM 3,33: CTY output
+            (0o1005, i(0o700, 4, 0o12000)),       // WRAPR 12000: 80INT
+            (0o1006, i(0o701, 3, 0o1100)),        // WRUBR 1100: a sweep
+            (0o1007, i(0o254, 0, 0o1007)),        // JRST .
+            (0o1100, 0),
+        ]
+    }
+
+    // The microcycle records of the program. The expected values:
+    // - Each step is one microcycle, and an instruction record comes at
+    //   the microcycle that the record names (`cycles`), except the
+    //   record of the console JRST, which ks10_uop_start runs.
+    // - The I/O write and read of UBASTA: the adapter takes the word, and
+    //   the read gives PIH and PIL back (spec/devices.toml, `STA`), with
+    //   the times of `ks10_machine::bus`.
+    // - MOVEM writes 501 at 33 by the processor.
+    // - A memory cycle writes the cache directory, and WRUBR ends with a
+    //   sweep, which writes the page table (EK-OKS10-TM-002 5.6.3; inout,
+    //   `WRUBR`, `SWEEP`).
+    // - After 80INT the 8080 takes the character, clears word 33 with a
+    //   device write and interrupts the KS10 (INT 10) (ksdefs, "8080
+    //   communication area"; cmds.m80, the CTY output).
+    #[test]
+    fn microcycle_records() {
+        use ks10_machine::bus::UBA_BUSY_CYCLES as BUSY;
+        let m = ks10_uop_new(0);
+        assert_eq!(unsafe { ks10_uop_master_reset(m) }, KS10_OK);
+        for (a, w) in ucycle_program() {
+            assert_eq!(unsafe { ks10_uop_deposit(m, a, w) }, KS10_OK);
+        }
+        assert_eq!(unsafe { ks10_uop_start(m, 0o1000) }, KS10_OK);
+        let mut u = Ks10Ucycle::default();
+        let mut r = Ks10Record::default();
+        let (mut io_write, mut io_read, mut mem_write, mut cty) = (false, false, false, false);
+        let mut records = 0;
+        let mut last = None;
+        // The I/O flag of VMA, a word that waits for its data cycle, and
+        // the RAM file write of AC 1 by MOVEI 1,13.
+        let (mut vma_io, mut waits, mut ac1) = (false, false, false);
+        let (mut page, mut cache) = (false, false);
+        for _ in 0..200_000 {
+            assert_eq!(unsafe { ks10_uop_step(m, &mut u) }, KS10_OK);
+            if let Some(c) = last {
+                assert_eq!(u.cycles, c + 1, "one microcycle for each step");
+            }
+            last = Some(u.cycles);
+            match unsafe { ks10_uop_take_record(m, &mut r) } {
+                KS10_OK => {
+                    records += 1;
+                    // ks10_uop_start runs the console JRST; each later
+                    // record comes in the step that ends its instruction.
+                    if records == 1 {
+                        assert!(r.cycles < u.cycles);
+                    } else {
+                        assert_eq!(r.cycles, u.cycles);
+                    }
+                    assert_eq!(r.count, u.instructions);
+                    assert_eq!(unsafe { ks10_uop_take_record(m, &mut r) }, KS10_NONE);
+                }
+                s => assert_eq!(s, KS10_NONE),
+            }
+            if u.io & 8 != 0 {
+                assert_eq!(u.io, 8 | u64::from(BUSY) << 8, "the I/O write");
+                io_write = true;
+            }
+            vma_io |= u.vma_flags & 1 << 4 != 0;
+            page |= u.writes & 4 != 0;
+            cache |= u.writes & 8 != 0;
+            waits |= io_read && u.bus & 1 << 25 != 0 && (u.bus >> 16) & 0xff > 0;
+            if u.writes & 1 != 0 && u.ram_address == (u.blocks & 7) * 16 + 1 && u.dp == 0o13 {
+                ac1 = true;
+            }
+            if u.io & 1 != 0 {
+                let want = 1 | 2 | 4 | u64::from(BUSY) << 8 | u64::from(BUSY + 1) << 16;
+                assert_eq!(u.io, want, "the answer of the adapter");
+                assert_eq!(u.io_word, 0o13);
+                io_read = true;
+            }
+            if u.writes & 2 != 0 {
+                assert_eq!((u.mem_address, u.dp), (0o33, 0o501));
+                mem_write = true;
+            }
+            let n =
+                unsafe { ks10_uop_device_writes(m, std::ptr::null_mut(), std::ptr::null_mut(), 0) };
+            assert_eq!(n as u64, u.device_writes);
+            if n > 0 {
+                let (mut a, mut w) = ([9u64; 4], [9u64; 4]);
+                let n = unsafe { ks10_uop_device_writes(m, a.as_mut_ptr(), w.as_mut_ptr(), 4) };
+                assert_eq!((n, a[0], w[0]), (1, 0o33, 0), "the 8080 clears word 33");
+                assert_eq!(u.events & 1, 1, "INT 10");
+                cty = true;
+                if page {
+                    break;
+                }
+            } else if cty && page {
+                break;
+            }
+            assert_eq!(u.events, 0);
+        }
+        assert!(io_write && io_read && mem_write && cty);
+        assert!(vma_io && waits && ac1 && page && cache);
+        // The next microcycle has no device write.
+        assert_eq!(unsafe { ks10_uop_step(m, &mut u) }, KS10_OK);
+        assert_eq!(u.device_writes, 0);
+        assert_eq!(
+            unsafe { ks10_uop_device_writes(m, std::ptr::null_mut(), std::ptr::null_mut(), 0) },
+            0
+        );
+        // In the loop: JRST with AC 0 in IR.
+        assert_eq!(u.ir, 0o254 << 4);
+        // The console JRST and the six instructions before the loop, then
+        // passes of JRST .
+        assert!(records > 7);
+        assert_eq!(unsafe { ks10_uop_step(m, std::ptr::null_mut()) }, KS10_NULL);
         // SAFETY: from ks10_uop_new, freed once.
         unsafe { ks10_uop_free(m) };
     }

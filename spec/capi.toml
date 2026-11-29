@@ -7,7 +7,8 @@
 #                             checks its functions against these types.
 #
 # A type is one of: void, int, uint32_t, uint64_t, size_t, and pointers
-# to uint64_t, char, ks10_uop and ks10_record ("T *" or "const T *").
+# to uint64_t, char, ks10_uop, ks10_record and ks10_ucycle ("T *" or
+# "const T *").
 
 prefix = "ks10"
 
@@ -26,6 +27,11 @@ doc = "ks10_uop_next_record: no record within the given microcycles, for example
 name = "STOP"
 value = 2
 doc = "The model stopped on a function that it does not have. ks10_uop_stop_text gives the reason. The machine stays stopped."
+
+[[status]]
+name = "NONE"
+value = 3
+doc = "ks10_uop_take_record: no record that a call did not take yet."
 
 [[status]]
 name = "NULL"
@@ -74,6 +80,137 @@ doc = "The memory writes of the processor since the record before."
 name = "write_hash"
 doc = "FNV-1a (64 bits) of the address and the word of each such write, 8 bytes each, little endian."
 
+# The record of one microcycle, for the comparison with the logic at each
+# microcycle (docs/pl-core.md, "Verification"). Each field is a uint64_t.
+# The state fields hold the state after the microcycle. The fields io,
+# io_word, events, bus_req and device_writes are the log of the bus and
+# the devices: the testbench gives the same answers to the logic.
+[[ucycle]]
+name = "cycles"
+doc = "The microcycles from power on, this one included."
+
+[[ucycle]]
+name = "ticks"
+doc = "The ticks from power on: 2 + T for each microcycle."
+
+[[ucycle]]
+name = "instructions"
+doc = "The completed instructions."
+
+[[ucycle]]
+name = "upc"
+doc = "The control RAM address of the next microword."
+
+[[ucycle]]
+name = "sp"
+doc = "The counter of the subroutine stack (4 bits)."
+
+[[ucycle]]
+name = "stack"
+count = 16
+doc = "The 16 places of the subroutine stack (12 bits each)."
+
+[[ucycle]]
+name = "r"
+count = 16
+doc = "The 16 registers of the 2901 unit (40 bits each)."
+
+[[ucycle]]
+name = "q"
+doc = "The Q register of the 2901 unit (40 bits)."
+
+[[ucycle]]
+name = "dp"
+doc = "DP in the microcycle: bits 0 to 35 of the output of the 2901 unit, whose 40 bits are numbered -2 to 37."
+
+[[ucycle]]
+name = "sc"
+doc = "SC (10 bits)."
+
+[[ucycle]]
+name = "fe"
+doc = "FE (10 bits)."
+
+[[ucycle]]
+name = "ir"
+doc = "The opcode of IR (9 bits) in bits 4 to 12, the AC field in bits 0 to 3."
+
+[[ucycle]]
+name = "xr"
+doc = "XR (4 bits) in bits 0 to 3, the indirect bit in bit 4."
+
+[[ucycle]]
+name = "blocks"
+doc = "The current AC block in bits 0 to 2, the previous AC block in bits 3 to 5."
+
+[[ucycle]]
+name = "vma"
+doc = "VMA (36 bits)."
+
+[[ucycle]]
+name = "vma_flags"
+doc = "The VMA flags: bit 0 user, 1 fetch, 2 physical, 3 previous, 4 I/O, 5 WRU, 6 vector, 7 I/O byte, 8 extended."
+
+[[ucycle]]
+name = "cycle"
+doc = "The cycle type: bit 0 read, 1 write test, 2 write, 3 cache inhibit; bit 4 MEMORY CYCLE."
+
+[[ucycle]]
+name = "mb"
+doc = "The memory buffer (36 bits)."
+
+[[ucycle]]
+name = "flags"
+doc = "The program flags, as the left half of a PC word."
+
+[[ucycle]]
+name = "apr_enables"
+doc = "The APR enables (36 bits)."
+
+[[ucycle]]
+name = "apr_flags"
+doc = "The APR flags 24 to 31: bit 7 is flag 24, bit 0 is flag 31."
+
+[[ucycle]]
+name = "pi"
+doc = "The PI register (36 bits)."
+
+[[ucycle]]
+name = "bus"
+doc = "The bus state: bit 0 I/O LATCH, bit 1 its copy for SKIP/-IO BUSY, bits 8 to 15 the microcycles of I/O BUSY, bits 16 to 23 the microcycles to the data cycle (0: none), bit 24 the data cycle is an I/O DATA CYCLE, bit 25 a read word waits."
+
+[[ucycle]]
+name = "writes"
+doc = "The writes of the microcycle: bit 0 the RAM file (ram_address), bit 1 main memory by the processor (mem_address, the word is dp), bit 2 the page table, bit 3 the cache directory."
+
+[[ucycle]]
+name = "ram_address"
+doc = "The address of the RAM file write."
+
+[[ucycle]]
+name = "mem_address"
+doc = "The address of the main memory write."
+
+[[ucycle]]
+name = "io"
+doc = "The I/O cycle of the microcycle: bit 0 an I/O read, WRU or vector cycle started, bit 1 a controller answered it, bit 2 the data cycle is an I/O DATA CYCLE, bit 3 an I/O write, bits 8 to 15 the microcycles of I/O BUSY (of the answer or of the write), bits 16 to 23 the microcycles to the data cycle (0: no data cycle)."
+
+[[ucycle]]
+name = "io_word"
+doc = "The word of the answer."
+
+[[ucycle]]
+name = "events"
+doc = "The events of the devices in the microcycle: bit 0 INT 10 from the CTY service, bit 1 a device read of corrected data (APR flag 29)."
+
+[[ucycle]]
+name = "bus_req"
+doc = "The bus request lines of the devices after the microcycle: level n (1 to 7) in bit 7 - n."
+
+[[ucycle]]
+name = "device_writes"
+doc = "The main memory words that the devices wrote in the microcycle; ks10_uop_device_writes gives them."
+
 [[function]]
 name = "uop_new"
 returns = "ks10_uop *"
@@ -121,3 +258,21 @@ name = "uop_stop_text"
 returns = "size_t"
 args = [["const ks10_uop *", "m"], ["char *", "text"], ["size_t", "size"]]
 doc = "The reason of the last STOP, as text with a final 0, cut to size bytes. Returns the length of the whole text without the 0; 0 if there was no stop."
+
+[[function]]
+name = "uop_step"
+returns = "int"
+args = [["ks10_uop *", "m"], ["ks10_ucycle *", "ucycle"]]
+doc = "Run one microcycle and write its record."
+
+[[function]]
+name = "uop_take_record"
+returns = "int"
+args = [["ks10_uop *", "m"], ["ks10_record *", "record"]]
+doc = "The record of the last completed instruction, if no call took it yet: the instruction that the last ks10_uop_step completed, or the console JRST that ks10_uop_start ran. NONE if there is no such record."
+
+[[function]]
+name = "uop_device_writes"
+returns = "size_t"
+args = [["const ks10_uop *", "m"], ["uint64_t *", "addresses"], ["uint64_t *", "words"], ["size_t", "size"]]
+doc = "The main memory words that the devices wrote in the last ks10_uop_step, at most size of them, in the order of the writes; a word written twice has its last value in each place. Returns the number of all such writes."

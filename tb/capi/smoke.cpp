@@ -7,7 +7,11 @@
 // command ST. The expected values come from the instructions and from
 // the definition of the record (docs/microcode-model.md, "The
 // instruction record"): 4 records with the PC values 1000 to 1003, then
-// no record in the halt loop, and 124 at 2000.
+// no record in the halt loop, and 124 at 2000. A second run of the same
+// program with ks10_uop_step: one microcycle for each call, and the
+// instruction records at the same microcycles as in the first run. The
+// record of the console JRST comes from ks10_uop_start, which runs the
+// microcode until the JRST is done (cmds.m80, STINT).
 
 #include <cstdio>
 #include <cstdlib>
@@ -58,6 +62,53 @@ int main() {
     check(ks10_uop_examine(m, 02000, &w) == KS10_OK && w == 0124, "examine 2000");
     char text[8];
     check(ks10_uop_stop_text(m, text, sizeof text) == 0, "no stop");
+    ks10_uop_free(m);
+
+    // The same program, one microcycle at a time.
+    uint64_t cycles[4] = {0, 0, 0, 0};
+    m = ks10_uop_new(0);
+    check(m != nullptr && ks10_uop_master_reset(m) == KS10_OK, "second model");
+    if (m == nullptr) {
+        return 1;
+    }
+    for (uint32_t k = 0; k < 4; k++) {
+        ks10_uop_deposit(m, 01000 + k, program[k]);
+    }
+    ks10_uop *first = ks10_uop_new(0);
+    ks10_uop_master_reset(first);
+    for (uint32_t k = 0; k < 4; k++) {
+        ks10_uop_deposit(first, 01000 + k, program[k]);
+    }
+    ks10_uop_start(first, 01000);
+    for (int k = 0; k < 4; k++) {
+        ks10_uop_next_record(first, 100000, &r);
+        cycles[k] = r.cycles;
+    }
+    ks10_uop_free(first);
+    check(ks10_uop_start(m, 01000) == KS10_OK, "start of the second run");
+    ks10_ucycle u;
+    std::memset(&u, 0, sizeof u);
+    int got = 0;
+    uint64_t last = 0;
+    bool step_ok = true;
+    while (got < 4 && last < cycles[3]) {
+        if (ks10_uop_step(m, &u) != KS10_OK || (last != 0 && u.cycles != last + 1)) {
+            step_ok = false;
+            break;
+        }
+        last = u.cycles;
+        if (ks10_uop_take_record(m, &r) == KS10_OK) {
+            // The console JRST runs in ks10_uop_start; each later record
+            // comes at the microcycle that ends its instruction.
+            check(r.cycles == cycles[got] && (got == 0 || u.cycles == cycles[got]),
+                  "the microcycle of a record");
+            got++;
+        }
+    }
+    check(step_ok && got == 4, "four records from the steps");
+    check(ks10_uop_take_record(m, &r) == KS10_NONE, "no record twice");
+    uint64_t a = 0, d = 0;
+    check(ks10_uop_device_writes(m, &a, &d, 1) == 0, "no device writes");
     ks10_uop_free(m);
     ks10_uop_free(nullptr);
     if (failures == 0) {

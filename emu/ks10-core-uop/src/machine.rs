@@ -7,10 +7,11 @@
 
 use ks10_machine::INSTRUCTIONS_PER_MS;
 use ks10_machine::boot;
+use ks10_machine::bus::{self, Answer, ConsoleRegister, ReadCycle};
 use ks10_machine::console::Console as Cty;
 use ks10_machine::memory::{Memory, Read};
 use ks10_machine::state::ProcState;
-use ks10_machine::unibus::{Io, Reply, level_bit};
+use ks10_machine::unibus::{Io, level_bit};
 use pdp10::instructions as ins;
 use pdp10::{Half, W36};
 
@@ -24,27 +25,6 @@ use crate::record::{self, Record};
 pub const RAM_FILE_WORDS: usize = 1024;
 
 pub use ks10_machine::MEMORY_WORDS;
-
-/// The microcycles from the command/address of an I/O cycle to the end of
-/// I/O BUSY of a Unibus adapter, for a read (then I/O DATA CYCLE) and for
-/// a write **[estimate]**: the emulated devices complete at once, and the
-/// microcode waits for any time up to its limits (inout, IOWAIT).
-const UBA_BUSY_CYCLES: u32 = 4;
-
-/// The microcycles from the command/address of a console read to its data
-/// cycle: "two cycles after the command/address" **[manual]**
-/// (EK-OKS10-TM-002 5.3.6), taken as microcycles.
-const CONSOLE_DATA_CYCLES: u32 = 2;
-
-/// The microcycles from the command/address of a read of the memory
-/// status register to its data cycle **[estimate]**: the memory controller
-/// sends the word with I/O DATA CYCLE and no I/O BUSY (EK-OKS10-TM-002
-/// 5.7.8); the time is taken as that of the console.
-const MEMORY_STATUS_CYCLES: u32 = 2;
-
-/// The register address bit that the console decodes for a read of its
-/// instruction register: R DATA 19 (M8616-0-CSL4 rev C, E90, E106).
-const CONSOLE_REGISTER_BIT: u32 = 0o200000;
 
 /// The microcycles that `master_reset` and `start_at` wait for the
 /// microcode, as the delay loops of the 8080 do (cmds.m80, HLTCM, DNF).
@@ -239,6 +219,34 @@ pub struct Bus {
     pub reply: Option<W36>,
 }
 
+/// What a microcycle wrote, and what the bus and the devices gave in it,
+/// for the co-simulation with the logic (`ks10-capi`; docs/pl-core.md,
+/// "Verification"). The model sets a field when the event happens and
+/// does not clear it: the caller clears the log before a step. `dp` is
+/// set in each microcycle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CycleLog {
+    /// DP: bits 0 to 35 of the output of the 2901 unit (bits −2 to 37).
+    pub dp: W36,
+    /// The address of the RAM file word that the microcycle wrote.
+    pub ram_write: Option<u16>,
+    /// The address of the main memory word that the processor wrote.
+    pub mem_write: Option<u32>,
+    /// The microcycle wrote the page table, or the cache directory, with
+    /// the VMA before its load.
+    pub page_write: bool,
+    pub cache_write: bool,
+    /// An I/O read, WRU or vector cycle started: the answer, `None` if no
+    /// controller answered (`ks10_machine::bus::read`).
+    pub io_read: Option<Option<Answer>>,
+    /// An I/O write: the microcycles of I/O BUSY (`ks10_machine::bus::write`).
+    pub io_write: Option<u32>,
+    /// The CTY service of the 8080 gave INT 10.
+    pub int_10: bool,
+    /// A device read of corrected data preset APR flag 29.
+    pub corrected: bool,
+}
+
 /// The most microcycles of a pass of the idle loop that
 /// [`Machine::step_idle`] waits for. A pass takes 6 **[measured]**
 /// (2026-11-29, the boot of ITS on the model).
@@ -407,6 +415,8 @@ pub struct Machine {
     /// the watch registers of a core in the PL do (docs/memory-word.md,
     /// "Watch registers"); a caller does the stops (`neoks10`).
     pub debug: ks10_machine::debug::Debug,
+    /// The log of the last microcycles ([`CycleLog`]).
+    pub log: CycleLog,
     /// A `NICOND` word is in progress: `step` takes the record at its end.
     record_due: bool,
     /// The last `step` ended an instruction ([`Machine::step_idle`]).
@@ -647,6 +657,7 @@ impl Machine {
             ticks: 0,
             record: None,
             debug: ks10_machine::debug::Debug::default(),
+            log: CycleLog::default(),
             record_due: false,
             at_boundary: false,
             pc_register: crate::ucode::symbol("A", "PC").expect("the symbol A/PC") as usize,
@@ -1379,6 +1390,7 @@ impl Machine {
             self.byte_loop_alu = Some(alt);
         }
         let dp = alu::word(out.y);
+        self.log.dp = dp;
         let jfcl = self.jfcl(dbm_flags);
         let next = self.next_address(mw, scad, &out, jfcl)?;
         if pc_flags || ash_test || exp_test {
@@ -1386,11 +1398,12 @@ impl Machine {
         }
         if let Some(addr) = ram_addr {
             self.ram_file[addr] = dbus.expect("the DBus of a RAM file write");
+            self.log.ram_write = Some(addr as u16);
         }
         // A write takes DP of the word that completes the cycle (DPM8,
         // DPM9 MIX: DP in the data phase). DPMA WRITE CYCLE needs NOT MEM
         // READ (DPMA E17, E21, E14).
-        let mut io_written = false;
+        let mut io_written = 0;
         if bus_cycle && self.cycle.write && !self.cycle.read {
             if io_cycle {
                 // An I/O write: the controller asserts I/O BUSY after the
@@ -1398,15 +1411,15 @@ impl Machine {
                 let a = address as u32;
                 let byte = self.vma_flags.io_byte;
                 let now = self.now();
-                io_written = self
-                    .io
-                    .write_cycle(&mut self.memory, now, a, dp.get(), byte);
+                io_written = bus::write(&mut self.io, &mut self.memory, a, dp.get(), byte, now);
+                self.log.io_write = Some(io_written);
                 self.device_reads();
                 if self.trace.is_some() {
                     self.trace_device_writes();
                 }
             } else {
                 self.memory.write(address, dp);
+                self.log.mem_write = Some(address as u32);
                 if let Some(t) = &mut self.trace {
                     t.push(trace_entry(self.instructions, TRACE_WRITE, address));
                 }
@@ -1476,9 +1489,11 @@ impl Machine {
         // cycle, before VMA loads.
         if self.page_write_en {
             self.write_page_table(dp);
+            self.log.page_write = true;
         }
         if cache_write {
             self.write_cache_dir();
+            self.log.cache_write = true;
         }
         self.page_write_en = w.page_write;
         if vma_en {
@@ -1488,8 +1503,8 @@ impl Machine {
         // The bus in this microcycle, then the cycles that start in it.
         let group_10 = |code: u32| spec_en & 1 != 0 && spec_low == code;
         self.bus_clock(group_10(2), group_10(3));
-        if io_written {
-            self.bus.io_busy = UBA_BUSY_CYCLES;
+        if io_written > 0 {
+            self.bus.io_busy = io_written;
         }
         let f = self.vma_flags;
         if started && self.cycle.read && (f.io || f.wru || f.vector) {
@@ -2113,6 +2128,7 @@ impl Machine {
         }
         if !self.csl_model && self.cty.run(now, &mut self.memory) {
             self.int_10();
+            self.log.int_10 = true;
         }
         self.io.poll(now);
         if !self.io.events.is_empty() {
@@ -2145,6 +2161,7 @@ impl Machine {
     fn device_reads(&mut self) {
         if self.memory.take_device_corrected() {
             self.apr_flags |= APR_CORRECTED;
+            self.log.corrected = true;
         }
     }
 
@@ -2420,63 +2437,53 @@ impl Machine {
 
     /// The command/address cycle of an I/O read, a WRU cycle or a vector
     /// cycle (EK-OKS10-TM-002 5.3.6, 5.3.7). The controller reads its
-    /// register now; the word reaches MB at the data cycle.
+    /// register now; the word reaches MB at the data cycle. The answer and
+    /// its times come from `ks10_machine::bus`.
     fn io_command(&mut self) -> Result<(), Stop> {
-        let a = self.bus_address() as u32;
+        let address = self.bus_address() as u32;
         let f = self.vma_flags;
-        let b = &mut self.bus;
-        b.reply = None;
-        b.data_in = None;
-        let ctl = a >> 18;
-        if f.wru || f.vector {
-            let Some(n) = self.pi_current() else {
+        self.bus.reply = None;
+        self.bus.data_in = None;
+        let cycle = if f.wru || f.vector {
+            let Some(level) = self.pi_current() else {
                 return Err(self.unmodelled("WRU or vector cycle with no PI level in progress"));
             };
             if f.wru {
-                // The adapters answer on the data lines in the second
-                // cycle; there is no data cycle and no I/O BUSY (5.3.7,
-                // 5.6.2).
-                self.bus.reply = Some(W36::wrap(self.io.wru(n)));
-            } else if let Some(v) = self.io.vector(ctl, n) {
-                // The adapter asserts I/O BUSY and sends the vector with
-                // I/O DATA CYCLE (EK-OKS10-TM-002 5.9.6).
-                self.answer(u64::from(v), UBA_BUSY_CYCLES, true);
+                ReadCycle::Wru { level }
+            } else {
+                ReadCycle::Vector { address, level }
             }
-            return Ok(());
-        }
-        if ctl == 0 {
-            if a == ks10_machine::devregs::memctl::STATUS {
-                let v = self.memory.status().read();
-                self.bus.reply = Some(W36::wrap(v));
-                self.bus.data_in = Some((MEMORY_STATUS_CYCLES, true));
-                return Ok(());
+        } else {
+            ReadCycle::Read {
+                address,
+                byte: f.io_byte,
             }
-            if a & CONSOLE_REGISTER_BIT == 0 {
-                return Err(self.unmodelled(
-                    "I/O read of controller 0 other than the console and memory status registers",
-                ));
-            }
-            let c = self.csl;
-            self.bus.reply = Some(c.data);
-            self.bus.data_in = Some((CONSOLE_DATA_CYCLES, c.io_data_cycle));
-            return Ok(());
-        }
-        // A Unibus adapter asserts I/O BUSY, then sends the word with I/O
-        // DATA CYCLE (EK-OKS10-TM-002 5.3.6, 5.9.5). For an address with
-        // no device the adapter does not answer (docs/unknowns.md).
+        };
+        let console = ConsoleRegister {
+            data: self.csl.data,
+            io_data_cycle: self.csl.io_data_cycle,
+        };
         let now = self.now();
-        if let Reply::Value(v) = self.io.read_cycle(&self.memory, a, f.io_byte, now) {
-            self.answer(v, UBA_BUSY_CYCLES, true);
+        match bus::read(&mut self.io, &self.memory, console, cycle, now) {
+            Ok(a) => {
+                self.log.io_read = Some(a);
+                if let Some(a) = a {
+                    self.answer(a);
+                }
+            }
+            Err(bus::Unmodelled(what)) => return Err(self.unmodelled(what)),
         }
         Ok(())
     }
 
-    /// A controller answers a read: I/O BUSY for `busy` microcycles, then
-    /// the data cycle.
-    fn answer(&mut self, v: u64, busy: u32, io_data_cycle: bool) {
-        self.bus.reply = Some(W36::wrap(v));
-        self.bus.io_busy = busy;
-        self.bus.data_in = Some((busy + 1, io_data_cycle));
+    /// A controller answers a read: the word, I/O BUSY for `a.busy`
+    /// microcycles if not 0, and the data cycle after `a.data_at`.
+    fn answer(&mut self, a: Answer) {
+        self.bus.reply = Some(a.word);
+        if a.busy > 0 {
+            self.bus.io_busy = a.busy;
+        }
+        self.bus.data_in = a.data_at.map(|n| (n, a.io_data_cycle));
     }
 
     /// The word of an I/O read for the word that completes the cycle. If
@@ -2893,6 +2900,38 @@ impl boot::Processor for Machine {
 mod tests {
     use super::*;
     use crate::cram::CRAM_WORDS;
+
+    // An answer without I/O BUSY (a WRU cycle, the console, the memory
+    // status register) leaves the I/O BUSY of another controller: no
+    // controller clears the bus line of another (EK-OKS10-TM-002 5.3.7).
+    #[test]
+    fn an_answer_without_io_busy_keeps_io_busy() {
+        let mut m = Machine::its(W40::ZERO);
+        m.bus.io_busy = 3;
+        m.answer(Answer {
+            word: W36::wrap(5),
+            busy: 0,
+            data_at: None,
+            io_data_cycle: false,
+        });
+        assert_eq!(
+            (m.bus.io_busy, m.bus.reply, m.bus.data_in),
+            (3, Some(W36::wrap(5)), None)
+        );
+    }
+
+    // A device read of a word with one wrong check bit gives corrected
+    // data (EK-OKS10-TM-002 Table 5-6), presets APR flag 29 and is in the
+    // log of the microcycle.
+    #[test]
+    fn a_corrected_device_read_is_in_the_log() {
+        let mut m = Machine::its(W40::ZERO);
+        assert!(m.memory.inject(0o100, W36::ZERO, 1));
+        m.memory.device_read(0o100);
+        m.device_reads();
+        assert!(m.log.corrected);
+        assert_eq!(m.apr_flags & APR_CORRECTED, APR_CORRECTED);
+    }
 
     /// A word of the number field with the given bits (0 at the left).
     fn num(bits: &[u32]) -> u32 {

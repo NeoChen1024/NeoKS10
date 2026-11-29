@@ -18,6 +18,8 @@ typedef struct ks10_uop ks10_uop;
 #define KS10_LIMIT (1)
 /* The model stopped on a function that it does not have. ks10_uop_stop_text gives the reason. The machine stays stopped. */
 #define KS10_STOP (2)
+/* ks10_uop_take_record: no record that a call did not take yet. */
+#define KS10_NONE (3)
 /* A pointer argument is NULL. */
 #define KS10_NULL (-1)
 /* An address outside memory, or a word with bits above bit 0 (more than 36 bits). */
@@ -43,6 +45,72 @@ typedef struct ks10_record {
     uint64_t write_hash;
 } ks10_record;
 
+/* The record of a microcycle (docs/pl-core.md, "Verification"). */
+typedef struct ks10_ucycle {
+    /* The microcycles from power on, this one included. */
+    uint64_t cycles;
+    /* The ticks from power on: 2 + T for each microcycle. */
+    uint64_t ticks;
+    /* The completed instructions. */
+    uint64_t instructions;
+    /* The control RAM address of the next microword. */
+    uint64_t upc;
+    /* The counter of the subroutine stack (4 bits). */
+    uint64_t sp;
+    /* The 16 places of the subroutine stack (12 bits each). */
+    uint64_t stack[16];
+    /* The 16 registers of the 2901 unit (40 bits each). */
+    uint64_t r[16];
+    /* The Q register of the 2901 unit (40 bits). */
+    uint64_t q;
+    /* DP in the microcycle: bits 0 to 35 of the output of the 2901 unit, whose 40 bits are numbered -2 to 37. */
+    uint64_t dp;
+    /* SC (10 bits). */
+    uint64_t sc;
+    /* FE (10 bits). */
+    uint64_t fe;
+    /* The opcode of IR (9 bits) in bits 4 to 12, the AC field in bits 0 to 3. */
+    uint64_t ir;
+    /* XR (4 bits) in bits 0 to 3, the indirect bit in bit 4. */
+    uint64_t xr;
+    /* The current AC block in bits 0 to 2, the previous AC block in bits 3 to 5. */
+    uint64_t blocks;
+    /* VMA (36 bits). */
+    uint64_t vma;
+    /* The VMA flags: bit 0 user, 1 fetch, 2 physical, 3 previous, 4 I/O, 5 WRU, 6 vector, 7 I/O byte, 8 extended. */
+    uint64_t vma_flags;
+    /* The cycle type: bit 0 read, 1 write test, 2 write, 3 cache inhibit; bit 4 MEMORY CYCLE. */
+    uint64_t cycle;
+    /* The memory buffer (36 bits). */
+    uint64_t mb;
+    /* The program flags, as the left half of a PC word. */
+    uint64_t flags;
+    /* The APR enables (36 bits). */
+    uint64_t apr_enables;
+    /* The APR flags 24 to 31: bit 7 is flag 24, bit 0 is flag 31. */
+    uint64_t apr_flags;
+    /* The PI register (36 bits). */
+    uint64_t pi;
+    /* The bus state: bit 0 I/O LATCH, bit 1 its copy for SKIP/-IO BUSY, bits 8 to 15 the microcycles of I/O BUSY, bits 16 to 23 the microcycles to the data cycle (0: none), bit 24 the data cycle is an I/O DATA CYCLE, bit 25 a read word waits. */
+    uint64_t bus;
+    /* The writes of the microcycle: bit 0 the RAM file (ram_address), bit 1 main memory by the processor (mem_address, the word is dp), bit 2 the page table, bit 3 the cache directory. */
+    uint64_t writes;
+    /* The address of the RAM file write. */
+    uint64_t ram_address;
+    /* The address of the main memory write. */
+    uint64_t mem_address;
+    /* The I/O cycle of the microcycle: bit 0 an I/O read, WRU or vector cycle started, bit 1 a controller answered it, bit 2 the data cycle is an I/O DATA CYCLE, bit 3 an I/O write, bits 8 to 15 the microcycles of I/O BUSY (of the answer or of the write), bits 16 to 23 the microcycles to the data cycle (0: no data cycle). */
+    uint64_t io;
+    /* The word of the answer. */
+    uint64_t io_word;
+    /* The events of the devices in the microcycle: bit 0 INT 10 from the CTY service, bit 1 a device read of corrected data (APR flag 29). */
+    uint64_t events;
+    /* The bus request lines of the devices after the microcycle: level n (1 to 7) in bit 7 - n. */
+    uint64_t bus_req;
+    /* The main memory words that the devices wrote in the microcycle; ks10_uop_device_writes gives them. */
+    uint64_t device_writes;
+} ks10_ucycle;
+
 /* A model with the ITS microcode, at power on. The low 40 bits of fill are the content of the state that no reset defines. NULL after an error of the model. */
 ks10_uop *ks10_uop_new(uint64_t fill);
 /* Free a model. NULL is allowed. */
@@ -59,6 +127,12 @@ int ks10_uop_start(ks10_uop *m, uint32_t address);
 int ks10_uop_next_record(ks10_uop *m, uint64_t max_cycles, ks10_record *record);
 /* The reason of the last STOP, as text with a final 0, cut to size bytes. Returns the length of the whole text without the 0; 0 if there was no stop. */
 size_t ks10_uop_stop_text(const ks10_uop *m, char *text, size_t size);
+/* Run one microcycle and write its record. */
+int ks10_uop_step(ks10_uop *m, ks10_ucycle *ucycle);
+/* The record of the last completed instruction, if no call took it yet: the instruction that the last ks10_uop_step completed, or the console JRST that ks10_uop_start ran. NONE if there is no such record. */
+int ks10_uop_take_record(ks10_uop *m, ks10_record *record);
+/* The main memory words that the devices wrote in the last ks10_uop_step, at most size of them, in the order of the writes; a word written twice has its last value in each place. Returns the number of all such writes. */
+size_t ks10_uop_device_writes(const ks10_uop *m, uint64_t *addresses, uint64_t *words, size_t size);
 
 #ifdef __cplusplus
 }
