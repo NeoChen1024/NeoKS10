@@ -331,6 +331,11 @@ same CTY output and the same number of instructions, 137370648.
 
 ### Time
 
+[`time.md`](time.md) proposes a new time base in nanoseconds, and
+[`unified-core.md`](unified-core.md) one processor in software in place
+of two. Both are under discussion; this section gives the present
+design.
+
 - By default, virtual time advances by 1 µs for each instruction
   **[estimate]** (`ks10_machine::INSTRUCTIONS_PER_MS`). Basis: none yet.
   The instruction times of the KS10 technical manual will replace it.

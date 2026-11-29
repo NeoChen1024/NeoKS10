@@ -932,6 +932,9 @@ gives the results of the model there.
   outside the distributed RAM **[estimate]** (basis: the RAM16X1D cells
   of the timing experiment have two read ports). Before step R4, these
   outputs become simulation access or one read port.
+- The time base of the core: [`time.md`](time.md) proposes one count of
+  nanoseconds that each microcycle advances, in place of the instruction
+  count of decision 7. Under discussion.
 - The speed of Verilator for the ITS boot (904 million microcycles).
 - The path of the state of a checkpoint to the copies in the hardware
   ("Registers", the open item there).
