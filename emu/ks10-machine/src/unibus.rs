@@ -1,5 +1,5 @@
 //! The I/O bus of the KS10: the memory status register, the two Unibus
-//! adapters and the devices behind them (docs/emulator.md, "Unibus
+//! adapters and the devices behind them (docs/machine.md, "Unibus
 //! devices"; the registers are in spec/devices.toml, `devregs`).
 //!
 //! **[its]** ksdefs.194 (UBAPAG, UBASTA, UBAMNT, KSECCS) and its.1652

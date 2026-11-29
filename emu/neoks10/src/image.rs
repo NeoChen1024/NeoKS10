@@ -1,4 +1,4 @@
-//! New images (docs/emulator.md, "Image formats in step 0"): the program
+//! New images (docs/machine.md, "Image formats"): the program
 //! `neoks10 image create` and the flag `--create` of `disk attach` and
 //! `tape mount`.
 

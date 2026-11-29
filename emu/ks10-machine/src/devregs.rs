@@ -321,7 +321,7 @@ pub mod rp06 {
     pub const TRACKS: u32 = 19;
     /// Sectors for each track.
     pub const SECTORS: u32 = 20;
-    /// 36-bit words in a sector (docs/emulator.md, image formats).
+    /// 36-bit words in a sector (docs/machine.md, "Image formats").
     pub const WORDS_PER_SECTOR: u32 = 128;
 }
 

@@ -85,7 +85,7 @@ PS to the region").
 | Implementation differences | `spec/impldef.toml` | One case for each behaviour in which the implementations differ, with the choice of each core ([`impldef.md`](impldef.md)) |
 | Microcode assembler | `spec/micro.py` | Assembles the ITS microcode. The model tables and the control RAM files of the core come from its output |
 | Word and tables | `emu/pdp10` | The 36-bit word type, the instruction tables and the implementation differences, from `spec/` |
-| Machine | `emu/ks10-machine` | The machine around the processor: memory, ECC, Unibus adapters, devices, the console words and the boot commands, debug stops, the checkpoint state, and the disk and tape image formats ([`emulator.md`](emulator.md), "The machine" and "Image formats in step 0") |
+| Machine | `emu/ks10-machine` | The machine around the processor: memory, ECC, Unibus adapters, devices, the console words and the boot commands, debug stops, the checkpoint state, and the disk and tape image formats ([`machine.md`](machine.md)) |
 | Software processor | `emu/ks10-core-soft` | The interpreter of the full instruction set ([`emulator.md`](emulator.md), "Processor model") |
 | Microcode-level model | `emu/ks10-core-uop` | The data path and the assembled ITS microcode, or a DEC microcode that the console loads ([`microcode-model.md`](microcode-model.md)) |
 | C interface | `emu/ks10-capi` | A static library of the microcode-level model, for the co-simulation and the PL bridge |
@@ -177,7 +177,8 @@ decisions.
 |---|---|
 | [`architecture.md`](architecture.md) | This map: parts, design decisions, components, target, verification, plan |
 | [`conformance.md`](conformance.md) | The contract of each core: levels A, B and C, and the comparisons |
-| [`emulator.md`](emulator.md) | The program `neoks10` and the Rust workspace: the machine, the devices, time, the console, checkpoints, scripts |
+| [`emulator.md`](emulator.md) | The program `neoks10` and the Rust workspace: time, the operator console, the control RAM, debug stops, checkpoints, scripts, the DZ11 lines |
+| [`machine.md`](machine.md) | The machine around the processor (`emu/ks10-machine`): the configuration, the Unibus devices, the 8080 console, the device model, the image formats |
 | [`microcode-model.md`](microcode-model.md) | The microcode-level model `ks10-core-uop`: the microcode of the ITS build, the data path, the DEC microcodes |
 | [`pl-core.md`](pl-core.md) | The first core in the PL and its interface to `neoks10` |
 | [`memory-word.md`](memory-word.md) | The storage word in the PS memory, the ECC of the KS10 and the watch registers |

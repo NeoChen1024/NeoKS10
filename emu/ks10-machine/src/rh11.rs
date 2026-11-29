@@ -23,7 +23,7 @@
 //!   (KLH10, rp_delayop: a boot program can read over its own code).
 //!
 //! The disk image has 8 bytes for each word, little-endian (AGENTS.md;
-//! docs/emulator.md, "Image formats"), sector after sector in the order
+//! docs/machine.md, "Image formats"), sector after sector in the order
 //! (cylinder, track, sector).
 
 use crate::memory::Memory;

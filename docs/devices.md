@@ -221,7 +221,7 @@ Source: `rp06.defs1`.
 | CYLINDERS | 815 | NCYLS+XCYLS | Cylinders (812 used, 3 extra) |
 | TRACKS | 19 | NHEDS | Tracks for each cylinder |
 | SECTORS | 20 | NSECS | Sectors for each track |
-| WORDS_PER_SECTOR | 128 |  | 36-bit words in a sector (docs/emulator.md, image formats) |
+| WORDS_PER_SECTOR | 128 |  | 36-bit words in a sector (docs/machine.md, "Image formats") |
 
 ## tm03: RH11 Massbus controller and TM03 formatter
 

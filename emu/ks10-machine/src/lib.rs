@@ -1,4 +1,4 @@
-//! The KS10 machine around the processor (docs/emulator.md). A processor
+//! The KS10 machine around the processor (docs/machine.md). A processor
 //! crate (`ks10-core-soft`, `ks10-core-uop`) owns the memory and an
 //! [`unibus::Io`], and uses this crate for them.
 //!
@@ -49,7 +49,7 @@ pub mod state;
 pub mod tm03;
 pub mod unibus;
 
-/// Words of memory: 512 Ki (docs/emulator.md, configuration DB, `TSYSM`).
+/// Words of memory: 512 Ki (docs/machine.md, "Configuration", `TSYSM`).
 pub const MEMORY_WORDS: usize = 512 * 1024;
 
 /// Virtual time: the default number of completed instructions in one

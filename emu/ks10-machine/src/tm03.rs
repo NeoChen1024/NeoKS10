@@ -32,7 +32,7 @@
 //! frames (tm03s.defs5, %TMFCD, %TMFIC; KLH10, wdstofcd, wdstofic).
 //!
 //! The tape image is the format that the ITS build tools write
-//! (docs/emulator.md, "Image formats"): each record is a 32-bit
+//! (docs/machine.md, "Image formats"): each record is a 32-bit
 //! little-endian frame count, the frames, one pad byte if the count is
 //! odd, and the count again. A count of 0 is a tape mark.
 

@@ -1,6 +1,6 @@
-//! The TM03 with the tapes of the ITS build (docs/emulator.md, "Image
-//! formats in step 0"). The images are third-party files and are not in
-//! git: the tests run only if KS10_ITS_DISK names `rp0.dsk` of the build
+//! The TM03 with the tapes of the ITS build (docs/machine.md, "Image
+//! formats"). The images are third-party files and are not in git: the
+//! tests run only if KS10_ITS_DISK names `rp0.dsk` of the build
 //! output; the tapes `dskdmp.tape` and `minsys.tape` are in the same
 //! directory. The tests use copies.
 //!

@@ -1,6 +1,6 @@
 //! SIMH tape images for the tests that boot from a tape: each record has
 //! its length before and after the frames, and a tape mark is a length
-//! of 0 (docs/emulator.md, "Image formats in step 0").
+//! of 0 (docs/machine.md, "Image formats").
 
 use pdp10::W36;
 

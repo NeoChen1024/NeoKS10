@@ -31,7 +31,8 @@ The rows "simpler" and "not done" are deliberate differences.
 
 The 8080 sources are `src/kshack/*.m80` of the ITS tree, version "KS10
 CSL.V4.2" (`hcore.m80`, `INIMS`) **[its]**. Addresses and values are
-octal. Bits have DEC numbers.
+octal. Bits have DEC numbers. The words of the communication area (30 to
+40) are in [`machine.md`](machine.md), "The 8080 console".
 
 ## Boot from the disk
 

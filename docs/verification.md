@@ -427,7 +427,7 @@ The errors of DSDZA, DSUBA and DSRPA are in the device model of
 `emu/ks10-machine`, which both processors use: the maintenance loop of
 the DZ11, the time-out bit and the wrap-around of the Unibus adapter,
 and registers of the RH11 and the RP06. Each one needs a check against
-the DEC manuals before a change ([`emulator.md`](emulator.md), "Open items").
+the DEC manuals before a change ([`machine.md`](machine.md), "Open items").
 
 ### The diagnostic magtape DSXLA
 

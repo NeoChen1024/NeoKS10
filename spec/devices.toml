@@ -235,7 +235,7 @@ constants = [
   { name = "CYLINDERS", its = "NCYLS+XCYLS", value = 815, title = "Cylinders (812 used, 3 extra)" },
   { name = "TRACKS", its = "NHEDS", value = 19, title = "Tracks for each cylinder" },
   { name = "SECTORS", its = "NSECS", value = 20, title = "Sectors for each track" },
-  { name = "WORDS_PER_SECTOR", value = 128, title = "36-bit words in a sector (docs/emulator.md, image formats)" },
+  { name = "WORDS_PER_SECTOR", value = 128, title = "36-bit words in a sector (docs/machine.md, \"Image formats\")" },
 ]
 
 [[device]]
@@ -520,7 +520,7 @@ fields = [
   { name = "GO", lsb = 0, its = "%LHGO", title = "Start the DMA transfer" },
 ]
 
-# The devices of the configuration DB (docs/emulator.md, "Unibus
+# The devices of the configuration DB (docs/machine.md, "Unibus
 # devices"): adapter, base address, vector, and the request line.
 [[instance]]
 name = "disk"
