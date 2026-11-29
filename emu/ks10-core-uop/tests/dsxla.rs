@@ -59,29 +59,6 @@ fn file_words(path: &Path, ext: &str) -> Vec<W36> {
         .collect()
 }
 
-/// A record of the SIMH image, core dump format.
-fn record(words: &[W36]) -> Vec<u8> {
-    let mut frames = Vec::new();
-    for w in words {
-        let v = w.get();
-        frames.extend_from_slice(&[
-            (v >> 28) as u8,
-            (v >> 20) as u8,
-            (v >> 12) as u8,
-            (v >> 4) as u8,
-        ]);
-        frames.push((v & 0o17) as u8);
-    }
-    let n = (frames.len() as u32).to_le_bytes();
-    let mut b = n.to_vec();
-    b.extend_from_slice(&frames);
-    if frames.len() % 2 == 1 {
-        b.push(0);
-    }
-    b.extend_from_slice(&n);
-    b
-}
-
 /// The tape: each file of the directory in records of 512 words, then a
 /// tape mark; two tape marks at the end.
 fn make_tape(d: &Path, out: &Path) -> usize {
@@ -89,12 +66,9 @@ fn make_tape(d: &Path, out: &Path) -> usize {
     let mut b = Vec::new();
     for (name, ext) in &files {
         let w = file_words(&d.join(format!("diagnostics..{name}.{ext}")), ext);
-        for r in w.chunks(512) {
-            b.extend(record(r));
-        }
-        b.extend_from_slice(&[0; 4]);
+        b.extend(common::tape::file(&w));
     }
-    b.extend_from_slice(&[0; 4]);
+    b.extend_from_slice(&common::tape::MARK);
     std::fs::write(out, b).unwrap();
     files.len()
 }

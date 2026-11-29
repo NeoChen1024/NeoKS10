@@ -28,7 +28,8 @@ The hardware does not exist yet. The software side works:
   same diagnostics and boots ITS to a login
   ([`docs/microcode-model.md`](docs/microcode-model.md)). It also runs
   the DEC microcode and passes the DEC processor diagnostics on it, the
-  paging tests included. TOPS-10 and TOPS-20 are possible later goals.
+  paging tests included. It boots the TOPS-10 7.04 KS tape to the
+  monitor. TOPS-10 and TOPS-20 are possible later goals.
 
 Next is the logic in the FPGA, which follows that model. Its first step
 runs: the data path and the microsequencer agree with the model at each

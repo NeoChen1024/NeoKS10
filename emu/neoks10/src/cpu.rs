@@ -286,7 +286,9 @@ impl Cpu {
         }
     }
 
-    /// The processor is in the idle loop of ITS.
+    /// The processor is in an idle loop: that of ITS, or on the model also
+    /// a short loop that leaves the state as it is
+    /// (`Machine::in_idle_loop`).
     pub fn idle(&self) -> bool {
         match self {
             Cpu::Soft(m) => m.idle(),

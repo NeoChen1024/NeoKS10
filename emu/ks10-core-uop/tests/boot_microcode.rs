@@ -95,42 +95,13 @@ fn disk(name: &str, ram_file: &[W36]) -> (PathBuf, std::fs::File) {
     (path, f)
 }
 
-/// A record of the SIMH tape image: the length before and after the
-/// frames. Each word is five frames in the core dump format: bits 0 to
-/// 31 in four bytes, bits 32 to 35 in the low half of the fifth.
-fn record(words: &[W36]) -> Vec<u8> {
-    let mut frames = Vec::new();
-    for w in words {
-        let v = w.get();
-        frames.extend_from_slice(&[
-            (v >> 28) as u8,
-            (v >> 20) as u8,
-            (v >> 12) as u8,
-            (v >> 4) as u8,
-        ]);
-        frames.push((v & 0o17) as u8);
-    }
-    let n = (frames.len() as u32).to_le_bytes();
-    let mut b = n.to_vec();
-    b.extend_from_slice(&frames);
-    if frames.len() % 2 == 1 {
-        b.push(0);
-    }
-    b.extend_from_slice(&n);
-    b
-}
-
 /// A tape: the RAM file in records of 512 words, a tape mark, the
 /// pre-boot in one record, two tape marks.
 fn tape(name: &str, ram_file: &[W36]) -> (PathBuf, std::fs::File) {
     let path = tmp(name);
-    let mut b = Vec::new();
-    for page in ram_file.chunks(0o1000) {
-        b.extend(record(page));
-    }
-    b.extend_from_slice(&[0; 4]);
-    b.extend(record(&preboot(0o333)));
-    b.extend_from_slice(&[0; 8]);
+    let mut b = common::tape::file(ram_file);
+    b.extend(common::tape::file(&preboot(0o333)));
+    b.extend_from_slice(&common::tape::MARK);
     std::fs::write(&path, b).unwrap();
     let f = std::fs::File::open(&path).unwrap();
     (path, f)

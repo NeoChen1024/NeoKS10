@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 pub mod cases;
+pub mod tape;
 
 use ks10_core_uop::alu::W40;
 use ks10_core_uop::machine::{Machine, PcFlags, Stop};
