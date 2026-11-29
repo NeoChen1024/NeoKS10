@@ -206,7 +206,7 @@ then, the model takes each value as a parameter, or stops.
   (`ks10_core_uop::cram::write_segment`). The CRAM load of the boot gives
   the control RAM of `spec/micro.py` with them.
 - **Answer not found.** The items of [`csl-registers.md`](csl-registers.md) that
-  the drawings do not settle (U1 to U9 there).
+  the drawings do not settle (U1 to U10 there).
 - **Answer not found.** Why the disk program loses ESC that arrives in
   word 32 during the load of ITS, without an echo
   ([`csl-model.md`](csl-model.md), "Results"). In `dskdmp`, only
