@@ -33,11 +33,16 @@ module ks10_alu #(
     input  logic        multi_prec,
     input  logic        divide,
     input  logic [39:0] d,
+    input  logic        busy,        // a microcycle is in progress
     // The write port of the PS (decision 9 of docs/pl-core.md), while the
     // core is stopped: register 0 to 15, or Q for 16.
     input  logic        port_we,
     input  logic [4:0]  port_index,
     input  logic [39:0] port_data,
+    // The read port of the PS (decision 22 of docs/pl-core.md): register 0
+    // to 15, Q for 16, 0 above. It reads without a clock.
+    input  logic [4:0]  dbg_index,
+    output logic [39:0] dbg_data,
     output logic [39:0] f,
     output logic [39:0] y,
     // DP before the clock (`Alu::early`): Y with D = 0, and whether the
@@ -47,7 +52,6 @@ module ks10_alu #(
     output logic        carry_out,
     output logic        carry_02,
     output logic        flag_qr_37,  // E603 FLAG QR 37 of the last word (DISP/MUL)
-    output logic [39:0] r_out[16],
     output logic [39:0] q_out,
     // E603: bit 0 FUNC 01, 1 CARRY 02, 2 CARRY OUT, 3 FL 02, 4 QR 37.
     output logic [4:0]  e603_out
@@ -276,23 +280,41 @@ module ks10_alu #(
   logic [39:0] mask;
   assign mask = (clkl ? LEFT : 40'h0) | (clkr ? RIGHT : 40'h0);
 
+  // The 16 registers have one write address: B while a microcycle is in
+  // progress, the index of the port of the PS otherwise. They have three
+  // read addresses: A, B and the read port of the PS (RAM32M: ADDRA, ADDRB,
+  // ADDRC; ADDRD is the write address).
+  logic [3:0] r_wa;
+  logic r_we;
+  logic [39:0] r_wd;
+  assign r_wa = busy ? b : port_index[3:0];
+  assign r_we = busy ? ce && clock_en && b_we : port_we && !port_index[4];
+  assign r_wd = busy ? (rb & ~mask) | (new_b & mask) : port_data;
+
+  always_ff @(posedge clk) begin
+    if (r_we) r[r_wa] <= r_wd;
+  end
+
   always_ff @(posedge clk) begin
     if (ce && clock_en) begin
-      if (b_we) r[b] <= (rb & ~mask) | (new_b & mask);
       if (q_we) q <= (q & ~mask) | (new_q & mask);
       e_func_01 <= func_01;
       e_carry_02 <= carry_02;
       e_carry_out <= carry_out;
       e_fl_02 <= fl_02;
       e_qr_37 <= qr_37;
-    end else if (port_we && !ce) begin
-      if (port_index[4]) q <= port_data;
-      else r[port_index[3:0]] <= port_data;
+    end else if (port_we && !busy && port_index[4]) begin
+      q <= port_data;
     end
   end
 
+  always_comb begin
+    if (!dbg_index[4]) dbg_data = r[dbg_index[3:0]];
+    else if (dbg_index[3:0] == 4'd0) dbg_data = q;
+    else dbg_data = 40'h0;
+  end
+
   assign flag_qr_37 = e_qr_37;
-  assign r_out = r;
   assign q_out = q;
   assign e603_out = {e_qr_37, e_fl_02, e_carry_out, e_carry_02, e_func_01};
 endmodule

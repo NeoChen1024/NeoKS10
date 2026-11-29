@@ -1,6 +1,6 @@
 //! The single-instruction cases of `tests/instructions.rs` for the
 //! co-simulation of the first core (tb/ks10, docs/pl-core.md, step R1).
-//! The list is the one of `tests/common/cases.rs`; this program writes it
+//! The list is the one of `ks10_core_uop::cases`; this program writes it
 //! as text on standard output, with the values in octal:
 //!
 //! ```text
@@ -19,11 +19,9 @@
 //! With `--scope`, they are `scope_cases`: each of them must leave the
 //! scope of R1, and the testbench checks that it reports this.
 
-#[path = "../tests/common/mod.rs"]
-mod common;
-
-use common::cases::{CODE, E, all_cases, cosim_only_cases, scope_cases};
+use ks10_core_uop::cases::{self, CODE, E, FILLS, all_cases, cosim_only_cases, scope_cases};
 use ks10_core_uop::record;
+use pdp10::Half;
 
 fn main() {
     let scope = match std::env::args().nth(1).as_deref() {
@@ -41,18 +39,18 @@ fn main() {
         v.extend(cosim_only_cases());
         v
     };
-    let haltlp = common::label("HALTLP");
-    let pc = common::symbol("A", "PC");
-    println!("# The cases of emu/ks10-core-uop/tests/common/cases.rs (examples/cosim_cases.rs).");
+    let haltlp = cases::label("HALTLP");
+    let pc = cases::symbol("A", "PC");
+    println!("# The cases of emu/ks10-core-uop/src/cases.rs (examples/cosim_cases.rs).");
     println!("haltlp {haltlp:o}");
     println!("pc {pc:o}");
     println!("code {CODE:o}");
     println!("e {E:o}");
-    for fill in common::FILLS {
+    for fill in FILLS {
         println!("fill {:o}", fill.get());
     }
     for c in cases {
-        let flags = record::flag_half(common::pc_flags(c.flags)).get();
+        let flags = record::flag_half(record::flags_of_half(Half::wrap(u64::from(c.flags)))).get();
         let mut line = format!("case {:o}", c.inst);
         for a in c.ac {
             line += &format!(" {a:o}");

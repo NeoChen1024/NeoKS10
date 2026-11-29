@@ -1,0 +1,26 @@
+# Proof of the properties of ks10_regs (ks10_regs_formal.sv): the AXI3 slave
+# on M_AXI_GP0, the port writes and the run control; and a check that the
+# assumptions do not exclude the requests (task cover). make formal runs
+# both tasks with a time limit.
+[tasks]
+prove
+cover
+
+[options]
+timeout 600
+prove: mode prove
+cover: mode cover
+cover: depth 30
+
+[engines]
+prove: abc pdr
+cover: smtbmc
+
+[script]
+read_verilog -sv -formal regmap_pkg.sv ks10_regs.sv ks10_regs_formal.sv
+prep -top ks10_regs_formal
+
+[files]
+../../rtl/gen/regmap_pkg.sv
+../../rtl/ks10/ks10_regs.sv
+ks10_regs_formal.sv

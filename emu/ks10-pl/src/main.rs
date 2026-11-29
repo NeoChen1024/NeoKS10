@@ -1,0 +1,200 @@
+//! ks10-pl: the check of the first core in the PL against the
+//! microcode-level model (docs/pl-core.md, step R1c). On the board it runs
+//! as root, with a bitstream of fpga/ks10 in the PL; with `--sim TB` it
+//! drives the Verilator model of the same design (tb/ks10/tb_ks10_sys.cpp)
+//! instead.
+//!
+//!   ks10-pl info [--sim TB]
+//!   ks10-pl rom [--sim TB]
+//!   ks10-pl cases [--passes step,fast] [--quick] [--case TEXT] [--first N] [--count N]
+//!                 [--load-cram] [--mem-wait W] [--scope-case IORDI|WRHSB]
+//!                 [--scope-as-normal IORDI|WRHSB] [--sim TB]
+//!   ks10-pl dry-run [CASES OPTIONS] [--fill 0|a5a5a5a5a5]
+//!
+//! --scope-case runs that case of `cases::scope_cases` last; it must end
+//! with its scope bit. --scope-as-normal puts it at the end of the normal
+//! cases instead, where it must end the session as NOT RUN (the check that
+//! NOT RUN fails).
+//!
+//! `cases` needs a core at its power on: load the bitstream again before
+//! each session. The exit status is 0 only if each case is equal and none
+//! is NOT RUN.
+
+use std::io::{self, Write};
+use std::process::ExitCode;
+
+use ks10_core_uop::cases::FILLS;
+use ks10_pl::core::PlCore;
+use ks10_pl::fake::FakeKs10;
+use ks10_pl::regs::cause_name;
+use ks10_pl::session::{self, Options, Pass, ScopeCase};
+use plio::Regs;
+use plio::board::{RegWindow, check_pl_ready};
+use plio::regmap::ks10 as rm;
+use plio::sim::PipeRegs;
+
+const USAGE: &str = "usage:
+  ks10-pl info [--sim TB]
+  ks10-pl rom [--sim TB]
+  ks10-pl cases [--passes step,fast] [--quick] [--case TEXT] [--first N] [--count N]
+                [--load-cram] [--mem-wait W] [--scope-case IORDI|WRHSB]
+                [--scope-as-normal IORDI|WRHSB] [--sim TB]
+  ks10-pl dry-run [CASES OPTIONS] [--fill 0|a5a5a5a5a5]";
+
+struct Args {
+    command: String,
+    sim: Option<String>,
+    fill: u64,
+    opts: Options,
+}
+
+fn parse(argv: &[String]) -> Result<Args, String> {
+    let mut it = argv.iter();
+    let command = it.next().ok_or("no command")?.clone();
+    let mut a = Args {
+        command,
+        sim: None,
+        fill: 0,
+        opts: Options::default(),
+    };
+    let num = |s: Option<&String>| -> Result<u64, String> {
+        let s = s.ok_or("a number is missing")?;
+        match s.strip_prefix("0x") {
+            Some(h) => u64::from_str_radix(h, 16),
+            None => s.parse(),
+        }
+        .map_err(|_| format!("not a number: {s}"))
+    };
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--sim" => a.sim = Some(it.next().ok_or("--sim needs a path")?.clone()),
+            "--passes" => {
+                let v = it.next().ok_or("--passes needs a list")?;
+                a.opts.passes = v
+                    .split(',')
+                    .map(|p| match p {
+                        "step" => Ok(Pass::Step),
+                        "fast" => Ok(Pass::Fast),
+                        _ => Err(format!("unknown pass {p}")),
+                    })
+                    .collect::<Result<_, _>>()?;
+            }
+            "--quick" => a.opts.quick = true,
+            "--case" => a.opts.only = Some(it.next().ok_or("--case needs a text")?.clone()),
+            "--first" => a.opts.first = num(it.next())? as usize,
+            "--count" => a.opts.count = Some(num(it.next())? as usize),
+            "--load-cram" => a.opts.load_cram = true,
+            "--mem-wait" => {
+                let w = num(it.next())?;
+                if w > 15 {
+                    return Err("--mem-wait is 0 to 15".into());
+                }
+                a.opts.mem_wait = w as u32;
+            }
+            "--scope-case" => {
+                a.opts.scope_case = Some(match it.next().map(String::as_str) {
+                    Some("IORDI") => ScopeCase::Iordi,
+                    Some("WRHSB") => ScopeCase::Wrhsb,
+                    _ => return Err("--scope-case is IORDI or WRHSB".into()),
+                })
+            }
+            "--scope-as-normal" => {
+                a.opts.scope_as_normal = Some(match it.next().map(String::as_str) {
+                    Some("IORDI") => ScopeCase::Iordi,
+                    Some("WRHSB") => ScopeCase::Wrhsb,
+                    _ => return Err("--scope-as-normal is IORDI or WRHSB".into()),
+                })
+            }
+            "--fill" => {
+                let f = it.next().ok_or("--fill needs a value")?;
+                a.fill = u64::from_str_radix(f, 16).map_err(|_| format!("not a fill: {f}"))?;
+            }
+            _ => return Err(format!("unknown argument {arg}")),
+        }
+    }
+    Ok(a)
+}
+
+fn info<R: Regs>(core: &mut PlCore<R>, out: &mut dyn Write) -> Result<bool, String> {
+    let i = core.info()?;
+    let st = core.status();
+    let (mc, tk, ins) = core.counts();
+    let _ = writeln!(
+        out,
+        "ID {:08x} VERSION {} BUILD {:08x} CAPS {:08x} (CYCLE_CLOCKS {}) FILL {:o} MEM_WORDS {:o}",
+        i.id,
+        i.version,
+        i.build,
+        i.caps,
+        i.cycle_clocks(),
+        i.fill,
+        i.mem_words
+    );
+    let _ = writeln!(
+        out,
+        "STATUS: RUNNING {} FRESH {} HALT_LOOP {} CAUSE {} ({}); MICROCYCLES {mc} TICKS {tk} INSTRUCTIONS {ins} SIGNATURE {:08x}",
+        u8::from(st.running),
+        u8::from(st.fresh),
+        u8::from(st.halt_loop),
+        st.cause,
+        cause_name(st.cause),
+        core.signature()
+    );
+    Ok(true)
+}
+
+fn command<R: Regs>(a: &Args, core: &mut PlCore<R>) -> Result<bool, String> {
+    let mut out = io::stdout().lock();
+    let mut err = io::stderr();
+    let ok = match a.command.as_str() {
+        "info" => info(core, &mut out)?,
+        "rom" => {
+            core.info()?;
+            session::check_rom(core, &mut out)?
+        }
+        "cases" | "dry-run" => {
+            let o = session::run(core, &a.opts, &mut out, &mut err)?;
+            o.passed(a.opts.scope_case.is_some())
+        }
+        _ => return Err(format!("unknown command {}", a.command)),
+    };
+    if let Some(f) = core.regs.fault() {
+        return Err(f);
+    }
+    Ok(ok)
+}
+
+fn main() -> ExitCode {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let a = match parse(&argv) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("ks10-pl: {e}\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let r = if a.command == "dry-run" {
+        match FILLS.into_iter().find(|f| f.get() == a.fill) {
+            Some(fill) => command(&a, &mut PlCore::new(FakeKs10::new(fill))),
+            None => Err(format!("--fill {:x} is not a fill of the tests", a.fill)),
+        }
+    } else if let Some(tb) = &a.sim {
+        match PipeRegs::spawn(tb, &["--serve"]) {
+            Ok(p) => command(&a, &mut PlCore::new(p)),
+            Err(e) => Err(format!("{tb}: {e}")),
+        }
+    } else {
+        check_pl_ready()
+            .and_then(|()| RegWindow::open("pl", rm::WINDOW_BYTES))
+            .map_err(|e| e.to_string())
+            .and_then(|w| command(&a, &mut PlCore::new(w)))
+    };
+    match r {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(e) => {
+            eprintln!("ks10-pl: {e}");
+            ExitCode::from(1)
+        }
+    }
+}

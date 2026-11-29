@@ -7,13 +7,17 @@ reference is the microcode-level model
 `emu/ks10-core-uop` ([`microcode-model.md`](microcode-model.md)): the two
 are compared at each microcycle, exactly.
 
-State (2026-11-29): steps R1 and R1b are done. The core in `rtl/ks10/`
-has the data path and the microsequencer, without paging and I/O. The PS
-can load its control RAM. It agrees with the model at each microcycle in
-the single-instruction programs, also after a load of the control RAM, and
-with random microwords ("Step R1", "Step R1b"). The sections "Decisions"
-and "Interface to `neoks10`" give the plan of the other steps. The section
-"Plan" gives their order.
+State (2026-11-29): steps R1, R1b and the host part of R1c are done. The
+core in `rtl/ks10/` has the data path and the microsequencer, without
+paging and I/O. The PS can load its control RAM. It agrees with the model
+at each microcycle in the single-instruction programs, also after a load
+of the control RAM, and with random microwords ("Step R1", "Step R1b").
+The system of step R1c puts the core behind the register block of the PS,
+with a guest memory in block RAM; its Verilator model passes the check
+program `ks10-pl`, and a bitstream is built ("Step R1c"). The run on the
+board is not done yet. The sections "Decisions" and "Interface to
+`neoks10`" give the plan of the other steps. The section "Plan" gives
+their order.
 
 ## Goal and limits
 
@@ -268,6 +272,8 @@ Design decisions of 2026-11-29.
 13. **A microcycle is `CYCLE_CLOCKS` clocks, a parameter of the core.**
     The core uses 3 clocks (30 ns) in steps R1 to R3. Step R4 synthesizes
     the whole core with 2 clocks (20 ns) and keeps 2 if it meets timing.
+    The synthesis of step R1c misses 3 clocks; the board build of R1c
+    uses 4 (decision 25).
     Reasons:
     - The timing experiment gives 19.1 ns for the longest path at 2
       clocks, with a slack of 0.18 ns ("Timing experiment").
@@ -299,12 +305,13 @@ Design decisions of 2026-11-29.
       co-simulation then compares them without masks.
     - The I/O bus state stays at its power-on value 0, and the
       diagnostic address of the CRA is 0. Step R2 adds both.
-    - A simulation output (`o_scope`) shows a microcycle that leaves the
-      scope of R1.
+    - The output `o_scope` shows a microcycle that leaves the scope of R1.
+      Since step R1c it is a synthesized output: the register block stops
+      a run on it (decision 24).
 17. **The program flags have a test port.** The single-instruction
     programs set the flags between microcycles, as
-    `emu/ks10-core-uop/tests/instructions.rs` does. Version 1 of the
-    register map has no path for the flags ("Registers", the open item).
+    `emu/ks10-core-uop/tests/instructions.rs` does. The register `FLAGS`
+    of version 2 of the register map is this port.
 18. **The microcycle record shows more state.** `ks10_ucycle` has the
     console inputs with HALT LOOP, the latches of the data path, E603 and
     the word of a RAM file write (`spec/capi.toml`). Reason: an error in
@@ -327,6 +334,63 @@ Design decisions of 2026-11-29.
     shows that this matters, the PS can do the passes at a stop with the
     code of the model, through the ports of the RAM file, the 2901
     registers and the counts.
+20. **Step R1c checks the R1 core on the board before step R2.** The
+    system has the core, the register block on M_AXI_GP0, and a guest
+    memory of 16 Ki words in block RAM; version 2 of the register map
+    describes it. Reason: otherwise steps R4 and R5 meet the silicon for
+    the first time with paging, I/O and the memory bridge in the design.
+21. **The board runs the cases in sequence from one power on.** The core
+    has no reset (decision 14 stays): a master reset runs the microcode
+    (step R2), and a test reset would add a path into the CRA. The
+    comparison needs the same state on both sides, not a known state.
+    - The model on the PS starts at the same power on, with `wall_clock`
+      set, so it runs no 1 ms clock from the device time.
+    - The model gets each console action at the same microcycle boundary
+      as the core.
+    - A difference or a NOT RUN ends the session; the next session needs a
+      new load of the bitstream.
+    - `ks10-pl dry-run` runs the whole session on the model: no case
+      leaves the scope of R1 in the sequence ("Step R1c").
+22. **The PS reads the core through read ports.** They replace the
+    parallel outputs of the 2901 registers and of the stack:
+    - an index port for the 2901 registers and Q (the third read address of
+      the RAM32M);
+    - an index port for the stack (a multiplexer of the 16 places);
+    - a read of the RAM file at the write address, the second read port of
+      the dual-port LUTRAM; the read of the core keeps its own address;
+    - reads of port B of the control RAM and of the dispatch ROM.
+    While the core is stopped, the microinstruction register reloads from
+    the control RAM only after CYCLE_CLOCKS - 1 clocks without a
+    microcycle (`settled` of `ks10_seq`): its address `upc` loads at the end
+    of a microcycle, and that path has CYCLE_CLOCKS clocks. The register
+    block starts a microcycle at least one clock after its last port
+    write, and the first microcycle of a run only with `settled`. So the
+    paths from the register block into the core keep one clock.
+23. **A signature of each microcycle, and a trace.** The signature is a
+    CRC-32C over the fields of `ks10_ucycle` other than the 2901
+    registers, the stack and the counts, after each microcycle from power
+    on (the table `signature` of `spec/capi.toml`). The trace keeps the
+    last 1024 microcycles. Reason: a run at full speed must be compared at
+    each microcycle, not only at its end. A timing fault can change state
+    that a later microcycle overwrites.
+24. **One driver for the board and the host; the scope is an output.**
+    - `ks10-pl` drives the block through the trait `plio::Regs`. On the
+      host, the same code drives the Verilator model of `ks10_sys`.
+    - `o_scope` is a synthesized output (revises decision 16). `STATUS.SCOPE`
+      shows it, and a microcycle outside the scope of R1 stops a run with
+      CAUSE SCOPE.
+    - The halt rule of a run is "HALT LOOP goes from 0 to 1 in the
+      microcycle". The register block and the program use the same rule.
+25. **The board build of step R1c uses 4 clocks for each microcycle.**
+    With 3 clocks, the routed design misses timing by 1.35 ns ("Step R1c",
+    "Timing"). The longest path has three sums in series: the copy of the
+    2901 function with D = 0 (decision 5) gives the DBM word of the
+    `RAMADR` 7 address, the RAM file gives the D input of the second 2901
+    function, and SCAD gives the dispatch of the next address. Reason: the
+    check on the board needs a bitstream that meets timing; the state at
+    the end of a microcycle does not depend on the number of clocks
+    (decision 13). Step R4 restructures the path (decision 12 permits it)
+    and measures 3 and 2 clocks again.
 
 ## Microcycle
 
@@ -459,8 +523,11 @@ and the page fail, and `ks10_cra.sv` has the dispatch ROM inputs of DPEA.
 | `ks10_seq.sv` | The clock enable of the core, wait clocks, stops, device time, deadline, the counts | |
 | `ks10_core.sv` | The core without AXI | |
 | `ks10_bridge.sv` | PL cache, write queue, AXI3 master on HP0 | |
-| `ks10_regs.sv` | Register block on M_AXI_GP0, from `spec/regmap.toml` | |
-| `ks10_top.sv` | PS7, GP0, HP0, the interrupt | |
+| `ks10_regs.sv` | Register block on M_AXI_GP0, from `spec/regmap.toml` (version 2 in step R1c): the run control, the ports of the PS, the stop causes, the interrupt | |
+| `ks10_gmem.sv` | Step R1c: the guest memory of 16 Ki words in block RAM. Step R3 replaces it with the memory bridge | |
+| `ks10_sig.sv` | Step R1c: the signature of each microcycle and the trace (decision 23) | |
+| `ks10_sys.sv` | Step R1c: the register block, the core, the guest memory and the signature; the top of the Verilator model | |
+| `ks10_top.sv` | PS7, GP0 (and HP0 from step R3), the interrupt | |
 
 `make gen` writes into `rtl/gen/`:
 
@@ -482,13 +549,14 @@ for the testbench, from the same assembly.
 |---|---|---|---|
 | Control RAM | 2048 × 108 bits (93 bits carried, `CRAM_CARRIED`) | Block RAM, 6 RAMB36 (2 Ki × 18 each) | Port B for the PS |
 | Dispatch ROM | 512 × 36 bits | 1 RAMB18 | Contents in the bitstream |
-| RAM file | 1024 × 36 bits | Distributed RAM, about 600 LUTs and the read multiplexers | A second read port for the PS: ACs, workspace |
+| RAM file | 1024 × 36 bits | Distributed RAM, dual port | The second read port is for the PS, at the write address (decision 22) |
 | Page table | 512 × 15 bits | 1 RAMB18 | Read address at the VMA load |
 | Cache directory | 512 × 11 bits | 1 RAMB18 | The same |
 | 2901 registers | 16 × 40 bits | Distributed RAM (RAM32M), 3 read ports | A, B and a port for the PS |
 | Stack | 16 × 12 bits | Flip-flops | |
 | PL cache | 16 Ki words, lines of 8 words, 2 ways (decision 11) | Block RAM, 16 RAMB36 for 16 Ki × 36 bits; tags of 2 Ki lines | |
-| Trace | parameter, for example 1 Ki microcycles | Block RAM | The last microcycles, for a fault on the board |
+| Trace | 1 Ki microcycles × 128 bits | Block RAM, 4 RAMB36 | The last microcycles, for a fault on the board (decision 23) |
+| Guest memory of step R1c | 16 Ki words × 36 bits | Block RAM, 16 RAMB36 | Only in step R1c; step R3 has the memory bridge |
 
 The part has 140 RAMB36 **[manual]** (630 KB of block RAM, `docs/fpga.md`
 of the board repository; 630 KB / 4.5 KB). The table uses fewer than 30
@@ -542,8 +610,13 @@ The processor is the core in the PL. The loop of the machine thread:
 ### Registers
 
 The block `ks10` of `spec/regmap.toml` is the only definition of the
-interface; [`regmap.md`](regmap.md) shows it. Version 1 (2026-11-29) is a
-design: no logic uses it yet. This list gives its groups.
+interface; [`regmap.md`](regmap.md) shows it. Version 2 (step R1c) is the
+block that the logic has: the identification, the run control, STATUS,
+the console register, the counts, the state after the last microcycle
+(`S_*`), the signature and the memories. It keeps the offsets of version
+1. This list gives the groups of the plan for the later steps; the
+second table gives the step that adds each register that version 2 does
+not have.
 
 | Group | Registers |
 |---|---|
@@ -560,9 +633,16 @@ design: no logic uses it yet. This list gives its groups.
 | Record | The last instruction record: the fields of `ks10_record` of `spec/capi.toml` |
 | Memories | Control RAM (4 words of 32 bits for each microword), dispatch ROM, RAM file, page table, cache directory, 2901 registers, trace. Writes only while the core is stopped |
 
-A 64-bit value and a 36-bit word have two registers. A read of the low
-register latches the high register, so the PS reads a value that the core
-changes in one piece.
+| Step | Registers that version 2 does not have |
+|---|---|
+| R2 | CTRL.CRAM_RESET, CTRL.DP_RESET, DIAG_ADDRESS, TICK_MODE, TIME, IO_REQUEST, IO_DATA, IO_REPLY, BUS_REQ, INT10, CSL_DATA, DEADLINE, PER_MS, LAST_TICK, PAGE_TABLE, CACHE_DIR, MEMSTAT |
+| R3 | The HP memory, BRIDGE_CTRL, INVALIDATE_FIRST, INVALIDATE_COUNT, CACHE_HITS, CACHE_MISSES, WAIT_CLOCKS, the ECC registers |
+| R5 | CTY_WATCH, BREAKPOINT, WATCH, STOP_AT, HIT, HIT_PC, the instruction record (REC_*) |
+
+A 64-bit value has two registers. A read of the low register latches the
+high register, so the PS reads a value that the core changes in one
+piece. A 36-bit word of the state has no latch: the PS reads it while the
+core is stopped.
 
 **The stop record.** The registers that the PS reads at a stop are one
 block, from `STATUS` (0x040) to `IO_DATA_HI` (0x05C): the cause, the
@@ -574,8 +654,9 @@ the reads of a stop take 0.45 to 1.2 µs **[estimate]**.
 **Open item: the state of a checkpoint.** A checkpoint needs a path that
 reads and loads each item of the processor state
 ([`checkpoint.md`](checkpoint.md), "What a core in the PL must have").
-The RAM file, the 2901 registers, the page table, the cache directory,
-the console inputs and the memory controller have registers in version 1.
+The RAM file, the 2901 registers, the console inputs and the program
+flags have registers in version 2; the page table, the cache directory
+and the memory controller get them in steps R2 and R3.
 The copies in the hardware (APR enables and flags, the PI registers, the
 current and previous AC block, the microcode address and the stack, SC
 and FE) do not. Two ways are possible: registers for each of them, as the
@@ -682,6 +763,10 @@ Results for the design **[estimate]**:
   the same line, and each request gets one answer. The register block:
   the AXI protocol. The stack of the CRA.
 - **Mutants.** `make mutate` for each module with new behaviour.
+- **The system of step R1c.** `tb/ks10/tb_ks10_sys.cpp` is the Verilator
+  model of `ks10_sys` without the PS7. Its AXI master answers the protocol
+  of `plio::sim`, so `ks10-pl` drives it with the register accesses that
+  it makes on the board ("Step R1c").
 - **The testbench of the core** is `tb/ks10/tb_ks10.cpp` (`make cosim`).
   It runs one build for each fill and each `CYCLE_CLOCKS` of
   `KS10_CYCLE_CLOCKS`. Its memory answers after a random number of clocks
@@ -900,6 +985,72 @@ depends on D are not certain ([`unknowns.md`](unknowns.md), "The
 microcode-level model"). The ITS microcode has no such word. The core
 gives the results of the model there.
 
+## Step R1c
+
+Step R1c puts the core of step R1 on the PYNQ-Z2 and checks it there
+against the model (decisions 20 to 25). The run on the board comes after
+the checks on the host of this section.
+
+**The design.** `ks10_top` has the PS7 cell and `ks10_sys`:
+
+- `ks10_regs`: the register block on M_AXI_GP0, block `ks10` of
+  `spec/regmap.toml`, version 2. It takes one request at a time and
+  answers each one. It has the run control (CTRL.RUN, STEP, STOP,
+  HALT_NOW, TICK, RUN_LIMIT), the stop causes, the ports of the state, the
+  reads of the state after the last microcycle (`S_*`), and the interrupt.
+- `ks10_core`: the core of step R1, with the read ports of decision 22.
+- `ks10_gmem`: 16 Ki words of guest memory in block RAM, with the fill
+  word in each word at power on. It answers a read 4 clocks after the
+  request and a write 1 clock after it, each from a register, plus
+  `MEM_WAIT` clocks. A word from 40000 to 1777777 (octal) gets an answer
+  without data and `STATUS.SCOPE` bit 5; a word at 2000000 or above gets
+  `STATUS.NXM`.
+- `ks10_sig`: the signature and the trace (decision 23).
+
+FCLK0 at 100 MHz clocks all of it (decision 1). The design has no HP port.
+
+**The run control.** A microcycle starts only while the core is stopped
+and no microcycle is in progress. The first microcycle of a run waits for
+`settled` (decision 22). In a run, the clock after the end of each
+microcycle checks the stop conditions, from registers only: a scope bit or
+an answer without data (CAUSE SCOPE), the halt rule (HALT), RUN_LIMIT
+(LIMIT), and HALT_NOW or CTRL.STOP at a SPEC/NICOND word or in the halt
+loop (OPERATOR). Without a condition, the next microcycle starts in that
+clock. So a microcycle of a run takes CYCLE_CLOCKS + 1 clocks plus the
+memory clocks.
+
+**The program `ks10-pl`** (`emu/ks10-pl`) has these commands:
+
+- `info`: the identification, STATUS and the counts.
+- `rom`: the control RAM and the dispatch ROM against the ITS microcode.
+- `cases`: a session from one power on (decision 21). The power-up runs
+  in step mode. Pass `step` runs each case with CTRL.STEP and compares
+  each field of the record, the 2901 registers, Q, the stack, the counts
+  and the signature after each microcycle. Pass `fast` runs each case
+  with CTRL.RUN to the halt rule, and compares the cause, the counts, the
+  signature, the state and the memory words of the case. If the
+  signature differs, the trace gives the first microcycle that differs.
+  After each pass, it compares the whole RAM file and the guest memory.
+  The console actions of a case are those of `tb/ks10/tb_ks10.cpp`.
+- `dry-run`: the session on a model of the block (`FakeKs10`), without the
+  PL.
+
+`--sim TB` drives the Verilator model `tb/ks10/tb_ks10_sys.cpp` in place
+of the board, through the same trait `plio::Regs`. The text on standard
+output is the same for the board and for the model of the same build;
+the times go to standard error. `make cosim-sys` writes the expected text
+of each session into `build/tb/ks10/`.
+
+**The sequence.** `ks10-pl dry-run` runs both passes of all 415 cases in
+sequence for each fill **[measured]** 2026-11-29: no case leaves the scope
+of R1, and the model does not stop. Pass `step` takes 55 827
+microcycles after the 642 microcycles of the power-up.
+
+**On the board.** Not run yet. Each session starts with a new load of the
+bitstream: first `info`, `rom` and `cases`, then `cases --load-cram`, and
+one session for each scope case. The output of each session must be the
+text of the same session of `make cosim-sys`.
+
 ## Plan
 
 | Step | Result | Check |
@@ -908,9 +1059,10 @@ gives the results of the model there.
 | R1a | The timing experiment: the longest path of "Microcycle" alone, synthesized for the `xc7z020clg400-1` | Timing report; the selection of a candidate |
 | R1 | The data path and the microsequencer without paging and I/O, on a memory of the testbench, with the parts of memory control, APR and PI that power-up uses. Done ("Step R1") | Co-simulation with the single-instruction programs |
 | R1b | The control RAM with the port of the PS (decision 9). The core follows the model for each microword that the model runs (decision 12): no shortcut from the values of the ITS microcode. A C interface function makes the model with a given control RAM. A co-simulation of random microwords, and of the ITS microcode loaded through the port. Done ("Step R1b") | Co-simulation: the single-instruction programs after a load of the control RAM, and random microwords |
+| R1c | The R1 core on the board: the register block (version 2), a guest memory in block RAM, the signature and the trace, the program `ks10-pl` (decisions 20 to 25) | The Verilator model of the system with `ks10-pl`, a formal proof of the register block, mutants, the timing report; then the same sessions on the board |
 | R2 | Memory control, page table, cache directory, APR, PI, the I/O mailbox, device time | Co-simulation with the diagnostics and the ITS boot |
 | R3 | The memory bridge with an AXI model of random latency | Co-simulation, formal proof of the order |
-| R4 | The register block, the top level, `make synth` at 100 MHz | Timing report, resource counts |
+| R4 | The register block of the whole core, the top level, `make synth` at 100 MHz with 3 and 2 clocks (decisions 13 and 25) | Timing report, resource counts |
 | R5 | `neoks10 run --cpu pl` with `plio` | ITS boot on the board, replay on `uop` |
 
 ## Open items
@@ -926,12 +1078,16 @@ gives the results of the model there.
   more clocks, as a wait for memory does.
 - A formal proof of the stack of the CRA ("Verification"). Step R1 has
   none.
-- The core gives the testbench all 16 registers of the 2901 unit and the
-  16 places of the stack as parallel outputs (`o_r`, `o_stack` of
-  `ks10_core.sv`). A synthesis would then need a copy of each register
-  outside the distributed RAM **[estimate]** (basis: the RAM16X1D cells
-  of the timing experiment have two read ports). Before step R4, these
-  outputs become simulation access or one read port.
+- The path of three sums of decision 25 misses 3 clocks by 1.35 ns
+  **[measured]** ("Step R1c"). Step R4 restructures it.
+- `ks10_seq` has one clock without a microcycle between two microcycles
+  of a run: a microcycle takes CYCLE_CLOCKS + 1 clocks plus the memory
+  clocks. Microcycles without that clock are a change of step R4.
+- Verilator does not model the read of a block RAM in the clock of a
+  write to the same word. The reload of the microinstruction register
+  while the core is stopped can read a word in the clock of its write
+  through port B; the next clock reads it again, and a microcycle never
+  starts in the clock of a port write (decision 22). The board covers it.
 - The time base of the core: [`time.md`](time.md) proposes one count of
   nanoseconds that each microcycle advances, in place of the instruction
   count of decision 7. Under discussion.

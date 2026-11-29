@@ -6,6 +6,9 @@
 //! - [`board`]: the board interface on Linux (UIO device, reserved region,
 //!   checks before the first register read).
 //! - [`afi`]: the 32-bit mode of the HP ports.
+//! - [`Regs`]: the access to a register window, on the board
+//!   ([`board::RegWindow`]) or on the Verilator model of a design
+//!   ([`sim::PipeRegs`]).
 
 #[rustfmt::skip]
 pub mod regmap;
@@ -14,6 +17,38 @@ pub mod afi;
 pub mod board;
 #[allow(unsafe_code)]
 pub mod mmio;
+pub mod sim;
+
+/// The 32-bit registers of a register window. A driver of a design takes
+/// any of them: the window of the board, the Verilator model of the
+/// design, or a model in a unit test.
+pub trait Regs {
+    /// Read the register at byte offset `off`.
+    fn read32(&mut self, off: usize) -> u32;
+    /// Write the register at byte offset `off`.
+    fn write32(&mut self, off: usize, value: u32);
+    /// Read the registers from byte offset `off` on into `out`, one after
+    /// the other.
+    fn read_many(&mut self, off: usize, out: &mut [u32]) {
+        for (k, o) in out.iter_mut().enumerate() {
+            *o = self.read32(off + 4 * k);
+        }
+    }
+    /// The error of the access, if one happened (for example the end of
+    /// the process of a model). The reads after an error give 0.
+    fn fault(&self) -> Option<String> {
+        None
+    }
+}
+
+impl Regs for board::RegWindow {
+    fn read32(&mut self, off: usize) -> u32 {
+        self.read(off)
+    }
+    fn write32(&mut self, off: usize, value: u32) {
+        self.write(off, value)
+    }
+}
 
 /// A 32-bit register in the register window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

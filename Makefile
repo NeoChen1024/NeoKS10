@@ -6,7 +6,7 @@ CARGO     ?= cargo
 VERILATOR ?= verilator
 NICE      ?= nice -n 19
 
-.PHONY: FORCE gen check check-gen check-py check-rust check-rtl check-capi check-cachesim check-oracle mem-trace cosim cosim-fuzz formal mutate synth synth-ks10-path cross references its-boot its-boot-soft its-boot-neoks10 its-checkpoint mips its-build microcode microcode-test diag diag-soft diag-uop csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
+.PHONY: FORCE gen check check-gen check-py check-rust check-rtl check-capi check-cachesim check-oracle mem-trace cosim cosim-sys cosim-sys-quick cosim-fuzz formal mutate synth synth-memprobe synth-ks10 synth-ks10-path cross references its-boot its-boot-soft its-boot-neoks10 its-checkpoint mips its-build microcode microcode-test diag diag-soft diag-uop csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
 
 # The targets that need these give them to cargo themselves. Without this,
 # a variable on the command line reaches every recipe, and `cargo test` of
@@ -26,6 +26,10 @@ KS10_RTL = rtl/gen/ks10_ucode_pkg.sv rtl/ks10/ks10_core_pkg.sv rtl/ks10/ks10_alu
            rtl/ks10/ks10_dbus.sv rtl/ks10/ks10_ramfile.sv rtl/ks10/ks10_flags.sv \
            rtl/ks10/ks10_mem.sv rtl/ks10/ks10_apr.sv rtl/ks10/ks10_seq.sv \
            rtl/ks10/ks10_core.sv
+# The system of step R1c: the register block, the core, the guest memory and
+# the signature (ks10_sys), and the top with the PS7 (ks10_top).
+KS10_SYS_RTL = rtl/gen/regmap_pkg.sv rtl/gen/ks10_sig_pkg.sv $(KS10_RTL) rtl/ks10/ks10_gmem.sv \
+               rtl/ks10/ks10_sig.sv rtl/ks10/ks10_regs.sv rtl/ks10/ks10_sys.sv
 COSIM_SEEDS ?= 1 2 3 4 5 6
 
 # Write the files that come from spec/.
@@ -90,6 +94,9 @@ check-rtl:
 	$(VERILATOR) --lint-only -Wall --top-module memprobe_top \
 	    tb/memprobe/lint_stubs.sv $(MEMPROBE_RTL) $(MEMPROBE_TOP)
 	$(VERILATOR) --lint-only -Wall --top-module ks10_core $(KS10_RTL)
+	$(VERILATOR) --lint-only -Wall --top-module ks10_sys $(KS10_SYS_RTL)
+	$(VERILATOR) --lint-only -Wall -Wno-PINMISSING --top-module ks10_top \
+	    tb/memprobe/lint_stubs.sv $(KS10_SYS_RTL) rtl/ks10/ks10_top.sv
 
 # A C++ caller of the C interface of the microcode-level model
 # (spec/capi.toml): it links the static library of emu/ks10-capi. The
@@ -164,7 +171,7 @@ $(TB_HIST1): $(HIST_SRC)
 # The builds tb_ks10_load_* have an empty control RAM (CRAM_FILE ""): the
 # testbench loads it through the port of the PS (step R1b).
 KS10_FILLS = 0000000000 a5a5a5a5a5
-KS10_CYCLE_CLOCKS ?= 1 3
+KS10_CYCLE_CLOCKS ?= 1 2 3 4
 KS10_SEEDS ?= 1 2 3
 KS10_CASES = $(BUILD_DIR)/tb/ks10/cases.txt
 KS10_SCOPE_CASES = $(BUILD_DIR)/tb/ks10/scope-cases.txt
@@ -214,6 +221,24 @@ $(BUILD_DIR)/tb/ks10/tb_ks10_c%: $(KS10_TB_DEPS)
 $(BUILD_DIR)/tb/ks10/tb_ks10_load_c%: $(KS10_TB_DEPS)
 	$(call ks10_tb_build,load_c$*,$*,-GCRAM_FILE='""')
 
+# The Verilator model of the system of step R1c (tb/ks10/tb_ks10_sys.cpp):
+# tb_ks10_sys_c<CYCLE_CLOCKS>_f<FILL>, the builds of the bitstreams. ks10-pl
+# drives it with --sim through the protocol of plio::sim. Cargo builds the
+# program at each run, as the library of the C interface.
+KS10_SYS_CLOCKS ?= 2 3 4
+TB_KS10_SYS = $(foreach c,$(KS10_SYS_CLOCKS),$(foreach f,$(KS10_FILLS),$(BUILD_DIR)/tb/ks10/tb_ks10_sys_c$(c)_f$(f)))
+KS10_PL = emu/target/release/ks10-pl
+$(KS10_PL): FORCE
+	cd emu && $(NICE) $(CARGO) build -q --locked --release -p ks10-pl
+$(BUILD_DIR)/tb/ks10/tb_ks10_sys_c%: $(KS10_SYS_RTL) rtl/gen/ks10_cram.mem rtl/gen/ks10_drom.mem \
+                                     tb/ks10/tb_ks10_sys.cpp tb/gen/regmap.h
+	mkdir -p $(BUILD_DIR)/tb/ks10/obj_sys_c$*
+	$(NICE) $(VERILATOR) --cc --exe --build -j 0 -Wall --top-module ks10_sys \
+	    -GCYCLE_CLOCKS=$(call ks10_c,$*) -GFILL=40\'h$(call ks10_f,$*) -GBUILD=32\'h5EED0001 \
+	    -Mdir $(BUILD_DIR)/tb/ks10/obj_sys_c$* -o ../tb_ks10_sys_c$* \
+	    -CFLAGS -O1 -CFLAGS -std=c++17 -CFLAGS -DKS10_FILL=0x$(call ks10_f,$*)ull \
+	    -CFLAGS -DKS10_CYCLE_CLOCKS=$(call ks10_c,$*) $(KS10_SYS_RTL) tb/ks10/tb_ks10_sys.cpp
+
 # A run that ends as NOT RUN fails. The check of the scope edge: in each
 # build, the I/O case must end with scope bit 1 and the nonexistent address
 # with scope bit 2, and a run of the I/O case without --expect-scope must
@@ -221,7 +246,8 @@ $(BUILD_DIR)/tb/ks10/tb_ks10_load_c%: $(KS10_TB_DEPS)
 # the ITS microcode through the port, the directed cases and the random
 # microwords; the random microwords also run on the other builds, where
 # the load replaces the ITS microcode.
-cosim: $(TB_CORE) $(TB_HIST4) $(TB_HIST1) $(TB_KS10) $(TB_KS10_LOAD) $(KS10_CASES) $(KS10_SCOPE_CASES)
+cosim: $(TB_CORE) $(TB_HIST4) $(TB_HIST1) $(TB_KS10) $(TB_KS10_LOAD) $(KS10_CASES) $(KS10_SCOPE_CASES) \
+       $(TB_KS10_SYS) $(KS10_PL)
 	for s in $(COSIM_SEEDS); do \
 	    $(NICE) $(TB_HIST4) --banks 4 --seed $$s || exit 1; \
 	    $(NICE) $(TB_HIST1) --banks 1 --seed $$s || exit 1; \
@@ -253,6 +279,53 @@ cosim: $(TB_CORE) $(TB_HIST4) $(TB_HIST1) $(TB_KS10) $(TB_KS10_LOAD) $(KS10_CASE
 	    $(NICE) $$t --fuzz $$(( $(KS10_FUZZ_RUNS) + 1 )) --runs $(KS10_FUZZ_RUNS) \
 	        --limit $(KS10_FUZZ_LIMIT) --min-cycles $(KS10_FUZZ_MIN) || exit 1; \
 	done
+	$(MAKE) --no-print-directory cosim-sys-quick
+
+# The system of step R1c on its Verilator model, in each build: the
+# selftest of the register block (2 seeds), then sessions of ks10-pl
+# (docs/pl-core.md, step R1c), each from a new power on: all cases at full
+# speed; every eighth case in step mode, also after a load of the control
+# RAM and with 5 wait clocks of the memory; each scope case; and the I/O
+# case as a normal case, which must fail.
+SYS_RUN = $(NICE) $(abspath $(KS10_PL)) cases --sim
+SYS_LOG = $(BUILD_DIR)/tb/ks10/sys.log
+cosim-sys-quick: $(TB_KS10_SYS) $(KS10_PL) $(KS10_CASES)
+	for t in $(TB_KS10_SYS); do \
+	    for s in 1 2; do $(NICE) $$t --selftest --seed $$s --cases $(KS10_CASES) || exit 1; done; \
+	    $(SYS_RUN) $$t --passes fast > $(SYS_LOG) || { tail -n 20 $(SYS_LOG); exit 1; }; \
+	    tail -n 2 $(SYS_LOG); \
+	    $(SYS_RUN) $$t --passes step --quick > $(SYS_LOG) || { tail -n 20 $(SYS_LOG); exit 1; }; \
+	    tail -n 2 $(SYS_LOG); \
+	    $(SYS_RUN) $$t --quick --load-cram > $(SYS_LOG) || { tail -n 20 $(SYS_LOG); exit 1; }; \
+	    tail -n 1 $(SYS_LOG); \
+	    $(SYS_RUN) $$t --quick --mem-wait 5 > $(SYS_LOG) || { tail -n 20 $(SYS_LOG); exit 1; }; \
+	    tail -n 1 $(SYS_LOG); \
+	    for sc in IORDI WRHSB; do \
+	        $(SYS_RUN) $$t --quick --scope-case $$sc > $(SYS_LOG) || { tail -n 20 $(SYS_LOG); exit 1; }; \
+	        tail -n 1 $(SYS_LOG); \
+	    done; \
+	    if $(SYS_RUN) $$t --passes fast --count 0 --scope-as-normal IORDI > $(SYS_LOG) 2>&1; then \
+	        echo "cosim: ks10-pl passes a session that ends as NOT RUN"; exit 1; fi; \
+	    grep -q "^NOT RUN \[IORDI\]" $(SYS_LOG) || { tail -n 5 $(SYS_LOG); exit 1; }; \
+	done
+
+# The full sessions of ks10-pl on the Verilator model of each build of the
+# bitstreams: both passes over all cases, with 0 and 5 wait clocks of the
+# memory, and after a load of the control RAM. The output of a session is
+# the expected text of the same session on the board:
+# build/tb/ks10/sys-c<CYCLE_CLOCKS>_f<FILL>-w<WAIT>.txt and -load.txt.
+cosim-sys: $(TB_KS10_SYS) $(KS10_PL)
+	for t in $(TB_KS10_SYS); do \
+	    b=$${t##*tb_ks10_sys_}; \
+	    for w in 0 5; do \
+	        o=$(BUILD_DIR)/tb/ks10/sys-$$b-w$$w.txt; \
+	        $(SYS_RUN) $$t --mem-wait $$w > $$o || { tail -n 20 $$o; exit 1; }; \
+	        tail -n 1 $$o; \
+	    done; \
+	    o=$(BUILD_DIR)/tb/ks10/sys-$$b-load.txt; \
+	    $(SYS_RUN) $$t --load-cram > $$o || { tail -n 20 $$o; exit 1; }; \
+	    tail -n 1 $$o; \
+	done
 
 # A longer run of random microwords (see KS10_FUZZ_CAMPAIGN).
 cosim-fuzz: $(TB_KS10_LOAD)
@@ -264,13 +337,15 @@ cosim-fuzz: $(TB_KS10_LOAD)
 # SymbiYosys tasks: proof and reachability, each with a limit of 600 s
 # (the timeout option of the .sby file). A timeout is not a pass. All modules
 # run; the exit status is 1 if a task of any module did not pass.
-# MODULE selects one of: gen regs. Without MODULE, all run.
-FORMAL_MODULES = gen regs
+# MODULE selects one of: gen regs ks10_regs. Without MODULE, all run. The
+# file is tb/memprobe/<MODULE>.sby or tb/ks10/<MODULE>.sby.
+FORMAL_MODULES = gen regs ks10_regs
 formal:
 	@mkdir -p $(CURDIR)/$(BUILD_DIR)/formal
 	@fail=0; for m in $(or $(MODULE),$(FORMAL_MODULES)); do \
 	    log=$(CURDIR)/$(BUILD_DIR)/formal/$$m.log; \
-	    (cd tb/memprobe && $(NICE) sby -f --prefix $(CURDIR)/$(BUILD_DIR)/formal/$$m $$m.sby) \
+	    dir=tb/memprobe; test -f $$dir/$$m.sby || dir=tb/ks10; \
+	    (cd $$dir && $(NICE) sby -f --prefix $(CURDIR)/$(BUILD_DIR)/formal/$$m $$m.sby) \
 	        > $$log 2>&1; rc=$$?; \
 	    grep -E "DONE \(" $$log | sed "s/^/$$m: /"; \
 	    if [ $$rc -ne 0 ]; then echo "$$m: sby exit status $$rc, see $$log"; fail=1; fi; \
@@ -281,7 +356,9 @@ formal:
 # lines that match it (the code of a new behaviour). A module of rtl/ks10
 # needs the case file and the library of the C interface.
 MUTANTS ?= 20
-mutate: $(if $(filter ks10_%,$(MODULE)),$(KS10_CASES) $(CAPI_LIB))
+KS10_SYS_MODULES = ks10_regs ks10_gmem ks10_sig ks10_sys
+mutate: $(if $(filter ks10_%,$(MODULE)),$(KS10_CASES) $(CAPI_LIB)) \
+        $(if $(filter $(KS10_SYS_MODULES),$(MODULE)),$(KS10_PL))
 	$(PYTHON) tb/mutate.py --module $(MODULE) --count $(MUTANTS) $(if $(MATCH),--match '$(MATCH)')
 
 # Vivado builds of rtl/memprobe. The design is checked at 100 MHz; the other
@@ -289,11 +366,27 @@ mutate: $(if $(filter ks10_%,$(MODULE)),$(KS10_CASES) $(CAPI_LIB))
 # meet timing, record it, do not change the design for it. Set VIVADO if
 # vivado is not in PATH. Read build/fpga/memprobe-<MHz>/timing.rpt after it.
 SYNTH_CLOCKS ?= 100
-synth:
+synth: synth-memprobe synth-ks10
+
+synth-memprobe:
 	@for c in $(SYNTH_CLOCKS); do \
 	    echo "memprobe $$c MHz:"; \
 	    CLK_MHZ=$$c OUT=$(CURDIR)/$(BUILD_DIR)/fpga/memprobe-$$c sh fpga/memprobe/build.sh || exit 1; \
 	done
+
+# Vivado builds of the system of step R1c (fpga/ks10, docs/pl-core.md): one
+# build for each value of CYCLE_CLOCKS in KS10_SYNTH_CLOCKS and each fill in
+# KS10_SYNTH_FILLS, into build/fpga/ks10-c<CYCLE_CLOCKS>-f<FILL>/. A build
+# that misses timing has no bitstream; the loop goes on, and the target
+# fails at the end. Read timing.rpt, exceptions.rpt and state_cells.txt of
+# each build.
+KS10_SYNTH_CLOCKS ?= 4 3 2
+KS10_SYNTH_FILLS ?= 0000000000 a5a5a5a5a5
+synth-ks10:
+	@fail=0; for n in $(KS10_SYNTH_CLOCKS); do for f in $(KS10_SYNTH_FILLS); do \
+	    echo "ks10, $$n clocks, fill $$f:"; \
+	    CYCLE_CLOCKS=$$n FILL=$$f OUT=$(CURDIR)/$(BUILD_DIR)/fpga/ks10-c$$n-f$$f sh fpga/ks10/build.sh || fail=1; \
+	done; done; exit $$fail
 
 # The timing experiment of the microcycle (docs/pl-core.md, step R1a): one
 # build for each number of clocks in a microcycle.

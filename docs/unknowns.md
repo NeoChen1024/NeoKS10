@@ -224,7 +224,13 @@ then, the model takes each value as a parameter, or stops.
   ([`pl-core.md`](pl-core.md), decision 13, "Timing experiment"). Since
   step R1b, the copy of the 2901 function with D = 0 puts two sums in
   series on the paths of the D input and of the `RAMADR` 7 address
-  (decision 5).
+  (decision 5). The system of step R1c misses 3 clocks by 1.35 ns on
+  such a path **[measured]**; its board build uses 4 clocks
+  ([`pl-core.md`](pl-core.md), decision 25, "Step R1c").
+- **Design open.** The read of the control RAM in the clock of a write of
+  the PS to the same word: Verilator does not model it. The design does
+  not use the value ([`pl-core.md`](pl-core.md), decision 22); the run
+  on the board covers it.
 - **Answer not found.** The miss rate of the PL cache for the workloads
   other than the ITS boot (Part A of
   [`mem-path-experiment.md`](mem-path-experiment.md); the boot is A1).

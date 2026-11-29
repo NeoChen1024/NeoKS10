@@ -593,15 +593,17 @@ pub mod memprobe {
     };
 }
 
-/// The first processor core in the PL: the KS10 data path with the ITS microcode (docs/pl-core.md). The devices, the console and the operator console stay on the PS (neoks10). Version 1 is a design: no logic exists yet. The registers follow docs/pl-core.md, "Registers"; the core writes the stop record at a stop, and the PS reads it in one pass (docs/pl-core.md, "Stop cost").
+/// The first processor core in the PL: the KS10 data path with the ITS microcode (docs/pl-core.md). Version 2: the R1 core of step R1c, with the guest memory in block RAM (docs/pl-core.md, "Step R1c"). The registers of the later steps are in docs/pl-core.md, "Registers".
 ///
-/// Words of 36 bits: A guest word takes two registers or two memory words. The register _LO has DEC bits 4 to 35 in bits 31:0; the register _HI has DEC bits 0 to 3 in bits 3:0. A read of _LO latches _HI, so that the PS reads a word that the core changes in one piece. A write of _HI after _LO stores the word.
+/// Words of 36 bits: A guest word takes two registers or two memory words. The register _LO (or the word 2n) has DEC bits 4 to 35 in bits 31:0; the register _HI (or the word 2n + 1) has DEC bits 0 to 3 in bits 3:0. A value of 40 bits (ALU_REGS) has bits 39:32 in bits 7:0 of the second word. For a write, the first word goes to a staging register, and the write of the second word stores the value. The registers of the state have no latch: the PS reads them only while STATUS.RUNNING is 0.
 ///
-/// Values of 64 bits: A 64-bit value takes two registers: _LO with bits 31:0, _HI with bits 63:32. A read of _LO latches _HI. A write of _HI after _LO stores the value.
+/// Values of 64 bits: A 64-bit value (MICROCYCLES, TICKS, INSTRUCTIONS, RUN_CLOCKS) takes two registers: _LO with bits 31:0, _HI with bits 63:32. A read of _LO latches _HI into a hold register of that value, and a read of _HI gives the hold register. These values can be read while the core runs.
 ///
-/// Writes while the core runs: The registers of the state of the core (TIME, INSTRUCTIONS, the console word, the memories) take a write only while STATUS.RUNNING is 0. A write while the core runs is lost and sets STATUS.BAD_WRITE.
+/// Writes while the core runs: A write of a register of the state, of a memory word, or of CTRL.RUN, STEP or TICK while STATUS.RUNNING is 1 or a microcycle is in progress is lost and sets STATUS.BAD_WRITE. An accepted RUN or STEP clears BAD_WRITE. CTRL.STOP and CTRL.HALT_NOW are always accepted. A read while the core runs gets an answer; the value of a register of the state or of a memory word is then not defined.
 ///
-/// Addresses: An address of a guest word is a physical address of 22 bits (bits 14 to 35 of the address of the KS10 bus). The memory has MEM_WORDS words; a larger address is nonexistent memory.
+/// Other offsets: An offset that this block does not name reads 0, and a write to it does nothing. The block answers each request (docs/pl-interface.md of the board repository, rule 3).
+///
+/// Field forms: The fields of the state registers (S_*) have the forms of the fields of ks10_ucycle in spec/capi.toml. Each description names the field of ks10_ucycle.
 pub mod ks10 {
     use crate::{Field, Mem, Reg};
 
@@ -610,11 +612,7 @@ pub mod ks10 {
     /// Value of the ID register.
     pub const ID_VALUE: u32 = 0x4b53_3130;
     /// Version of the register map.
-    pub const VERSION_VALUE: u32 = 1;
-    /// Bus address of the HP memory. The first 4 MiB of the reserved region of the board interface (docs/pl-interface.md of https://github.com/NeoChen1024/PYNQ-Z2, tag pl-interface-v1): 512 Ki words of 8 bytes (docs/memory-word.md).
-    pub const HP_BASE: u32 = 0x1f00_0000;
-    /// Size of the HP memory in bytes.
-    pub const HP_SIZE: u32 = 0x0040_0000;
+    pub const VERSION_VALUE: u32 = 2;
 
     /// Constant. Identifies the design. Read it before any other register. Access: ro.
     pub const ID: Reg = Reg {
@@ -625,7 +623,7 @@ pub mod ks10 {
     /// Version of this register map. Access: ro.
     pub const VERSION: Reg = Reg {
         offset: 0x004,
-        reset: 0x0000_0001,
+        reset: 0x0000_0002,
     };
 
     /// The first 8 hexadecimal digits of the git commit of the build. Access: ro.
@@ -640,151 +638,79 @@ pub mod ks10 {
         reset: 0x0000_0000,
     };
 
-    /// Commands. Write 1 to a bit. Access: wo.
+    /// Commands. Write 1 to one bit. Access: wo.
     pub const CTRL: Reg = Reg {
         offset: 0x010,
         reset: 0x0000_0000,
     };
 
-    /// Interrupt enable. The interrupt is IRQF2P\[0\], high while an enabled cause is 1. The PS polls while the guest runs, and enables the interrupt for a long wait (docs/pl-core.md, "Stop cost"). Access: rw.
+    /// Interrupt enable. The interrupt is IRQF2P\[0\], high while an enabled cause is 1. Access: rw.
     pub const IRQ_EN: Reg = Reg {
         offset: 0x014,
         reset: 0x0000_0000,
     };
 
-    /// The CRA diagnostic address: the address of the next microword after CRAM_RESET (EK-OKS10-TM-002 5.4.6). Access: rw.
-    pub const DIAG_ADDRESS: Reg = Reg {
-        offset: 0x018,
+    /// Bits 31:0 of the parameter FILL of the core: the fill of the model (Machine::new). Access: ro.
+    pub const FILL_LO: Reg = Reg {
+        offset: 0x020,
         reset: 0x0000_0000,
     };
 
-    /// The source of the 1 ms ticks of the core (docs/pl-core.md, "Determinism"). Access: rw.
-    pub const TICK_MODE: Reg = Reg {
-        offset: 0x01c,
+    /// Bits 39:32 of FILL in bits 7:0. Access: ro.
+    pub const FILL_HI: Reg = Reg {
+        offset: 0x024,
+        reset: 0x0000_0000,
+    };
+
+    /// The microcycles of one CTRL.RUN; 0: no limit. The core stops with CAUSE LIMIT after that many. Access: rw.
+    pub const RUN_LIMIT: Reg = Reg {
+        offset: 0x028,
+        reset: 0x0000_0000,
+    };
+
+    /// Extra clocks before each answer of the guest memory. Access: rw.
+    pub const MEM_WAIT: Reg = Reg {
+        offset: 0x02c,
+        reset: 0x0000_0000,
+    };
+
+    /// The program flags (ks10_ucycle.flags, the form of ks10_uop_set_flags). A write sets them (docs/pl-core.md, decision 17). Access: rw.
+    pub const FLAGS: Reg = Reg {
+        offset: 0x030,
+        reset: 0x0000_0000,
+    };
+
+    /// The signature of all microcycles from power on (docs/pl-core.md, decision 23; the table signature of spec/capi.toml). Access: ro.
+    pub const SIGNATURE: Reg = Reg {
+        offset: 0x034,
         reset: 0x0000_0000,
     };
 
     /// The state of the core, and the cause of the last stop. Access: ro.
     pub const STATUS: Reg = Reg {
         offset: 0x040,
-        reset: 0x0000_0000,
+        reset: 0x0000_0024,
     };
 
-    /// The device time, bits 31:0: the instruction count plus the time with the clock stopped (docs/pl-core.md, decision 7). Access: rw.
-    pub const TIME_LO: Reg = Reg {
-        offset: 0x044,
-        reset: 0x0000_0000,
-    };
-
-    /// The device time, bits 63:32. Access: rw.
-    pub const TIME_HI: Reg = Reg {
-        offset: 0x048,
-        reset: 0x0000_0000,
-    };
-
-    /// The completed instructions (the SPEC/NICOND words), bits 31:0. Access: rw.
+    /// The completed instructions (ks10_ucycle.instructions), bits 31:0. Access: ro.
     pub const INSTRUCTIONS_LO: Reg = Reg {
         offset: 0x04c,
         reset: 0x0000_0000,
     };
 
-    /// The completed instructions, bits 63:32. Access: rw.
+    /// The completed instructions, bits 63:32. Access: ro.
     pub const INSTRUCTIONS_HI: Reg = Reg {
         offset: 0x050,
         reset: 0x0000_0000,
     };
 
-    /// The I/O cycle of a stop with CAUSE IO_READ, IO_WRITE, WRU or VECTOR. Access: ro.
-    pub const IO_REQUEST: Reg = Reg {
-        offset: 0x054,
-        reset: 0x0000_0000,
-    };
-
-    /// IO_WRITE: the word that the processor writes, DEC bits 4 to 35. Access: ro.
-    pub const IO_DATA_LO: Reg = Reg {
-        offset: 0x058,
-        reset: 0x0000_0000,
-    };
-
-    /// IO_WRITE: DEC bits 0 to 3 of the word. Access: ro.
-    pub const IO_DATA_HI: Reg = Reg {
-        offset: 0x05c,
-        reset: 0x0000_0000,
-    };
-
-    /// IO_READ, WRU, VECTOR: the word of the answer, DEC bits 4 to 35. Access: rw.
-    pub const IO_REPLY_LO: Reg = Reg {
-        offset: 0x060,
-        reset: 0x0000_0000,
-    };
-
-    /// The answer: DEC bits 0 to 3 of the word, and the bus timing in microcycles. The function of ks10-machine that the model uses gives the values (docs/pl-core.md, "Run loop"). Access: rw.
-    pub const IO_REPLY_HI: Reg = Reg {
-        offset: 0x064,
-        reset: 0x0000_0000,
-    };
-
-    /// The bus request lines of the devices (Io::requests): the core latches them at each microcycle, as DPEB E167 does. Access: rw.
-    pub const BUS_REQ: Reg = Reg {
-        offset: 0x068,
-        reset: 0x0000_0000,
-    };
-
-    /// The 8080 interrupts the KS10 (CSL4 INT 10): APR flag 31. Access: wo.
-    pub const INT10: Reg = Reg {
-        offset: 0x06c,
-        reset: 0x0000_0000,
-    };
-
-    /// The inputs of the console board to the processor (docs/pl-core.md, decision 10; the Csl structure of the model). Access: rw.
+    /// The inputs of the console board to the processor (docs/pl-core.md, decision 10; ks10_ucycle.csl bits 0 to 6). Access: rw.
     pub const CSL: Reg = Reg {
         offset: 0x070,
         reset: 0x0000_0000,
     };
 
-    /// The console instruction register (I/O address 0,,200000), DEC bits 4 to 35. Access: rw.
-    pub const CSL_DATA_LO: Reg = Reg {
-        offset: 0x074,
-        reset: 0x0000_0000,
-    };
-
-    /// The console instruction register, DEC bits 0 to 3. Access: rw.
-    pub const CSL_DATA_HI: Reg = Reg {
-        offset: 0x078,
-        reset: 0x0000_0000,
-    };
-
-    /// The core stops when TIME reaches DEADLINE (CAUSE DEADLINE), bits 31:0. Access: rw.
-    pub const DEADLINE_LO: Reg = Reg {
-        offset: 0x080,
-        reset: 0x0000_0000,
-    };
-
-    /// DEADLINE, bits 63:32. Access: rw.
-    pub const DEADLINE_HI: Reg = Reg {
-        offset: 0x084,
-        reset: 0x0000_0000,
-    };
-
-    /// Units of device time in one millisecond of the 1 ms clock (Machine::per_ms of the model). Access: rw.
-    pub const PER_MS: Reg = Reg {
-        offset: 0x088,
-        reset: 0x0000_03e8,
-    };
-
-    /// The device time of the last 1 ms tick, bits 31:0. Access: rw.
-    pub const LAST_TICK_LO: Reg = Reg {
-        offset: 0x08c,
-        reset: 0x0000_0000,
-    };
-
-    /// The device time of the last 1 ms tick, bits 63:32. Access: rw.
-    pub const LAST_TICK_HI: Reg = Reg {
-        offset: 0x090,
-        reset: 0x0000_0000,
-    };
-
-    /// The microcycles since the load of the design, bits 31:0. Access: ro.
+    /// The microcycles from power on (ks10_ucycle.cycles), bits 31:0. Access: ro.
     pub const MICROCYCLES_LO: Reg = Reg {
         offset: 0x094,
         reset: 0x0000_0000,
@@ -796,7 +722,7 @@ pub mod ks10 {
         reset: 0x0000_0000,
     };
 
-    /// The ticks (2 + T of each microword, docs/pl-core.md, decision 2), bits 31:0. Access: ro.
+    /// The ticks from power on (ks10_ucycle.ticks), bits 31:0. Access: ro.
     pub const TICKS_LO: Reg = Reg {
         offset: 0x09c,
         reset: 0x0000_0000,
@@ -808,189 +734,141 @@ pub mod ks10 {
         reset: 0x0000_0000,
     };
 
-    /// A write of the processor to this word stops the core with CAUSE CTY at the next instruction boundary, so that the PS sees each change of word 32 (docs/pl-core.md, "Run loop"). Not a stop of the operator. Access: rw.
-    pub const CTY_WATCH: Reg = Reg {
-        offset: 0x0b0,
+    /// The clocks with STATUS.RUNNING 1 from power on, bits 31:0. Access: ro.
+    pub const RUN_CLOCKS_LO: Reg = Reg {
+        offset: 0x0a4,
         reset: 0x0000_0000,
     };
 
-    /// The breakpoint. A hit stops the core before the instruction (CAUSE BREAKPOINT). Access: rw.
-    pub const BREAKPOINT: Reg = Reg {
-        offset: 0x0c0,
+    /// The clocks with RUNNING 1, bits 63:32. Access: ro.
+    pub const RUN_CLOCKS_HI: Reg = Reg {
+        offset: 0x0a8,
         reset: 0x0000_0000,
     };
 
-    /// The watch address. A hit stops the core after the instruction (CAUSE WATCH). The references that match are those of docs/emulator.md, "Debug stops". Access: rw.
-    pub const WATCH: Reg = Reg {
-        offset: 0x0c4,
-        reset: 0x0000_0000,
-    };
-
-    /// The stop count, bits 31:0: the core stops before the instruction with this count (CAUSE STOP_COUNT). Access: rw.
-    pub const STOP_AT_LO: Reg = Reg {
-        offset: 0x0c8,
-        reset: 0x0000_0000,
-    };
-
-    /// The stop count, bits 62:32, and its enable. Access: rw.
-    pub const STOP_AT_HI: Reg = Reg {
-        offset: 0x0cc,
-        reset: 0x0000_0000,
-    };
-
-    /// The reference of the last stop of the operator. Access: ro.
-    pub const HIT: Reg = Reg {
-        offset: 0x0d0,
-        reset: 0x0000_0000,
-    };
-
-    /// The PC of the instruction of the last stop of the operator. Access: ro.
-    pub const HIT_PC: Reg = Reg {
-        offset: 0x0d4,
-        reset: 0x0000_0000,
-    };
-
-    /// The words of the guest memory. A reference to a larger address is nonexistent memory. Access: rw.
+    /// The words of the guest memory (GUEST). The core gets an answer without data for a larger address. Access: ro.
     pub const MEM_WORDS: Reg = Reg {
         offset: 0x100,
-        reset: 0x0008_0000,
+        reset: 0x0000_4000,
     };
 
-    /// Commands of the PL cache. Write 1 to a bit. Only while STATUS.RUNNING is 0. Access: wo.
-    pub const BRIDGE_CTRL: Reg = Reg {
-        offset: 0x104,
+    /// The microcode address and the stack counter. Access: ro.
+    pub const S_UPC: Reg = Reg {
+        offset: 0x300,
         reset: 0x0000_0000,
     };
 
-    /// The first word of BRIDGE_CTRL.INVALIDATE_RANGE. Access: rw.
-    pub const INVALIDATE_FIRST: Reg = Reg {
-        offset: 0x108,
+    /// ks10_ucycle.dp, DEC bits 4 to 35. Access: ro.
+    pub const S_DP_LO: Reg = Reg {
+        offset: 0x304,
         reset: 0x0000_0000,
     };
 
-    /// The number of words of BRIDGE_CTRL.INVALIDATE_RANGE. Access: rw.
-    pub const INVALIDATE_COUNT: Reg = Reg {
-        offset: 0x10c,
+    /// ks10_ucycle.dp, DEC bits 0 to 3. Access: ro.
+    pub const S_DP_HI: Reg = Reg {
+        offset: 0x308,
         reset: 0x0000_0000,
     };
 
-    /// Reads that the PL cache answered, bits 31:0. Access: ro.
-    pub const CACHE_HITS_LO: Reg = Reg {
-        offset: 0x110,
+    /// SC and FE. Access: ro.
+    pub const S_SC_FE: Reg = Reg {
+        offset: 0x30c,
         reset: 0x0000_0000,
     };
 
-    /// CACHE_HITS, bits 63:32. Access: ro.
-    pub const CACHE_HITS_HI: Reg = Reg {
-        offset: 0x114,
+    /// IR, XR and the AC blocks. Access: ro.
+    pub const S_IR_XR: Reg = Reg {
+        offset: 0x310,
         reset: 0x0000_0000,
     };
 
-    /// Reads that missed the PL cache, bits 31:0. Access: ro.
-    pub const CACHE_MISSES_LO: Reg = Reg {
-        offset: 0x118,
+    /// ks10_ucycle.vma, DEC bits 4 to 35. Access: ro.
+    pub const S_VMA_LO: Reg = Reg {
+        offset: 0x314,
         reset: 0x0000_0000,
     };
 
-    /// CACHE_MISSES, bits 63:32. Access: ro.
-    pub const CACHE_MISSES_HI: Reg = Reg {
-        offset: 0x11c,
+    /// ks10_ucycle.vma, DEC bits 0 to 3. Access: ro.
+    pub const S_VMA_HI: Reg = Reg {
+        offset: 0x318,
         reset: 0x0000_0000,
     };
 
-    /// Clocks in which the core waited for the memory bridge, bits 31:0. Access: ro.
-    pub const WAIT_CLOCKS_LO: Reg = Reg {
-        offset: 0x120,
+    /// The VMA flags and the cycle type. Access: ro.
+    pub const S_VMA_CYCLE: Reg = Reg {
+        offset: 0x31c,
         reset: 0x0000_0000,
     };
 
-    /// WAIT_CLOCKS, bits 63:32. Access: ro.
-    pub const WAIT_CLOCKS_HI: Reg = Reg {
-        offset: 0x124,
+    /// ks10_ucycle.mb, DEC bits 4 to 35. Access: ro.
+    pub const S_MB_LO: Reg = Reg {
+        offset: 0x320,
         reset: 0x0000_0000,
     };
 
-    /// The state of the memory status register of the KS10 (ks10_machine::memory::MemStatus). The core answers the I/O reads and writes of the guest at 0,,100000 from it. The PS reads and writes it for a checkpoint, and when its own read of the guest memory finds an error. Access: rw.
-    pub const MEMSTAT: Reg = Reg {
-        offset: 0x140,
-        reset: 0x0000_0010,
-    };
-
-    /// The address of the held error. Access: rw.
-    pub const MEMSTAT_ADDRESS: Reg = Reg {
-        offset: 0x144,
+    /// ks10_ucycle.mb, DEC bits 0 to 3. Access: ro.
+    pub const S_MB_HI: Reg = Reg {
+        offset: 0x324,
         reset: 0x0000_0000,
     };
 
-    /// The reads of the PL with one wrong bit (docs/memory-word.md, "Errors"). ECC_CTRL.CLEAR clears it. Access: ro.
-    pub const ECC_CORRECTED: Reg = Reg {
-        offset: 0x148,
+    /// ks10_ucycle.apr_enables, DEC bits 4 to 35. Access: ro.
+    pub const S_APR_EN_LO: Reg = Reg {
+        offset: 0x328,
         reset: 0x0000_0000,
     };
 
-    /// The reads of the PL with two wrong bits. Access: ro.
-    pub const ECC_UNCORRECTABLE: Reg = Reg {
-        offset: 0x14c,
+    /// ks10_ucycle.apr_enables, DEC bits 0 to 3. Access: ro.
+    pub const S_APR_EN_HI: Reg = Reg {
+        offset: 0x32c,
         reset: 0x0000_0000,
     };
 
-    /// The reads of the PL of a word with a reserved bit set (a format error). Access: ro.
-    pub const ECC_FORMAT: Reg = Reg {
-        offset: 0x150,
+    /// The APR flags and E603. Access: ro.
+    pub const S_APR: Reg = Reg {
+        offset: 0x330,
         reset: 0x0000_0000,
     };
 
-    /// The last event of the operator part: it holds the last event, not the first. Access: ro.
-    pub const ECC_LATCH: Reg = Reg {
-        offset: 0x154,
+    /// ks10_ucycle.pi, DEC bits 4 to 35. Access: ro.
+    pub const S_PI_LO: Reg = Reg {
+        offset: 0x334,
         reset: 0x0000_0000,
     };
 
-    /// The operator part of the ECC. Access: rw.
-    pub const ECC_CTRL: Reg = Reg {
-        offset: 0x158,
+    /// ks10_ucycle.pi, DEC bits 0 to 3. Access: ro.
+    pub const S_PI_HI: Reg = Reg {
+        offset: 0x338,
         reset: 0x0000_0000,
     };
 
-    /// The microcycles to the end of the NICOND word of the last instruction, bits 31:0. Access: ro.
-    pub const REC_CYCLES_LO: Reg = Reg {
-        offset: 0x180,
+    /// The writes of the last microcycle. Access: ro.
+    pub const S_LOG: Reg = Reg {
+        offset: 0x33c,
         reset: 0x0000_0000,
     };
 
-    /// REC_CYCLES, bits 63:32. Access: ro.
-    pub const REC_CYCLES_HI: Reg = Reg {
-        offset: 0x184,
+    /// The address of the main memory write of the last microcycle. Access: ro.
+    pub const S_MEM_ADDRESS: Reg = Reg {
+        offset: 0x340,
         reset: 0x0000_0000,
     };
 
-    /// The PC and the program flags after the last instruction. Access: ro.
-    pub const REC_PC_FLAGS: Reg = Reg {
-        offset: 0x188,
+    /// ks10_ucycle.ram_word, DEC bits 4 to 35. Access: ro.
+    pub const S_RAM_WORD_LO: Reg = Reg {
+        offset: 0x344,
         reset: 0x0000_0000,
     };
 
-    /// The memory writes of the processor since the record before, bits 31:0. Access: ro.
-    pub const REC_WRITES_LO: Reg = Reg {
-        offset: 0x18c,
+    /// ks10_ucycle.ram_word, DEC bits 0 to 3. Access: ro.
+    pub const S_RAM_WORD_HI: Reg = Reg {
+        offset: 0x348,
         reset: 0x0000_0000,
     };
 
-    /// REC_WRITES, bits 63:32. Access: ro.
-    pub const REC_WRITES_HI: Reg = Reg {
-        offset: 0x190,
-        reset: 0x0000_0000,
-    };
-
-    /// FNV-1a (64 bits) of the address and the word of each such write (spec/capi.toml), bits 31:0. Access: ro.
-    pub const REC_WRITE_HASH_LO: Reg = Reg {
-        offset: 0x194,
-        reset: 0x0000_0000,
-    };
-
-    /// REC_WRITE_HASH, bits 63:32. Access: ro.
-    pub const REC_WRITE_HASH_HI: Reg = Reg {
-        offset: 0x198,
+    /// The latches of the data path. Access: ro.
+    pub const S_LATCHES: Reg = Reg {
+        offset: 0x34c,
         reset: 0x0000_0000,
     };
 
@@ -1004,19 +882,19 @@ pub mod ks10 {
             width: 8,
         };
 
-        /// The words of the PL cache, as a power of 2 (14: 16 Ki words; docs/pl-core.md, decision 11). Access: ro.
+        /// The words of the PL cache, as a power of 2; 0: no PL cache. Access: ro.
         pub const CACHE_LOG2: Field = Field {
             lsb: 8,
             width: 5,
         };
 
-        /// The words of a line of the PL cache, as a power of 2. Access: ro.
+        /// The words of a line of the PL cache, as a power of 2; 0 without a PL cache. Access: ro.
         pub const LINE_LOG2: Field = Field {
             lsb: 13,
             width: 3,
         };
 
-        /// The ways of the PL cache. Access: ro.
+        /// The ways of the PL cache; 0 without a PL cache. Access: ro.
         pub const WAYS: Field = Field {
             lsb: 16,
             width: 2,
@@ -1028,9 +906,21 @@ pub mod ks10 {
             width: 5,
         };
 
-        /// 1: the memory bridge writes and checks the check bits of docs/memory-word.md. Access: ro.
+        /// 1: the guest memory has the check bits of docs/memory-word.md. Access: ro.
         pub const ECC: Field = Field {
             lsb: 25,
+            width: 1,
+        };
+
+        /// The clocks of a microcycle without memory waits (parameter CYCLE_CLOCKS, docs/pl-core.md, decision 13). Access: ro.
+        pub const CYCLE_CLOCKS: Field = Field {
+            lsb: 26,
+            width: 3,
+        };
+
+        /// 1: the guest memory is block RAM of the PL (GUEST), not the reserved region. Access: ro.
+        pub const MEM_BRAM: Field = Field {
+            lsb: 29,
             width: 1,
         };
     }
@@ -1039,33 +929,33 @@ pub mod ks10 {
     pub mod ctrl {
         use super::Field;
 
-        /// The clock of the core runs. STATUS.CAUSE becomes NONE. After a stop for an I/O cycle, write IO_REPLY first. Access: wo.
+        /// Run microcycles until a stop condition (STATUS.CAUSE). Accepted only while RUNNING is 0. Access: wo.
         pub const RUN: Field = Field {
             lsb: 0,
             width: 1,
         };
 
-        /// Stop at the next instruction boundary (the end of the SPEC/NICOND word), or in the halt loop. CAUSE OPERATOR. Access: wo.
+        /// Stop at the end of the next SPEC/NICOND word, or of a microcycle in the halt loop. CAUSE OPERATOR. Access: wo.
         pub const STOP: Field = Field {
             lsb: 1,
             width: 1,
         };
 
-        /// Run one microcycle, then stop with CAUSE STEP. Access: wo.
+        /// Run one microcycle, then stop with CAUSE STEP (or the cause of a stop condition of that microcycle). Access: wo.
         pub const STEP: Field = Field {
             lsb: 2,
             width: 1,
         };
 
-        /// CRA/M RESET: clear the microinstruction register (EK-OKS10-TM-002 5.4.6). Access: wo.
-        pub const CRAM_RESET: Field = Field {
-            lsb: 3,
+        /// One 1 ms tick of the timer (DPMC E1), as Machine::millisecond of the model. Access: wo.
+        pub const TICK: Field = Field {
+            lsb: 5,
             width: 1,
         };
 
-        /// DP RESET: clear the APR flags (MP00540 DPMA, DPMB). Access: wo.
-        pub const DP_RESET: Field = Field {
-            lsb: 4,
+        /// Stop at the end of the microcycle in progress, or at once if none is in progress. CAUSE OPERATOR. Access: wo.
+        pub const HALT_NOW: Field = Field {
+            lsb: 6,
             width: 1,
         };
     }
@@ -1081,73 +971,84 @@ pub mod ks10 {
         };
     }
 
-    /// Fields of [`DIAG_ADDRESS`].
-    pub mod diag_address {
+    /// Fields of [`MEM_WAIT`].
+    pub mod mem_wait {
         use super::Field;
 
-        /// A control RAM address. Access: rw.
-        pub const ADDRESS: Field = Field {
+        /// The extra clocks. Access: rw.
+        pub const WAIT: Field = Field {
             lsb: 0,
-            width: 12,
+            width: 4,
         };
     }
 
-    /// Fields of [`TICK_MODE`].
-    pub mod tick_mode {
+    /// Fields of [`FLAGS`].
+    pub mod flags {
         use super::Field;
 
-        /// DEVICE: from the device time, at each PER_MS units after LAST_TICK. WALL: from a timer of the PL, each 1 ms. OFF: none. Access: rw.
-        pub const MODE: Field = Field {
+        /// The flags as the left half of a PC word. Access: rw.
+        pub const VALUE: Field = Field {
             lsb: 0,
-            width: 2,
+            width: 18,
         };
-
-        /// Values of [`MODE`].
-        pub mod mode {
-            pub const DEVICE: u32 = 0;
-            pub const WALL: u32 = 1;
-            pub const OFF: u32 = 2;
-        }
     }
 
     /// Fields of [`STATUS`].
     pub mod status {
         use super::Field;
 
-        /// 1: the clock of the core runs. Access: ro.
+        /// 1: the core runs microcycles (CTRL.RUN or CTRL.STEP). Access: ro.
         pub const RUNNING: Field = Field {
             lsb: 0,
             width: 1,
         };
 
-        /// HALT LOOP of the console (CSL4 E161): the microcode is in the halt loop. Access: ro.
+        /// HALT LOOP of the console (ks10_ucycle.csl bit 7): the microcode is in the halt loop. Access: ro.
         pub const HALT_LOOP: Field = Field {
             lsb: 1,
             width: 1,
         };
 
-        /// 1: the write queue of the memory bridge is empty and each write has its response. The PS reaches the guest memory only with RUNNING 0 and QUEUE_EMPTY 1. Access: ro.
+        /// 1: no write of the core to the guest memory waits. Always 1 in version 2. Access: ro.
         pub const QUEUE_EMPTY: Field = Field {
             lsb: 2,
             width: 1,
         };
 
-        /// An AXI transfer of the memory bridge got an error response. The core stopped with CAUSE BUS_ERROR. Access: ro.
+        /// An error of the memory bridge. Always 0 in version 2. Access: ro.
         pub const BUS_ERROR: Field = Field {
             lsb: 3,
             width: 1,
         };
 
-        /// A write of a register of the state while the core ran. Cleared by CTRL.RUN. Access: ro.
+        /// A write was lost because the core ran (note "Writes while the core runs"). An accepted RUN or STEP clears it. Access: ro.
         pub const BAD_WRITE: Field = Field {
             lsb: 4,
             width: 1,
         };
 
-        /// Why the core stopped. IO_READ, IO_WRITE, WRU and VECTOR: an I/O cycle of the processor, in IO_REQUEST and IO_DATA; the PS answers in IO_REPLY. DEADLINE: TIME reached DEADLINE. DOORBELL: the processor set APR flag 25. CTY: a write of the processor to the word of CTY_WATCH. BREAKPOINT, WATCH, STOP_COUNT: the stops of the operator, in HIT. HALT: the microcode entered the halt loop with CONTINUE 0. OPERATOR: CTRL.STOP. STEP: CTRL.STEP. BUS_ERROR: STATUS.BUS_ERROR. ECC: an event of the memory controller while ECC_STOP is 1 (a test). Access: ro.
+        /// 1 from the configuration of the PL until the first microcycle or the first accepted write of the state. A PL reset does not set it. Access: ro.
+        pub const FRESH: Field = Field {
+            lsb: 5,
+            width: 1,
+        };
+
+        /// A microcycle of the last run asked the guest memory for a word at 2000000 (octal) or above. Access: ro.
+        pub const NXM: Field = Field {
+            lsb: 6,
+            width: 1,
+        };
+
+        /// Why the core stopped. HALT: HALT LOOP went from 0 to 1 in the microcycle. OPERATOR: CTRL.STOP or CTRL.HALT_NOW. STEP: the microcycle of CTRL.STEP. LIMIT: RUN_LIMIT. SCOPE: a microcycle left the scope of step R1 (SCOPE). The other values are those of the later steps (docs/pl-core.md, "Registers"). Access: ro.
         pub const CAUSE: Field = Field {
             lsb: 8,
             width: 5,
+        };
+
+        /// The last run left the scope of step R1. Bits 0 to 4: the scope bits of the core (bit 0 paging, 1 I/O, 2 a nonexistent address, 3 the doorbell, 4 PF DISP with paging). Bit 5: a word at MEM_WORDS or above, below 2000000 (octal). Access: ro.
+        pub const SCOPE: Field = Field {
+            lsb: 16,
+            width: 6,
         };
 
         /// Values of [`CAUSE`].
@@ -1168,87 +1069,9 @@ pub mod ks10 {
             pub const STEP: u32 = 13;
             pub const BUS_ERROR: u32 = 14;
             pub const ECC: u32 = 15;
+            pub const LIMIT: u32 = 16;
+            pub const SCOPE: u32 = 17;
         }
-    }
-
-    /// Fields of [`IO_REQUEST`].
-    pub mod io_request {
-        use super::Field;
-
-        /// The I/O address: the controller in bits 21:18, the register in bits 17:0. Access: ro.
-        pub const ADDRESS: Field = Field {
-            lsb: 0,
-            width: 22,
-        };
-
-        /// I/O BYTE: a byte reference. Access: ro.
-        pub const BYTE: Field = Field {
-            lsb: 22,
-            width: 1,
-        };
-
-        /// WRU and VECTOR: the PI level. Access: ro.
-        pub const LEVEL: Field = Field {
-            lsb: 24,
-            width: 3,
-        };
-    }
-
-    /// Fields of [`IO_REPLY_HI`].
-    pub mod io_reply_hi {
-        use super::Field;
-
-        /// DEC bits 0 to 3 of the word. Access: rw.
-        pub const DATA_HI: Field = Field {
-            lsb: 0,
-            width: 4,
-        };
-
-        /// 1: a controller answers. 0: no device; the microcode gives the page fail of a nonexistent I/O register. Access: rw.
-        pub const ANSWER: Field = Field {
-            lsb: 4,
-            width: 1,
-        };
-
-        /// The data comes with I/O DATA CYCLE, not DATA CYCLE. Access: rw.
-        pub const IO_DATA_CYCLE: Field = Field {
-            lsb: 5,
-            width: 1,
-        };
-
-        /// The microcycles of I/O BUSY. Access: rw.
-        pub const BUSY: Field = Field {
-            lsb: 8,
-            width: 8,
-        };
-
-        /// The microcycles to the data cycle of a read. Access: rw.
-        pub const DATA_AT: Field = Field {
-            lsb: 16,
-            width: 8,
-        };
-    }
-
-    /// Fields of [`BUS_REQ`].
-    pub mod bus_req {
-        use super::Field;
-
-        /// Bit 6 is PI level 1, bit 0 is PI level 7 (ks10_machine::unibus::level_bit). Access: rw.
-        pub const LINES: Field = Field {
-            lsb: 0,
-            width: 7,
-        };
-    }
-
-    /// Fields of [`INT10`].
-    pub mod int10 {
-        use super::Field;
-
-        /// Write 1: preset APR flag 31. Access: wo.
-        pub const SET: Field = Field {
-            lsb: 0,
-            width: 1,
-        };
     }
 
     /// Fields of [`CSL`].
@@ -1298,325 +1121,175 @@ pub mod ks10 {
         };
     }
 
-    /// Fields of [`CTY_WATCH`].
-    pub mod cty_watch {
+    /// Fields of [`S_UPC`].
+    pub mod s_upc {
         use super::Field;
 
-        /// The physical address of the word. Access: rw.
-        pub const ADDRESS: Field = Field {
+        /// ks10_ucycle.upc. Access: ro.
+        pub const UPC: Field = Field {
             lsb: 0,
-            width: 22,
+            width: 12,
         };
 
-        /// 1: the comparison is on. Access: rw.
-        pub const ENABLE: Field = Field {
-            lsb: 31,
-            width: 1,
-        };
-    }
-
-    /// Fields of [`BREAKPOINT`].
-    pub mod breakpoint {
-        use super::Field;
-
-        /// PHYS: the physical address of a fetch. EXEC, USER: the PC (bits 17:0) in that mode. Access: rw.
-        pub const ADDRESS: Field = Field {
-            lsb: 0,
-            width: 22,
-        };
-
-        /// The kind of the address. Access: rw.
-        pub const KIND: Field = Field {
-            lsb: 24,
-            width: 2,
-        };
-
-        /// 1: the breakpoint is on. Access: rw.
-        pub const ENABLE: Field = Field {
-            lsb: 31,
-            width: 1,
-        };
-
-        /// Values of [`KIND`].
-        pub mod kind {
-            pub const PHYS: u32 = 0;
-            pub const EXEC: u32 = 1;
-            pub const USER: u32 = 2;
-        }
-    }
-
-    /// Fields of [`WATCH`].
-    pub mod watch {
-        use super::Field;
-
-        /// The physical address. Access: rw.
-        pub const ADDRESS: Field = Field {
-            lsb: 0,
-            width: 22,
-        };
-
-        /// 1: a read matches. Access: rw.
-        pub const READ: Field = Field {
-            lsb: 24,
-            width: 1,
-        };
-
-        /// 1: a write matches. Access: rw.
-        pub const WRITE: Field = Field {
-            lsb: 25,
-            width: 1,
-        };
-
-        /// 1: the watch is on. Access: rw.
-        pub const ENABLE: Field = Field {
-            lsb: 31,
-            width: 1,
-        };
-    }
-
-    /// Fields of [`STOP_AT_HI`].
-    pub mod stop_at_hi {
-        use super::Field;
-
-        /// Bits 62:32 of the count. Access: rw.
-        pub const COUNT_HI: Field = Field {
-            lsb: 0,
-            width: 31,
-        };
-
-        /// 1: the stop count is on. The core clears it at the stop. Access: rw.
-        pub const ENABLE: Field = Field {
-            lsb: 31,
-            width: 1,
-        };
-    }
-
-    /// Fields of [`HIT`].
-    pub mod hit {
-        use super::Field;
-
-        /// The physical address of the reference. Access: ro.
-        pub const ADDRESS: Field = Field {
-            lsb: 0,
-            width: 22,
-        };
-
-        /// The kind of the reference. Access: ro.
-        pub const KIND: Field = Field {
-            lsb: 24,
-            width: 2,
-        };
-
-        /// Values of [`KIND`].
-        pub mod kind {
-            pub const FETCH: u32 = 0;
-            pub const READ: u32 = 1;
-            pub const WRITE: u32 = 2;
-        }
-    }
-
-    /// Fields of [`HIT_PC`].
-    pub mod hit_pc {
-        use super::Field;
-
-        /// The PC. Access: ro.
-        pub const PC: Field = Field {
-            lsb: 0,
-            width: 18,
-        };
-
-        /// 1: user mode. Access: ro.
-        pub const USER: Field = Field {
-            lsb: 18,
-            width: 1,
-        };
-    }
-
-    /// Fields of [`BRIDGE_CTRL`].
-    pub mod bridge_ctrl {
-        use super::Field;
-
-        /// Invalidate each line. Access: wo.
-        pub const INVALIDATE_ALL: Field = Field {
-            lsb: 0,
-            width: 1,
-        };
-
-        /// Invalidate the lines of the words INVALIDATE_FIRST to INVALIDATE_FIRST + INVALIDATE_COUNT - 1: the words that the PS wrote. Access: wo.
-        pub const INVALIDATE_RANGE: Field = Field {
-            lsb: 1,
-            width: 1,
-        };
-    }
-
-    /// Fields of [`MEMSTAT`].
-    pub mod memstat {
-        use super::Field;
-
-        /// ERROR HOLD. Access: rw.
-        pub const HOLD: Field = Field {
-            lsb: 0,
-            width: 1,
-        };
-
-        /// BAD DATA of the held error. Access: rw.
-        pub const BAD: Field = Field {
-            lsb: 1,
-            width: 1,
-        };
-
-        /// PAR ERR. Access: rw.
-        pub const PAR: Field = Field {
-            lsb: 2,
-            width: 1,
-        };
-
-        /// ECC OFF. Access: rw.
-        pub const ECC_OFF: Field = Field {
-            lsb: 3,
-            width: 1,
-        };
-
-        /// POWER FAILED: 1 after power on. Access: rw.
-        pub const POWER_FAILED: Field = Field {
-            lsb: 4,
-            width: 1,
-        };
-
-        /// The force check bits, in the order of spec/ecc.toml. Access: rw.
-        pub const FORCE: Field = Field {
-            lsb: 8,
-            width: 7,
-        };
-
-        /// The correction code of the held error. Access: rw.
-        pub const CODE: Field = Field {
+        /// ks10_ucycle.sp. Access: ro.
+        pub const SP: Field = Field {
             lsb: 16,
-            width: 7,
+            width: 4,
         };
     }
 
-    /// Fields of [`MEMSTAT_ADDRESS`].
-    pub mod memstat_address {
+    /// Fields of [`S_SC_FE`].
+    pub mod s_sc_fe {
         use super::Field;
 
-        /// The physical address. Access: rw.
-        pub const ADDRESS: Field = Field {
+        /// ks10_ucycle.sc. Access: ro.
+        pub const SC: Field = Field {
             lsb: 0,
-            width: 22,
+            width: 10,
+        };
+
+        /// ks10_ucycle.fe. Access: ro.
+        pub const FE: Field = Field {
+            lsb: 16,
+            width: 10,
         };
     }
 
-    /// Fields of [`ECC_LATCH`].
-    pub mod ecc_latch {
+    /// Fields of [`S_IR_XR`].
+    pub mod s_ir_xr {
         use super::Field;
 
-        /// The physical address of the word. Access: ro.
-        pub const ADDRESS: Field = Field {
+        /// ks10_ucycle.ir. Access: ro.
+        pub const IR: Field = Field {
             lsb: 0,
-            width: 22,
-        };
-
-        /// The correction code. Access: ro.
-        pub const CODE: Field = Field {
-            lsb: 22,
-            width: 7,
-        };
-
-        /// The event. Access: ro.
-        pub const KIND: Field = Field {
-            lsb: 29,
-            width: 2,
-        };
-
-        /// Values of [`KIND`].
-        pub mod kind {
-            pub const NONE: u32 = 0;
-            pub const CORRECTED: u32 = 1;
-            pub const UNCORRECTABLE: u32 = 2;
-            pub const FORMAT: u32 = 3;
-        }
-    }
-
-    /// Fields of [`ECC_CTRL`].
-    pub mod ecc_ctrl {
-        use super::Field;
-
-        /// Write 1: clear the counters and ECC_LATCH. Access: wo.
-        pub const CLEAR: Field = Field {
-            lsb: 0,
-            width: 1,
-        };
-
-        /// 1: each event stops the core with CAUSE ECC (test mode, docs/memory-word.md). Access: rw.
-        pub const ECC_STOP: Field = Field {
-            lsb: 1,
-            width: 1,
-        };
-    }
-
-    /// Fields of [`REC_PC_FLAGS`].
-    pub mod rec_pc_flags {
-        use super::Field;
-
-        /// The 2901 register PC: the address of the next instruction. Access: ro.
-        pub const PC: Field = Field {
-            lsb: 0,
-            width: 18,
-        };
-
-        /// The program flags, DEC bits 0 to 12 of the left half of a PC word. Access: ro.
-        pub const FLAGS: Field = Field {
-            lsb: 18,
             width: 13,
         };
+
+        /// ks10_ucycle.xr. Access: ro.
+        pub const XR: Field = Field {
+            lsb: 16,
+            width: 5,
+        };
+
+        /// ks10_ucycle.blocks. Access: ro.
+        pub const BLOCKS: Field = Field {
+            lsb: 24,
+            width: 6,
+        };
     }
 
-    /// The 16 ACs of the current block after the last instruction: AC n in words 2n (_LO) and 2n + 1 (_HI). Access: ro.
-    pub const REC_AC: Mem = Mem {
-        offset: 0x0200,
-        depth: 32,
-    };
+    /// Fields of [`S_VMA_CYCLE`].
+    pub mod s_vma_cycle {
+        use super::Field;
 
-    /// The 16 registers of the 40-bit unit: register n in words 2n (bits 31:0) and 2n + 1 (bits 39:32). Writes only while the core is stopped. Access: rw.
+        /// ks10_ucycle.vma_flags. Access: ro.
+        pub const VMA_FLAGS: Field = Field {
+            lsb: 0,
+            width: 9,
+        };
+
+        /// ks10_ucycle.cycle. Access: ro.
+        pub const CYCLE: Field = Field {
+            lsb: 16,
+            width: 5,
+        };
+    }
+
+    /// Fields of [`S_APR`].
+    pub mod s_apr {
+        use super::Field;
+
+        /// ks10_ucycle.apr_flags. Access: ro.
+        pub const APR_FLAGS: Field = Field {
+            lsb: 0,
+            width: 8,
+        };
+
+        /// ks10_ucycle.e603, bits 0 to 4. Access: ro.
+        pub const E603: Field = Field {
+            lsb: 8,
+            width: 5,
+        };
+    }
+
+    /// Fields of [`S_LOG`].
+    pub mod s_log {
+        use super::Field;
+
+        /// ks10_ucycle.writes. Access: ro.
+        pub const WRITES: Field = Field {
+            lsb: 0,
+            width: 4,
+        };
+
+        /// ks10_ucycle.ram_address. Access: ro.
+        pub const RAM_ADDRESS: Field = Field {
+            lsb: 16,
+            width: 10,
+        };
+    }
+
+    /// Fields of [`S_MEM_ADDRESS`].
+    pub mod s_mem_address {
+        use super::Field;
+
+        /// ks10_ucycle.mem_address. Access: ro.
+        pub const ADDRESS: Field = Field {
+            lsb: 0,
+            width: 22,
+        };
+    }
+
+    /// Fields of [`S_LATCHES`].
+    pub mod s_latches {
+        use super::Field;
+
+        /// ks10_ucycle.latches. Access: ro.
+        pub const LATCHES: Field = Field {
+            lsb: 0,
+            width: 28,
+        };
+    }
+
+    /// The 2901 registers (ks10_ucycle.r) and Q: register n (0 to 15, Q 16, the index of ks10_uop_set_alu) in the words 2n (bits 31:0) and 2n + 1 (bits 39:32 in 7:0). A write of 2n + 1 stores the value. The words from 34 on read 0. Access: rw.
     pub const ALU_REGS: Mem = Mem {
         offset: 0x0400,
-        depth: 32,
+        depth: 64,
     };
 
-    /// The page table by VMA 18 to 26 (MP00540 DPM6 rev C): page in bits 10:0, USER bit 11, CACHEABLE bit 12, WRITEABLE bit 13, VALID bit 14. Writes only while the core is stopped. Access: rw.
-    pub const PAGE_TABLE: Mem = Mem {
-        offset: 0x1000,
-        depth: 512,
+    /// The subroutine stack (ks10_ucycle.stack): place k in bits 11:0 of word k. Access: ro.
+    pub const STACK: Mem = Mem {
+        offset: 0x0500,
+        depth: 16,
     };
 
-    /// The cache directory by VMA 27 to 35 (MP00540 DPM7 rev B): page (VMA 18 to 26) in bits 8:0, USER bit 9, VALID bit 10. Writes only while the core is stopped. Access: rw.
-    pub const CACHE_DIR: Mem = Mem {
-        offset: 0x1800,
-        depth: 512,
-    };
-
-    /// The dispatch ROM: word n in words 2n (bits 31:0) and 2n + 1 (bits 35:32). The bitstream holds it (docs/pl-core.md, decision 9). Access: ro.
+    /// The dispatch ROM: word n in the words 2n (bits 31:0) and 2n + 1 (bits 35:32 in 3:0). Access: ro.
     pub const DROM: Mem = Mem {
         offset: 0x2000,
         depth: 1024,
     };
 
-    /// The RAM file: the AC blocks, the workspace, and the KS10 cache at 1000 to 1777 (octal). Word n in words 2n (_LO) and 2n + 1 (_HI). Writes only while the core is stopped. Access: rw.
+    /// The RAM file: word n in the words 2n and 2n + 1 (note "Words of 36 bits"). Access: rw.
     pub const RAM_FILE: Mem = Mem {
         offset: 0x4000,
         depth: 2048,
     };
 
-    /// The control RAM: microword n in words 4n (bits 31:0 of the 96 bits, the bit order of emu/ks10-core-uop/src/fields.rs), 4n + 1 (bits 63:32), 4n + 2 (bits 95:64); 4n + 3 reads 0. The bitstream holds the ITS microcode; a write is for tests, only while the core is stopped. Access: rw.
+    /// The control RAM, in the 108-bit form of rtl/gen/ks10_cram.mem and ks10_uop_new_cram (bit 0 of MICRO in bit 107): microword n in the words 4n (bits 31:0), 4n + 1 (63:32), 4n + 2 (95:64) and 4n + 3 (bits 107:96 in 11:0). A write of 4n + 3 stores the microword with the bits that the RAM file carries (CRAM_CARRIED); the other bits read 0. Access: rw.
     pub const CRAM: Mem = Mem {
         offset: 0x8000,
         depth: 8192,
     };
 
-    /// The last microcycles, for a fault on the board: 4 words for each microcycle, the oldest first after the stop. The fields come with the microcycle record of the C interface (docs/pl-core.md, step R0). Access: ro.
+    /// The last 1024 microcycles, 4 words each, the oldest first (docs/pl-core.md, "Step R1c"). Word 0: upc in 11:0, sp in 15:12, writes in 19:16, csl in 27:20, e603 bit 0 in 28. Word 1: DEC bits 4 to 35 of dp. Word 2: DEC bits 0 to 3 of dp in 3:0, mem_address in 25:4. Word 3: SIGNATURE after the microcycle. The valid entries are the last min(MICROCYCLES, 1024). Access: ro.
     pub const TRACE: Mem = Mem {
         offset: 0x10000,
         depth: 4096,
+    };
+
+    /// The guest memory: word n in the words 2n and 2n + 1 (note "Words of 36 bits"), for n below MEM_WORDS. Its value after the configuration is FILL bits 37:2 in each word. Access: rw.
+    pub const GUEST: Mem = Mem {
+        offset: 0x80000,
+        depth: 32768,
     };
 }

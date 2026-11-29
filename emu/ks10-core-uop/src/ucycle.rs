@@ -1,0 +1,356 @@
+//! The record of a microcycle (`ks10_ucycle` of spec/capi.toml) and a
+//! stepper that gives it after each microcycle (docs/pl-core.md,
+//! "Verification"). The C interface (`ks10-capi`) and the driver of the
+//! core in the PL (`ks10-pl`) use the same record, so the model has one
+//! mapping to it.
+//!
+//! The fields have the forms of `ks10_ucycle`; guest words are [`W36`],
+//! the 2901 registers and Q are [`W40`].
+
+use crate::alu::W40;
+use crate::machine::{CycleLog, Machine, RAM_FILE_WORDS};
+use crate::record;
+use pdp10::{Half, W36};
+
+/// The record of a microcycle: the state after it and its log. Each field
+/// is the field of the same name of `ks10_ucycle` (spec/capi.toml).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UCycle {
+    pub cycles: u64,
+    pub ticks: u64,
+    pub instructions: u64,
+    pub upc: u32,
+    pub sp: u32,
+    pub stack: [u32; 16],
+    pub r: [W40; 16],
+    pub q: W40,
+    pub dp: W36,
+    pub sc: u32,
+    pub fe: u32,
+    pub ir: u32,
+    pub xr: u32,
+    pub blocks: u32,
+    pub vma: W36,
+    pub vma_flags: u32,
+    pub cycle: u32,
+    pub mb: W36,
+    pub flags: u32,
+    pub apr_enables: W36,
+    pub apr_flags: u32,
+    pub pi: W36,
+    pub bus: u32,
+    pub writes: u32,
+    pub ram_address: u32,
+    pub mem_address: u32,
+    pub io: u32,
+    pub io_word: W36,
+    pub events: u32,
+    pub bus_req: u32,
+    pub device_writes: u64,
+    pub ram_word: W36,
+    pub csl: u32,
+    pub latches: u32,
+    pub e603: u32,
+}
+
+/// A bit of a packed field.
+fn bit(on: bool, n: u32) -> u32 {
+    u32::from(on) << n
+}
+
+impl UCycle {
+    /// The record of the microcycle that `m` just ran. `log` is the log of
+    /// that microcycle, `device_writes` the number of device writes in it.
+    pub fn of(m: &Machine, log: &CycleLog, device_writes: usize) -> Self {
+        let f = m.vma_flags;
+        let c = m.cycle;
+        let b = &m.bus;
+        let (data_at, data_io) = b.data_in.unwrap_or((0, false));
+        let csl = &m.csl;
+        let e = m.e603;
+        let defined =
+            |v: Option<bool>, n: u32| bit(v.is_some(), n + 8) | bit(v.unwrap_or(false), n);
+        let (io, io_word) = match (log.io_read, log.io_write) {
+            (Some(Some(a)), _) => (
+                1 | bit(true, 1)
+                    | bit(a.io_data_cycle, 2)
+                    | a.busy.min(255) << 8
+                    | a.data_at.unwrap_or(0).min(255) << 16,
+                a.word,
+            ),
+            (Some(None), _) => (1, W36::ZERO),
+            (None, Some(busy)) => (bit(true, 3) | busy.min(255) << 8, W36::ZERO),
+            (None, None) => (0, W36::ZERO),
+        };
+        UCycle {
+            cycles: m.cycles,
+            ticks: m.ticks,
+            instructions: m.instructions,
+            upc: u32::from(m.upc),
+            sp: u32::from(m.sp),
+            stack: m.stack.map(u32::from),
+            r: m.alu.reg,
+            q: m.alu.q,
+            dp: log.dp,
+            sc: u32::from(m.sc),
+            fe: u32::from(m.fe),
+            ir: u32::from(m.ir) << 4 | u32::from(m.ac),
+            xr: u32::from(m.xr) | bit(m.indirect, 4),
+            blocks: u32::from(m.cur_block) | u32::from(m.prev_block) << 3,
+            vma: m.vma,
+            vma_flags: bit(f.user, 0)
+                | bit(f.fetch, 1)
+                | bit(f.physical, 2)
+                | bit(f.previous, 3)
+                | bit(f.io, 4)
+                | bit(f.wru, 5)
+                | bit(f.vector, 6)
+                | bit(f.io_byte, 7)
+                | bit(f.extended, 8),
+            cycle: bit(c.read, 0)
+                | bit(c.write_test, 1)
+                | bit(c.write, 2)
+                | bit(c.cache_inhibit, 3)
+                | bit(m.memory_cycle, 4),
+            mb: m.mb,
+            flags: record::flag_half(m.flags).get() as u32,
+            apr_enables: m.apr_enables,
+            apr_flags: u32::from(m.apr_flags),
+            pi: m.pi,
+            bus: bit(b.io_latch, 0)
+                | bit(b.io_latch_skip, 1)
+                | b.io_busy.min(255) << 8
+                | data_at.min(255) << 16
+                | bit(data_io, 24)
+                | bit(b.reply.is_some(), 25),
+            writes: bit(log.ram_write.is_some(), 0)
+                | bit(log.mem_write.is_some(), 1)
+                | bit(log.page_write, 2)
+                | bit(log.cache_write, 3),
+            ram_address: log.ram_write.map_or(0, u32::from),
+            mem_address: log.mem_write.unwrap_or(0),
+            io,
+            io_word,
+            events: bit(log.int_10, 0) | bit(log.corrected, 1),
+            bus_req: u32::from(m.io.requests()),
+            device_writes: device_writes as u64,
+            ram_word: log
+                .ram_write
+                .map_or(W36::ZERO, |a| m.ram_file[usize::from(a)]),
+            csl: bit(csl.run, 0)
+                | bit(csl.cont, 1)
+                | bit(csl.execute, 2)
+                | bit(csl.trap_en, 3)
+                | bit(csl.one_ms_en, 4)
+                | bit(csl.cache_en, 5)
+                | bit(csl.io_data_cycle, 6)
+                | bit(csl.halt_loop, 7),
+            latches: bit(m.interrupt_req, 0)
+                | bit(m.one_ms, 1)
+                | bit(m.one_ms_sync, 2)
+                | bit(m.trap_cycle, 3)
+                | bit(m.int_latched, 4)
+                | bit(m.one_ms_latched, 5)
+                | bit(m.nxm_err, 6)
+                | bit(m.bad_data_err, 7)
+                | u32::from(m.bus_requests & 0o177) << 8
+                | bit(m.page_write_en, 16)
+                | bit(m.vma_sweep, 17)
+                | bit(m.xr_prev, 18)
+                | bit(m.pxct.on, 20)
+                | u32::from(m.pxct.bits & 15) << 24,
+            e603: bit(e.func_01, 0)
+                | defined(e.carry_02, 1)
+                | defined(e.carry_out, 2)
+                | defined(e.fl_02, 3)
+                | defined(e.qr_37, 4),
+        }
+    }
+
+    /// The value of the field `name` of `ks10_ucycle` that is not an array,
+    /// as the C interface gives it. `None` for another name.
+    pub fn raw(&self, name: &str) -> Option<u64> {
+        Some(match name {
+            "cycles" => self.cycles,
+            "ticks" => self.ticks,
+            "instructions" => self.instructions,
+            "upc" => self.upc.into(),
+            "sp" => self.sp.into(),
+            "q" => self.q.get(),
+            "dp" => self.dp.get(),
+            "sc" => self.sc.into(),
+            "fe" => self.fe.into(),
+            "ir" => self.ir.into(),
+            "xr" => self.xr.into(),
+            "blocks" => self.blocks.into(),
+            "vma" => self.vma.get(),
+            "vma_flags" => self.vma_flags.into(),
+            "cycle" => self.cycle.into(),
+            "mb" => self.mb.get(),
+            "flags" => self.flags.into(),
+            "apr_enables" => self.apr_enables.get(),
+            "apr_flags" => self.apr_flags.into(),
+            "pi" => self.pi.get(),
+            "bus" => self.bus.into(),
+            "writes" => self.writes.into(),
+            "ram_address" => self.ram_address.into(),
+            "mem_address" => self.mem_address.into(),
+            "io" => self.io.into(),
+            "io_word" => self.io_word.get(),
+            "events" => self.events.into(),
+            "bus_req" => self.bus_req.into(),
+            "device_writes" => self.device_writes,
+            "ram_word" => self.ram_word.get(),
+            "csl" => self.csl.into(),
+            "latches" => self.latches.into(),
+            "e603" => self.e603.into(),
+            _ => return None,
+        })
+    }
+}
+
+/// The model, stepped one microcycle at a time with a [`UCycle`] after
+/// each, and the console actions between microcycles (the functions of
+/// `ks10_uop_*` in spec/capi.toml). After a stop of the model, the stepper
+/// stays stopped.
+pub struct Stepper {
+    m: Machine,
+    stop: Option<String>,
+    /// The memory keeps the log of the device writes while this is true.
+    logging: bool,
+    /// The device writes of the last step: address and word.
+    device: Vec<(u32, W36)>,
+}
+
+impl Stepper {
+    /// A stepper around `m`.
+    pub fn new(m: Machine) -> Self {
+        Stepper {
+            m,
+            stop: None,
+            logging: false,
+            device: Vec::new(),
+        }
+    }
+
+    /// The machine.
+    pub fn machine(&self) -> &Machine {
+        &self.m
+    }
+
+    /// The machine, for a function of the model that the stepper does not
+    /// have.
+    pub fn machine_mut(&mut self) -> &mut Machine {
+        &mut self.m
+    }
+
+    /// The reason of a stop of the model, if it stopped.
+    pub fn stop_text(&self) -> Option<&str> {
+        self.stop.as_deref()
+    }
+
+    /// Mark the model as stopped with `text` (a stop that a function of the
+    /// machine left for the next step).
+    pub fn set_stop(&mut self, text: String) {
+        self.stop = Some(text);
+    }
+
+    /// Forget a stop (after a master reset of the machine).
+    pub fn clear_stop(&mut self) {
+        self.stop = None;
+    }
+
+    /// The device writes of the last [`Stepper::step`].
+    pub fn device_writes(&self) -> &[(u32, W36)] {
+        &self.device
+    }
+
+    /// Keep the log of the device writes ([`Stepper::step`] turns it on).
+    pub fn log_device_writes(&mut self, on: bool) {
+        if self.logging != on {
+            self.m.memory.log_device_writes(on);
+            self.logging = on;
+        }
+    }
+
+    /// One microcycle. `Err` with the reason if the model stops, now or
+    /// before.
+    pub fn step(&mut self) -> Result<UCycle, String> {
+        if let Some(s) = &self.stop {
+            return Err(s.clone());
+        }
+        self.log_device_writes(true);
+        self.m.log = CycleLog::default();
+        let r = self.m.step();
+        self.device.clear();
+        for a in self.m.memory.take_device_log() {
+            let w = self.m.memory.get(a as usize).unwrap_or(W36::ZERO);
+            self.device.push((a, w));
+        }
+        if let Err(s) = r {
+            let text = s.to_string();
+            self.stop = Some(text.clone());
+            return Err(text);
+        }
+        let log = self.m.log;
+        Ok(UCycle::of(&self.m, &log, self.device.len()))
+    }
+
+    /// Write word `address` of the RAM file. False for an address outside it.
+    pub fn set_ram_file(&mut self, address: usize, w: W36) -> bool {
+        if address >= RAM_FILE_WORDS {
+            return false;
+        }
+        self.m.ram_file[address] = w;
+        true
+    }
+
+    /// Write word `address` of main memory. False outside memory.
+    pub fn deposit(&mut self, address: usize, w: W36) -> bool {
+        self.m.memory.set(address, w)
+    }
+
+    /// Word `address` of main memory. `None` outside memory.
+    pub fn examine(&self, address: usize) -> Option<W36> {
+        self.m.memory.get(address)
+    }
+
+    /// Set 2901 register `index` (0 to 15), or Q for 16. False for another
+    /// index.
+    pub fn set_alu(&mut self, index: usize, v: W40) -> bool {
+        match index {
+            0..16 => self.m.alu.reg[index] = v,
+            16 => self.m.alu.q = v,
+            _ => return false,
+        }
+        true
+    }
+
+    /// Set the program flags from the left half of a PC word
+    /// (`record::flag_half`). False if a bit is not a flag.
+    pub fn set_flags(&mut self, flags: Half) -> bool {
+        if record::flag_half(record::flags_of_half(flags)) != flags {
+            return false;
+        }
+        self.m.flags = record::flags_of_half(flags);
+        true
+    }
+
+    /// A tick of the 1 ms timer (`Machine::millisecond`).
+    pub fn millisecond(&mut self) {
+        self.m.millisecond();
+    }
+
+    /// Set the console inputs from bits 0 to 6 of `ks10_ucycle.csl`. False
+    /// for other bits.
+    pub fn set_console(&mut self, bits: u32) -> bool {
+        if bits & !0o177 != 0 {
+            return false;
+        }
+        let on = |n: u32| bits >> n & 1 != 0;
+        let c = &mut self.m.csl;
+        (c.run, c.cont, c.execute, c.trap_en) = (on(0), on(1), on(2), on(3));
+        (c.one_ms_en, c.cache_en, c.io_data_cycle) = (on(4), on(5), on(6));
+        true
+    }
+}

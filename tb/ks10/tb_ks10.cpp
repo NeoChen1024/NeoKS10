@@ -400,7 +400,7 @@ struct Run {
         for (uint32_t a = 0; a < KS10_CRAM_WORDS; a++) {
             port([&](bool on) {
                 k.cram_we = on;
-                k.cram_waddr = on ? a : (a + 1) % KS10_CRAM_WORDS;
+                k.cram_addr = on ? a : (a + 1) % KS10_CRAM_WORDS;
                 uint64_t hi = c[2 * a], lo = c[2 * a + 1];
                 if (!on) hi = ~hi, lo = ~lo;
                 k.cram_wdata[0] = uint32_t(lo);
@@ -408,6 +408,19 @@ struct Run {
                 k.cram_wdata[2] = uint32_t(hi);
                 k.cram_wdata[3] = uint32_t(hi >> 32) & 0xfff;
             });
+        }
+        // The read of port B gives each word one clock after its address,
+        // with the bits that the control RAM carries.
+        for (uint32_t a = 0; a < KS10_CRAM_WORDS; a++) {
+            k.cram_addr = a;
+            clock();
+            uint64_t lo = uint64_t(k.cram_rdata[1]) << 32 | k.cram_rdata[0];
+            uint64_t hi = uint64_t(k.cram_rdata[3]) << 32 | k.cram_rdata[2];
+            if (lo != (c[2 * a + 1] & KS10_CRAM_CARRIED_LOW) || hi != (c[2 * a] & KS10_CRAM_CARRIED_HIGH)) {
+                std::fprintf(stderr, "FATAL: the read of control RAM word %04o through port B gives "
+                             "%011" PRIx64 "%016" PRIx64 "\n", a, hi, lo);
+                std::exit(1);
+            }
         }
     }
     ~Run() {
@@ -491,15 +504,34 @@ struct Run {
         if (differ("instructions", u.instructions, c.o_instructions, u)) return false;
         if (differ("upc", u.upc, c.o_upc, u)) return false;
         if (differ("sp", u.sp, c.o_sp, u)) return false;
+        // The stack, the 2901 registers and Q through the read ports of the
+        // PS, without a clock.
         for (int k = 0; k < 16; k++) {
             std::snprintf(f, sizeof f, "stack[%o]", k);
-            if (differ(f, u.stack[k], c.o_stack[k], u)) return false;
+            c.dbg_stack_index = k;
+            c.eval();
+            if (differ(f, u.stack[k], c.dbg_stack_data, u)) return false;
         }
         for (int k = 0; k < 16; k++) {
             std::snprintf(f, sizeof f, "r[%o]", k);
-            if (differ(f, u.r[k], c.o_r[k], u)) return false;
+            c.dbg_alu_index = k;
+            c.eval();
+            if (differ(f, u.r[k], c.dbg_alu_data, u)) return false;
         }
         if (differ("q", u.q, c.o_q, u)) return false;
+        c.dbg_alu_index = 16;
+        c.eval();
+        if (differ("q (read port)", u.q, c.dbg_alu_data, u)) return false;
+        c.dbg_alu_index = 17;
+        c.eval();
+        if (differ("read port index 17", 0, c.dbg_alu_data, u)) return false;
+        // The RAM file through the read port of the PS, at the address of
+        // the write of the microcycle.
+        if (u.writes & 1) {
+            c.ram_addr = uint32_t(u.ram_address);
+            c.eval();
+            if (differ("RAM file (read port)", u.ram_word, c.ram_rdata_ps, u)) return false;
+        }
         if (differ("dp", u.dp, c.o_dp, u)) return false;
         if (differ("sc", u.sc, c.o_sc, u)) return false;
         if (differ("fe", u.fe, c.o_fe, u)) return false;
@@ -640,7 +672,7 @@ struct Run {
             if (ks10_uop_set_ram_file(m, a, c.ac[a]) != KS10_OK) return bad("set_ram_file");
             port([&](bool on) {
                 k.ram_we = on;
-                k.ram_waddr = a;
+                k.ram_addr = a;
                 k.ram_wdata = c.ac[a];
             });
         }

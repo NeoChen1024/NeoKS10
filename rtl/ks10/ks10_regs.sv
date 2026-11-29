@@ -1,0 +1,544 @@
+/* verilator lint_off PROCASSINIT */  // the power-on state is the initial values (ks10_core.sv)
+// The register block of the first core on M_AXI_GP0 (docs/pl-core.md, step
+// R1c): block ks10, version 2, of spec/regmap.toml. One clock (FCLK0).
+//
+// The AXI3 slave answers each request (docs/pl-interface.md of the board
+// repository, rule 3). It takes one request at a time: in the idle state it
+// accepts a read address, or a write address if no read address is valid.
+// A burst increments the offset by 4 bytes for each beat. A read beat comes
+// FETCH clocks after its address: the offset goes to the stores in the
+// first clock, each store gives its word in a register one clock later (a
+// block RAM by its synchronous read, a LUTRAM through a register here), a
+// register takes the selected word in each clock, and the R channel takes
+// that register. A write beat goes into a register; the next
+// clock does its effect (`wv_q`). WSTRB selects the bytes of WDATA; the
+// other bytes are 0.
+//
+// The run control (docs/pl-core.md, "Step R1c"):
+//   - CTRL.STEP and CTRL.RUN start only while the core is stopped and no
+//     microcycle is in progress. The first microcycle waits for `settled`,
+//     so that the state that the PS wrote, and the state of the last
+//     microcycle, have CYCLE_CLOCKS clocks before the microcycle uses it.
+//   - In a run, the clock after each end of a microcycle (`ce_q`) checks
+//     the stop conditions; without one, the next microcycle starts in that
+//     clock. The conditions come from registers only.
+//   - The port writes into the core (`*_we`, `tick`) are 1-clock pulses,
+//     only while the core is stopped. A microcycle never starts in the
+//     clock of a port write.
+//
+// The core has no reset (decision 14 of docs/pl-core.md). The PL reset
+// `rst` clears the AXI state and the registers of the run control; it does
+// not end a microcycle in progress.
+
+// yosys reads a package import only at the level of the file.
+/* verilator lint_off IMPORTSTAR */
+import ks10_regmap_pkg::*;
+/* verilator lint_on IMPORTSTAR */
+
+module ks10_regs #(
+    parameter logic [31:0] BUILD        = 32'h0,
+    parameter logic [39:0] FILL         = 40'h0,
+    parameter int          CYCLE_CLOCKS = 3,
+    parameter int          CLK_MHZ      = 100,
+    parameter int          FETCH        = 5
+) (
+    input  logic         clk,
+    input  logic         rst,
+
+    // AXI3 slave (M_AXI_GP0 of the PS). Only bits 19:0 of the address are used.
+    input  logic [19:0]  awaddr,
+    input  logic [11:0]  awid,
+    input  logic [3:0]   awlen,
+    input  logic         awvalid,
+    output logic         awready,
+    input  logic [31:0]  wdata,
+    input  logic [3:0]   wstrb,
+    input  logic         wlast,
+    input  logic         wvalid,
+    output logic         wready,
+    output logic [11:0]  bid = '0,
+    output logic [1:0]   bresp,
+    output logic         bvalid,
+    input  logic         bready,
+    input  logic [19:0]  araddr,
+    input  logic [11:0]  arid,
+    input  logic [3:0]   arlen,
+    input  logic         arvalid,
+    output logic         arready,
+    output logic [31:0]  rdata = '0,
+    output logic [11:0]  rid = '0,
+    output logic [1:0]   rresp,
+    output logic         rlast,
+    output logic         rvalid,
+    input  logic         rready,
+
+    output logic         irq,
+
+    // The run control of the core.
+    output logic         step,
+    input  logic         busy,
+    input  logic         ce,
+    input  logic         settled,
+    input  logic         nicond,
+    // The state of the core after the last microcycle (ks10_core, o_*).
+    input  logic [63:0]  cycles,
+    input  logic [63:0]  ticks,
+    input  logic [63:0]  instructions,
+    input  logic [11:0]  upc,
+    input  logic [3:0]   sp,
+    input  logic [35:0]  dp,
+    input  logic [9:0]   sc,
+    input  logic [9:0]   fe,
+    input  logic [12:0]  ir,
+    input  logic [4:0]   xr,
+    input  logic [5:0]   blocks,
+    input  logic [35:0]  vma,
+    input  logic [8:0]   vma_flags,
+    input  logic [4:0]   cycle,
+    input  logic [35:0]  mb,
+    input  logic [17:0]  flags,
+    input  logic [35:0]  apr_enables,
+    input  logic [7:0]   apr_flags,
+    input  logic [35:0]  pi,
+    input  logic [3:0]   writes,
+    input  logic [9:0]   ram_address,
+    input  logic [21:0]  mem_address,
+    input  logic [35:0]  ram_word,
+    input  logic [7:0]   csl,
+    input  logic [27:0]  latches,
+    input  logic [4:0]   e603,
+    input  logic [4:0]   scope,
+    // The ports of the core.
+    output logic         cram_we,
+    output logic [10:0]  cram_addr,
+    output logic [107:0] cram_wdata,
+    input  logic [107:0] cram_rdata,
+    output logic [8:0]   drom_addr,
+    input  logic [35:0]  drom_rdata,
+    output logic         ram_we,
+    output logic [9:0]   ram_addr,
+    output logic [35:0]  ram_wdata,
+    input  logic [35:0]  ram_rdata,
+    output logic         alu_we,
+    output logic [4:0]   alu_index,
+    output logic [39:0]  alu_wdata,
+    input  logic [39:0]  alu_rdata,
+    output logic [3:0]   stack_index,
+    input  logic [11:0]  stack_rdata,
+    output logic         flags_we,
+    output logic [17:0]  flags_wdata,
+    output logic         csl_we,
+    output logic [6:0]   csl_wdata,
+    output logic         tick,
+    // Port B of the guest memory, its wait clocks and the answers without
+    // data of port A (1-clock pulses: a word at 2^19 or above, or between
+    // MEM_WORDS and 2^19).
+    output logic [13:0]  gmem_addr,
+    output logic         gmem_we,
+    output logic [35:0]  gmem_wdata,
+    input  logic [35:0]  gmem_rdata,
+    output logic [3:0]   mem_wait = '0,
+    input  logic         gmem_nxm,
+    input  logic         gmem_range,
+    // The signature and the trace (ks10_sig).
+    input  logic [31:0]  signature,
+    output logic [11:0]  trace_addr,
+    input  logic [31:0]  trace_rdata,
+    // Internal state for the formal proof (tb/ks10/ks10_regs_formal.sv):
+    // {ce_q, halt_now_req, wv_q, irq_en.STOPPED, scope_st, range_run,
+    // nxm_run, fresh, bad_write, cause, step_mode, start_pending, running},
+    // and {hold of MICROCYCLES_HI, rmux, wa, ra, rleft, rwait, AXI state,
+    // CTRL.HALT_NOW of the write beat}. The system leaves them open.
+    output logic [20:0]  dbg,
+    output logic [114:0] dbg_axi
+);
+    localparam logic [31:0] CAPS = (32'(CLK_MHZ)      << CAPS_CLK_MHZ_LSB)
+                                 | (32'd10            << CAPS_TRACE_LOG2_LSB)
+                                 | (32'(CYCLE_CLOCKS) << CAPS_CYCLE_CLOCKS_LSB)
+                                 | (32'd1             << CAPS_MEM_BRAM_LSB);
+
+    // ---- The AXI state: one request at a time ---------------------------------------
+    localparam logic [2:0] S_IDLE = 3'd0, S_RFETCH = 3'd1, S_RDATA = 3'd2, S_WDATA = 3'd3,
+                           S_WRESP = 3'd4;
+    logic [2:0]  st = S_IDLE;
+    logic [19:0] ra = '0, wa = '0;
+    logic [3:0]  rleft = '0;
+    logic [2:0]  rwait = '0;
+    // The write beat of the last clock: offset and data.
+    logic        wv_q = 1'b0;
+    logic [19:0] wa_q = '0;
+    logic [31:0] wd_q = '0;
+
+    assign arready = st == S_IDLE;
+    assign awready = st == S_IDLE && !arvalid;
+    assign wready  = st == S_WDATA;
+    assign bvalid  = st == S_WRESP;
+    assign rvalid  = st == S_RDATA;
+    assign rlast   = rleft == 4'd0;
+    assign rresp   = 2'b00;
+    assign bresp   = 2'b00;
+
+    wire [31:0] bmask = {{8{wstrb[3]}}, {8{wstrb[2]}}, {8{wstrb[1]}}, {8{wstrb[0]}}};
+
+    // The 64-bit values: a read of _LO latches _HI.
+    logic [31:0] hold_cycles = '0, hold_ticks = '0, hold_inst = '0, hold_clocks = '0;
+    logic [63:0] run_clocks = '0;
+    logic [31:0] rmux = '0;
+    logic        lo64;
+    logic [63:0] v64;
+    always_comb begin
+        lo64 = 1'b1;
+        case (32'(ra))
+            MICROCYCLES_LO_OFFSET:  v64 = cycles;
+            TICKS_LO_OFFSET:        v64 = ticks;
+            INSTRUCTIONS_LO_OFFSET: v64 = instructions;
+            RUN_CLOCKS_LO_OFFSET:   v64 = run_clocks;
+            default: begin
+                v64 = '0;
+                lo64 = 1'b0;
+            end
+        endcase
+    end
+
+    always_ff @(posedge clk) begin
+        wv_q <= 1'b0;
+        if (rst) begin
+            st    <= S_IDLE;
+            ra    <= '0;
+            wa    <= '0;
+            rleft <= '0;
+            rwait <= '0;
+            rid   <= '0;
+            bid   <= '0;
+            rdata <= '0;
+        end else case (st)
+            S_IDLE:
+                if (arvalid) begin
+                    ra    <= {araddr[19:2], 2'b00};
+                    rleft <= arlen;
+                    rid   <= arid;
+                    rwait <= 3'(FETCH - 1);
+                    st    <= S_RFETCH;
+                end else if (awvalid) begin
+                    wa  <= {awaddr[19:2], 2'b00};
+                    bid <= awid;
+                    st  <= S_WDATA;
+                end
+            S_RFETCH:
+                if (rwait != 3'd0) rwait <= rwait - 3'd1;
+                else begin
+                    if (lo64) begin
+                        rdata <= v64[31:0];
+                        case (32'(ra))
+                            MICROCYCLES_LO_OFFSET:  hold_cycles <= v64[63:32];
+                            TICKS_LO_OFFSET:        hold_ticks <= v64[63:32];
+                            INSTRUCTIONS_LO_OFFSET: hold_inst <= v64[63:32];
+                            default:                hold_clocks <= v64[63:32];
+                        endcase
+                    end else rdata <= rmux;
+                    st <= S_RDATA;
+                end
+            S_RDATA:
+                if (rready) begin
+                    if (rleft == 4'd0) st <= S_IDLE;
+                    else begin
+                        rleft <= rleft - 4'd1;
+                        ra    <= ra + 20'd4;
+                        rwait <= 3'(FETCH - 1);
+                        st    <= S_RFETCH;
+                    end
+                end
+            S_WDATA:
+                if (wvalid) begin
+                    wv_q <= 1'b1;
+                    wa_q <= wa;
+                    wd_q <= wdata & bmask;
+                    wa   <= wa + 20'd4;
+                    if (wlast) st <= S_WRESP;
+                end
+            S_WRESP: if (bready) st <= S_IDLE;
+            default: st <= S_IDLE;
+        endcase
+    end
+
+    // The write burst ends at WLAST; the length is not needed.
+    wire unused_ok = &{1'b0, awaddr[1:0], awlen, araddr[1:0]};
+
+    // ---- The address of the stores: the write beat, else the read offset ------------
+    logic [19:0] pa;
+    assign pa = wv_q ? wa_q : ra;
+
+    function automatic logic in_mem(input logic [19:0] a, input logic [31:0] off,
+                                    input logic [31:0] depth);
+        in_mem = (32'(a) & ~(4 * depth - 1)) == off;
+    endfunction
+
+    // The word index in a memory of the window.
+    logic [12:0] k_cram;   // 4n + k
+    logic [10:0] k_ram;    // 2n + k
+    logic [9:0]  k_drom;
+    logic [5:0]  k_alu;
+    logic [14:0] k_guest;
+    assign k_cram  = pa[14:2];
+    assign k_ram   = pa[12:2];
+    assign k_drom  = pa[11:2];
+    assign k_alu   = pa[7:2];
+    assign k_guest = pa[16:2];
+
+    assign cram_addr   = k_cram[12:2];
+    assign drom_addr   = k_drom[9:1];
+    assign ram_addr    = k_ram[10:1];
+    assign alu_index   = k_alu[5:1];
+    assign stack_index = pa[5:2];
+    assign gmem_addr   = k_guest[14:1];
+    assign trace_addr  = pa[13:2];
+
+    // ---- The read multiplexer: a register, in each clock ----------------------------
+    /* verilator lint_off UNUSEDSIGNAL */
+    function automatic logic [31:0] lo(input logic [35:0] w);
+        lo = w[31:0];
+    endfunction
+    function automatic logic [31:0] hi(input logic [35:0] w);
+        hi = {28'd0, w[35:32]};
+    endfunction
+    /* verilator lint_on UNUSEDSIGNAL */
+
+    logic        running = 1'b0, fresh = 1'b1, bad_write = 1'b0, nxm_run = 1'b0, range_run = 1'b0;
+    logic [4:0]  cause = '0;
+    logic [4:0]  scope_st = '0;
+    logic [31:0] irq_en = '0, run_limit = '0;
+
+    wire [31:0] status = (32'(running)    << STATUS_RUNNING_LSB)
+                       | (32'(csl[7])     << STATUS_HALT_LOOP_LSB)
+                       | (32'd1           << STATUS_QUEUE_EMPTY_LSB)
+                       | (32'(bad_write)  << STATUS_BAD_WRITE_LSB)
+                       | (32'(fresh)      << STATUS_FRESH_LSB)
+                       | (32'(nxm_run)    << STATUS_NXM_LSB)
+                       | (32'(cause)      << STATUS_CAUSE_LSB)
+                       | (32'({range_run, scope_st}) << STATUS_SCOPE_LSB);
+
+    logic [31:0] reg_read;
+    always_comb begin
+        case (32'(pa))
+            ID_OFFSET:              reg_read = ID_VALUE;
+            VERSION_OFFSET:         reg_read = VERSION_VALUE;
+            BUILD_OFFSET:           reg_read = BUILD;
+            CAPS_OFFSET:            reg_read = CAPS;
+            IRQ_EN_OFFSET:          reg_read = irq_en;
+            FILL_LO_OFFSET:         reg_read = FILL[31:0];
+            FILL_HI_OFFSET:         reg_read = {24'd0, FILL[39:32]};
+            RUN_LIMIT_OFFSET:       reg_read = run_limit;
+            MEM_WAIT_OFFSET:        reg_read = {28'd0, mem_wait};
+            FLAGS_OFFSET:           reg_read = {14'd0, flags};
+            SIGNATURE_OFFSET:       reg_read = signature;
+            STATUS_OFFSET:          reg_read = status;
+            INSTRUCTIONS_HI_OFFSET: reg_read = hold_inst;
+            CSL_OFFSET:             reg_read = {25'd0, csl[6:0]};
+            MICROCYCLES_HI_OFFSET:  reg_read = hold_cycles;
+            TICKS_HI_OFFSET:        reg_read = hold_ticks;
+            RUN_CLOCKS_HI_OFFSET:   reg_read = hold_clocks;
+            MEM_WORDS_OFFSET:       reg_read = MEM_WORDS_RESET;
+            S_UPC_OFFSET:           reg_read = {12'd0, sp, 4'd0, upc};
+            S_DP_LO_OFFSET:         reg_read = lo(dp);
+            S_DP_HI_OFFSET:         reg_read = hi(dp);
+            S_SC_FE_OFFSET:         reg_read = {6'd0, fe, 6'd0, sc};
+            S_IR_XR_OFFSET:         reg_read = {2'd0, blocks, 3'd0, xr, 3'd0, ir};
+            S_VMA_LO_OFFSET:        reg_read = lo(vma);
+            S_VMA_HI_OFFSET:        reg_read = hi(vma);
+            S_VMA_CYCLE_OFFSET:     reg_read = {11'd0, cycle, 7'd0, vma_flags};
+            S_MB_LO_OFFSET:         reg_read = lo(mb);
+            S_MB_HI_OFFSET:         reg_read = hi(mb);
+            S_APR_EN_LO_OFFSET:     reg_read = lo(apr_enables);
+            S_APR_EN_HI_OFFSET:     reg_read = hi(apr_enables);
+            S_APR_OFFSET:           reg_read = {19'd0, e603, apr_flags};
+            S_PI_LO_OFFSET:         reg_read = lo(pi);
+            S_PI_HI_OFFSET:         reg_read = hi(pi);
+            S_LOG_OFFSET:           reg_read = {6'd0, ram_address, 12'd0, writes};
+            S_MEM_ADDRESS_OFFSET:   reg_read = {10'd0, mem_address};
+            S_RAM_WORD_LO_OFFSET:   reg_read = lo(ram_word);
+            S_RAM_WORD_HI_OFFSET:   reg_read = hi(ram_word);
+            S_LATCHES_OFFSET:       reg_read = {4'd0, latches};
+            default:                reg_read = 32'd0;
+        endcase
+    end
+
+    // The reads without a clock (the RAM file, the 2901 registers, the
+    // stack) take a register first, so that the path from the offset
+    // through the LUTRAM and the multiplexer has two clocks of registers.
+    logic [35:0] ram_rdata_q = '0;
+    logic [39:0] alu_rdata_q = '0;
+    logic [11:0] stack_rdata_q = '0;
+    always_ff @(posedge clk) begin
+        ram_rdata_q <= ram_rdata;
+        alu_rdata_q <= alu_rdata;
+        stack_rdata_q <= stack_rdata;
+    end
+
+    logic [31:0] mux;
+    always_comb begin
+        if (in_mem(pa, GUEST_OFFSET, GUEST_DEPTH))
+            mux = k_guest[0] ? hi(gmem_rdata) : lo(gmem_rdata);
+        else if (in_mem(pa, TRACE_OFFSET, TRACE_DEPTH))
+            mux = trace_rdata;
+        else if (in_mem(pa, CRAM_OFFSET, CRAM_DEPTH))
+            case (k_cram[1:0])
+                2'd0: mux = cram_rdata[31:0];
+                2'd1: mux = cram_rdata[63:32];
+                2'd2: mux = cram_rdata[95:64];
+                default: mux = {20'd0, cram_rdata[107:96]};
+            endcase
+        else if (in_mem(pa, RAM_FILE_OFFSET, RAM_FILE_DEPTH))
+            mux = k_ram[0] ? hi(ram_rdata_q) : lo(ram_rdata_q);
+        else if (in_mem(pa, DROM_OFFSET, DROM_DEPTH))
+            mux = k_drom[0] ? hi(drom_rdata) : lo(drom_rdata);
+        else if (in_mem(pa, STACK_OFFSET, STACK_DEPTH))
+            mux = {20'd0, stack_rdata_q};
+        else if (in_mem(pa, ALU_REGS_OFFSET, ALU_REGS_DEPTH))
+            mux = k_alu[0] ? {24'd0, alu_rdata_q[39:32]} : alu_rdata_q[31:0];
+        else mux = reg_read;
+    end
+
+    always_ff @(posedge clk) rmux <= mux;
+
+    // ---- Writes ---------------------------------------------------------------------
+    // A write of the state needs a stopped core.
+    logic acc;
+    assign acc = !running && !busy;
+
+    logic w_ctrl, w_mem, w_state_reg;
+    assign w_ctrl = wv_q && 32'(wa_q) == CTRL_OFFSET;
+    logic cmd_run, cmd_stop, cmd_step, cmd_tick, cmd_halt_now;
+    assign cmd_run      = w_ctrl && wd_q[CTRL_RUN_LSB];
+    assign cmd_stop     = w_ctrl && wd_q[CTRL_STOP_LSB];
+    assign cmd_step     = w_ctrl && wd_q[CTRL_STEP_LSB];
+    assign cmd_tick     = w_ctrl && wd_q[CTRL_TICK_LSB];
+    assign cmd_halt_now = w_ctrl && wd_q[CTRL_HALT_NOW_LSB];
+
+    logic in_alu, in_ram, in_cram, in_guest;
+    assign in_alu   = in_mem(wa_q, ALU_REGS_OFFSET, ALU_REGS_DEPTH);
+    assign in_ram   = in_mem(wa_q, RAM_FILE_OFFSET, RAM_FILE_DEPTH);
+    assign in_cram  = in_mem(wa_q, CRAM_OFFSET, CRAM_DEPTH);
+    assign in_guest = in_mem(wa_q, GUEST_OFFSET, GUEST_DEPTH);
+    assign w_mem = wv_q && (in_alu || in_ram || in_cram || in_guest);
+    assign w_state_reg = wv_q && (32'(wa_q) == RUN_LIMIT_OFFSET || 32'(wa_q) == MEM_WAIT_OFFSET
+                                  || 32'(wa_q) == FLAGS_OFFSET || 32'(wa_q) == CSL_OFFSET);
+
+    // The writes that need a stopped core, and those that it loses.
+    logic w_needs_stop, w_ok, w_lost;
+    assign w_needs_stop = w_mem || w_state_reg || cmd_run || cmd_step || cmd_tick;
+    assign w_ok   = w_needs_stop && acc;
+    assign w_lost = w_needs_stop && !acc;
+
+    logic [31:0] stage_lo = '0;
+    logic [31:0] cram_st0 = '0, cram_st1 = '0, cram_st2 = '0;
+
+    // In a memory, the even word goes to the staging register and the odd
+    // word stores (the fourth word of a microword). ALU_REGS stores only
+    // registers 0 to 16.
+    assign cram_we  = w_ok && in_cram && k_cram[1:0] == 2'd3;
+    assign ram_we   = w_ok && in_ram && k_ram[0];
+    assign alu_we   = w_ok && in_alu && k_alu[0] && k_alu[5:1] <= 5'd16;
+    assign gmem_we  = w_ok && in_guest && k_guest[0];
+    assign flags_we = w_ok && 32'(wa_q) == FLAGS_OFFSET;
+    assign csl_we   = w_ok && 32'(wa_q) == CSL_OFFSET;
+    assign tick     = w_ok && cmd_tick;
+
+    assign cram_wdata  = {wd_q[11:0], cram_st2, cram_st1, cram_st0};
+    assign ram_wdata   = {wd_q[3:0], stage_lo};
+    assign alu_wdata   = {wd_q[7:0], stage_lo};
+    assign gmem_wdata  = {wd_q[3:0], stage_lo};
+    assign flags_wdata = wd_q[17:0];
+    assign csl_wdata   = wd_q[6:0];
+
+    logic strobe;
+    assign strobe = cram_we || ram_we || alu_we || gmem_we || flags_we || csl_we || tick;
+
+    // ---- The run control ------------------------------------------------------------
+    logic start, step_mode = 1'b0, start_pending = 1'b0, stop_req = 1'b0, halt_now_req = 1'b0;
+    logic ce_q = 1'b0, hl_prev = 1'b0, limited = 1'b0;
+    logic [31:0] limit_cnt = '0;
+    // CTRL.STEP wins over CTRL.RUN if both are 1.
+    assign start = (cmd_run || cmd_step) && acc;
+
+    // The stop conditions after a microcycle (in the clock of ce_q).
+    logic scope_stop, halt_stop, limit_stop, op_stop, stop_now, stop_here;
+    logic [4:0] cause_now;
+    assign scope_stop = scope != 5'd0 || nxm_run || range_run;
+    assign halt_stop  = csl[7] && !hl_prev;
+    assign limit_stop = !step_mode && limited && limit_cnt == 32'd0;
+    assign op_stop    = halt_now_req || cmd_halt_now || (stop_req && (nicond || csl[7]));
+    assign stop_now   = scope_stop || halt_stop || limit_stop || op_stop;
+    always_comb begin
+        if (scope_stop) cause_now = STATUS_CAUSE_SCOPE;
+        else if (halt_stop) cause_now = STATUS_CAUSE_HALT;
+        else if (limit_stop) cause_now = STATUS_CAUSE_LIMIT;
+        else if (op_stop) cause_now = STATUS_CAUSE_OPERATOR;
+        else cause_now = STATUS_CAUSE_STEP;
+    end
+    // The run ends in this clock: after a microcycle with a stop condition
+    // or in step mode, or with HALT_NOW while no microcycle is in progress.
+    assign stop_here = running && !busy && (ce_q ? step_mode || stop_now : cmd_halt_now);
+    assign step = running && !busy && !cmd_halt_now
+               && (start_pending ? settled : ce_q && !step_mode && !stop_now);
+
+    assign irq = irq_en[IRQ_EN_STOPPED_LSB] && !running;
+    assign dbg_axi = {hold_cycles, rmux, wa, ra, rleft, rwait, st, cmd_halt_now};
+    assign dbg = {ce_q, halt_now_req, wv_q, irq_en[IRQ_EN_STOPPED_LSB], scope_st, range_run, nxm_run, fresh, bad_write,
+                  cause, step_mode, start_pending, running};
+
+    always_ff @(posedge clk) begin
+        ce_q <= ce;
+        if (ce) begin
+            hl_prev <= csl[7];
+            if (limit_cnt != 32'd0) limit_cnt <= limit_cnt - 32'd1;
+        end
+        if (running) run_clocks <= run_clocks + 64'd1;
+        if (step || strobe) fresh <= 1'b0;
+        if (running && gmem_nxm) nxm_run <= 1'b1;
+        if (running && gmem_range) range_run <= 1'b1;
+        if (running && ce_q) scope_st <= scope;
+        if (w_lost) bad_write <= 1'b1;
+        if (w_ok && in_cram && k_cram[1:0] == 2'd0) cram_st0 <= wd_q;
+        if (w_ok && in_cram && k_cram[1:0] == 2'd1) cram_st1 <= wd_q;
+        if (w_ok && in_cram && k_cram[1:0] == 2'd2) cram_st2 <= wd_q;
+        if (w_ok && (in_ram || in_alu || in_guest) && !wa_q[2]) stage_lo <= wd_q;
+        if (step) start_pending <= 1'b0;
+        if (rst) begin
+            running       <= 1'b0;
+            start_pending <= 1'b0;
+            step_mode     <= 1'b0;
+            stop_req      <= 1'b0;
+            halt_now_req  <= 1'b0;
+            irq_en        <= IRQ_EN_RESET;
+            run_limit     <= RUN_LIMIT_RESET;
+            mem_wait      <= 4'(MEM_WAIT_RESET);
+        end else begin
+            if (wv_q && 32'(wa_q) == IRQ_EN_OFFSET) irq_en <= wd_q & IRQ_EN_MASK;
+            if (w_ok && 32'(wa_q) == RUN_LIMIT_OFFSET) run_limit <= wd_q;
+            if (w_ok && 32'(wa_q) == MEM_WAIT_OFFSET) mem_wait <= wd_q[3:0];
+            if (stop_here) begin
+                running       <= 1'b0;
+                start_pending <= 1'b0;
+                stop_req      <= 1'b0;
+                halt_now_req  <= 1'b0;
+                cause         <= ce_q ? cause_now : STATUS_CAUSE_OPERATOR;
+            end
+            if (running && busy && cmd_halt_now) halt_now_req <= 1'b1;
+            if (running && cmd_stop) stop_req <= 1'b1;
+            if (start) begin
+                running       <= 1'b1;
+                step_mode     <= cmd_step;
+                start_pending <= 1'b1;
+                stop_req      <= 1'b0;
+                halt_now_req  <= 1'b0;
+                limit_cnt     <= run_limit;
+                limited       <= run_limit != 32'd0;
+                bad_write     <= 1'b0;
+                nxm_run       <= 1'b0;
+                range_run     <= 1'b0;
+                scope_st      <= '0;
+                cause         <= STATUS_CAUSE_NONE;
+            end
+        end
+    end
+endmodule

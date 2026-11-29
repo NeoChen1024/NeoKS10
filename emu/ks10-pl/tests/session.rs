@@ -1,0 +1,286 @@
+//! The tests of the driver and of the session on the model of the block
+//! (`FakeKs10`): the refusals, the whole session on the model (the
+//! precondition of the sequence from one power on, docs/pl-core.md,
+//! decision 21), and one fault for each compared value, which the check
+//! must find.
+
+use ks10_core_uop::alu::W40;
+use ks10_core_uop::cases::FILLS;
+use ks10_pl::core::{HALT_READS, POLL_READS, PlCore};
+use ks10_pl::fake::{FIELDS, FakeKs10, Fault, Target};
+use ks10_pl::session::{self, Options, Outcome, Pass};
+use plio::Regs;
+use plio::regmap::ks10 as rm;
+
+fn session(regs: FakeKs10, opts: &Options) -> Result<(Outcome, String), String> {
+    let mut core = PlCore::new(regs);
+    let mut out = Vec::new();
+    let mut times = Vec::new();
+    let o = session::run(&mut core, opts, &mut out, &mut times)?;
+    Ok((o, String::from_utf8(out).unwrap()))
+}
+
+/// A register window that changes the value of one register.
+struct Override {
+    inner: FakeKs10,
+    off: usize,
+    value: u32,
+    writes: Vec<(usize, u32)>,
+}
+
+impl Regs for Override {
+    fn read32(&mut self, off: usize) -> u32 {
+        if off == self.off {
+            self.value
+        } else {
+            self.inner.read32(off)
+        }
+    }
+    fn write32(&mut self, off: usize, value: u32) {
+        self.writes.push((off, value));
+        self.inner.write32(off, value)
+    }
+}
+
+fn run_override(off: usize, value: u32) -> Result<Outcome, String> {
+    let mut core = PlCore::new(Override {
+        inner: FakeKs10::new(FILLS[0]),
+        off,
+        value,
+        writes: Vec::new(),
+    });
+    session::run(
+        &mut core,
+        &Options::default(),
+        &mut Vec::new(),
+        &mut Vec::new(),
+    )
+}
+
+#[test]
+fn refusals() {
+    let e = run_override(rm::ID.offset, 0x1234).unwrap_err();
+    assert!(e.contains("ID"), "{e}");
+    let e = run_override(rm::VERSION.offset, 1).unwrap_err();
+    assert!(e.contains("VERSION"), "{e}");
+    // A core that is not at its power on: FRESH 0, or microcycles.
+    let e = run_override(rm::STATUS.offset, 0).unwrap_err();
+    assert!(e.contains("power on"), "{e}");
+    let e = run_override(rm::MICROCYCLES_LO.offset, 7).unwrap_err();
+    assert!(e.contains("power on"), "{e}");
+    let mut f = FakeKs10::new(FILLS[1]);
+    f.write32(rm::CTRL.offset, rm::ctrl::STEP.mask());
+    let e = session(f, &Options::default()).unwrap_err();
+    assert!(e.contains("power on"), "{e}");
+    // A fill that is not a fill of the tests.
+    let e = session(FakeKs10::new(W40::wrap(0o123)), &Options::default()).unwrap_err();
+    assert!(e.contains("FILL"), "{e}");
+}
+
+// A core whose RUNNING never falls: the driver writes HALT_NOW after
+// POLL_READS reads of STATUS and gives an error; it does not hang.
+#[test]
+fn a_core_that_does_not_stop() {
+    let mut core = PlCore::new(Override {
+        inner: FakeKs10::new(FILLS[0]),
+        off: rm::STATUS.offset,
+        value: 1,
+        writes: Vec::new(),
+    });
+    let e = core.step().unwrap_err();
+    assert!(e.contains("does not stop"), "{e}");
+    let w = &core.regs.writes;
+    assert_eq!(
+        w.last(),
+        Some(&(rm::CTRL.offset, rm::ctrl::HALT_NOW.mask()))
+    );
+    const { assert!(POLL_READS > HALT_READS) };
+}
+
+// The whole session on the model of the block, for both fills: each case
+// stays in the scope of R1 in the sequence, and nothing differs.
+#[test]
+fn dry_run() {
+    for fill in FILLS {
+        for quick in [true, false] {
+            let opts = Options {
+                quick,
+                ..Options::default()
+            };
+            let (o, out) = session(FakeKs10::new(fill), &opts).unwrap();
+            assert!(
+                o.passed(false),
+                "fill {:o} quick {quick}:\n{out}",
+                fill.get()
+            );
+            assert_eq!(o.equal, 2 * session::selected(&opts).len());
+            assert!(out.contains("power-up: 642 microcycles, equal"), "{out}");
+        }
+    }
+}
+
+// The scope cases end as expected on the model of the block.
+#[test]
+fn scope_cases() {
+    use ks10_pl::session::ScopeCase;
+    for (sc, pass) in [
+        (ScopeCase::Iordi, Pass::Fast),
+        (ScopeCase::Wrhsb, Pass::Fast),
+        (ScopeCase::Iordi, Pass::Step),
+        (ScopeCase::Wrhsb, Pass::Step),
+    ] {
+        let opts = Options {
+            passes: vec![pass],
+            count: Some(1),
+            scope_case: Some(sc),
+            ..Options::default()
+        };
+        let (o, out) = session(FakeKs10::new(FILLS[0]), &opts).unwrap();
+        assert!(o.passed(true), "{sc:?} {pass:?}:\n{out}");
+    }
+    // As a normal case, the I/O case ends the session as NOT RUN: not a
+    // pass. A session without a case is an error, not a pass.
+    let opts = Options {
+        passes: vec![Pass::Fast],
+        count: Some(0),
+        scope_as_normal: Some(ScopeCase::Iordi),
+        ..Options::default()
+    };
+    let (o, out) = session(FakeKs10::new(FILLS[0]), &opts).unwrap();
+    assert!(!o.passed(false) && o.not_run == 1, "{out}");
+    let opts = Options {
+        count: Some(0),
+        ..Options::default()
+    };
+    assert!(session(FakeKs10::new(FILLS[0]), &opts).is_err());
+}
+
+/// The microcycle of the faults: in the first case after the power-up
+/// (642 microcycles).
+const AT: u64 = 647;
+
+/// Each value that the check compares, with a bit that the core reports
+/// for it, and whether the fault stays from microcycle AT on. The values
+/// that the signature does not cover (the counts, the 2901 registers, the
+/// stack, the RAM file and the guest memory) stay, so that the check at the
+/// end of a case or of a pass sees them.
+fn faults() -> Vec<(Fault, String)> {
+    let mut v = Vec::new();
+    for &name in FIELDS {
+        let persistent = matches!(name, "cycles" | "ticks" | "instructions");
+        v.push((
+            Fault {
+                target: Target::Field(name),
+                at: AT,
+                bit: 0,
+                persistent,
+            },
+            name.to_string(),
+        ));
+    }
+    for k in 0..16 {
+        for (target, name) in [(Target::Stack(k), "stack"), (Target::R(k), "r")] {
+            v.push((
+                Fault {
+                    target,
+                    at: AT,
+                    bit: 1,
+                    persistent: true,
+                },
+                format!("{name}[{k:o}]"),
+            ));
+        }
+    }
+    v.push((
+        Fault {
+            target: Target::Signature,
+            at: AT,
+            bit: 3,
+            persistent: true,
+        },
+        "SIGNATURE model".into(),
+    ));
+    v.push((
+        Fault {
+            target: Target::RamFile(0o1000),
+            at: AT,
+            bit: 2,
+            persistent: true,
+        },
+        "RAM file 1000:".into(),
+    ));
+    v.push((
+        Fault {
+            target: Target::Guest(0o3000),
+            at: AT,
+            bit: 4,
+            persistent: true,
+        },
+        "guest memory 3000:".into(),
+    ));
+    v
+}
+
+/// The text of the comparison of the value `name` itself.
+fn own(name: &str) -> String {
+    if name.ends_with(':') || name.ends_with(" model") {
+        name.to_string()
+    } else {
+        format!(": {name} model ")
+    }
+}
+
+fn one_case(pass: Pass) -> Options {
+    Options {
+        passes: vec![pass],
+        count: Some(1),
+        ..Options::default()
+    }
+}
+
+// Pass `step`: each fault is found by the comparison of its own value
+// ("<name> model <value> core <value>"), at microcycle AT for a field of the
+// record, at the end of the pass for the RAM file and the guest memory.
+#[test]
+fn step_mode_finds_each_fault() {
+    for (fault, name) in faults() {
+        let (o, out) =
+            session(FakeKs10::with_fault(FILLS[1], fault), &one_case(Pass::Step)).unwrap();
+        let p = o.first_problem.clone().unwrap_or_default();
+        assert_eq!(o.differ, 1, "{name}: not found:\n{out}");
+        assert!(p.contains(&own(&name)), "{name}: {p}");
+        if !matches!(fault.target, Target::RamFile(_) | Target::Guest(_)) {
+            assert!(p.contains(&format!("microcycle {AT}")), "{name}: {p}");
+        }
+    }
+}
+
+// Pass `fast`: a fault of a value of the signature is found by the
+// signature at the halt, and the trace gives its microcycle; the other
+// values by the check of the counts, of the state or of memory.
+#[test]
+fn fast_mode_finds_each_fault() {
+    for (fault, name) in faults() {
+        let (o, out) =
+            session(FakeKs10::with_fault(FILLS[0], fault), &one_case(Pass::Fast)).unwrap();
+        let p = o.first_problem.clone().unwrap_or_default();
+        assert_eq!(o.differ, 1, "{name}: not found:\n{out}");
+        match fault.target {
+            Target::Field("cycles" | "ticks" | "instructions") => {
+                assert!(p.contains("counts at the halt"), "{name}: {p}")
+            }
+            Target::Field(_) => assert!(
+                p.contains("SIGNATURE") && p.contains(&format!("at microcycle {AT}")),
+                "{name}: {p}"
+            ),
+            Target::Signature => assert!(p.contains("SIGNATURE"), "{name}: {p}"),
+            Target::Stack(_) | Target::R(_) => {
+                assert!(
+                    p.contains("state at the halt") && p.contains(&own(&name)),
+                    "{name}: {p}"
+                )
+            }
+            Target::RamFile(_) | Target::Guest(_) => assert!(p.contains(&name), "{name}: {p}"),
+        }
+    }
+}

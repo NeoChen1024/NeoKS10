@@ -234,6 +234,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ks10-pl"
+version = "0.1.0"
+dependencies = [
+ "ks10-core-uop",
+ "pdp10",
+ "plio",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"

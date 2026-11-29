@@ -16,7 +16,11 @@
 //
 // The ports of the PS (the control RAM, the RAM file, the 2901 registers,
 // the program flags, the console register and the 1 ms tick) work only
-// while `busy` is 0.
+// while `busy` is 0. The read ports of the PS (decision 22 of
+// docs/pl-core.md) give the 2901 registers and Q, the stack and the RAM
+// file without a clock, and the control RAM and the dispatch ROM one clock
+// after the address. A microcycle starts at least one clock after the last
+// write of a port (docs/pl-core.md, "Step R1c").
 //
 // Sources. A comment that names a sheet and its chips reads that drawing of
 // MP00540 [manual]: M8616-0-CSL5 rev D, M8620-0-DPE5
@@ -43,14 +47,27 @@ module ks10_core
     input  logic [35:0]  mem_rdata,
     // The ports of the PS.
     input  logic         cram_we,
-    input  logic [10:0]  cram_waddr,
+    input  logic [10:0]  cram_addr,
     input  logic [107:0] cram_wdata,
+    output logic [107:0] cram_rdata,
+    input  logic [8:0]   drom_raddr,
+    output logic [35:0]  drom_rdata,
     input  logic         ram_we,
-    input  logic [9:0]   ram_waddr,
+    input  logic [9:0]   ram_addr,
     input  logic [35:0]  ram_wdata,
+    output logic [35:0]  ram_rdata_ps,
     input  logic         alu_we,
     input  logic [4:0]   alu_index,
     input  logic [39:0]  alu_wdata,
+    input  logic [4:0]   dbg_alu_index,
+    output logic [39:0]  dbg_alu_data,
+    input  logic [3:0]   dbg_stack_index,
+    output logic [11:0]  dbg_stack_data,
+    // The run control of the register block: the clock enable, the end of
+    // the settle time, and SPEC/NICOND of the last microcycle (ks10_seq).
+    output logic         o_ce,
+    output logic         o_settled,
+    output logic         o_nicond,
     input  logic         flags_we,
     input  logic [17:0]  flags_wdata,
     input  logic         csl_we,
@@ -63,8 +80,6 @@ module ks10_core
     output logic [63:0]  o_instructions,
     output logic [11:0]  o_upc,
     output logic [3:0]   o_sp,
-    output logic [11:0]  o_stack[16],
-    output logic [39:0]  o_r[16],
     output logic [39:0]  o_q,
     output logic [35:0]  o_dp = '0,
     output logic [9:0]   o_sc,
@@ -159,7 +174,9 @@ module ks10_core
       .j_high,
       .a_eq_j,
       .rom_a,
-      .rom_b
+      .rom_b,
+      .drom_raddr,
+      .drom_rdata
   );
 
   // E603 and the 2901 registers.
@@ -183,9 +200,12 @@ module ks10_core
       .multi_prec(u_multi_prec(mir)),
       .divide(u_divide(mir)),
       .d,
+      .busy,
       .port_we(alu_we),
       .port_index(alu_index),
       .port_data(alu_wdata),
+      .dbg_index(dbg_alu_index),
+      .dbg_data(dbg_alu_data),
       .f,
       .y,
       .y0,
@@ -193,7 +213,6 @@ module ks10_core
       .carry_out,
       .carry_02,
       .flag_qr_37,
-      .r_out(o_r),
       .q_out(o_q),
       .e603_out(e603)
   );
@@ -390,9 +409,11 @@ module ks10_core
       .ac_ref,
       .vma_previous,
       .vma_ram(vma[9:0]),
+      .busy,
       .port_we(ram_we),
-      .port_address(ram_waddr),
+      .port_address(ram_addr),
       .port_data(ram_wdata),
+      .port_rdata(ram_rdata_ps),
       .address(ram_address),
       .rdata(ram_rdata)
   );
@@ -430,9 +451,13 @@ module ks10_core
       .clk,
       .ce,
       .busy,
+      .settled(o_settled),
       .cram_we,
-      .cram_waddr,
+      .cram_addr,
       .cram_wdata,
+      .cram_rdata,
+      .dbg_stack_index,
+      .dbg_stack_data,
       .page_fail,
       .hold,
       .f,
@@ -466,10 +491,10 @@ module ks10_core
       .flag_qr_37,
       .mir,
       .upc,
-      .sp,
-      .stack_out(o_stack)
+      .sp
   );
 
+  (* keep_hierarchy = "yes" *)
   ks10_seq #(
       .CYCLE_CLOCKS(CYCLE_CLOCKS)
   ) i_seq (
@@ -482,6 +507,8 @@ module ks10_core
       .nicond(nicond_word & ~page_fail),
       .ce,
       .busy,
+      .settled(o_settled),
+      .nicond_q(o_nicond),
       .mem_req,
       .mem_we,
       .mb_load,
@@ -532,6 +559,7 @@ module ks10_core
     end
   end
 
+  assign o_ce = ce;
   assign o_upc = upc;
   assign o_sp = sp;
   assign o_sc = sc;

@@ -3,7 +3,11 @@
 // the core"). The reference is emu/ks10-core-uop, `Machine::ram_address`.
 //
 // The RAM file is distributed RAM: a microcycle reads the old word, and the
-// new word loads at its end. One address serves the read and the write.
+// new word loads at its end. One address serves the read and the write of a
+// microcycle. While the core is stopped, the write address is the address
+// of the port of the PS, and the PS reads at that address (the second read
+// port of the dual-port RAM; decision 22 of docs/pl-core.md). The read of
+// the core keeps its own address, so no multiplexer enters its path.
 //
 // Sources. A comment that names a sheet and its chips reads that drawing of
 // MP00540 [manual]: M8620-0-DPE5 rev A1, DPE6, DPE7
@@ -31,10 +35,12 @@ module ks10_ramfile
     input  logic        ac_ref,
     input  logic        vma_previous,
     input  logic [9:0]  vma_ram,      // VMA 26-35 [manual] (DPE5 E318, E324)
-    // The write port of the PS, while the core is stopped.
+    input  logic        busy,         // a microcycle is in progress
+    // The port of the PS, while the core is stopped.
     input  logic        port_we,
     input  logic [9:0]  port_address,
     input  logic [35:0] port_data,
+    output logic [35:0] port_rdata,
     output logic [9:0]  address,
     output logic [35:0] rdata
 );
@@ -59,13 +65,12 @@ module ks10_ramfile
     endcase
   end
 
+  logic [9:0] wa;
+  assign wa = busy ? address : port_address;
   assign rdata = ram[address];
+  assign port_rdata = ram[wa];
 
   always_ff @(posedge clk) begin
-    if (ce) begin
-      if (we) ram[address] <= wdata;
-    end else if (port_we) begin
-      ram[port_address] <= port_data;
-    end
+    if (busy ? ce && we : port_we) ram[wa] <= busy ? wdata : port_data;
   end
 endmodule

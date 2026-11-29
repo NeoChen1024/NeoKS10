@@ -12,6 +12,14 @@
 // microcycle then takes its CYCLE_CLOCKS clocks, so that the paths from MB
 // have the same clocks as the others. A write goes out in the last clock,
 // with DP of the word; `ce` waits for its response.
+//
+// `settled` is 1 once CYCLE_CLOCKS - 1 clocks without a microcycle passed
+// after the end of the last one: from then on, the state that loaded at
+// that end has had CYCLE_CLOCKS clocks to reach each state element. The
+// control RAM reloads the microinstruction register while the core is
+// stopped only then (ks10_cra), and the register block starts a STEP or a
+// RUN only then (docs/pl-core.md, decision 22). `nicond_q` is SPEC/NICOND
+// of the last microcycle, for CTRL.STOP.
 module ks10_seq #(
     parameter int CYCLE_CLOCKS = 3
 ) (
@@ -24,6 +32,8 @@ module ks10_seq #(
     input  logic        nicond,     // SPEC/NICOND, not a page fail
     output logic        ce,
     output logic        busy = 1'b0,  // a microcycle is in progress
+    output logic        settled,
+    output logic        nicond_q = 1'b0,
     output logic        mem_req,
     output logic        mem_we,
     output logic        mb_load,
@@ -33,6 +43,14 @@ module ks10_seq #(
 );
   localparam int CW = CYCLE_CLOCKS > 1 ? $clog2(CYCLE_CLOCKS) : 1;
   logic [CW-1:0] count = '0;
+  localparam int IW = $clog2(CYCLE_CLOCKS) + 1;
+  logic [IW-1:0] idle = IW'(CYCLE_CLOCKS - 1);
+  assign settled = idle == IW'(CYCLE_CLOCKS - 1);
+
+  always_ff @(posedge clk) begin
+    if (ce) idle <= '0;
+    else if (!busy && !settled) idle <= idle + IW'(1);
+  end
   logic read_done = 1'b0;
 
   logic reading, last;
@@ -57,6 +75,7 @@ module ks10_seq #(
       cycles <= cycles + 64'd1;
       ticks <= ticks + 64'd2 + {62'd0, t};
       if (nicond) instructions <= instructions + 64'd1;
+      nicond_q <= nicond;
     end else if (!last) begin
       count <= count + CW'(1);
     end

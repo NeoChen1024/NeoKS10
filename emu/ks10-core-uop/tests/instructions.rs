@@ -399,3 +399,29 @@ fn fdv_quotients_of_the_microcode() {
         assert_eq!(got.ac[1], want, "{}: SIMH gives {simh:012o}", c.name);
     }
 }
+
+// The flags of the cases (`cases::flag`) have the form of the flags of
+// `ks10-core-soft`, so that the cases give both the same flags.
+#[test]
+fn case_flags_are_those_of_the_soft_core() {
+    use ks10_core_soft::flags::Flags as F;
+    use ks10_core_uop::cases::flag;
+    let pairs = [
+        (flag::AROV, F::AROV),
+        (flag::CRY0, F::CRY0),
+        (flag::CRY1, F::CRY1),
+        (flag::FOV, F::FOV),
+        (flag::FPD, F::FPD),
+        (flag::USER, F::USER),
+        (flag::USERIO, F::USERIO),
+        (flag::OIP, F::OIP),
+        (flag::TRAP2, F::TRAP2),
+        (flag::TRAP1, F::TRAP1),
+        (flag::FXU, F::FXU),
+        (flag::NODIV, F::NODIV),
+        (flag::ALL, F::ALL),
+    ];
+    for (a, b) in pairs {
+        assert_eq!(a, b);
+    }
+}
