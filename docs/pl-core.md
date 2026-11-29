@@ -141,9 +141,9 @@ Design decisions of 2026-11-29.
    crossing, and the memory path is measured at 100 MHz. A different
    clock needs a new decision with the timing report.
 2. **A microcycle is a clock enable.** A microcycle is one or more
-   clocks, plus wait clocks ("Microcycle"). A timing experiment before
-   the data path decides the number of clocks. The `T` field does not set
-   the length. The core counts the ticks (2 + `T`) as the model does.
+   clocks, plus wait clocks ("Microcycle"). Decision 13 gives the number
+   of clocks. The `T` field does not set the length. The core counts the
+   ticks (2 + `T`) as the model does.
 3. **Exact at the microcycle.** The core and the model agree at the end
    of each microcycle. A wait for memory adds clocks and no microcycle,
    as on the KS10. The I/O bus timing is in microcycles in both.
@@ -223,6 +223,20 @@ Design decisions of 2026-11-29.
     Decisions 4 and 5 are cases of this decision. If the PS writes a
     control RAM word with an unused value (decision 9), the result of the
     core is not defined.
+13. **A microcycle is `CYCLE_CLOCKS` clocks, a parameter of the core.**
+    The core uses 3 clocks (30 ns) in steps R1 to R3. Step R4 synthesizes
+    the whole core with 2 clocks (20 ns) and keeps 2 if it meets timing.
+    Reasons:
+    - The timing experiment gives 19.1 ns for the longest path at 2
+      clocks, with a slack of 0.18 ns ("Timing experiment").
+    - The experiment omits parts of the path: the carries of the logic
+      functions, the byte insertion of DBM, the page fail and the memory
+      wait. The path of the whole core is thus longer **[estimate]**.
+    - The state at the end of a microcycle is the same for each number
+      of clocks, so the parameter adds no logic. The paths between the
+      state elements get a multicycle constraint of `CYCLE_CLOCKS`.
+    - 2 clocks give about 4.6 million instructions in each second, 3
+      clocks about 3.2 million ("Speed").
 
 ## Microcycle
 
@@ -256,25 +270,39 @@ sum to the skip conditions (AD=0, the carries) and the next control RAM
 address. A dispatch on DP and a memory word on the DBus are on similar
 paths.
 
-**Candidates.** The timing experiment synthesizes this path alone for
-the `xc7z020clg400-1` and reads the timing report. Its result selects
-one row:
+**Timing experiment** **[measured]** 2026-11-29, step R1a: the path
+alone in `rtl/ks10-path/` (`make synth-ks10-path`), Vivado 2025.2.1,
+`xc7z020clg400-1`, routed. The design has the control RAM in block RAM
+(6 RAMB36, its output is the microinstruction register), the RAM file in
+distributed RAM (144 RAM256X1S), the 2901 registers in 40 RAM16X1D, the
+40-bit unit with the shifts, the skip and dispatch mixers, SCAD, and the
+loads of DP at the end of the microcycle. Its functions follow the model
+in structure and width; their details are not checked (decision 12). A
+clock enable loads the state in the last clock of a microcycle, and the
+paths between state elements have a multicycle constraint.
 
-| Candidate | Microcycle | Note |
-|---|---|---|
-| One microcycle each 2 clocks of 100 MHz, with a multicycle constraint for the paths between core registers | 20 ns | No second clock domain. The constraints must cover each path between core registers |
-| Two phases at 100 MHz: the RAM file, the DBus and the sum in the first; the skip, the dispatch, the next address and the load in the second | 20 ns | A register holds F, DP and the carries between the phases |
-| Three phases at 100 MHz: the RAM file address, then the RAM file, the DBus and the sum, then the rest | 30 ns | The RAM file can then be a block RAM |
+| Clocks of a microcycle | Worst setup slack | Longest path | Data path delay | Logic levels |
+|---|---|---|---|---|
+| 1 (10 ns) | −8.59 ns | Control RAM output to control RAM address | 17.92 ns | 23 |
+| 2 (20 ns) | +0.18 ns | Control RAM output to control RAM address | 19.07 ns | 26 |
+| 3 (30 ns) | +2.11 ns | The clock enable to a RAM file write enable (one clock) | 7.06 ns | 2 |
 
-Decision 12 permits a different structure inside a microcycle, if the
-state at its end does not change. Examples: the next address for each
-value of the skip condition, with a late selection; AD=0 from a
-comparison without the carry chain. The experiment tries such changes on
-the longest path.
-
-A longer path than 20 ns gives a microcycle of 3 or more clocks with the
-first candidate. The candidates differ only in the clocks. The state at
-the end of a microcycle is the same in each.
+- The longest path of the 1-clock build has these parts: 2.5 ns from the
+  clock to the output of the control RAM, 4.6 ns to the RAM file output
+  (the address mixer and the RAM file), 6 ns through the D input and the
+  adders, and 5 ns for AD=0, the skip and the next address to the
+  address pins of the control RAM.
+- Routing is about 60 % of the delay.
+- With 3 clocks, the clock enable is the longest path: it reaches each
+  state element in one clock. It has 90 % routing. A copy of the clock
+  enable for each part is a remedy if the whole core needs it.
+- The candidates with two or three phases are not necessary: the
+  multicycle constraint covers the paths, and decision 13 gives the
+  number of clocks.
+- If the whole core misses 2 clocks, decision 12 permits a shorter
+  structure, if the state at the end of the microcycle does not change.
+  Examples: the next address for each value of the skip condition, with
+  a late selection; AD=0 from a comparison without the carry chain.
 
 **Speed** **[estimate]**. Basis: the counts of "Workload", the read
 latency of B4, and a microcycle of 20 ns or 30 ns.
@@ -569,8 +597,8 @@ Results for the design **[estimate]**:
 
 ## Open items
 
-- The clocks of a microcycle: the timing of the longest path at 100 MHz.
-  Step R1a decides it.
+- Whether the whole core meets timing with a microcycle of 2 clocks
+  (decision 13). Step R4 decides it.
 - The speed of Verilator for the ITS boot (904 million microcycles).
 - The path of the state of a checkpoint to the copies in the hardware
   ("Registers", the open item there).

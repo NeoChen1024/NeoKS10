@@ -6,7 +6,7 @@ CARGO     ?= cargo
 VERILATOR ?= verilator
 NICE      ?= nice -n 19
 
-.PHONY: gen check check-gen check-py check-rust check-rtl check-capi check-cachesim check-oracle mem-trace cosim formal mutate synth cross references its-boot its-boot-soft its-boot-neoks10 its-checkpoint mips its-build microcode microcode-test diag diag-soft diag-uop csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
+.PHONY: gen check check-gen check-py check-rust check-rtl check-capi check-cachesim check-oracle mem-trace cosim formal mutate synth synth-ks10-path cross references its-boot its-boot-soft its-boot-neoks10 its-checkpoint mips its-build microcode microcode-test diag diag-soft diag-uop csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
 
 # The targets that need these give them to cargo themselves. Without this,
 # a variable on the command line reaches every recipe, and `cargo test` of
@@ -79,6 +79,8 @@ check-rtl:
 	$(VERILATOR) --lint-only -Wall rtl/gen/regmap_pkg.sv
 	$(VERILATOR) --lint-only -Wall rtl/gen/ks10_ecc_pkg.sv
 	$(VERILATOR) --lint-only -Wall rtl/gen/ks10_ucode_pkg.sv
+	$(VERILATOR) --lint-only -Wall -Wno-UNUSEDSIGNAL --top-module ks10_path \
+	    rtl/gen/ks10_ucode_pkg.sv rtl/ks10-path/ks10_path.sv
 	$(VERILATOR) --lint-only -Wall --top-module memprobe_top \
 	    tb/memprobe/lint_stubs.sv $(MEMPROBE_RTL) $(MEMPROBE_TOP)
 
@@ -174,6 +176,15 @@ synth:
 	@for c in $(SYNTH_CLOCKS); do \
 	    echo "memprobe $$c MHz:"; \
 	    CLK_MHZ=$$c OUT=$(CURDIR)/$(BUILD_DIR)/fpga/memprobe-$$c sh fpga/memprobe/build.sh || exit 1; \
+	done
+
+# The timing experiment of the microcycle (docs/pl-core.md, step R1a): one
+# build for each number of clocks in a microcycle.
+PATH_CLOCKS ?= 2 1
+synth-ks10-path:
+	@for n in $(PATH_CLOCKS); do \
+	    echo "ks10-path, $$n clocks:"; \
+	    CYCLE_CLOCKS=$$n OUT=$(CURDIR)/$(BUILD_DIR)/fpga/ks10-path-$$n sh fpga/ks10-path/build.sh || exit 1; \
 	done
 
 # The programs of emu/ for the board: a static armv7 musl binary in

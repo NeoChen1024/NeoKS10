@@ -181,10 +181,10 @@ then, the model takes each value as a parameter, or stops.
 
 [`pl-core.md`](pl-core.md) depends on these values:
 
-- **Answer not found.** The number of clocks of a microcycle at 100 MHz.
-  The timing experiment of step R1a gives the longest path (RAM file,
-  DBus, the 40-bit sum, the next address) and selects one of the
-  candidates of [`pl-core.md`](pl-core.md), "Microcycle".
+- **Design open.** Whether the whole core meets timing with a
+  microcycle of 2 clocks of 100 MHz. The path alone has a slack of
+  0.18 ns at 2 clocks; the core uses 3 clocks until step R4
+  ([`pl-core.md`](pl-core.md), decision 13, "Timing experiment").
 - **Answer not found.** The miss rate of the PL cache for the workloads
   other than the ITS boot (Part A of
   [`mem-path-experiment.md`](mem-path-experiment.md); the boot is A1).
