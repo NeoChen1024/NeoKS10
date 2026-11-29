@@ -310,6 +310,24 @@ Design decisions of 2026-11-29.
     the word of a RAM file write (`spec/capi.toml`). Reason: an error in
     this state shows up only some microcycles later, or never.
 
+19. **The core runs the idle loop of the guest.** It has no detection of
+    an idle loop and no passes at once, as `Machine::step_idle` of the
+    model has. Reasons:
+    - With `TICK_MODE` "wall clock", the 1 ms ticks come from real time,
+      so a skip of idle passes gives the guest nothing.
+    - The passes at once of the model give the state of the same number
+      of passes. So a run on the PL replays on `uop`, also if the model
+      skips passes that the core ran.
+    - Between two device events the core runs to `DEADLINE` without a
+      stop, and the PS waits for the interrupt ("Stop cost").
+    - A detection in the logic would need the conditions of the model
+      bit for bit, also for the general loops of 1 to 16 instructions.
+    The cost: with `TICK_MODE` "device time" and `--pace fast`, a long
+    wait of the guest runs at the speed of the core. If a measurement
+    shows that this matters, the PS can do the passes at a stop with the
+    code of the model, through the ports of the RAM file, the 2901
+    registers and the counts.
+
 ## Microcycle
 
 A microcycle is one or more clocks of 100 MHz. The core state loads at
