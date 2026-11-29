@@ -885,10 +885,17 @@ its record, not from the file.
   (the record has its SHA-256).
   **[measured]** 2026-11-27: 25 s on the x86-64 host. A script with an
   `expect` that fails makes the target fail.
-- `make mips KS10_ITS_DISK=PATH`: the speed of the soft core. `neoks10`
-  runs `tests/mips/mips.script` three times with `--stats`: the boot of
-  `make its-boot`, a login, and the assembly of STINK with MIDAS. The
-  number of instructions is the same in each run, so the rates compare.
+- `make mips KS10_ITS_DISK=PATH`: the speed of a processor, by default
+  the soft core (`MIPS_CPU=soft`; `MIPS_CPU=uop` for the
+  microcode-level model). `neoks10` runs `tests/mips/mips.script` three
+  times with `--stats`: the boot of `make its-boot`, a login, and the
+  assembly of STINK with MIDAS. The number of instructions is the same
+  in each run, so the rates compare.
+  **[measured]** 2026-11-29, x86-64 host, commit f550099 with
+  `MIPS_CPU`: the soft core did 23384751 instructions at 27.65 to
+  27.93 MIPS, and the model did 23748816 instructions at 0.88 to 0.95
+  MIPS, in three runs each. The two processors do not run in step, so
+  their counts differ.
   **[measured]** 2026-11-28, x86-64 host, commit of `make mips`:
   23384751 instructions, 18.36 to 18.96 MIPS in three runs.
   **[measured]** 2026-11-28, after commit ce291d9: 30.16 to 31.30

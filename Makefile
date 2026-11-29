@@ -197,12 +197,13 @@ its-boot-neoks10:
 	rm -f $(ITS_BOOT_DIR)/rp0.start $(ITS_BOOT_DIR)/rp0.dsk
 	@echo "its-boot: ITS booted on soft and uop, listed SYS;, and each replay gave the same output"
 
-# The speed of the soft core: neoks10 runs the fixed workload of
+# The speed of a processor: neoks10 runs the fixed workload of
 # tests/mips/mips.script three times on fresh copies of the disk image of
 # the ITS build, and prints the statistics of each run (`run --stats`).
-# The number of instructions is the same in each run. No nice: the times
-# are the result.
+# The number of instructions is the same in each run. MIPS_CPU is the
+# --cpu of neoks10 (soft or uop). No nice: the times are the result.
 MIPS_DIR = $(abspath $(BUILD_DIR))/mips
+MIPS_CPU ?= soft
 mips:
 	@test -n "$(KS10_ITS_DISK)" || { echo "mips: KS10_ITS_DISK must name rp0.dsk of the ITS build" >&2; exit 2; }
 	cd emu && $(NICE) $(CARGO) build --locked --release -p neoks10
@@ -210,7 +211,7 @@ mips:
 	cp tests/mips/its.toml tests/mips/mips.script $(MIPS_DIR)/
 	for k in 1 2 3; do \
 	    cp "$(KS10_ITS_DISK)" $(MIPS_DIR)/rp0.dsk && \
-	    (cd $(MIPS_DIR) && $(NEOKS10) run its.toml --no-control --script mips.script --stats \
+	    (cd $(MIPS_DIR) && $(NEOKS10) run its.toml --cpu $(MIPS_CPU) --no-control --script mips.script --stats \
 	        < /dev/null > run$$k.out 2> run$$k.err) && \
 	    grep -q ":KILL" $(MIPS_DIR)/run$$k.out && grep "^neoks10:" $(MIPS_DIR)/run$$k.err || exit 1; \
 	done
