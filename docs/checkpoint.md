@@ -42,8 +42,8 @@ no boot and no work before the point.
 | Selection of segments | A model counts the instructions and the microcode addresses of each segment. The set with the best coverage becomes the test set | No |
 
 The boot of ITS takes about 900 million microcycles on the model
-([`microcode-model.md`](microcode-model.md), "Time and the boot of
-ITS"). The speed of a simulation of the logic for that length is not
+([`microcode-model.md`](microcode-model.md), "Tests of the model",
+`its_boot.rs`). The speed of a simulation of the logic for that length is not
 known ([`unknowns.md`](unknowns.md)). Thus the tests of the logic start
 from checkpoints.
 

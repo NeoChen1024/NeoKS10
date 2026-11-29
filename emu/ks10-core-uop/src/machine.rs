@@ -1,6 +1,6 @@
 //! The machine: the microsequencer and the data path around the
-//! arithmetic unit (docs/microcode-model.md, "The data path" and "Stage
-//! 1").
+//! arithmetic unit (docs/microcode-model.md, "The data path" and "The
+//! model").
 //!
 //! A function has one of two states: modelled, or a stop with
 //! [`Stop::Unmodelled`]. The model never guesses a value.
@@ -635,10 +635,9 @@ impl Machine {
     /// the content at power on of the state that no reset defines: the
     /// 2901 registers, the RAM file and main memory get `fill`, and the
     /// other registers and flags get 0 if `fill` is 0 and all ones if not
-    /// (docs/microcode-model.md, "Stage 1"). A correct run does not depend
-    /// on `fill`, except where the hardware does too: the halt code that
-    /// power-up writes to location 0 (docs/microcode-model.md, "Stage
-    /// 1").
+    /// (docs/microcode-model.md, "The initial state"). A correct run does
+    /// not depend on `fill`, except where the hardware does too: the halt
+    /// code that power-up writes to location 0 (the same section).
     pub fn new(cram: Vec<Microword>, drom: Vec<u64>, fill: W40) -> Self {
         assert_eq!(cram.len(), crate::cram::CRAM_WORDS);
         assert_eq!(drom.len(), DROM_WORDS);
@@ -1880,8 +1879,7 @@ impl Machine {
     /// millisecond; its two low bits do not reach DBM. The model takes it
     /// as the units of the time base since the last tick: one millisecond
     /// is `per_ms` units of device time and 2^12 units, the time base
-    /// of `emu/ks10-core-soft` (docs/microcode-model.md, "Time and the boot
-    /// of ITS").
+    /// of `emu/ks10-core-soft` (docs/microcode-model.md, "Device time").
     fn dbm_exp(&mut self, mw: Microword, dp: Option<W40>) -> Result<W36, Stop> {
         let scad = self.scad(mw, dp.map(alu::word))?;
         let dp_left = match (dp, self.dp_bounds) {

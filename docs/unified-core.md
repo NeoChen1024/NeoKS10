@@ -27,8 +27,8 @@ run the microcode, as today.
   follows the microcode, so `ks10-core-soft` is not a reference for it.
 - The model alone is exact but slow: 20 to 22 s for the boot of ITS to
   the listing of `SYS;`, with the idle passes at once **[measured]**
-  ([`microcode-model.md`](microcode-model.md), "Time and the boot of
-  ITS").
+  ([`microcode-model.md`](microcode-model.md), "Tests of the model",
+  `its_boot.rs`).
 - Software emulators of the PDP-10 exist (SIMH, KLH10). The project needs
   an exact one, which the PL can replay on.
 
