@@ -185,12 +185,6 @@ then, the model takes each value as a parameter, or stops.
   The timing experiment of step R1a gives the longest path (RAM file,
   DBus, the 40-bit sum, the next address) and selects one of the
   candidates of [`pl-core.md`](pl-core.md), "Microcycle".
-- **Answer not found.** Whether a WRAP burst on an HP port works through
-  the AFI, and its latency to the first beat. The DDR controller takes
-  INCR and WRAP bursts (UG585 10.1.1). Version 3 of memprobe can make WRAP
-  reads; B3w of [`mem-path-experiment.md`](mem-path-experiment.md) is not
-  run on the board yet. The PL cache needs it
-  ([`pl-core.md`](pl-core.md), decision 11).
 - **Answer not found.** The miss rate of the PL cache for the workloads
   other than the ITS boot (Part A of
   [`mem-path-experiment.md`](mem-path-experiment.md); the boot is A1).

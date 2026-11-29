@@ -652,3 +652,34 @@ The test design is a probe: its checks and measurements use 100 MHz. The
 M1 results give B7 at 50 MHz and 150 MHz. Builds at those clocks are
 optional; the design does not grow to meet timing at 150 MHz (the M2b
 build met it with 0.050 ns of slack).
+
+### M3: WRAP read bursts (B3w)
+
+**[measured]** 2026-11-29, design build b66893dd (version 3, 100 MHz,
+setup slack 1.457 ns, hold slack 0.028 ns), Linux 6.18.65-pynq-z2, the
+PS idle. Method: `memprobe consistency --words 10000000`, then `memprobe
+latency read --beats N --count 10000` without and with `--wrap K`, then
+`memprobe run read --beats 8 --wrap 5 --verify 1 --pattern random
+--outstanding 8 --count 100000` after `run fill`. All data is in
+[`data/mem-path-m3-wrap.csv`](data/mem-path-m3-wrap.csv).
+
+- Consistency: 0 mismatches in each direction (10485760 words).
+- Each WRAP run checked the data of each beat: 0 errors. The 100000
+  random 8-beat WRAP reads with 8 in progress gave 0 data errors and 0
+  error responses. So WRAP bursts pass the AFI of HP0 in the order of a
+  WRAP burst.
+- Latency, median in cycles of 10 ns (the minimum was the same):
+
+| Beats | INCR first, last | WRAP from beat 0: first, last | WRAP from the last beat: first, last |
+|---|---|---|---|
+| 2 | 19, 20 | 19, 20 | 19, 20 |
+| 4 | 19, 22 | 19, 22 | 19, 22 |
+| 8 | 19, 26 | 19, 26 | 19, 26 (also from beat 5) |
+| 16 | 19, 34 | 19, 34 | 19, 34 |
+
+- The beat at the start of a WRAP burst comes after 19 cycles, as the
+  first beat of an INCR burst. A refill of 8 words from the word of the
+  processor thus gives that word after 190 ns, where an INCR burst from
+  the start of the line gives the last word after 260 ns. This confirms
+  the refill of [`pl-core.md`](pl-core.md), decision 11.
+

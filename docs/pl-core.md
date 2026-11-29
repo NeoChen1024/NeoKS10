@@ -181,7 +181,10 @@ Design decisions of 2026-11-29.
       16 Ki words take about 0.8 % of the time of an instruction, and
       those of 64 Ki words about 0.4 % **[estimate]** (basis: "Speed").
     - The first beat comes after 19 cycles for each burst length, then
-      one beat in each cycle **[measured]** (B1 to B3). A longer line
+      one beat in each cycle **[measured]** (B1 to B3). A WRAP burst
+      passes the AFI of an HP port, and its first beat, the word at the
+      start, also comes after 19 cycles **[measured]** (M3 of
+      [`mem-path-experiment.md`](mem-path-experiment.md)). A longer line
       thus costs the processor no time with the word first, only time of
       the port: 26 cycles for 8 beats, 34 cycles for 16.
     - A line of 8 words is 64 bytes: four bursts of the 16-bit DDR3
@@ -531,9 +534,6 @@ Results for the design **[estimate]**:
 
 - The clocks of a microcycle: the timing of the longest path at 100 MHz.
   Step R1a decides it.
-- A WRAP burst on an HP port is not measured on the board yet. memprobe
-  version 3 can make WRAP reads (B3w of
-  [`mem-path-experiment.md`](mem-path-experiment.md)).
 - The speed of Verilator for the ITS boot (904 million microcycles).
 - The path of the state of a checkpoint to the copies in the hardware
   ("Registers", the open item there).
