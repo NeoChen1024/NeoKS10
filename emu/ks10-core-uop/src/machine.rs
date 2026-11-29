@@ -252,6 +252,24 @@ pub struct CycleLog {
 /// (2026-11-29, the boot of ITS on the model).
 const IDLE_PASS_CYCLES: usize = 64;
 
+/// The longest loop, in instructions, that [`Machine::step_idle`] looks
+/// for in the PCs of the last instructions (a wait loop of TOPS-10 7.04
+/// has 6 **[measured]**, 2026-11-29).
+const LOOP_PERIOD_MAX: usize = 16;
+
+/// The PCs of the last instruction boundaries that the model keeps: two
+/// passes of the longest loop.
+const PC_RING: usize = 2 * LOOP_PERIOD_MAX;
+
+/// The instructions to wait after a loop that changed the state, before
+/// the next try; it doubles at each failure, up to [`LOOP_RETRY_MAX`].
+const LOOP_RETRY_MIN: u64 = 256;
+const LOOP_RETRY_MAX: u64 = 1 << 20;
+
+/// The most microcycles of one instruction of a pass of a loop: more
+/// stops the try (the instruction goes on with `step`).
+const LOOP_INSTRUCTION_CYCLES: u64 = 100_000;
+
 /// The state of [`Machine::idle_view`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct IdleView {
@@ -430,6 +448,15 @@ pub struct Machine {
     /// The memory writes since the last record, and their hash.
     writes: u64,
     write_hash: u64,
+    /// The I/O cycles on the bus, read and write (`step_idle`).
+    io_cycles: u64,
+    /// The PC and the user flag at the last instruction boundaries, in a
+    /// ring; `pc_count` is the number of boundaries.
+    pc_ring: [u32; PC_RING],
+    pc_count: u64,
+    /// No loop is tried before this device time; the wait after the last
+    /// failure.
+    loop_retry: (u64, u64),
 }
 
 fn get(mw: Microword, f: Field) -> u32 {
@@ -732,6 +759,10 @@ impl Machine {
             its_mismatch,
             writes: 0,
             write_hash: record::HASH_START,
+            io_cycles: 0,
+            pc_ring: [0; PC_RING],
+            pc_count: 0,
+            loop_retry: (0, LOOP_RETRY_MIN),
         }
     }
 
@@ -1071,8 +1102,18 @@ impl Machine {
     /// of the AC. Passes that would set a flag (the AC at 377777,,777777
     /// or 777777,,777777) are done one by one. `step` does no passes at
     /// once; it stays the model for the RTL.
+    ///
+    /// Without the ITS idle loop, a loop of at most [`LOOP_PERIOD_MAX`]
+    /// instructions that leaves the state as it is, for example a wait of
+    /// TOPS-10 for the clock or the CTY, also goes at once
+    /// ([`Machine::loop_passes`]). The result is then the number of its
+    /// instructions done at once. The ITS loop has one instruction, so
+    /// the result is always the instructions done at once.
     pub fn step_idle(&mut self, limit: u64) -> Result<u64, Stop> {
         let Some(a) = self.idle_loop() else {
+            if let Some(p) = self.loop_period() {
+                return self.loop_passes(p, limit);
+            }
             self.step()?;
             return Ok(0);
         };
@@ -1135,6 +1176,10 @@ impl Machine {
 
     /// The record at the end of a `NICOND` word (`record`).
     fn take_record(&mut self) {
+        let pc = alu::word(self.alu.reg[self.pc_register]).field(18, 35) as u32;
+        let slot = (self.pc_count % PC_RING as u64) as usize;
+        self.pc_ring[slot] = pc | u32::from(self.flags.user) << 18;
+        self.pc_count += 1;
         let base = usize::from(self.cur_block & 7) << 4;
         self.record = Some(Record {
             count: self.instructions,
@@ -1486,6 +1531,7 @@ impl Machine {
                 let byte = self.vma_flags.io_byte;
                 let now = self.now();
                 io_written = bus::write(&mut self.io, &mut self.memory, a, dp.get(), byte, now);
+                self.io_cycles += 1;
                 self.log.io_write = Some(io_written);
                 self.device_reads();
                 if self.trace.is_some() {
@@ -2544,6 +2590,7 @@ impl Machine {
             io_data_cycle: self.csl.io_data_cycle,
         };
         let now = self.now();
+        self.io_cycles += 1;
         match bus::read(&mut self.io, &self.memory, console, cycle, now) {
             Ok(a) => {
                 self.log.io_read = Some(a);
@@ -2686,9 +2733,149 @@ impl Machine {
         self.ram_file[(usize::from(self.cur_block & 7) << 4) + (k & 15)]
     }
 
-    /// The processor is at the start of a pass of the ITS idle loop.
+    /// The processor is at the start of a pass of the ITS idle loop, or of
+    /// a short loop that [`Machine::step_idle`] tries
+    /// ([`Machine::loop_period`]).
     pub fn in_idle_loop(&self) -> bool {
-        self.idle_loop().is_some()
+        self.idle_loop().is_some() || self.loop_period().is_some()
+    }
+
+    /// The PC of the boundary `k` boundaries before the last one.
+    fn pc_back(&self, k: usize) -> u32 {
+        let i = (self.pc_count - 1 - k as u64) % PC_RING as u64;
+        self.pc_ring[i as usize]
+    }
+
+    /// The period of a loop of at most [`LOOP_PERIOD_MAX`] instructions,
+    /// if the last two passes had the same PCs and the model may try it:
+    /// at an instruction boundary, not with the CSL model, the trace or a
+    /// stop of the operator, and not before the wait after a failure.
+    fn loop_period(&self) -> Option<usize> {
+        if !self.at_boundary
+            || self.csl_model
+            || self.trace.is_some()
+            || self.debug.on
+            || self.now() < self.loop_retry.0
+        {
+            return None;
+        }
+        (1..=LOOP_PERIOD_MAX).find(|&p| {
+            self.pc_count >= 2 * p as u64
+                && self.pc_back(0) == self.pc_back(p)
+                && (1..p).all(|k| self.pc_back(k) == self.pc_back(k + p))
+        })
+    }
+
+    /// Do `n` instructions with `step`, with a trace of the memory
+    /// references. Returns the trace, or `None` if an instruction took more
+    /// than [`LOOP_INSTRUCTION_CYCLES`].
+    fn traced_instructions(&mut self, n: u64) -> Result<Option<Vec<u64>>, Stop> {
+        self.trace = Some(Vec::new());
+        let end = self.instructions + n;
+        let mut r = Ok(true);
+        while r == Ok(true) && !(self.instructions == end && self.at_boundary) {
+            let (i, c) = (self.instructions, self.cycles);
+            while self.instructions == i {
+                if let Err(e) = self.step() {
+                    r = Err(e);
+                    break;
+                }
+                if self.cycles - c > LOOP_INSTRUCTION_CYCLES {
+                    r = Ok(false);
+                    break;
+                }
+            }
+        }
+        let t = self.trace.take().unwrap_or_default();
+        r.map(|ok| ok.then_some(t))
+    }
+
+    /// A failed try of a loop: wait, twice as long as the last time.
+    fn loop_failed(&mut self) -> Result<u64, Stop> {
+        let wait = self.loop_retry.1;
+        self.loop_retry = (self.now() + wait, (wait * 2).min(LOOP_RETRY_MAX));
+        Ok(0)
+    }
+
+    /// The passes of a loop of `p` instructions at once
+    /// ([`Machine::step_idle`]). A pass A finds the memory words that the
+    /// loop writes. A pass B must then leave all the state as it was: the
+    /// registers, the RAM file, the page table, the cache directory, those
+    /// memory words, and the rest of [`Machine::idle_view`]; it must write
+    /// no other memory word, do no I/O cycle and print nothing. Then each
+    /// later pass is the same as pass B, up to the device deadline: the
+    /// model adds their instructions, microcycles, ticks and cache hits,
+    /// and the record is that of the end of pass B with the new counts.
+    fn loop_passes(&mut self, p: usize, limit: u64) -> Result<u64, Stop> {
+        let p = p as u64;
+        // Passes A and B run as `step` does: they must end before `limit`,
+        // and before the device deadline, which would change the state.
+        if self.now() + 2 * p >= self.device_deadline().min(limit) {
+            self.step()?;
+            return Ok(0);
+        }
+        let Some(a) = self.traced_instructions(p)? else {
+            return self.loop_failed();
+        };
+        let of_kind = |t: &[u64], kind: u64| -> Vec<usize> {
+            t.iter()
+                .filter(|e| (**e >> 22) & 3 == kind)
+                .map(|e| (*e & 0o17777777) as usize)
+                .collect()
+        };
+        let written: std::collections::BTreeSet<usize> =
+            of_kind(&a, TRACE_WRITE).into_iter().collect();
+        if !of_kind(&a, TRACE_DEVICE_WRITE).is_empty() || !self.at_boundary {
+            return self.loop_failed();
+        }
+        let deadline = self.device_deadline().min(limit);
+        let normal = |v: IdleView| IdleView {
+            other: (0, v.other.1, v.other.2, v.other.3),
+            ..v
+        };
+        let view = normal(self.idle_view());
+        let (regs, ram) = (self.alu.reg, self.ram_file.clone());
+        let (pages, cache) = (self.page_table.clone(), self.cache_dir.clone());
+        let words: Vec<_> = written.iter().map(|&w| self.memory.stored(w)).collect();
+        let (start, io) = (self.now(), self.io_cycles);
+        let (cycles, ticks, hits) = (self.cycles, self.ticks, self.cache_hits);
+        let Some(b) = self.traced_instructions(p)? else {
+            return self.loop_failed();
+        };
+        let same = self.at_boundary
+            && self.now() == start + p
+            && of_kind(&b, TRACE_WRITE).iter().all(|w| written.contains(w))
+            && of_kind(&b, TRACE_DEVICE_WRITE).is_empty()
+            && self.io_cycles == io
+            && view.quiet
+            && normal(self.idle_view()) == view
+            && self.alu.reg == regs
+            && self.ram_file == ram
+            && self.page_table == pages
+            && self.cache_dir == cache
+            && written
+                .iter()
+                .zip(&words)
+                .all(|(&w, s)| self.memory.stored(w) == *s)
+            && self.device_deadline().min(limit) == deadline
+            && deadline > self.now();
+        if !same {
+            return self.loop_failed();
+        }
+        self.loop_retry.1 = LOOP_RETRY_MIN;
+        let k = (deadline - 1 - self.now()) / p;
+        if k == 0 {
+            return Ok(0);
+        }
+        self.instructions += k * p;
+        self.cycles += k * (self.cycles - cycles);
+        self.ticks += k * (self.ticks - ticks);
+        self.cache_hits += k * (self.cache_hits - hits);
+        if let Some(r) = &mut self.record {
+            r.count = self.instructions;
+            r.cycles = self.cycles;
+        }
+        Ok(k * p)
     }
 
     /// The console command ST (cmds.m80, STINT, EXINT, COCMD): EXECUTE of

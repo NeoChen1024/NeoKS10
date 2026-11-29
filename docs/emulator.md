@@ -412,7 +412,14 @@ guest, and the virtual time does not change.
 - After a step that printed on the CTY, no passes follow. Thus a script
   and `expect` see the text at the same count as with steps.
 - `Machine::step` does no passes at once. It stays the model for the RTL.
-- `--no-idle` does steps only. It is for a comparison.
+- `--no-idle` or `[machine] idle = false` does steps only. It is for a
+  comparison.
+
+The microcode-level model also does the passes of any short loop at
+once, if a pass leaves the state as it is: for example the wait of
+TOPS-10 for an answer of the operator
+([`microcode-model.md`](microcode-model.md), "Loops at once"). It needs
+no setting for the system that runs.
 
 **Device work between events.** The same instruction count bounds the
 work of the timer, the 8080 and the devices in each step. `Machine::step`
@@ -1032,6 +1039,7 @@ memory_kwords = 512
 cpu = "soft"
 instructions_per_ms = 1000
 # microcode = "ks10.ram"   # cpu = "uop" only
+# idle = false             # as run --no-idle
 
 [disk.0]
 type = "rp06"

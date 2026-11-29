@@ -20,6 +20,84 @@ use common::{FILLS, machine};
 use ks10_core_uop::cram;
 use ks10_machine::boot;
 
+/// The model after `MT` from the tape, with `per_ms` instructions for
+/// each ms of the 1 ms clock.
+fn booted(tape: &std::ffi::OsStr, per_ms: u64) -> ks10_core_uop::machine::Machine {
+    let mut m = machine(FILLS[0]);
+    m.per_ms = per_ms;
+    let f = std::fs::File::open(tape).expect("the tape image");
+    m.io.tape.attach(0, f, true);
+    boot::boot_tape(&mut m, 0).expect("MT");
+    m
+}
+
+/// The passes of short loops at once (`step_idle`) give the run of
+/// `step` alone. The run goes past the wait of the monitor for an answer
+/// to "Why reload:" (60 s; 100 instructions for each ms make it 6 million
+/// instructions) to the next question. Both runs end at the same
+/// instruction count with the same counts, registers, record, memory and
+/// CTY output. The script answers at the same instruction in both: its
+/// time is a limit of `step_idle`, as in `neoks10`.
+#[test]
+fn the_loops_at_once_give_the_same_run() {
+    let Some(tape) = std::env::var_os("KS10_TOPS10_TAPE") else {
+        println!("SKIPPED: TOPS-10 tape: KS10_TOPS10_TAPE is not set");
+        return;
+    };
+    const END: u64 = 8_000_000;
+    let run = |idle: bool| {
+        let mut m = booted(&tape, 100);
+        let mut script = ks10_machine::console::Script::default();
+        script.answer("BOOT>", "/tm03\r");
+        let (mut last, mut at_once) = (u64::MAX, 0);
+        let t = std::time::Instant::now();
+        while m.instructions < END {
+            if m.instructions != last {
+                last = m.instructions;
+                script.tick(m.now(), &mut m.cty);
+            }
+            if idle {
+                let limit = script.due(&m.cty).unwrap_or(u64::MAX).min(END);
+                at_once += m.step_idle(limit).expect("a step");
+            } else {
+                m.step().expect("a step");
+            }
+        }
+        while !m.record.is_some_and(|r| r.count == m.instructions) {
+            m.step().expect("a step");
+        }
+        println!(
+            "idle {idle}: {} instructions, {at_once} at once, {:.2} s",
+            m.instructions,
+            t.elapsed().as_secs_f64()
+        );
+        m
+    };
+    let (a, b) = (run(true), run(false));
+    let text: String = a
+        .cty
+        .output
+        .iter()
+        .map(|&c| char::from(c & 0o177))
+        .collect();
+    println!("{}", text.replace('\r', ""));
+    assert!(text.contains("Operator did not answer") && text.contains("Date:"));
+    assert_eq!(
+        (a.instructions, a.cycles, a.ticks, a.cache_hits, a.record),
+        (b.instructions, b.cycles, b.ticks, b.cache_hits, b.record)
+    );
+    assert!(a.cache_hits > 0);
+    assert!(
+        a.ram_file == b.ram_file && a.alu.reg == b.alu.reg,
+        "registers"
+    );
+    assert!(a.cty.output == b.cty.output, "CTY output");
+    let differ = (0..a.memory.len())
+        .filter(|&k| a.memory.stored(k) != b.memory.stored(k))
+        .count();
+    assert_eq!(differ, 0, "memory words that differ");
+}
+
 #[test]
 fn mt_boots_the_tops10_tape() {
     let Some(tape) = std::env::var_os("KS10_TOPS10_TAPE") else {

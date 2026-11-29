@@ -230,7 +230,7 @@ fn run(args: &[String]) -> Result<i32, String> {
     };
     let mut e = Engine::new(Options {
         pace,
-        idle: a.idle,
+        idle: a.idle && cfg.machine.idle.unwrap_or(true),
         record: a.record,
         replay: a.replay,
     })?;

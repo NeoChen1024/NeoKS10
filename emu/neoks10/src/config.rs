@@ -65,6 +65,9 @@ pub struct MachineCfg {
     /// (`run --microcode`).
     #[serde(default)]
     pub microcode: Option<PathBuf>,
+    /// The passes of idle loops at once (`run --no-idle` sets false).
+    #[serde(default)]
+    pub idle: Option<bool>,
 }
 
 fn default_memory() -> usize {
@@ -78,6 +81,7 @@ impl Default for MachineCfg {
             cpu: None,
             instructions_per_ms: None,
             microcode: None,
+            idle: None,
         }
     }
 }

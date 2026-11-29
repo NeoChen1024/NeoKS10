@@ -1573,6 +1573,53 @@ model **[measured]** (2026-11-29):
   `?Stopcode NODISK`, because no disk had a TOPS-10 structure. The CPU
   status block gave `APRID = 450130,,010001`.
 
+### Loops at once
+
+A wait of a system is a short loop that leaves the state as it is
+until the clock, the CTY or a device changes something. The model runs
+the passes of such a loop at once, for any microcode
+(`Machine::step_idle`, `loop_passes`):
+
+- At each instruction boundary, the model keeps the PC and the user
+  flag in a ring of 32 entries. If the last two passes of 1 to 16
+  instructions had the same PCs, it tries the loop.
+- A pass A finds the memory words that the loop writes. A pass B must
+  then leave all the state as it was: the 2901 registers, the RAM file,
+  the page table, the cache directory, those memory words, the
+  microsequencer, the latches, the APR, the PI system and the bus. It
+  must write no other word, do no I/O cycle and print nothing.
+- Then each later pass is the same as pass B. The model adds their
+  instructions, microcycles, ticks and cache hits up to the instruction
+  before the first device deadline (the 1 ms clock, the CTY, a device)
+  or the limit of the caller. The record is that of the end of pass B,
+  with the new counts.
+- Passes A and B are normal steps. If the deadline would come in them,
+  the model does a normal step and no try. After a failed try, it waits
+  256 instructions, twice as long after each next failure, up to 2^20.
+- Not with the CSL model, the trace, or a stop of the operator.
+
+The result is the run of `step` alone, at each instruction count
+**[measured]** 2026-11-29:
+
+- `tests/loop_idle.rs`: a wait loop, and a loop with `PUSHJ` and
+  `POPJ` that writes the same word in each pass, go at once; two loops
+  that count go one by one. Each run equals the run of `step` in the
+  counts, the ACs, the record and the memory.
+- `tests/tops10_tape.rs`: the TOPS-10 7.04 monitor to the question
+  after "Why reload:", at 100 instructions for each ms, 8 million
+  instructions: 4773916 at once, 3.53 s against 7.16 s. The counts,
+  the registers, the record, all memory and the CTY output agree with
+  the run of `step`.
+- `neoks10` with the default rate: the wait of the monitor for an
+  answer to "Why reload:" (61938173 instructions) took 60.95 s without
+  this function and 3.39 s with it; 58731846 instructions went at once.
+- `neoks10` with the ITS microcode, on two copies of the disk of
+  `make its-build`: `MB` from `dskdmp.tape`, ESC G at MTBOOT, then
+  DSKDMP and ITS to `IN OPERATION`. With and without the passes at once
+  (`--no-idle`), both runs did 10335969 instructions, and the CTY output
+  and the two disks are the same bytes. 1258826 instructions went at
+  once: 8.17 s against 8.81 s.
+
 ### Functions for the ITS microcode only
 
 `Machine::its_microcode` is true if each word of `ucode` is in the
@@ -1584,8 +1631,9 @@ The model keeps a count of the words that differ, at each CRAM write. These func
   `set_processor_state`). `spec/state.toml` gives the places where the
   ITS microcode keeps the state. With another microcode, both functions
   give an error.
-- The passes of the ITS idle loop at once (`step_idle`). With another
-  microcode, `step_idle` does one instruction.
+- The passes of the ITS idle loop at once (`step_idle`): the `AOJA` of
+  the ITS null job. With another microcode, only the loops of "Loops at
+  once" go at once.
 
 ### DEC diagnostics on the DEC microcode
 
