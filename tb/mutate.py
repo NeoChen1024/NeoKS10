@@ -6,8 +6,10 @@ For each mutant, the script builds and runs the Verilator testbench, and runs
 the formal tasks of the module if they exist. A mutant is killed if a test
 fails. A mutant that does not compile is not counted.
 
-Usage: mutate.py --module NAME [--count N] [--seed S] [--jobs J]
-  NAME is a file rtl/memprobe/NAME.sv. The tests are the testbenches of
+Usage: mutate.py --module NAME [--count N] [--seed S] [--jobs J] [--match REGEX]
+  NAME is a file rtl/memprobe/NAME.sv. With --match, only the lines whose
+  code matches REGEX get mutants (for the code of a new behaviour). The tests
+  are the testbenches of
   tb/memprobe (tb_hist with 4 and 1 banks for the histogram modules, then
   tb_core; seeds 1 to 3) and
   the task "prove_region" (else "prove") of tb/memprobe/NAME.sby if it exists.
@@ -46,6 +48,10 @@ OPERATORS = [
     ("'0 to '1", r"'0(?![0-9])", "'1"),
     ("! removed", r"!(?!=)", ""),
     ("^ to |", r"\^", "|"),
+    ("| to &", r"(?<!\|)\|(?!\|)", "&"),
+    ("& to |", r"(?<!&)&(?!&)", "|"),
+    ("~ removed", r"~", ""),
+    ("<< to >>", r"<<", ">>"),
 ]
 
 TB_RTL = ["rtl/gen/regmap_pkg.sv"] + [f"rtl/memprobe/memprobe_{m}.sv"
@@ -60,13 +66,15 @@ def code_part(line):
     return line if i < 0 else line[:i]
 
 
-def candidates(text):
+def candidates(text, match=None):
     """All (line number, operator index, column) where an operator applies."""
     out = []
     for ln, line in enumerate(text.splitlines()):
         code = code_part(line)
         if not code.strip() or code.lstrip().startswith(("module", "parameter", "localparam",
                                                          "input", "output", "import", "/*")):
+            continue
+        if match and not re.search(match, code):
             continue
         for oi, (_, pat, _) in enumerate(OPERATORS):
             for m in re.finditer(pat, code):
@@ -154,6 +162,7 @@ def main(argv=None):
     ap.add_argument("--count", type=int, default=20)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 4))
+    ap.add_argument("--match", help="mutate only the lines whose code matches this regular expression")
     args = ap.parse_args(argv)
 
     src = ROOT / f"rtl/memprobe/{args.module}.sv"
@@ -165,10 +174,11 @@ def main(argv=None):
     sby = ROOT / f"tb/memprobe/{short}.sby"
     sby = sby if sby.exists() else None
 
-    cands = candidates(text)
+    cands = candidates(text, args.match)
     rng = random.Random(args.seed)
     chosen = rng.sample(cands, min(args.count, len(cands)))
-    print(f"{args.module}: {len(cands)} possible mutants, testing {len(chosen)} "
+    where = f" in lines that match {args.match!r}" if args.match else ""
+    print(f"{args.module}: {len(cands)} possible mutants{where}, testing {len(chosen)} "
           f"(seed {args.seed}; cosim seeds {COSIM_SEEDS}; formal {'yes' if sby else 'no'})")
 
     def one(c):

@@ -9,7 +9,7 @@ the start of the register window on M_AXI_GP0.
 
 Test design for the memory path between the PL and the PS DDR (docs/mem-path-experiment.md, Part B). A traffic generator on the HP ports, latency timers, histograms and a data checker.
 
-- ID: 0x4D505242. Version: 2.
+- ID: 0x4D505242. Version: 3.
 - Window: 0x100000 bytes.
 - HP memory: 0x1F000000, 0x1000000 bytes. The reserved region of the board interface: docs/pl-interface.md of https://github.com/NeoChen1024/PYNQ-Z2, tag pl-interface-v1.
 
@@ -22,7 +22,7 @@ Test design for the memory path between the PL and the PS DDR (docs/mem-path-exp
 | Offset | Name | Access | Reset | Description |
 |---|---|---|---|---|
 | 0x000 | ID | ro | 0x4D505242 | Constant. Identifies the design. Read it before any other register. |
-| 0x004 | VERSION | ro | 0x00000002 | Version of this register map. |
+| 0x004 | VERSION | ro | 0x00000003 | Version of this register map. |
 | 0x008 | BUILD | ro | 0x00000000 | The first 32 bits of the git commit of the build. The Vivado script sets it. |
 | 0x00C | CAPS | ro | 0x00000000 | The features that this bitstream contains. |
 | 0x010 | CTRL | wo | 0x00000000 | Commands. A write with more than one bit set does nothing and sets STATUS.CFG_ERR. |
@@ -80,6 +80,7 @@ Test design for the memory path between the PL and the PS DDR (docs/mem-path-exp
 | 19 | ORDER | ro | 1: MODE.OP accepts ORDER. |
 | 20 | PATTERNS | ro | 1: MODE.PATTERN accepts RANDOM and FIXED. |
 | 21 | VERIFY | ro | 1: MODE.VERIFY can be 1. |
+| 22 | WRAP | ro | 1: MODE.WRAP can be 1. |
 | 27:24 | PORTS | ro | Bit n is 1 if the design has a master on S_AXI_HPn. MODE.RD_PORT and MODE.WR_PORT accept these ports. |
 
 ### CTRL
@@ -120,6 +121,8 @@ Test design for the memory path between the PL and the PS DDR (docs/mem-path-exp
 | 19:18 | WR_PORT | rw | HP port of the writes. Values: HP0 = 0, HP1 = 1, HP2 = 2, HP3 = 3. |
 | 20 | VERIFY | rw | 1: READ and MIXED compare the read data with the data pattern of SEED. Fill the span with the same SEED first. |
 | 21 | ORDER_REVERSE | rw | ORDER only. 0: the read comes after the write. 1: the write comes after the read; the read then gives the old value, a check that the comparison works. |
+| 22 | WRAP | rw | 1: the reads are WRAP bursts (ARBURST 0b10, AXI3). The address sequence gives the start of a block of one burst, as without WRAP. The bus address of the burst is that start plus WRAP_BEAT beats. Beat k of the burst has the offset start + ((WRAP_BEAT + k) mod (LEN + 1)) * 8: the beats wrap at the end of the block. VERIFY expects the data of the pattern in this order. RD_FIRST thus ends at the beat of WRAP_BEAT, and RD_LAST at the beat before it in the block. START is refused if WRAP is 1 and OP is not READ, LEN is 0 (AXI3 allows 2, 4, 8 and 16 beats), or SIZE is not B8. The writes are always INCR bursts. |
+| 27:24 | WRAP_BEAT | rw | WRAP only: the beat of the block at which each burst starts, from 0 to LEN. If WRAP is 0, WRAP_BEAT must be 0. |
 
 ### SPAN_LOG2
 

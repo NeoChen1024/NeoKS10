@@ -28,7 +28,7 @@ Test design for the memory path between the PL and the PS DDR \
 (docs/mem-path-experiment.md, Part B). A traffic generator on the HP ports, \
 latency timers, histograms and a data checker."""
 id = 0x4D50_5242       # "MPRB"
-version = 2
+version = 3
 window_bytes = 0x10_0000  # GP0 register window; see [block.hp] source
 
 [block.hp]
@@ -87,7 +87,7 @@ description = "Constant. Identifies the design. Read it before any other registe
 name = "VERSION"
 offset = 0x004
 access = "ro"
-reset = 2
+reset = 3
 description = "Version of this register map."
 
 [[block.register]]
@@ -151,6 +151,12 @@ name = "VERIFY"
 lsb = 21
 width = 1
 description = "1: MODE.VERIFY can be 1."
+
+[[block.register.field]]
+name = "WRAP"
+lsb = 22
+width = 1
+description = "1: MODE.WRAP can be 1."
 
 # ---- Control -------------------------------------------------------------
 
@@ -324,6 +330,27 @@ name = "ORDER_REVERSE"
 lsb = 21
 width = 1
 description = "ORDER only. 0: the read comes after the write. 1: the write comes after the read; the read then gives the old value, a check that the comparison works."
+
+[[block.register.field]]
+name = "WRAP"
+lsb = 22
+width = 1
+description = """
+1: the reads are WRAP bursts (ARBURST 0b10, AXI3). The address sequence \
+gives the start of a block of one burst, as without WRAP. The bus address \
+of the burst is that start plus WRAP_BEAT beats. Beat k of the burst has \
+the offset start + ((WRAP_BEAT + k) mod (LEN + 1)) * 8: the beats wrap at \
+the end of the block. VERIFY expects the data of the pattern in this \
+order. RD_FIRST thus ends at the beat of WRAP_BEAT, and RD_LAST at the beat \
+before it in the block. START is refused if WRAP is 1 and OP is not READ, \
+LEN is 0 (AXI3 allows 2, 4, 8 and 16 beats), or SIZE is not B8. The \
+writes are always INCR bursts."""
+
+[[block.register.field]]
+name = "WRAP_BEAT"
+lsb = 24
+width = 4
+description = "WRAP only: the beat of the block at which each burst starts, from 0 to LEN. If WRAP is 0, WRAP_BEAT must be 0."
 
 [[block.register]]
 name = "BASE"

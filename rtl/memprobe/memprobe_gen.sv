@@ -1,13 +1,16 @@
 // Traffic generator of the memory path test design (docs/mem-path-experiment.md,
 // Part B), on one AXI3 master, in the domain of clk_m. The register map is
-// spec/regmap.toml, block memprobe (version 2); its notes "Latency",
+// spec/regmap.toml, block memprobe (version 3); its notes "Latency",
 // "Transactions in progress" and "Data pattern" define the results.
 //
 // Operations (MODE.OP): READ, WRITE, MIXED (COUNT bursts), FILL and CHECK (the
 // span once, in sequence), ORDER (COUNT iterations of a write and a read of
-// the same address, one iteration at a time). Up to IDS transactions in
-// progress, each with its own AXI ID. memprobe_core connects the read channels
-// and the write channels to the HP ports of MODE.RD_PORT and MODE.WR_PORT.
+// the same address, one iteration at a time). With MODE.WRAP, the reads are
+// WRAP bursts that start at beat MODE.WRAP_BEAT of their block (memprobe_regs
+// accepts WRAP only with READ, 2 to 16 beats and 8-byte beats). Up to IDS
+// transactions in progress, each with its own AXI ID. memprobe_core connects
+// the read channels and the write channels to the HP ports of MODE.RD_PORT and
+// MODE.WR_PORT.
 //
 // Structure:
 //   - Sequencer: prepares the next burst (operation, address) and sets its
@@ -21,7 +24,9 @@
 //   - Responses: RREADY and BREADY are 1. The R and B signals go into a
 //     register first (stage 1); stage 2 looks up the ID table, makes the
 //     latency samples, compares ORDER reads, and frees the ID; the data check
-//     of the pattern is in stages 3 and 4.
+//     of the pattern is in stages 3 and 4. The offset of the next R beat of
+//     an ID wraps at the end of the block of the burst: for an INCR burst
+//     this has no effect, because its last beat is at the end of its block.
 //
 // The bus address is the base of the HP memory with the offset in the low
 // OFF_W bits. The offsets have OFF_W bits, so no address is outside the HP
@@ -55,12 +60,15 @@ module memprobe_gen #(
     input  logic [31:0]      cfg_seed,
     input  logic             cfg_verify,
     input  logic             cfg_order_reverse,
+    input  logic             cfg_wrap,
+    input  logic [3:0]       cfg_wrap_beat,   // 0 to cfg_len; 0 without cfg_wrap
 
     // AXI3 master: INCR bursts of 8-byte beats, or of 4-byte beats in bits
-    // 31:0 (MODE.SIZE B4, the 32-bit mode of the AFI). memprobe_core drives
-    // AxSIZE and WSTRB.
+    // 31:0 (MODE.SIZE B4, the 32-bit mode of the AFI); WRAP read bursts with
+    // cfg_wrap. memprobe_core drives AxSIZE and WSTRB.
     output logic [31:0]      araddr,
     output logic [3:0]       arlen,
+    output logic [1:0]       arburst,
     output logic [ID_W-1:0]  arid,
     output logic             arvalid,
     input  logic             arready,
@@ -136,6 +144,9 @@ module memprobe_gen #(
     wire [OFF_W-1:0] span_mask = span_mask_w[OFF_W-1:0];
     wire unused_mask_bit = span_mask_w[OFF_W];
     wire [OFF_W-1:0] burst_bytes = OFF_W'(1) << burst_log2;
+    wire [OFF_W-1:0] burst_mask = burst_bytes - 1'b1;
+    // WRAP: the offset of the first beat in the block of the burst.
+    wire [OFF_W-1:0] wrap_off = cfg_wrap ? OFF_W'(cfg_wrap_beat) << (b4 ? 2 : 3) : OFF_W'(0);
     wire [31:0] seed_op = {cfg_seed[15:0], cfg_seed[31:16]} ^ 32'h0000_0001;
     wire [31:0] run_bursts = whole_span ? 32'(1) << (cfg_span_log2 - 5'(burst_log2)) : cfg_count;
 
@@ -272,13 +283,17 @@ module memprobe_gen #(
     assign araddr = HP_ADDR | 32'(pres_off);
     assign awaddr = HP_ADDR | 32'(pres_off);
     assign arlen  = cfg_len;
+    assign arburst = cfg_wrap ? 2'b10 : 2'b01;   // WRAP or INCR
     assign awlen  = cfg_len;
 
     // The offset of a new burst in the span.
     wire [OFF_W-1:0] lfsr_off = OFF_W'(lfsr_a << burst_log2) & span_mask;
-    wire [OFF_W-1:0] new_off  = cfg_base | (cfg_pattern == PAT_RANDOM ? lfsr_off
-                                          : cfg_pattern == PAT_FIXED  ? OFF_W'(0)
-                                          :                             (seq & span_mask));
+    // The pattern gives the start of a block of one burst; WRAP adds the
+    // offset of its first beat.
+    wire [OFF_W-1:0] new_off  = cfg_base | wrap_off
+                              | (cfg_pattern == PAT_RANDOM ? lfsr_off
+                                 : cfg_pattern == PAT_FIXED  ? OFF_W'(0)
+                                 :                             (seq & span_mask));
     wire new_read = (cfg_op == OP_READ) || (cfg_op == OP_CHECK)
                  || (cfg_op == OP_MIXED && lfsr_op[15:0] < cfg_read_share);
     // nx is used in this cycle: the sequencer sets it, or an ORDER iteration starts.
@@ -298,7 +313,7 @@ module memprobe_gen #(
                 id_start[i] <= now;
             end else if (r1_v && r1_id == ID_W'(i)) begin
                 id_first[i] <= 1'b0;
-                id_off[i]   <= id_off[i] + beat_bytes;
+                id_off[i]   <= (id_off[i] & ~burst_mask) | ((id_off[i] + beat_bytes) & burst_mask);
             end
         end
     end

@@ -52,6 +52,7 @@ module memprobe_top #(
     // S_AXI_HP0 to S_AXI_HP3
     logic [31:0] hp_awaddr [0:3], hp_araddr [0:3];
     logic [3:0]  hp_awlen [0:3], hp_arlen [0:3];
+    logic [1:0]  hp_arburst [0:3];
     logic [1:0]  hp_awsize [0:3], hp_arsize [0:3];
     logic [7:0]  hp_wstrb [0:3];
     logic [5:0]  hp_awid [0:3], hp_arid [0:3], hp_wid [0:3], hp_rid [0:3], hp_bid [0:3];
@@ -89,7 +90,7 @@ module memprobe_top #(
         .SAXIHP0BRESP(hp_bresp[0]), .SAXIHP0BID(hp_bid[0]), .SAXIHP0BVALID(hp_bvalid[0]),
         .SAXIHP0BREADY(hp_bready[0]),
         .SAXIHP0ARADDR(hp_araddr[0]), .SAXIHP0ARID(hp_arid[0]), .SAXIHP0ARLEN(hp_arlen[0]),
-        .SAXIHP0ARSIZE(hp_arsize[0]), .SAXIHP0ARBURST(2'b01), .SAXIHP0ARCACHE(4'b0011),
+        .SAXIHP0ARSIZE(hp_arsize[0]), .SAXIHP0ARBURST(hp_arburst[0]), .SAXIHP0ARCACHE(4'b0011),
         .SAXIHP0ARPROT(3'b000), .SAXIHP0ARLOCK(2'b00), .SAXIHP0ARQOS(4'd0),
         .SAXIHP0ARVALID(hp_arvalid[0]), .SAXIHP0ARREADY(hp_arready[0]),
         .SAXIHP0RDATA(hp_rdata[0]), .SAXIHP0RID(hp_rid[0]), .SAXIHP0RRESP(hp_rresp[0]),
@@ -106,7 +107,7 @@ module memprobe_top #(
         .SAXIHP1BRESP(hp_bresp[1]), .SAXIHP1BID(hp_bid[1]), .SAXIHP1BVALID(hp_bvalid[1]),
         .SAXIHP1BREADY(hp_bready[1]),
         .SAXIHP1ARADDR(hp_araddr[1]), .SAXIHP1ARID(hp_arid[1]), .SAXIHP1ARLEN(hp_arlen[1]),
-        .SAXIHP1ARSIZE(hp_arsize[1]), .SAXIHP1ARBURST(2'b01), .SAXIHP1ARCACHE(4'b0011),
+        .SAXIHP1ARSIZE(hp_arsize[1]), .SAXIHP1ARBURST(hp_arburst[1]), .SAXIHP1ARCACHE(4'b0011),
         .SAXIHP1ARPROT(3'b000), .SAXIHP1ARLOCK(2'b00), .SAXIHP1ARQOS(4'd0),
         .SAXIHP1ARVALID(hp_arvalid[1]), .SAXIHP1ARREADY(hp_arready[1]),
         .SAXIHP1RDATA(hp_rdata[1]), .SAXIHP1RID(hp_rid[1]), .SAXIHP1RRESP(hp_rresp[1]),
@@ -123,7 +124,7 @@ module memprobe_top #(
         .SAXIHP2BRESP(hp_bresp[2]), .SAXIHP2BID(hp_bid[2]), .SAXIHP2BVALID(hp_bvalid[2]),
         .SAXIHP2BREADY(hp_bready[2]),
         .SAXIHP2ARADDR(hp_araddr[2]), .SAXIHP2ARID(hp_arid[2]), .SAXIHP2ARLEN(hp_arlen[2]),
-        .SAXIHP2ARSIZE(hp_arsize[2]), .SAXIHP2ARBURST(2'b01), .SAXIHP2ARCACHE(4'b0011),
+        .SAXIHP2ARSIZE(hp_arsize[2]), .SAXIHP2ARBURST(hp_arburst[2]), .SAXIHP2ARCACHE(4'b0011),
         .SAXIHP2ARPROT(3'b000), .SAXIHP2ARLOCK(2'b00), .SAXIHP2ARQOS(4'd0),
         .SAXIHP2ARVALID(hp_arvalid[2]), .SAXIHP2ARREADY(hp_arready[2]),
         .SAXIHP2RDATA(hp_rdata[2]), .SAXIHP2RID(hp_rid[2]), .SAXIHP2RRESP(hp_rresp[2]),
@@ -140,7 +141,7 @@ module memprobe_top #(
         .SAXIHP3BRESP(hp_bresp[3]), .SAXIHP3BID(hp_bid[3]), .SAXIHP3BVALID(hp_bvalid[3]),
         .SAXIHP3BREADY(hp_bready[3]),
         .SAXIHP3ARADDR(hp_araddr[3]), .SAXIHP3ARID(hp_arid[3]), .SAXIHP3ARLEN(hp_arlen[3]),
-        .SAXIHP3ARSIZE(hp_arsize[3]), .SAXIHP3ARBURST(2'b01), .SAXIHP3ARCACHE(4'b0011),
+        .SAXIHP3ARSIZE(hp_arsize[3]), .SAXIHP3ARBURST(hp_arburst[3]), .SAXIHP3ARCACHE(4'b0011),
         .SAXIHP3ARPROT(3'b000), .SAXIHP3ARLOCK(2'b00), .SAXIHP3ARQOS(4'd0),
         .SAXIHP3ARVALID(hp_arvalid[3]), .SAXIHP3ARREADY(hp_arready[3]),
         .SAXIHP3RDATA(hp_rdata[3]), .SAXIHP3RID(hp_rid[3]), .SAXIHP3RRESP(hp_rresp[3]),
@@ -159,7 +160,8 @@ module memprobe_top #(
         .gp_rdata(gp_rdata), .gp_rid(gp_rid), .gp_rresp(gp_rresp), .gp_rlast(gp_rlast),
         .gp_rvalid(gp_rvalid), .gp_rready(gp_rready), .irq(irq), .busy(busy),
         .clk_m(clk_m), .rst_m(!rst_m_sync[1]), .mmcm_locked(mmcm_locked),
-        .hp_araddr(hp_araddr), .hp_arlen(hp_arlen), .hp_arsize(hp_arsize), .hp_arid(hp_arid), .hp_arvalid(hp_arvalid),
+        .hp_araddr(hp_araddr), .hp_arlen(hp_arlen), .hp_arburst(hp_arburst), .hp_arsize(hp_arsize),
+        .hp_arid(hp_arid), .hp_arvalid(hp_arvalid),
         .hp_arready(hp_arready), .hp_rdata(hp_rdata), .hp_rresp(hp_rresp),
         .hp_rlast(hp_rlast), .hp_rid(hp_rid), .hp_rvalid(hp_rvalid), .hp_rready(hp_rready),
         .hp_awaddr(hp_awaddr), .hp_awlen(hp_awlen), .hp_awsize(hp_awsize), .hp_awid(hp_awid), .hp_awvalid(hp_awvalid),

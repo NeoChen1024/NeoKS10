@@ -4,6 +4,7 @@
 //!
 //!   memprobe info
 //!   memprobe latency read|write [--beats N] [--width 32|64] [--count N] [--gap N] [--load-threads N]
+//!                           [--wrap BEAT]   (read only: WRAP bursts from BEAT, with a check of the data)
 //!   memprobe consistency [--words N] [--seed N] [--beats N] [--width 32|64]
 //!   memprobe run read|write|mixed|fill|check [RUN OPTIONS]
 //!   memprobe rate read|write|mixed [RUN OPTIONS] [--load-threads N]   (B4, B5)
@@ -11,7 +12,7 @@
 //!     RUN OPTIONS: --beats N --width 32|64 --count N --gap N --base N --span-log2 N --seed N
 //!                  --outstanding N --pattern seq|random|fixed
 //!                  --read-percent P | --read-share N --verify 0|1
-//!                  --rd-port 0..3 --wr-port 0..3
+//!                  --rd-port 0..3 --wr-port 0..3 --wrap BEAT (run read only)
 //!   memprobe ps-access [--threads N] [--passes N]
 //!   memprobe pread [--file PATH] [--chunk N] [--bytes N] [--threads N] [--drop-caches 1]
 //!   memprobe gp0 [--count N] [--irqs N]   (register access and interrupt time)
@@ -40,13 +41,14 @@ use device::{Error, Memprobe, Op, Pattern, RunConfig};
 const USAGE: &str = "usage:
   memprobe info
   memprobe latency read|write [--beats N] [--width 32|64] [--count N] [--gap N] [--load-threads N]
+                             [--wrap BEAT]
   memprobe consistency [--words N] [--seed N] [--beats N] [--width 32|64]
   memprobe run read|write|mixed|fill|check [RUN OPTIONS]
   memprobe rate read|write|mixed [RUN OPTIONS] [--load-threads N]
   memprobe order [RUN OPTIONS] [--reverse 0|1] [--load-threads N]
     RUN OPTIONS: --beats N --width 32|64 --count N --gap N --base N --span-log2 N --seed N
                  --outstanding N --pattern seq|random|fixed --read-percent P | --read-share N --verify 0|1
-                 --rd-port 0..3 --wr-port 0..3
+                 --rd-port 0..3 --wr-port 0..3 --wrap BEAT (run read only)
   memprobe ps-access [--threads N] [--passes N]
   memprobe pread [--file PATH] [--chunk N] [--bytes N] [--threads N] [--drop-caches 1]";
 
@@ -166,6 +168,7 @@ fn run_config(op: Op, args: &[String], beats: u32, count: u32) -> Result<(RunCon
             "rd-port",
             "wr-port",
             "reverse",
+            "wrap",
         ],
     )?;
     // READ_SHARE has 16 bits: 100 % gives 65535 of 65536.
@@ -185,6 +188,7 @@ fn run_config(op: Op, args: &[String], beats: u32, count: u32) -> Result<(RunCon
         order_reverse: opt_u32(&o, "reverse", 0)? != 0,
         beats: opt_u32(&o, "beats", beats)?,
         width32: width32(&o)?,
+        wrap: o.get("wrap").map(|_| opt_u32(&o, "wrap", 0)).transpose()?,
         base: opt_u32(&o, "base", 0)?,
         span_log2: opt_u32(&o, "span-log2", measure::SPAN_LOG2)?,
         count: opt_u32(&o, "count", count)?,
@@ -263,8 +267,12 @@ fn run_command(args: &[String]) -> Result<(), String> {
             };
             let o = parse_options(
                 &args[2..],
-                &["beats", "width", "count", "gap", "load-threads"],
+                &["beats", "width", "count", "gap", "load-threads", "wrap"],
             )?;
+            let wrap = o.get("wrap").map(|_| opt_u32(&o, "wrap", 0)).transpose()?;
+            if wrap.is_some() && op != Op::Read {
+                return Err("--wrap: WRAP bursts are reads only".into());
+            }
             let dev = Memprobe::open().map_err(e)?;
             let mut out = io::stdout().lock();
             header(&dev, &mut out).map_err(|e| e.to_string())?;
@@ -273,15 +281,15 @@ fn run_command(args: &[String]) -> Result<(), String> {
             let load = load::Load::start(threads);
             // Let the load reach its rate before the run.
             std::thread::sleep(Duration::from_millis(if threads > 0 { 200 } else { 0 }));
-            let result = measure::latency(
-                &dev,
+            let cfg = measure::latency_config(
                 op,
                 opt_u32(&o, "beats", 1)?,
                 width32(&o)?,
                 opt_u32(&o, "count", 10_000)?,
                 opt_u32(&o, "gap", 0)?,
-                &mut out,
+                wrap,
             );
+            let result = measure::latency(&dev, &cfg, &mut out);
             let rate = load.stop();
             if threads > 0 {
                 writeln!(
@@ -371,6 +379,9 @@ fn run_command(args: &[String]) -> Result<(), String> {
         }
         "order" => {
             let (cfg, threads) = run_config(Op::Order, &args[1..], 1, 10_000)?;
+            if cfg.wrap.is_some() {
+                return Err("--wrap: use latency read or run read".into());
+            }
             let dev = Memprobe::open().map_err(e)?;
             let mut out = io::stdout().lock();
             header(&dev, &mut out).map_err(|e| e.to_string())?;
@@ -396,6 +407,9 @@ fn run_command(args: &[String]) -> Result<(), String> {
                 _ => return Err("rate needs read, write or mixed".into()),
             };
             let (cfg, threads) = run_config(op, &args[2..], 1, 100_000)?;
+            if cfg.wrap.is_some() {
+                return Err("--wrap: use latency read or run read".into());
+            }
             let dev = Memprobe::open().map_err(e)?;
             let mut out = io::stdout().lock();
             header(&dev, &mut out).map_err(|e| e.to_string())?;
@@ -568,6 +582,12 @@ mod tests {
                 .width32
         );
         assert!(run_config(Op::Read, &s(&["--width", "16"]), 1, 1).is_err());
+        assert_eq!(run_config(Op::Read, &[], 8, 1).unwrap().0.wrap, None);
+        let (c, _) = run_config(Op::Read, &s(&["--wrap", "7", "--beats", "8"]), 1, 1).unwrap();
+        assert_eq!((c.wrap, c.beats), (Some(7), 8));
+        assert!(c.mode().is_ok());
+        assert!(run_config(Op::Read, &s(&["--wrap"]), 1, 1).is_err());
+        assert!(run_config(Op::Read, &s(&["--wrap", "0x100000000"]), 1, 1).is_err());
     }
 
     #[test]
@@ -592,6 +612,16 @@ mod tests {
             run_command(&s(&["run", "zigzag"]))
                 .unwrap_err()
                 .contains("run needs")
+        );
+        assert!(
+            run_command(&s(&["latency", "write", "--wrap", "1"]))
+                .unwrap_err()
+                .contains("reads only")
+        );
+        assert!(
+            run_command(&s(&["rate", "read", "--wrap", "1"]))
+                .unwrap_err()
+                .contains("--wrap")
         );
     }
 }

@@ -101,6 +101,13 @@ register map is the block `memprobe` of `spec/regmap.toml` (`docs/regmap.md`).
   change them. Before a 32-bit run, the PS program sets the bits of the two
   channels of the run. It never sets them back to 0 (results of M2c), so a
   64-bit run after a 32-bit run needs a reset of the PS.
+- `MODE.WRAP` makes the reads WRAP bursts (B3w). The address sequence gives
+  the block of each burst, and the burst starts at the beat
+  `MODE.WRAP_BEAT` of the block. The beats after the end of the block come
+  from its start. The checker of VERIFY expects the beats in this order,
+  and `RD_FIRST` is the latency to the beat of `WRAP_BEAT`. Only READ
+  runs with 2, 4, 8 or 16 beats of 64 bits accept WRAP; the writes stay
+  INCR bursts.
 - The bus address is the base of the reserved region plus an offset of
   24 bits. Thus no configuration can make an access outside the region.
 - Timers count `clk_m` cycles from the address handshake to the first R
@@ -126,6 +133,7 @@ The versions of the design:
 | 2 | M2a | Up to 16 in progress, random and fixed addresses, mixed operations, VERIFY, HP0 |
 | 2 | M2b | Also one address in each cycle, ORDER, HP0 to HP3 |
 | 2 | M2c | Also 32-bit beats |
+| 3 | M3 | Also WRAP read bursts |
 
 `CAPS` shows the features of a bitstream. The PS program does not start a measurement that needs a feature
 that `CAPS` does not have.
@@ -140,7 +148,9 @@ Verification of the test design (`tb/memprobe/`):
   histograms, counters and data errors from its own record of the
   handshakes, and checks the IDs, the order of the W beats, the limit of
   transactions in progress, the ports, the ORDER timing and the spread of
-  RANDOM addresses. For 32-bit beats, the model checks AxSIZE and WSTRB,
+  RANDOM addresses. For WRAP reads, the model checks ARBURST, the length
+  and the start beat, and gives the beats in the order of a WRAP burst
+  (AXI3). For 32-bit beats, the model checks AxSIZE and WSTRB,
   writes only bits 31:0, and puts random values in bits 63:32 of RDATA. It
   also holds WREADY at 0 until the AW handshake of the burst, as the AFI
   can do in the 32-bit mode (UG585 v1.7, section 5.3.9).
@@ -154,7 +164,12 @@ Verification of the test design (`tb/memprobe/`):
   (cover). The other properties (stable payload, span, alignment, unique
   IDs, OUTSTANDING limit, W order) reached the time limit of 600 s with 4
   IDs, as proofs and as a bounded check; this is not a pass. `tb_core`
-  checks the same properties in simulation.
+  checks the same properties in simulation. Version 3 adds the rules of
+  ARBURST and of WRAP bursts to these properties. The task `bmc_ar` checks
+  the read addresses alone, with these rules, for 20 cycles: a bound, not a
+  proof.
+- `regs.sby` also proves that a run with WRAP has a configuration that
+  the generator accepts.
 
 ### Procedure on the board
 
@@ -174,7 +189,11 @@ Verification of the test design (`tb/memprobe/`):
    (results of M2c).
 7. Run `memprobe latency read` and `memprobe latency write` (B1, B2), and
    with `--beats 2`, 4, 8 and 16 (B3).
-8. Put the output into `docs/data/` and the results section of this file.
+8. Run `memprobe latency read --beats N --wrap K` for 2, 4, 8 and 16 beats,
+   with K = 0 and K = N - 1 (B3w). The program fills the span first, and
+   the reads check each beat. A data error stops the command: the beats did
+   not come in the order of a WRAP burst.
+9. Put the output into `docs/data/` and the results section of this file.
 
 `memprobe gp0` uses the same design for the time of a register access and
 of the interrupt ([`pl-core.md`](pl-core.md), "Stop cost").
@@ -185,6 +204,7 @@ of the interrupt ([`pl-core.md`](pl-core.md), "Stop cost").
 | B1 | Latency of a 1-beat read | PS idle; PS with memory load; PS with SD card and network load |
 | B2 | Latency of a 1-beat write | The same |
 | B3 | Latency of a burst read to the first beat and to the last beat | 1, 2, 4, 8, 16 beats |
+| B3w | Latency of a WRAP read burst to the first beat and to the last beat, with a check of the order of the beats | 2, 4, 8, 16 beats; start at beat 0 and at the last beat |
 | B4 | Continuous write rate, random addresses in the 4 MiB | 1, 2, 4, 8 transactions in progress |
 | B5 | Continuous rate of mixed reads and writes | Read share 50%, 80%, 95% |
 | B6 | Order of a write and an immediate read of the same word, with no wait for the write response | Same port; read and write on two ports |
@@ -198,6 +218,13 @@ Notes:
   cycles and in nanoseconds.
 - B6 decides a design rule. If the path does not keep the order, the cache
   must hold a read until the write to the same word has its response.
+- B3w decides the refill of the PL cache ([`pl-core.md`](pl-core.md),
+  decision 11). The DDR controller takes INCR and WRAP bursts (UG585
+  10.1.1); B3w shows if the AFI of an HP port passes them. If WRAP does
+  not work, a refill starts at the start of the line, and the processor
+  waits for the beats before its word.
+- B3w uses 64-bit beats only. The PL cache uses them, and the 32-bit mode
+  of the AFI changes the bursts (UG585 v1.7, Table 5-8).
 - B8 limits the device models. Compare the `pread` rate with the read rate
   of the SD card that the board repository gives.
 - B9 is the proof for the decision to map the region without the CPU cache.

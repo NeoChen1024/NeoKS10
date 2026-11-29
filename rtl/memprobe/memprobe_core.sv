@@ -61,6 +61,7 @@ module memprobe_core #(
     // writes the port of MODE.WR_PORT; the other ports have no VALID.
     output logic [31:0] hp_araddr  [0:3],
     output logic [3:0]  hp_arlen   [0:3],
+    output logic [1:0]  hp_arburst [0:3],
     output logic [1:0]  hp_arsize  [0:3],
     output logic [5:0]  hp_arid    [0:3],
     output logic        hp_arvalid [0:3],
@@ -105,7 +106,8 @@ module memprobe_core #(
     logic [4:0]       cfg_span_log2, cfg_outstanding;
     logic [31:0]      cfg_count, cfg_seed;
     logic [15:0]      cfg_gap, cfg_read_share;
-    logic             cfg_verify, cfg_order_reverse;
+    logic             cfg_verify, cfg_order_reverse, cfg_wrap;
+    logic [3:0]       cfg_wrap_beat;
     logic             run_resp_err, run_data_err, run_hist_drop;
     logic             ack_toggle;
 
@@ -114,7 +116,8 @@ module memprobe_core #(
 
     memprobe_regs #(
         .BUILD(BUILD), .CLK_MHZ(CLK_MHZ), .MAX_OUTSTANDING(IDS), .CAP_PORTS(4'b1111),
-        .CAP_SIZE32(1), .CAP_MIXED(1), .CAP_ORDER(1), .CAP_PATTERNS(1), .CAP_VERIFY(1)
+        .CAP_SIZE32(1), .CAP_MIXED(1), .CAP_ORDER(1), .CAP_PATTERNS(1), .CAP_VERIFY(1),
+        .CAP_WRAP(1)
     ) regs (
         .clk(clk_s), .rst(rst_s),
         .awaddr(gp_awaddr), .awid(gp_awid), .awlen(gp_awlen), .awvalid(gp_awvalid),
@@ -130,8 +133,8 @@ module memprobe_core #(
         .run_data_err(run_data_err), .run_hist_drop(run_hist_drop), .busy(busy),
         .cfg_op(cfg_op), .cfg_pattern(cfg_pattern), .cfg_len(cfg_len), .cfg_size(cfg_size),
         .cfg_rd_port(cfg_rd_port), .cfg_wr_port(cfg_wr_port), .cfg_verify(cfg_verify),
-        .cfg_order_reverse(cfg_order_reverse), .cfg_outstanding(cfg_outstanding),
-        .cfg_read_share(cfg_read_share), .cfg_base(cfg_base),
+        .cfg_order_reverse(cfg_order_reverse), .cfg_wrap(cfg_wrap), .cfg_wrap_beat(cfg_wrap_beat),
+        .cfg_outstanding(cfg_outstanding), .cfg_read_share(cfg_read_share), .cfg_base(cfg_base),
         .cfg_span_log2(cfg_span_log2), .cfg_count(cfg_count), .cfg_gap(cfg_gap),
         .cfg_seed(cfg_seed)
     );
@@ -148,7 +151,8 @@ module memprobe_core #(
     logic [4:0]       m_span_log2, m_outstanding;
     logic [31:0]      m_count, m_seed;
     logic [15:0]      m_gap, m_read_share;
-    logic             m_verify, m_order_reverse;
+    logic             m_verify, m_order_reverse, m_wrap;
+    logic [3:0]       m_wrap_beat;
     logic [1:0]       m_rd_port, m_wr_port;
     logic             gen_start, gen_clear, gen_busy;
     logic [2:0]       hist_busy;
@@ -171,6 +175,8 @@ module memprobe_core #(
             m_read_share  <= '0;
             m_verify    <= 1'b0;
             m_order_reverse <= 1'b0;
+            m_wrap      <= 1'b0;
+            m_wrap_beat <= '0;
             m_rd_port   <= '0;
             m_wr_port   <= '0;
             m_len       <= '0;
@@ -194,6 +200,8 @@ module memprobe_core #(
                         m_read_share  <= cfg_read_share;
                         m_verify    <= cfg_verify;
                         m_order_reverse <= cfg_order_reverse;
+                        m_wrap      <= cfg_wrap;
+                        m_wrap_beat <= cfg_wrap_beat;
                         m_rd_port   <= cfg_rd_port;
                         m_wr_port   <= cfg_wr_port;
                         m_len       <= cfg_len;
@@ -225,6 +233,7 @@ module memprobe_core #(
     // The channels of the generator, and the ports.
     logic [31:0] g_araddr, g_awaddr;
     logic [3:0]  g_arlen, g_awlen;
+    logic [1:0]  g_arburst;
     logic [63:0] g_rdata, g_wdata;
     logic [1:0]  g_rresp, g_bresp;
     logic [5:0]  g_rid, g_bid;
@@ -234,6 +243,7 @@ module memprobe_core #(
         for (int p = 0; p < 4; p++) begin
             hp_araddr[p]  = g_araddr;
             hp_arlen[p]   = g_arlen;
+            hp_arburst[p] = g_arburst;
             hp_arsize[p]  = m_size;
             hp_arid[p]    = 6'(gen_arid);
             hp_arvalid[p] = g_arvalid && m_rd_port == 2'(p);
@@ -273,7 +283,8 @@ module memprobe_core #(
         .cfg_span_log2(m_span_log2), .cfg_count(m_count), .cfg_gap(m_gap),
         .cfg_outstanding(m_outstanding), .cfg_read_share(m_read_share), .cfg_seed(m_seed),
         .cfg_verify(m_verify), .cfg_order_reverse(m_order_reverse),
-        .araddr(g_araddr), .arlen(g_arlen), .arid(gen_arid), .arvalid(g_arvalid),
+        .cfg_wrap(m_wrap), .cfg_wrap_beat(m_wrap_beat),
+        .araddr(g_araddr), .arlen(g_arlen), .arburst(g_arburst), .arid(gen_arid), .arvalid(g_arvalid),
         .arready(g_arready), .rdata(g_rdata), .rresp(g_rresp), .rlast(g_rlast),
         .rid(g_rid[GEN_ID_W-1:0]), .rvalid(g_rvalid), .rready(g_rready),
         .awaddr(g_awaddr), .awlen(g_awlen), .awid(gen_awid), .awvalid(g_awvalid),
