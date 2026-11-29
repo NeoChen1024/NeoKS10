@@ -16,7 +16,7 @@ type R = Result<Next, Fault>;
 
 /// APRID of the ITS microcode **[microcode]**: options 020 and version 262
 /// (decimal) in the left half, hardware options 0 and serial number 1729
-/// (decimal) in the right half (docs/discrepancies.md, "APRID").
+/// (decimal) in the right half (docs/discrepancies.md, "APRID of the ITS microcode").
 pub const APRID: W36 = W36::from_halves(Half::wrap(0o020406), Half::wrap(0o003301));
 
 /// The APR flags, in the order of KSDEFS bits 2.3 to 1.5 (word bits 24 to
