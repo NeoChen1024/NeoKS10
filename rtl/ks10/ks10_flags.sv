@@ -1,11 +1,14 @@
 /* verilator lint_off PROCASSINIT */  // the power-on state is the initial values (ks10_core.sv)
-// The program flags, JFCL and the overflow (DPE9; docs/pl-core.md, "Parts of
+// The program flags, JFCL and the overflow ([manual] DPE9; docs/pl-core.md, "Parts of
 // the core"). The reference is emu/ks10-core-uop, `Machine::new_flags` and
 // `Machine::jfcl`.
 //
 // `flags` has the form of the left half of a PC word (record::flag_half):
 // bit 17 OV, 16 CRY0, 15 CRY1, 14 FOV, 13 FPD, 12 USER, 11 PCU (USER IOT),
 // 8 TRAP 2, 7 TRAP 1, 6 FXU, 5 NODIV; the other bits are 0.
+//
+// Sources. A comment that names a sheet and its chips reads that drawing of
+// MP00540 [manual]: M8620-0-DPE9 rev A1.
 module ks10_flags #(
     parameter logic [17:0] FLAGS_INIT = 18'd0
 ) (
@@ -16,7 +19,8 @@ module ks10_flags #(
     input  logic        ash_test,   // SPEC/ASHOV
     input  logic        exp_test,   // SPEC/EXPTST
     // The DBM for SPEC/FLAGS. Each SPEC/FLAGS word of the microcode has DBM
-    // 7 (#,,#), so DBM bit i (0 to 17) is # bit i (decision 12).
+    // 7 (#,,#) [microcode] (USED_* of rtl/gen/ks10_ucode_pkg.sv), so DBM bit i
+    // (0 to 17) is # bit i (decision 12).
     input  logic [17:0] num,
     input  logic [3:0]  ac,
     input  logic [39:0] y,
@@ -56,9 +60,9 @@ module ks10_flags #(
   assign load = nbit(n, 15);
   assign carry = nbit(n, 17);
   assign jfcl_en = nbit(n, 14);
-  assign overflow = y[39] ^ y[37];  // DP SIGN XOR DP 00
+  assign overflow = y[39] ^ y[37];  // DP SIGN XOR DP 00 [manual] (DPE9)
 
-  // JFCL 09-12 (DPE9 E107, E109): the flags before the clock and the AC.
+  // JFCL 09-12 [manual] (DPE9 E107, E109): the flags before the clock and the AC.
   logic [3:0] jfcl;
   assign jfcl = {f_ov & ac[3], f_cry0 & ac[2], f_cry1 & ac[1], f_fov & ac[0]} & {4{jfcl_en}};
   assign jfcl_skip = |jfcl;
@@ -74,19 +78,19 @@ module ks10_flags #(
     {g_ov, g_cry0, g_cry1, g_fov, g_fpd, g_user, g_pcu} = flags[17:11];
     {g_trap2, g_trap1, g_fxu, g_nodiv} = flags[8:5];
     if (pc_flags) begin
-      // E305, E306, E204, E401.
+      // [manual] DPE9 E305, E306, E204, E401.
       g_cry0 = (pick(load, y, 1, f_cry0) & ~jfcl[2]) | (carry & carry_out);
       g_cry1 = (pick(load, y, 2, f_cry1) & ~jfcl[1]) | (carry & (overflow ^ carry_out));
       g_fpd = (pick(load, y, 4, f_fpd) | nbit(n, 4)) & ~nbit(n, 3);
-      // E210, E211, E106, E110, E302.
+      // [manual] DPE9 E210, E211, E106, E110, E302.
       g_user = (f_user & nbit(n, 5)) | (load & y[37-5]);
       g_pcu = (load & y[37-6] & ~f_user) | (~load & f_pcu) | (f_user & nbit(n, 9))
           | (nbit(n, 5) & f_pcu & y[37-6] & load);
       g_trap2 = (y[37-9] & nbit(n, 15)) | nbit(n, 7);
       g_nodiv = nbit(n, 2) | pick(load, y, 12, f_nodiv);
     end
-    // E209, E205, E107, E207, E206, E501, E208. EXP TEST tests SCAD 01 and
-    // SCAD 00.
+    // [manual] DPE9 E209, E205, E107, E207, E206, E501, E208. EXP TEST tests
+    // SCAD 01 and SCAD 00.
     x = exp_test & scad_00_01[0];
     u = exp_test & scad_00_01[1];
     p = (ash_test & (y[37-1] ^ y[37-2])) | (carry & overflow);

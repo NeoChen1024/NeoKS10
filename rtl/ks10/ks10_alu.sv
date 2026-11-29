@@ -1,12 +1,18 @@
 /* verilator lint_off PROCASSINIT */  // the power-on state is the initial values (ks10_core.sv)
 // The arithmetic unit of the first core: one 40-bit unit in place of the
 // ten Am2901 slices (docs/pl-core.md, decisions 4 and 12), the 16
-// registers, Q, the shift mixers and the register E603 of DPE5. The
+// registers, Q, the shift mixers and the register E603 of DPE5 [manual]. The
 // reference is emu/ks10-core-uop, alu.rs and `Machine::step_word`.
 //
 // Bits: [39:0], DEC bit k (-2 to 37) is bit 37-k (ks10_core_pkg). LEFT is
-// [39:20] (bits -2 to 17, DPE1), RIGHT is [19:0] (bits 18 to 37, DPE2).
+// [39:20] (bits -2 to 17, DPE1), RIGHT is [19:0] (bits 18 to 37, DPE2)
+// [manual].
 // Slice j (0 is the rightmost) is [4j+3:4j].
+//
+// Sources. A comment that names a sheet and its chips reads that drawing of
+// MP00540 [manual]: M8620-0-DPE1, DPE2 and DPE5
+// rev A1. The 2901 and 2902 chips are those of the Am2900 data book
+// [manual] (The Am2900 Family Data Book, 1978).
 module ks10_alu #(
     parameter logic [39:0] FILL = 40'h0
 ) (
@@ -53,15 +59,16 @@ module ks10_alu #(
   // that reads one stops the model.
   logic e_func_01 = 1'b0, e_carry_02 = 1'b0, e_carry_out = 1'b0, e_fl_02 = 1'b0, e_qr_37 = 1'b0;
 
-  // ---- Controls (Machine::step_word, DPE5 E503, E602).
+  // ---- Controls (Machine::step_word).
   // MULTI PREC and DIVIDE OR into the weight-1 bit of the function and into
-  // CARRY IN.
+  // CARRY IN [manual] (DPE5 E503, E602).
   logic func_01, carry_in, multi_shift, divide_shift;
   logic [2:0] func;
   assign func_01 = ad[3] | (multi_prec & e_func_01) | (divide & e_carry_out);
   assign func = {ad[5:4], func_01};
   assign carry_in = cry38 | (multi_prec & e_carry_02) | (divide & e_carry_out);
-  // MULTI SHIFT reaches only F 37 of a left shift of F with style 0.
+  // MULTI SHIFT reaches only F 37 of a left shift of F with style 0 [manual]
+  // (DPE5).
   assign multi_shift = multi_prec & e_fl_02;
   assign divide_shift = divide & e_carry_out;
 
@@ -114,7 +121,7 @@ module ks10_alu #(
   assign sum_02 = {1'b0, gr[35:20]} + {1'b0, gs[35:20]} + {16'h0, into_left};
 
   // ---- Logic functions: F, and the carries of the slices (G and P of
-  // Figure 8, the carry chain of the 2902 chips of DPE2).
+  // Figure 8, the carry chain of the 2902 chips of DPE2) [manual].
   logic [39:0] f_logic;
   logic logic_carry_out, logic_carry_02;
   always_comb begin
@@ -135,7 +142,7 @@ module ks10_alu #(
       case (func)
         3'd3: begin gj = ~&p[4*j+:4]; pj = 1'b1; end
         3'd4, 3'd5: begin gj = |g[4*j+:4]; pj = 1'b1; end
-        // The last term has P0, not G0.
+        // The last term has P0, not G0 [manual] (Am2901A, Figure 8).
         default: begin
           gj = ~(g[4*j+3] | (p[4*j+3] & g[4*j+2]) | (p[4*j+3] & p[4*j+2] & g[4*j+1])
                  | (p[4*j+3] & p[4*j+2] & p[4*j+1] & p[4*j]));
@@ -144,7 +151,8 @@ module ks10_alu #(
       endcase
       c = gj | (pj & c);
       if (j == 8) logic_carry_02 = c;
-      // SPEC/INHCRY18 stops the carry out of the slice of bits 18-21.
+      // SPEC/INHCRY18 stops the carry out of the slice of bits 18-21 [manual]
+      // (DPE2).
       if (j == 4) c = c & ~inhibit_18;
     end
     logic_carry_out = c;
@@ -156,11 +164,11 @@ module ks10_alu #(
   assign carry_out = arith ? sum_hi[20] : logic_carry_out;
   assign carry_02 = arith ? sum_02[16] : logic_carry_02;
 
-  // ---- Y: the A register for DEST 0 (RAMA), else F.
+  // ---- Y: the A register for DEST 0 (RAMA), else F [manual] (Am2901A).
   assign y = dest == 3'd0 ? ra : f;
 
-  // ---- Destinations and the shift mixers (DPE1, DPE5). DEST bit 2 (the
-  // weight 2 of the field) gives the direction: 0 left, 1 right.
+  // ---- Destinations and the shift mixers [manual] (DPE1, DPE5). DEST bit 2
+  // (the weight 2 of the field) gives the direction: 0 left, 1 right.
   logic left, shift_f, shift_q;
   assign left = ~dest[1];
   assign shift_f = dest[2];

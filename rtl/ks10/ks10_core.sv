@@ -13,6 +13,10 @@
 //
 // The ports of the PS (the RAM file, the 2901 registers, the program flags,
 // the console register and the 1 ms tick) work only while `busy` is 0.
+//
+// Sources. A comment that names a sheet and its chips reads that drawing of
+// MP00540 [manual]: M8616-0-CSL5 rev D, M8620-0-DPE5
+// and DPEA rev A1.
 module ks10_core
   import ks10_ucode_pkg::*;
   import ks10_core_pkg::*;
@@ -122,8 +126,8 @@ module ks10_core
   logic [9:0] ram_address;
 
   assign fe_sign = fe[9];
-  // MULTI SHIFT (CSL5 E52): with FE SIGN 1 the CRA clock stops; with FE SIGN
-  // 0 the DPE/M clock is off.
+  // MULTI SHIFT [manual] (CSL5 E52): with FE SIGN 1 the CRA clock stops; with
+  // FE SIGN 0 the DPE/M clock is off.
   assign hold = u_multi_shift(mir) & fe_sign;
   assign multi_shift_off = u_multi_shift(mir) & ~fe_sign;
 
@@ -381,7 +385,8 @@ module ks10_core
       .rdata(ram_rdata)
   );
 
-  // The DBus. Input 0 has the flags, PI NEW, 1 in DEC 22-25 and VMA 26-35.
+  // The DBus. Input 0 has the flags, PI NEW, 1 in DEC 22-25 and VMA 26-35
+  // [manual] (M8620-0-DPE3 and DPE4 rev B).
   logic [35:0] pc_flags_word;
   assign pc_flags_word = {flags, 1'b0, pi_new, 4'b1111, vma[9:0]};
   ks10_dbus i_dbus (
@@ -482,7 +487,7 @@ module ks10_core
         xr <= dbus_s[21:18];
         xr_prev <= previous_en;
       end
-      // AC BLOCKS EN: DP 06-08 and DP 09-11 (DPE5 E308).
+      // AC BLOCKS EN: DP 06-08 and DP 09-11 [manual] (DPE5 E308).
       if (ac_blocks) begin
         cur_block <= dp_l[29:27];
         prev_block <= dp_l[26:24];
@@ -492,7 +497,8 @@ module ks10_core
 
   // ---- The scope of R1, and the field values of decision 12: a value that
   // no word of the microcode has, and DBM other than # with RAMADR 7 or
-  // SPEC/FLAGS (ks10_ramfile and ks10_flags take # in place of DBM).
+  // SPEC/FLAGS (ks10_ramfile and ks10_flags take # in place of DBM). The
+  // values come from the assembled ITS microcode [microcode] (USED_* of rtl/gen/ks10_ucode_pkg.sv).
   logic paging_ok, unused;
   logic [5:0] scope;
   assign paging_ok = ~ac_ref & page_en & ~vma_flags[2] & ~int_or_err;

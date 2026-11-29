@@ -229,7 +229,7 @@ sources = [
   { who = "KLH10", mark = "emulator", ref = "KLH10 6d733f2a, KLH10_I_CIRC", does = "the instruction exists; 318 cases agree with ks10-core-soft" },
 ]
 choice = { uop = "microcode", soft = "microcode", pipelined = "open" }
-compare = { simh = "skip", klh10 = "exact", uop_soft = "not-generated" }
+compare = { simh = "skip", klh10 = "exact", uop_soft = "exact" }
 program = """
 	MOVEI 3,1
 	SETZ 4,

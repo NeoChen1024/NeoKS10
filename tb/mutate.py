@@ -139,13 +139,10 @@ def test_ks10_mutant(module, text, workdir):
         if rc is None:
             return f"killed: {name} timeout"
         if rc != 0:
-            first = next((l for l in out.splitlines() if l.startswith(("FAIL", "FATAL", "%Error"))),
-                         out[-200:])
-            return f"killed: {name}: {first.strip()}"
-        if " 0 not run" not in out:
-            # The mutant leaves the scope of R1: the model stops, or the core
-            # reports a scope bit.
-            first = next((l for l in out.splitlines() if l.startswith("NOT RUN")), out[-200:])
+            # A run differs, or leaves the scope of R1 (NOT RUN: the model
+            # stops, or the core reports a scope bit).
+            first = next((l for l in out.splitlines()
+                          if l.startswith(("FAIL", "FATAL", "%Error", "NOT RUN"))), out[-200:])
             return f"killed: {name}: {first.strip()}"
     return "survived"
 

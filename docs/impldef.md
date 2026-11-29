@@ -25,7 +25,7 @@ The programs are not assembled or run yet.
 | [fad-large-exponent-difference](#fad-large-exponent-difference) | open | decided | microcode | microcode | open | not-generated | not-generated | exact |
 | [ash-left-many](#ash-left-many) | A | decided | microcode | microcode | microcode | skip | exact | exact |
 | [shift-count-minus-256](#shift-count-minus-256) | open | decided | microcode | microcode | open | skip | exact | not-generated |
-| [circ](#circ) | open | decided | microcode | microcode | open | skip | exact | not-generated |
+| [circ](#circ) | open | decided | microcode | microcode | open | skip | exact | exact |
 | [fdv-quotient](#fdv-quotient) | A | open | microcode | microcode | open | skip | exact | exact |
 | [imul-negative-overflow](#imul-negative-overflow) | A | decided | microcode | microcode | microcode | skip | exact | not-generated |
 | [idiv-min-by-unit](#idiv-min-by-unit) | A | decided | microcode | microcode | microcode | skip | exact | not-generated |

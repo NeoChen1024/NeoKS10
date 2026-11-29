@@ -25,7 +25,7 @@ package ks10_core_pkg;
   endfunction
 
   // The highest PI level (1 is the highest) of a 7-bit mask in which level n
-  // is bit 7-n; 0 if the mask is 0.
+  // is bit 7-n; 0 if the mask is 0: a 74148 [manual] (M8620-0-DPEB rev B, E147).
   function automatic logic [2:0] highest_level(input logic [6:0] mask);
     logic [2:0] l;
     l = 3'd0;

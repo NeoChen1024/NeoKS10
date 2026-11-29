@@ -1,10 +1,14 @@
 /* verilator lint_off PROCASSINIT */  // the power-on state is the initial values (ks10_core.sv)
-// The DBus and DBM mixers with the byte insertion (DPE3, DPE4, DPM1, DPM2;
+// The DBus and DBM mixers with the byte insertion ([manual] DPE3, DPE4, DPM1, DPM2;
 // docs/pl-core.md, "Parts of the core"). The reference is
 // emu/ks10-core-uop, `Machine::dbus`, `Machine::dbm`, `Machine::dbm_apr`,
 // `Machine::dbm_exp` and `Machine::dbus_pc_flags`.
 //
 // Words are [35:0], DEC bit k is bit 35-k.
+//
+// Sources. A comment that names a sheet and its chips reads that drawing of
+// MP00540 [manual]: M8620-0-DPE3 and DPE4 rev B,
+// M8621-0-DPM1, DPM2, DPM5 rev B and DPMC rev D.
 //
 // The unit has two copies of the mixers (decision 5 of docs/pl-core.md):
 // - `dbus_d` feeds the D input of the 2901 unit. Its DP is `dp_d`, DP before
@@ -19,7 +23,7 @@ module ks10_dbus
     input  logic [1:0]  dbus_sel,       // DBUS
     input  logic [2:0]  dbm_sel,        // DBM
     input  logic [2:0]  spec_low,       // SPEC bits 2:0: BYTE
-    input  logic        force_ramfile,  // DPM5 E14: DBUS 3 takes the RAM file
+    input  logic        force_ramfile,  // [manual] DPM5 E14: DBUS 3 takes the RAM file
     input  logic [17:0] num,
     input  logic [35:0] dp_d,
     input  logic [9:0]  scad_d,
@@ -28,7 +32,7 @@ module ks10_dbus
     input  logic [35:0] ram_word,       // the RAM file at the RAM file address
     input  logic [35:0] pc_flags_word,  // DBus input 0
     input  logic [17:0] apr_right,      // DBM input 0, DEC bits 18-35
-    input  logic [9:0]  msec_count,     // DPMC MSEC COUNT bits 11:2 (DEC 24-33)
+    input  logic [9:0]  msec_count,     // [manual] DPMC MSEC COUNT 11:2 (DEC 24-33)
     input  logic [35:0] vma_word,       // DBM input 5: VMA flags,,VMA
     input  logic [35:0] mb,
     output logic [35:0] dbus_d,
@@ -42,15 +46,16 @@ module ks10_dbus
     logic [35:0] by, mask;
     by = bytes(scad);
     case (sel)
-      // APR: bytes of SCAD in DEC 0-16, SCAD 00 in DEC 17.
+      // APR: bytes of SCAD in DEC 0-16, SCAD 00 in DEC 17 [manual] (DPM1, DPM2).
       3'd0: return {by[35:19], scad[9], apr};
-      // BYTES, and DP 35 in bit 35.
+      // BYTES, and DP 35 in bit 35 [manual] (DPM1, DPM2).
       3'd1: return {by[35:1], dp[0]};
-      // EXP: SCAD 02-09 in DEC 1-8, DP 09-17, MSEC COUNT 24-33.
+      // EXP: SCAD 02-09 in DEC 1-8, DP 09-17, MSEC COUNT 24-33 [manual] (DPM1,
+      // DPM2, DPMC).
       3'd2: return {1'b0, scad[7:0], dp[26:18], 6'd0, count, 2'b00};
       3'd3: begin
         // SPEC 1 to 5 insert byte 1 to 5 of BYTES; 0, 6 and 7 give DP. Bit 35
-        // stays DP 35 (DPM2 E188).
+        // stays DP 35 [manual] (DPM2 E188).
         // Byte n is DEC bits 7(n-1) to 7(n-1)+6: SV bits 35-7(n-1) down.
         case (low)
           3'd1: mask = 36'h7F << 29;

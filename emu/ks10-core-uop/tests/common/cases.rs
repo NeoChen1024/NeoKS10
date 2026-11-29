@@ -745,11 +745,220 @@ pub fn flag_cases() -> Vec<Case> {
     v
 }
 
+/// Cases for words of the microcode that the lists above do not run, so
+/// that the co-simulation of the logic (tb/ks10) compares them. Each
+/// group names the words of the listing (build/microcode/mcr.262) and the
+/// part of the logic that only these words use.
+pub fn coverage_cases() -> Vec<Case> {
+    use ks10_core_soft::flags::Flags as F;
+    const M1: u64 = 0o777777_777777;
+    const MIN: u64 = 0o400000_000000;
+    let e = E as u64;
+    // A negative count in E: E is 18 bits, the count is bits 18 and 28-35.
+    let minus = |n: u64| 0o777777 & (0o1000000 - n);
+    let c = |name: &str, inst: u64, ac: &[(usize, u64)], mem: [u64; 2], flags: u32| Case {
+        name: name.into(),
+        inst,
+        ac: acs(ac),
+        mem,
+        flags,
+    };
+    let rot = [(1, 0o400000_000001), (2, 0o600000_000003)];
+    vec![
+        // Shift style 7 (ROTC) in both directions: F 02 into Q 37 on a left
+        // shift, Q 37 into F 02 on a right shift **[microcode]** (simple.42,
+        // ROTCL, ROTCR, CIRCLA, CIRCRA).
+        c("ROTC left by 1", i(0o245, 1, 1), &rot, [0, 0], 0),
+        c("ROTC left by 3", i(0o245, 1, 3), &rot, [0, 0], 0),
+        c("ROTC right by 1", i(0o245, 1, minus(1)), &rot, [0, 0], 0),
+        c("ROTC right by 3", i(0o245, 1, minus(3)), &rot, [0, 0], 0),
+        c("CIRC left by 1", i(0o247, 1, 1), &rot, [0, 0], 0),
+        c("CIRC right by 3", i(0o247, 1, minus(3)), &rot, [0, 0], 0),
+        // Shift style 5 on a right shift with F 01 set: LSHC with a negative
+        // count and a negative AC **[microcode]** (simple.42, LSHCR).
+        c(
+            "LSHC right by 1, negative AC",
+            i(0o246, 1, minus(1)),
+            &[(1, MIN), (2, 0)],
+            [0, 0],
+            0,
+        ),
+        c(
+            "LSHC right by 3, negative AC",
+            i(0o246, 1, minus(3)),
+            &[(1, 0o525252_525252), (2, 0o123)],
+            [0, 0],
+            0,
+        ),
+        // DDIV: the words with MULTI PREC of a negative divisor, a negative
+        // quotient and a negative remainder **[microcode]** (simple.42,
+        // DDIV to DDIV9).
+        c(
+            "DDIV 100 by 7",
+            i(0o117, 1, e),
+            &[(1, 0), (2, 0), (3, 0), (4, 0o100)],
+            [0, 7],
+            0,
+        ),
+        c(
+            "DDIV -100 by 7",
+            i(0o117, 1, e),
+            &[(1, M1), (2, M1), (3, M1), (4, M1 - 0o77)],
+            [0, 7],
+            0,
+        ),
+        c(
+            "DDIV -100 by -7",
+            i(0o117, 1, e),
+            &[(1, M1), (2, M1), (3, M1), (4, M1 - 0o77)],
+            [M1, M1 - 6],
+            0,
+        ),
+        c(
+            "DDIV 100 by -7",
+            i(0o117, 1, e),
+            &[(1, 0), (2, 0), (3, 0), (4, 0o100)],
+            [M1, M1 - 6],
+            0,
+        ),
+        // Different sources for the two halves (LSRC, RSRC)
+        // **[microcode]** (simple.42, HLLZ, HLLO, HRRO, XCT1, SFM).
+        // RDTIME is in [`cosim_only_cases`].
+        c("HLLZ", i(0o510, 1, e), &[(1, M1)], [0o123456_654321, 0], 0),
+        c("HLLO", i(0o520, 1, e), &[], [0o123456_654321, 0], 0),
+        c("HRRO", i(0o561, 1, e), &[], [0o123456_654321, 0], 0),
+        c(
+            "XCT of MOVEI",
+            i(0o256, 0, e),
+            &[],
+            [i(0o201, 1, 0o1234), 0],
+            0,
+        ),
+        c(
+            "SFM",
+            i(0o254, 0o14, e),
+            &[],
+            [0, 0],
+            F::AROV | F::CRY1 | F::FOV,
+        ),
+        // A right shift of Q with the left half held **[microcode]**
+        // (simple.42, BLTBU1), and its inverse.
+        c(
+            "BLTBU of one word",
+            i(0o716, 1, e + 1),
+            &[(1, (e << 18) | (e + 1))],
+            [0o123456_765432, 0],
+            0,
+        ),
+        c(
+            "BLTUB of one word",
+            i(0o717, 1, e + 1),
+            &[(1, (e << 18) | (e + 1))],
+            [0o123456_765432, 0],
+            0,
+        ),
+    ]
+}
+
+/// DDIV from a fixed seed, with the signs of the dividend and the divisor
+/// mixed, and quotients that fit. The words with MULTI PREC take the
+/// carry of the low word of the word before them **[microcode]**
+/// (simple.42, DDIV to DDIV9), so the first cases have a low word 0: a
+/// quotient of -2^35, and a remainder of -2^35.
+pub fn random_ddivs() -> Vec<Case> {
+    // A number as N words of 35 bits, each with the sign in bit 0 (the
+    // form that DDIV writes; it ignores the sign of the low words).
+    fn words<const N: usize>(mut v: i128) -> [u64; N] {
+        let sign = if v < 0 { 1u64 << 35 } else { 0 };
+        let mut w = [0; N];
+        for k in (0..N).rev() {
+            w[k] = sign | (v & ((1 << 35) - 1)) as u64;
+            v >>= 35;
+        }
+        w
+    }
+    let octal = |v: i128| format!("{}{:o}", if v < 0 { "-" } else { "" }, v.unsigned_abs());
+    let mut x: u64 = 0x6a09_e667_f3bc_c908;
+    let mut next = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    let two35: i128 = 1 << 35;
+    // (dividend, divisor)
+    let mut ops: Vec<(i128, i128)> = vec![(-(7 * two35 + 3), 7), (-(16 * two35), 3 * two35)];
+    for k in 0..24 {
+        let d = (next() & ((1 << (1 + next() % 60)) - 1)) as i128 + 1;
+        let q = (next() & ((1 << (1 + next() % 50)) - 1)) as i128;
+        let r = (next() as i128) % d;
+        let (sd, sv) = (k & 1 == 1, k & 2 == 2);
+        let v = q * d + r;
+        ops.push((if sv { -v } else { v }, if sd { -d } else { d }));
+    }
+    ops.into_iter()
+        .map(|(v, d)| {
+            let a: [u64; 4] = words(v);
+            let m: [u64; 2] = words(d);
+            Case {
+                name: format!("DDIV {} by {} (octal)", octal(v), octal(d)),
+                inst: i(0o117, 1, E as u64),
+                ac: acs(&[(1, a[0]), (2, a[1]), (3, a[2]), (4, a[3])]),
+                mem: m,
+                flags: 0,
+            }
+        })
+        .collect()
+}
+
+/// Cases for the co-simulation only. RDTIME (LSRC 4, RSRC 5)
+/// **[microcode]** (inout.50, RDTIME): its result depends on the time base,
+/// and the time base of `ks10-core-soft` is a convention of its own
+/// (docs/microcode-model.md, "The time base"). So `tests/instructions.rs`
+/// does not compare it; the co-simulation compares the logic with the
+/// model at each microcycle.
+pub fn cosim_only_cases() -> Vec<Case> {
+    vec![Case {
+        name: "RDTIME".into(),
+        inst: i(0o702, 4, E as u64),
+        ac: acs(&[]),
+        mem: [0, 0],
+        flags: 0,
+    }]
+}
+
+/// Cases that leave the scope of step R1 of docs/pl-core.md, for the check
+/// of the co-simulation that such a run fails: an I/O read
+/// **[microcode]** (inout.50, IORDI), and a halt status block at a
+/// nonexistent address. The halt after WRHSB writes the block there
+/// **[microcode]** (inout.50, WRHSB, WRTHSB, DUMP); 2000000 is the first
+/// address above the 512 Ki words of `ks10_machine::MEMORY_WORDS`.
+pub fn scope_cases() -> Vec<Case> {
+    vec![
+        Case {
+            name: "IORDI".into(),
+            inst: i(0o710, 1, 0o763100),
+            ac: acs(&[]),
+            mem: [0, 0],
+            flags: 0,
+        },
+        Case {
+            name: "WRHSB to nonexistent memory".into(),
+            inst: i(0o702, 0o16, E as u64),
+            ac: acs(&[]),
+            mem: [0o2000000, 0],
+            flags: 0,
+        },
+    ]
+}
+
 pub fn all_cases() -> Vec<Case> {
     let mut v = cases();
     v.extend(random_shifts());
     v.extend(random_floats());
     v.extend(random_dmuls());
     v.extend(flag_cases());
+    v.extend(coverage_cases());
+    v.extend(random_ddivs());
     v
 }

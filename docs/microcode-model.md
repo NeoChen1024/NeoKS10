@@ -276,8 +276,10 @@ FL2 and FS2 are backplane pins; [`unknowns.md`](unknowns.md) lists them.
   latched at `SPEC/NICOND` (CRA2 E108).
 - **Subroutine stack.** `CALL` saves the address of the current
   microinstruction; `DISP/RETURN` gives it back through `SBR RET` and pops
-  it. The stack holds 15 levels **[manual]** (5.4.5). The stack moves on
-  CALL, on RETURN (group 20 enabled with code 1), and on a page fail
+  it. The stack has 16 places and a 4-bit counter that wraps **[manual]**
+  (M8622-0-CRA3 rev B, E32, E78, E56, E149); the technical manual gives
+  15 levels ([`discrepancies.md`](discrepancies.md), "The subroutine
+  stack of the CRA"). The stack moves on CALL, on RETURN (group 20 enabled with code 1), and on a page fail
   (CRA2 E723).
 - **Page fail.** A page fail sets all 12 address bits (CRA1).
 

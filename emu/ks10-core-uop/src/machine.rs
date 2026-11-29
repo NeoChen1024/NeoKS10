@@ -286,7 +286,8 @@ pub struct Machine {
     pub ram_file: Vec<W36>,
     /// The address of the current microinstruction.
     pub upc: u16,
-    /// The subroutine stack (CRA3): 16 places and a 4-bit counter.
+    /// The subroutine stack: 16 places and a 4-bit counter **[manual]**
+    /// (M8622-0-CRA3 rev B, E32, E78, E56, E149; docs/discrepancies.md).
     pub stack: [u16; 16],
     pub sp: u8,
     /// The step counter and the floating exponent register (DPM4), 10 bits.

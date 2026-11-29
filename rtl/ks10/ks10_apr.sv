@@ -1,6 +1,6 @@
 /* verilator lint_off PROCASSINIT */  // the power-on state is the initial values (ks10_core.sv)
 // The APR flags and enables, PI, INTERRUPT REQ, the 1 ms flag, NICOND, TRAP
-// CYCLE and the console inputs (DPMB, DPEB, DPMC, CRA2, CSL4;
+// CYCLE and the console inputs ([manual] DPMB, DPEB, DPMC, CRA2, CSL4;
 // docs/pl-core.md, "Parts of the core"). The reference is
 // emu/ks10-core-uop, `Machine::spec`, `Machine::nicond`,
 // `Machine::interrupt_request`, `Machine::pi_new`, `Machine::dbm_apr` and
@@ -10,6 +10,11 @@
 // devices are 0, and the 1 ms flag changes only by a tick of the PS.
 //
 // Words are [35:0], DEC bit k is bit 35-k.
+//
+// Sources. A comment that names a sheet and its chips reads that drawing of
+// MP00540 [manual]: M8621-0-DPMB rev B, M8621-0-DPMC
+// rev D, M8620-0-DPE9 rev A1, M8620-0-DPEB rev B, M8622-0-CRA2 rev A1 and
+// M8616-0-CSL4 rev C.
 module ks10_apr
   import ks10_core_pkg::*;
 #(
@@ -21,7 +26,7 @@ module ks10_apr
     input  logic        clk,
     input  logic        ce,
     input  logic        clock_en,  // not a page fail
-    input  logic        req_en,    // DPEB E167 takes the request lines
+    input  logic        req_en,    // [manual] DPEB E167 takes the request lines
     input  logic [2:0]  spec_en,
     input  logic [2:0]  spec_low,
     input  logic [17:0] num,
@@ -69,17 +74,17 @@ module ks10_apr
     return n[17-k];
   endfunction
 
-  // APR INT REQ (DPMB E131, E140, E135, E97).
+  // APR INT REQ [manual] (DPMB E131, E140, E135, E97).
   logic apr_int_req;
   assign apr_int_req = |(apr_flags & apr_enables[11:4]) | apr_enables[3];
-  // The BUS PI REQ lines (DPEB E173, E166): APR INT REQ on the level of APR
+  // The BUS PI REQ lines [manual] (DPEB E173, E166): APR INT REQ on the level of APR
   // enables 33-35; level 0 drives no line. The devices give none in R1.
   logic [2:0] level;
   logic [6:0] bus_lines;
   assign level = apr_enables[2:0];
   assign bus_lines = level != 3'd0 && apr_int_req ? 7'(7'h40 >> (level - 3'd1)) : 7'd0;
 
-  // PI (DPEB): the registers hold the complement of DP.
+  // PI [manual] (DPEB): the registers hold the complement of DP.
   logic pi_on;
   logic [6:0] req_mask, in_progress;
   logic [2:0] req_level, cur_level;
@@ -92,7 +97,7 @@ module ks10_apr
   assign int_next = pi_on && req_mask != 7'd0 && (in_progress == 7'd0 || req_level < cur_level);
   assign pi_new = pi[7] || req_mask == 7'd0 ? 3'd7 : req_level;
 
-  // NICOND 09-11 (CRA2, DPE9 E125). EA1, EF1 and EK1 are inactive.
+  // NICOND 09-11 [manual] (CRA2, DPE9 E125). EA1, EF1 and EK1 are inactive.
   logic trap_en;
   assign trap_en = csl_trap_en & apr_enables[35-22];
   always_comb begin
@@ -103,8 +108,8 @@ module ks10_apr
     else nicond = 3'd7;
   end
 
-  // DBM input 0, the right half: PF DISP, TRAP EN, PAGE EN, the flags, APR
-  // INT REQ, and 1 in bits 33-35 (open inputs; an [estimate] of the model,
+  // DBM input 0, the right half [manual] (DPM1, DPM2, DPMB): PF DISP, TRAP EN,
+  // PAGE EN, the flags, APR INT REQ, and 1 in bits 33-35 (open inputs; an [estimate] of the model,
   // docs/unknowns.md). Without paging, PF DISP is NOT INT OR ERR, NXM ERR,
   // BAD DATA ERR, 1 (`Machine::pf_disp`).
   assign apr_right = {~int_or_err, nxm_err, bad_data_err, 1'b1, apr_enables[35-22],
@@ -120,7 +125,8 @@ module ks10_apr
   assign spec_clr_clk = spec_en[0] && spec_low == 3'd1;
 
   // SPEC/APR FLAGS: DP 24-31; NXM ERR and BAD DATA ERR preset flags 27 and
-  // 28, with their values after the CLEAR MEM CYCLE of this word.
+  // 28, with their values after the CLEAR MEM CYCLE of this word [manual]
+  // (DPMB, DPM5).
   logic [7:0] flags_load;
   assign flags_load = dp[11:4] | {3'd0, nxm_err & ~mem_wait, bad_data_err & ~mem_wait, 3'd0};
   assign doorbell = spec_apr_flags & dp[35-25] & ~apr_flags[31-25];
@@ -132,7 +138,7 @@ module ks10_apr
         if (spec_apr_flags) apr_flags <= flags_load;
         if (spec_pi) pi <= dp;
         if (spec_console) begin
-          // CSL4 E171, E149, E135, E161: the clear of HALT LOOP comes last.
+          // [manual] CSL4 E171, E149, E135, E161: the clear of HALT LOOP comes last.
           if (nb(num, 12)) csl_cont <= 1'b0;
           if (nb(num, 13)) csl_execute <= 1'b0;
           if (nb(num, 14)) csl_run <= 1'b0;
@@ -152,13 +158,13 @@ module ks10_apr
             end
           end
         end
-        // DPMC E1, E3: the copy follows E1 at each clock; CLR 1 MSEC clears
+        // [manual] DPMC E1, E3: the copy follows E1 at each clock; CLR 1 MSEC clears
         // E1 after the clock.
         one_ms_sync <= one_ms;
         if (spec_clr_clk) one_ms <= 1'b0;
       end
       if (req_en) begin
-        // DPEB E167, from the registers before this clock.
+        // [manual] DPEB E167, from the registers before this clock.
         interrupt_req <= int_next;
         bus_requests <= bus_lines;
       end
@@ -166,7 +172,7 @@ module ks10_apr
       if (csl_we)
         {csl_io_data, csl_cache_en, csl_one_ms_en, csl_trap_en, csl_execute, csl_cont, csl_run}
             <= csl_wdata;
-      // A tick of the timer: E1 takes 1 MSEC EN.
+      // A tick of the timer: E1 takes 1 MSEC EN [manual] (DPMC).
       if (tick) one_ms <= csl_one_ms_en;
     end
   end

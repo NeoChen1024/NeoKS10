@@ -264,17 +264,20 @@ the control RAM.
 
 ## The subroutine stack of the CRA: 15 or 16 places
 
-- **[manual]** EK-OKS10-TM-002, 5.4.5: the stack holds 15 levels (as
-  [`microcode-model.md`](microcode-model.md), "Subroutine stack", gives
-  it).
-- The microcode-level model (`emu/ks10-core-uop/src/machine.rs`, the
-  field `stack`, with the drawing CRA3): 16 places and a 4-bit counter
-  that wraps.
+- **[manual]** EK-OKS10-TM-002, 5.4.5: the stack holds 15 levels.
+- **[manual]** M8622-0-CRA3 rev B (MP00540, PDF page 174), "CRAM
+  ADDRESS SUBROUTINE STACK": three 74S189 RAMs of 16 x 4 bits (E78,
+  E56, E149) hold the 12 address bits. A 74LS169 4-bit counter (E32)
+  addresses them through E16 and E17. So the stack has 16 places, and
+  the counter wraps from 15 to 0.
 
-The first core follows the model, its reference at each microcycle
-(`rtl/ks10/ks10_cra.sv`). The two statements differ only if the microcode
-nests more than 15 calls. In the co-simulation of step R1 the stack holds
-at most 5 places ([`pl-core.md`](pl-core.md), "Step R1").
+Both are sources of rank 3. The drawing gives the chips of the data path
+(AGENTS.md, "Sources of truth"), so the project uses 16 places. The
+microcode-level model (`emu/ks10-core-uop/src/machine.rs`, the field
+`stack`) and the first core (`rtl/ks10/ks10_cra.sv`) have 16 places and
+a 4-bit counter that wraps. The two statements differ only if the
+microcode nests more than 15 calls. In the co-simulation of step R1 the
+stack holds at most 5 places ([`pl-core.md`](pl-core.md), "Step R1").
 
 ## Trap 1 and Trap 2: each flag word loads them
 

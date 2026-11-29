@@ -624,8 +624,11 @@ Results for the design **[estimate]**:
 - **Fill.** The model starts with a fill value for the state that no
   reset defines. The testbench writes the same value into the core. Both
   fills of the tests run.
-- **Model stops.** If the model stops ("unmodelled"), the comparison
-  ends there. The core gives some value; that is not a result.
+- **Model stops and the scope.** If the model stops ("unmodelled"), or
+  if a microcycle leaves the scope of the step, the comparison ends
+  there. The core gives some value; that is not a result. The run counts
+  as NOT RUN, and NOT RUN is not a pass: the testbench ends with exit
+  status 1.
 - **Formal proofs.** The bridge: a read does not pass a queued write to
   the same line, and each request gets one answer. The register block:
   the AXI protocol. The stack of the CRA.
@@ -635,7 +638,17 @@ Results for the design **[estimate]**:
   `KS10_CYCLE_CLOCKS`. Its memory answers after a random number of clocks
   from the seed. The case list comes from the Rust side
   (`emu/ks10-core-uop/examples/cosim_cases.rs`), from the same file as
-  the test of the model (`tests/common/cases.rs`).
+  the test of the model (`tests/common/cases.rs`). It adds RDTIME, which
+  the test of the model does not compare with `ks10-core-soft`: its
+  result depends on the time base. `make cosim` writes the case files and
+  links the testbenches again when the model changes.
+- **The edge of the scope.** A second case file has cases that must
+  leave the scope of R1: an I/O read (IORDI), and a halt status block at
+  the nonexistent address 2000000 (WRHSB). Each build must end the first
+  with scope bit 1 and the second with scope bit 2
+  (`tb_ks10 --expect-scope`). A run of IORDI without that option must
+  fail. If the core asks for a nonexistent address without scope bit 2,
+  the run differs.
 - **On the board.** `neoks10 run --cpu pl` records a run; the replay on
   `uop` must give the same CTY output and the same instruction count.
 
@@ -646,23 +659,38 @@ Results for the design **[estimate]**:
 
 - Builds: the fills 0 and `a5a5a5a5a5` (hex), each with `CYCLE_CLOCKS` 1
   and 3. Seeds 1, 2 and 3 of the memory wait clocks (0 to 4 clocks).
-- Runs: the power-up sequence to HALTLP, then 369 single-instruction
+- Runs: the power-up sequence to HALTLP, then 415 single-instruction
   cases. Each case runs power-up again, then the console command SI.
-  The cases are the fixed ones, the random ones from fixed seeds and
-  those with flags set.
-- Result: in each build and with each seed, all 370 runs agree with the
-  model at each microcycle. That is 284 644 microcycles for each run of
+  The cases are the fixed ones, the random ones from fixed seeds, those
+  with flags set, and RDTIME.
+- Result: in each build and with each seed, all 416 runs agree with the
+  model at each microcycle. That is 322 899 microcycles for each run of
   the testbench. Power-up takes 642 microcycles from each fill.
 - No run left the scope of R1, and the model did not stop in any run.
+  In each build, IORDI ends with scope bit 1 and WRHSB with scope bit 2.
 - The fields compared: each field of `ks10_ucycle`, with E603 where the
   model defines it. The fields of I/O and devices are 0 in the model; the
   core has no such state in R1.
-- The runs use 602 addresses of the control RAM. The deepest stack is 5
+- The runs use 755 addresses of the control RAM. The deepest stack is 5
   places. No word page-fails.
+- Cases for words that no other case runs: ROTC and CIRC in both
+  directions (shift style 7), LSHC with a negative count and a negative
+  AC (style 5 on a right shift), DDIV (the words with MULTI PREC),
+  HLLZ, HLLO, HRRO, XCT, SFM, RDTIME (different sources for the two
+  halves), and BLTBU and BLTUB (a right shift of Q with the left half
+  held). For each group, a mutant of the logic that changes only these
+  words survives the earlier cases and dies with the new ones
+  **[measured]** 2026-11-29 (`tb/mutate.py`, `test_ks10_mutant`).
+- In the DDIV words with MULTI PREC, the word before each one has FUNC
+  01 = 0: it is an ADD or a SUBS **[microcode]** (simple.42, DDIV5 to
+  DDIV8A). So MULTI PREC cannot change their function; it changes only
+  their CARRY IN, and the cases compare that. The pair LSRC 5 and RSRC 7 is in I/O words
+  only (inout.50, IORD), outside the scope of R1.
 
-Mutants **[measured]** 2026-11-29 (`tb/mutate.py` of `make mutate`, 20 mutants for each
-module, mutation seed 1; each mutant ran all cases with `CYCLE_CLOCKS` 1
-and the fill `a5a5a5a5a5`, and with `CYCLE_CLOCKS` 3 and the fill 0):
+Mutants **[measured]** 2026-11-29, with the 415 cases (`tb/mutate.py` of
+`make mutate`, 20 mutants for each module, mutation seed 1; each mutant
+ran all cases with `CYCLE_CLOCKS` 1 and the fill `a5a5a5a5a5`, and with
+`CYCLE_CLOCKS` 3 and the fill 0):
 
 | Module | Killed | Surviving mutants |
 |---|---|---|
@@ -674,8 +702,8 @@ and the fill `a5a5a5a5a5`, and with `CYCLE_CLOCKS` 3 and the fill 0):
 | `ks10_dbus` | 12 of 12 | |
 | `ks10_ramfile` | 2 of 2 | |
 | `ks10_flags` | 18 of 20 | PCU in user mode: the cases run in executive mode |
-| `ks10_mem` | 16 of 20 | FORCE USER, PXCT, NXM ERR apart from BAD DATA ERR, MEM CLR with a quiet memory |
-| `ks10_apr` | 13 of 20 | MSEC COUNT (RDTIME), SPEC/APR FLAGS with NXM ERR, TRAP EN, PI NEW |
+| `ks10_mem` | 17 of 20 | FORCE USER, PXCT, NXM ERR apart from BAD DATA ERR |
+| `ks10_apr` | 13 of 20 | The power-on values of the MSEC COUNT state, which the tick before each case sets; SPEC/APR FLAGS with NXM ERR, TRAP EN, PI NEW |
 | `ks10_seq` | 16 of 20 | Power-on and start values of the clock count, and the write strobe of a read: no change of the state |
 | `ks10_core` | 13 of 20 | The checks of `o_scope`, which no run sets, and the hold of INTERRUPT REQ in a MULTI SHIFT word: no PI in the cases |
 

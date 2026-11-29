@@ -75,7 +75,7 @@ pub const CASES: &[Case] = &[
         differs: &[Field::Ac],
         simh: Skip,
         klh10: Exact,
-        uop_soft: NotGenerated,
+        uop_soft: Exact,
     },
     Case {
         name: "fdv-quotient",

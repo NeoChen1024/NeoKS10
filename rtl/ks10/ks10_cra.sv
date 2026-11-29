@@ -1,13 +1,17 @@
 /* verilator lint_off PROCASSINIT */  // the power-on state is the initial values (ks10_core.sv)
 // The control RAM, the microinstruction register, the next address with
 // the skip and dispatch mixers, the subroutine stack, and the page fail
-// address (CRA1-CRA3; docs/pl-core.md, "Parts of the core"). The reference
+// address ([manual] CRA1-CRA3; docs/pl-core.md, "Parts of the core"). The reference
 // is emu/ks10-core-uop, `Machine::step_cycle`, `Machine::next_address` and
 // `Machine::page_fail`.
 //
 // The control RAM is a block RAM. Its output register is the
 // microinstruction register: the next address goes in at the edge that
 // ends the microcycle.
+//
+// Sources. A comment that names a sheet and its chips reads that drawing of
+// MP00540 [manual]: M8622-0-CRA1 and CRA2 rev A1,
+// M8622-0-CRA3 rev B, M8620-0-DPE3 rev B, M8616-0-CSL4 rev C and CSL5 rev D.
 //
 // Addresses and stack places have 12 bits; CRA address bit k (00 to 11) is
 // bit 11-k. The control RAM has 2048 words: bit 00 takes no part in the
@@ -20,10 +24,10 @@ module ks10_cra
     input  logic         clk,
     input  logic         ce,
     // A page fail in this word: the stack takes the address of the word,
-    // and the next address is 7777 (CRA2 E34, CRA1).
+    // and the next address is 7777 [manual] (CRA2 E34, CRA1).
     input  logic         page_fail,
     // MULTI SHIFT with FE SIGN 1: the CRA clock stops, and the word runs
-    // again (CSL5 E52, E33).
+    // again [manual] (CSL5 E52, E33).
     input  logic         hold,
     // The values of this word.
     input  logic [39:0]  f,
@@ -80,7 +84,7 @@ module ks10_cra
   end
   /* verilator lint_on MULTIDRIVEN */
 
-  // The diagnostic address register of the CRA (CSL4 CRAM ADR LOAD). The
+  // The diagnostic address register of the CRA [manual] (CSL4 CRAM ADR LOAD). The
   // PS loads it in step R2; here it keeps its power-on value 0.
   localparam logic [11:0] DIAG_ADDRESS = 12'd0;
 
@@ -90,7 +94,8 @@ module ks10_cra
   assign adr_zero = f[19:0] == 20'h0;
   assign ad_zero = adl_zero & adr_zero;
 
-  // ---- Skip: address bit 11. A group is enabled when its bit is 0.
+  // ---- Skip: address bit 11. A group is enabled when its bit is 0 [manual]
+  // (CRA2).
   logic [5:0] skip_field;
   logic [2:0] skip_sel;
   logic skip_bit, s40, s20, s10;
@@ -130,7 +135,8 @@ module ks10_cra
     skip_bit = (~skip_field[5] & s40) | (~skip_field[4] & s20) | (~skip_field[3] & s10);
   end
 
-  // ---- Dispatch. Groups 40 and 10 give bits 08-11, group 20 bits 00-07.
+  // ---- Dispatch. Groups 40 and 10 give bits 08-11, group 20 bits 00-07
+  // [manual] (CRA1, CRA2).
   logic [5:0] disp;
   logic [2:0] dsel;
   logic ret, call;
@@ -143,7 +149,8 @@ module ks10_cra
   assign call = u_call(mir);
   assign sbr_ret = stack[sp];
 
-  // BYTE DISP (DPE3): a byte pointer with S = 7 and P = 1, 8, 15, 22 or 29.
+  // BYTE DISP [manual] (DPE3): a byte pointer with S = 7 and P = 1, 8, 15, 22
+  // or 29.
   logic [3:0] byte_disp;
   always_comb begin
     logic [5:0] p, s;
@@ -179,7 +186,7 @@ module ks10_cra
       3'd5: low10 = byte_disp;
       3'd6: low10 = {~(ir == 9'o254 && ac == 4'd0), indirect, xr == 4'd0, 1'b0};  // EA MODE
       3'd7: low10 = {2'b00, scad_00, 1'b0};  // SCAD 00
-      default: low10 = 4'd0;  // PAGE FAIL dispatch: not in the microcode
+      default: low10 = 4'd0;  // PAGE FAIL dispatch: not in the microcode [microcode]
     endcase
   end
 

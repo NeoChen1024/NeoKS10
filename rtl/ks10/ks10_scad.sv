@@ -1,9 +1,12 @@
 /* verilator lint_off PROCASSINIT */  // the power-on state is the initial values (ks10_core.sv)
-// SCAD, SC and FE (DPM3, DPM4; docs/pl-core.md, "Parts of the core"). The
+// SCAD, SC and FE ([manual] DPM3, DPM4; docs/pl-core.md, "Parts of the core"). The
 // reference is emu/ks10-core-uop, `Machine::scad`.
 //
 // SCAD, SC and FE are [9:0]: SCAD bit 0k is bit 9-k. DP is a 36-bit word,
 // DEC bit k is bit 35-k.
+//
+// Sources. A comment that names a sheet and its chips reads that drawing of
+// MP00540 [manual]: M8621-0-DPM3 and DPM4 rev B.
 //
 // The unit has two copies of SCAD (docs/pl-core.md, decision 5):
 // - `scad_d` takes DP before the clock (`dp_d`), for the DBM inputs that
@@ -30,15 +33,17 @@ module ks10_scad #(
     output logic [9:0]  fe = FE_INIT
 );
   // The fields in #: SCAD #00-02, SCADA #03-05, SCADB #06-07, S# #08-17
-  // (ks10, "MICROCODE FIELDS -- SCAD").
+  // [microcode] (ks10, "MICROCODE FIELDS -- SCAD").
   function automatic logic [9:0] scad_fn(input logic [17:0] n, input logic [9:0] scv,
                                          input logic [9:0] fev, input logic [35:0] dp);
     logic [9:0] ends, va, vb;
     logic [2:0] sel_a;
     int first;
     sel_a = n[14:12];
-    // SCADA bits 00, 08 and 09: SC if #05 is 0, else #08, #16 and #17 (E28).
+    // SCADA bits 00, 08 and 09: SC if #05 is 0, else #08, #16 and #17
+    // [manual] (DPM3, DPM4; E28).
     ends = n[12] ? {n[9], 7'd0, n[1], n[0]} : {scv[9], 7'd0, scv[1:0]};
+    // The SCADA and SCADB inputs [manual] (DPM3, DPM4).
     case (sel_a)
       3'd0: va = scv;
       3'd1: va = n[9:0];

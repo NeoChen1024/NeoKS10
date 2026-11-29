@@ -3,6 +3,9 @@
 // "Parts of the core"). The reference is emu/ks10-core-uop,
 // `Machine::next_address`.
 //
+// Sources. A comment that names a sheet and its chips reads that drawing of
+// MP00540 [manual]: M8620-0-DPEA rev A1.
+//
 // The ROM is a block RAM: its address is the value that loads into IR, at
 // the edge that ends the microcycle, so `dw` is always the word of IR.
 module ks10_drom
@@ -16,7 +19,7 @@ module ks10_drom
     input  logic [8:0]  ir_next,  // IR after this microcycle
     input  logic [3:0]  ac,       // the AC field of IR
     output logic [35:0] dw,       // the dispatch ROM word of IR
-    output logic [3:0]  j_low,    // DPEA E118: J 08-11, or AC with ACDISP
+    output logic [3:0]  j_low,    // [manual] DPEA E118: J 08-11, or AC with ACDISP
     output logic [3:0]  j_high,   // J 04-07
     output logic        a_eq_j,   // DROM I (A=J)
     output logic [3:0]  rom_a,
@@ -34,7 +37,7 @@ module ks10_drom
   /* verilator lint_on MULTIDRIVEN */
 
   // The model uses DROM J bits 04-11 only; the dispatch gives 0011 in
-  // address bits 00-03 (Machine::next_address).
+  // address bits 00-03 (Machine::next_address) [manual] (CRA1, CRA2, DPEA).
   /* verilator lint_off UNUSEDSIGNAL */
   logic [11:0] j;
   /* verilator lint_on UNUSEDSIGNAL */

@@ -2,12 +2,16 @@
 // Memory control without paging (step R1 of docs/pl-core.md): VMA and the
 // VMA flags, the cycle type, MEM EN and MEM WAIT, MEMORY CYCLE, PXCT, AC REF,
 // MB, INT OR ERR and the page fail, and the write strobes of the page table
-// and the cache directory (DPM4, DPM5, DPM6, DPMA). The reference is
+// and the cache directory ([manual] DPM4, DPM5, DPM6, DPMA). The reference is
 // emu/ks10-core-uop, `Machine::step_word`, `Machine::load_vma` and
 // `Machine::int_or_err`.
 //
 // Words are [35:0], DEC bit k is bit 35-k. The # field is [17:0], # bit k is
 // bit 17-k.
+//
+// Sources. A comment that names a sheet and its chips reads that drawing of
+// MP00540 [manual]: M8621-0-DPM4, DPM5 and DPMA rev B,
+// and M8621-0-DPM6 rev C.
 module ks10_mem #(
     parameter logic P = 1'b0  // the fill is not 0: the state takes all ones
 ) (
@@ -78,7 +82,7 @@ module ks10_mem #(
     return n[17-k];
   endfunction
 
-  // ---- Before the clock (DPM5 E118, E8, E30).
+  // ---- Before the clock [manual] (DPM5 E118, E8, E30).
   logic spec_mem_wait, spec_mem_clr, set_sweep, spec_prev, mem_en, memory_delay;
   logic io_cycle, stop_main_memory, rpw, bus_cycle, ramfile_write;
   assign spec_mem_wait = spec_en[0] && spec_low == 3'd7;
@@ -88,14 +92,14 @@ module ks10_mem #(
   assign mem_en = mem & (nb(num, 16) | (nb(num, 17) & drom_cond_func));
   assign mem_wait = mem_en | spec_mem_wait | spec_mem_clr;
   assign memory_delay = (mem_en | spec_mem_wait) & memory_cycle;
-  // VMA AC REF (DPM4 E160, E191, E168): VMA 18-31 are 0.
+  // VMA AC REF [manual] (DPM4 E160, E191, E168): VMA 18-31 are 0.
   assign ac_ref = ~f_physical && vma[17:4] == 14'd0;
   assign io_cycle = f_io | f_wru | f_vector;
-  // INT OR ERR (DPM6 E15, E9).
+  // INT OR ERR [manual] (DPM6 E15, E9).
   assign int_or_err = (memory_cycle & ~f_physical & ~c_write & (int_latched | one_ms_latched))
       | nxm_err | bad_data_err;
   // Without PAGE EN there is no page table entry: no PF ERR and no cache
-  // hit. STOP MAIN MEMORY (DPM5 E47).
+  // hit. STOP MAIN MEMORY [manual] (DPM5 E47).
   assign stop_main_memory = ac_ref | int_or_err;
   assign page_fail = memory_delay & int_or_err;
   assign rpw = c_read & c_write & ~stop_main_memory;
@@ -104,13 +108,13 @@ module ks10_mem #(
   assign mem_read = bus_cycle & ~io_cycle & c_read;
   assign mem_write = bus_cycle & ~io_cycle & c_write & ~c_read;
   assign force_ramfile = ac_ref & memory_delay & c_read;
-  // DPMA E22, E54: the RAM file takes the DBus at the end of a cycle.
+  // [manual] DPMA E22, E54: the RAM file takes the DBus at the end of a cycle.
   assign ramfile_write = memory_cycle & mem_wait & (ac_ref ? ~c_read : ~stop_main_memory);
   assign ram_write = fmwrite | ramfile_write;
   assign cache_write = vma_sweep | (memory_cycle & mem_wait & ~ac_ref & ~stop_main_memory);
   assign page_write = page_write_en;
 
-  // PREVIOUS EN (DPMA E62, E63).
+  // PREVIOUS EN [manual] (DPMA E62, E63).
   always_comb begin
     logic [2:0] sel;
     logic enabled, pick;
@@ -126,7 +130,7 @@ module ks10_mem #(
     previous_en = enabled & pick;
   end
 
-  // ---- The new cycle type (DPM5 E48, E66): #, DP, the DROM, or 0.
+  // ---- The new cycle type [manual] (DPM5 E48, E66): #, DP, the DROM, or 0.
   logic [3:0] cycle_new;
   always_comb begin
     case ({nb(num, 12), nb(num, 13)})
@@ -139,7 +143,7 @@ module ks10_mem #(
   logic [3:0] cycle_next;
   assign cycle_next = mem_en ? cycle_new : {c_read, c_write_test, c_write, c_cache_inhibit};
 
-  // ---- The VMA load (DPM4 E55, E54, E74, E82, E90, E189).
+  // ---- The VMA load [manual] (DPM4 E55, E54, E74, E82, E90, E189).
   logic vma_en;
   logic [8:0] flags_load;
   assign vma_en = (mem & (nb(num, 14) | (nb(num, 12) & drom_vma))) | set_sweep;
@@ -153,7 +157,7 @@ module ks10_mem #(
     end else begin
       // The model takes the program flags after this word
       // (`Machine::load_vma`). No word of the microcode loads the flags and
-      // VMA together.
+      // VMA together [microcode] (USED_* of rtl/gen/ks10_ucode_pkg.sv).
       flags_load = {(~nb(num, 1) & ~csl_execute & flag_user_next) | (nb(num, 2) & flag_user_next)
                         | nb(num, 0) | (prev & flag_pcu_next),
                     nb(num, 2), nb(num, 8), prev, 4'd0, nb(num, 15)};
@@ -165,7 +169,7 @@ module ks10_mem #(
     if (ce && !page_fail) begin
       {c_read, c_write_test, c_write, c_cache_inhibit} <= cycle_next;
       if (mem_wait) begin
-        // DPM5 E5, DPM6 E16; CLEAR MEM CYCLE ends NXM ERR and BAD DATA ERR.
+        // [manual] DPM5 E5, DPM6 E16; CLEAR MEM CYCLE ends NXM ERR and BAD DATA ERR.
         memory_cycle <= mem_en & ~rpw & (cycle_next[3] | cycle_next[1]);
         nxm_err <= 1'b0;
         bad_data_err <= 1'b0;
@@ -179,7 +183,7 @@ module ks10_mem #(
             <= flags_load;
         vma_sweep <= set_sweep;
       end
-      // PXCT EN, with PXCT OFF from group 20 (DPMA E71).
+      // PXCT EN, with PXCT OFF from group 20 [manual] (DPMA E71).
       if (spec_en[0] && spec_low == 3'd6) begin
         pxct_on <= ~spec_en[1];
         pxct_bits <= dp[35-9:35-12];
@@ -195,7 +199,8 @@ module ks10_mem #(
                      f_physical, f_previous, f_io, f_wru, f_vector, f_io_byte, vma[21:0]};
 
   // The R1 scope. A virtual cycle with PAGE EN reads the page table in each
-  // word that is not an AC reference.
+  // word that is not an AC reference [manual] (MP00540 M8621-0-DPM9 rev B,
+  // E38, E119).
   assign scope_paging = page_en & ~f_physical & memory_cycle & ~ac_ref;
   logic io_next;
   assign io_next = vma_en ? |flags_load[4:2] : io_cycle;

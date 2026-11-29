@@ -6,7 +6,7 @@ CARGO     ?= cargo
 VERILATOR ?= verilator
 NICE      ?= nice -n 19
 
-.PHONY: gen check check-gen check-py check-rust check-rtl check-capi check-cachesim check-oracle mem-trace cosim formal mutate synth synth-ks10-path cross references its-boot its-boot-soft its-boot-neoks10 its-checkpoint mips its-build microcode microcode-test diag diag-soft diag-uop csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
+.PHONY: FORCE gen check check-gen check-py check-rust check-rtl check-capi check-cachesim check-oracle mem-trace cosim formal mutate synth synth-ks10-path cross references its-boot its-boot-soft its-boot-neoks10 its-checkpoint mips its-build microcode microcode-test diag diag-soft diag-uop csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
 
 # The targets that need these give them to cargo themselves. Without this,
 # a variable on the command line reaches every recipe, and `cargo test` of
@@ -96,8 +96,16 @@ check-rtl:
 # libraries after it are those that `--print native-static-libs` names.
 CAPI_LIB = emu/target/release/libks10_capi.a
 CAPI_SMOKE = $(BUILD_DIR)/tb/capi/smoke
-check-capi:
+# Cargo knows the sources of the library (emu/ks10-capi, the model and
+# their dependencies): the recipe always runs, and cargo writes the archive
+# only if a source changed. So a target that depends on the archive is
+# built again after a change of the model.
+$(CAPI_LIB): FORCE
 	cd emu && $(NICE) $(CARGO) build -q --locked --release -p ks10-capi
+
+FORCE:
+
+check-capi: $(CAPI_LIB)
 	mkdir -p $(BUILD_DIR)/tb/capi
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Itb/gen -o $(CAPI_SMOKE) tb/capi/smoke.cpp \
 	    $(CAPI_LIB) -lgcc_s -lutil -lrt -lpthread -lm -ldl
@@ -148,24 +156,31 @@ $(TB_HIST1): $(HIST_SRC)
 
 # The co-simulation of the first core with the microcode-level model
 # (tb/ks10/tb_ks10.cpp): one build for each fill of the tests and each
-# value of CYCLE_CLOCKS in KS10_CYCLE_CLOCKS. The case file comes from the
-# Rust side (emu/ks10-core-uop/examples/cosim_cases.rs); it is build output.
+# value of CYCLE_CLOCKS in KS10_CYCLE_CLOCKS. The case files come from the
+# Rust side (emu/ks10-core-uop/examples/cosim_cases.rs); they are build
+# output. The model gives values in them (the address of HALTLP), so they
+# are written again at each run, and replaced only if they change.
+# KS10_SCOPE_CASES has the cases that must leave the scope of R1.
 KS10_FILLS = 0000000000 a5a5a5a5a5
 KS10_CYCLE_CLOCKS ?= 1 3
 KS10_SEEDS ?= 1 2 3
 KS10_CASES = $(BUILD_DIR)/tb/ks10/cases.txt
+KS10_SCOPE_CASES = $(BUILD_DIR)/tb/ks10/scope-cases.txt
 TB_KS10 = $(foreach c,$(KS10_CYCLE_CLOCKS),$(foreach f,$(KS10_FILLS),$(BUILD_DIR)/tb/ks10/tb_ks10_c$(c)_f$(f)))
 
-$(KS10_CASES): $(wildcard emu/ks10-core-uop/tests/common/*.rs) emu/ks10-core-uop/examples/cosim_cases.rs
+$(KS10_CASES) $(KS10_SCOPE_CASES): FORCE
 	mkdir -p $(dir $@)
-	cd emu && $(CARGO) run -q --locked --release -p ks10-core-uop --example cosim_cases > $(abspath $@).new
-	mv $@.new $@
+	cd emu && $(CARGO) run -q --locked --release -p ks10-core-uop --example cosim_cases \
+	    $(if $(filter $(KS10_SCOPE_CASES),$@),-- --scope) > $(abspath $@).new
+	if cmp -s $@.new $@; then rm $@.new; else mv $@.new $@; fi
 
 # tb_ks10_c<CYCLE_CLOCKS>_f<FILL in hex>
 ks10_c = $(word 1,$(subst _f, ,$(1)))
 ks10_f = $(word 2,$(subst _f, ,$(1)))
-$(BUILD_DIR)/tb/ks10/tb_ks10_c%: $(KS10_RTL) rtl/gen/ks10_cram.mem rtl/gen/ks10_drom.mem tb/ks10/tb_ks10.cpp tb/gen/ks10_capi.h
-	cd emu && $(NICE) $(CARGO) build -q --locked --release -p ks10-capi
+# The make of Verilator does not know the library: the rm makes it link
+# again.
+$(BUILD_DIR)/tb/ks10/tb_ks10_c%: $(KS10_RTL) rtl/gen/ks10_cram.mem rtl/gen/ks10_drom.mem tb/ks10/tb_ks10.cpp tb/gen/ks10_capi.h $(CAPI_LIB)
+	rm -f $@
 	mkdir -p $(BUILD_DIR)/tb/ks10/obj_c$*
 	$(NICE) $(VERILATOR) --cc --exe --build -j 0 -Wall --top-module ks10_core \
 	    -GCYCLE_CLOCKS=$(call ks10_c,$*) -GFILL=40\'h$(call ks10_f,$*) -Mdir $(BUILD_DIR)/tb/ks10/obj_c$* -o ../tb_ks10_c$* \
@@ -174,7 +189,11 @@ $(BUILD_DIR)/tb/ks10/tb_ks10_c%: $(KS10_RTL) rtl/gen/ks10_cram.mem rtl/gen/ks10_
 	    -LDFLAGS "$(abspath $(CAPI_LIB)) -lgcc_s -lutil -lrt -lpthread -lm -ldl" \
 	    $(KS10_RTL) tb/ks10/tb_ks10.cpp
 
-cosim: $(TB_CORE) $(TB_HIST4) $(TB_HIST1) $(TB_KS10) $(KS10_CASES)
+# A run that ends as NOT RUN fails. The check of the scope edge: in each
+# build, the I/O case must end with scope bit 1 and the nonexistent address
+# with scope bit 2, and a run of the I/O case without --expect-scope must
+# fail.
+cosim: $(TB_CORE) $(TB_HIST4) $(TB_HIST1) $(TB_KS10) $(KS10_CASES) $(KS10_SCOPE_CASES)
 	for s in $(COSIM_SEEDS); do \
 	    $(NICE) $(TB_HIST4) --banks 4 --seed $$s || exit 1; \
 	    $(NICE) $(TB_HIST1) --banks 1 --seed $$s || exit 1; \
@@ -185,6 +204,13 @@ cosim: $(TB_CORE) $(TB_HIST4) $(TB_HIST1) $(TB_KS10) $(KS10_CASES)
 	        > $(BUILD_DIR)/tb/ks10/run.log; rc=$$?; \
 	    tail -n 40 $(BUILD_DIR)/tb/ks10/run.log; test $$rc -eq 0 || exit 1; \
 	done; done
+	for t in $(TB_KS10); do \
+	    $(NICE) $$t --cases $(KS10_SCOPE_CASES) --case IORDI --expect-scope 2 || exit 1; \
+	    $(NICE) $$t --cases $(KS10_SCOPE_CASES) --case WRHSB --expect-scope 4 || exit 1; \
+	    if $(NICE) $$t --cases $(KS10_SCOPE_CASES) --case IORDI > $(BUILD_DIR)/tb/ks10/scope.log; then \
+	        echo "cosim: $$t passes runs that end as NOT RUN" >&2; exit 1; \
+	    fi; \
+	done
 
 # SymbiYosys tasks: proof and reachability, each with a limit of 600 s
 # (the timeout option of the .sby file). A timeout is not a pass. All modules
@@ -206,8 +232,7 @@ formal:
 # lines that match it (the code of a new behaviour). A module of rtl/ks10
 # needs the case file and the library of the C interface.
 MUTANTS ?= 20
-mutate: $(if $(filter ks10_%,$(MODULE)),$(KS10_CASES))
-	$(if $(filter ks10_%,$(MODULE)),cd emu && $(NICE) $(CARGO) build -q --locked --release -p ks10-capi)
+mutate: $(if $(filter ks10_%,$(MODULE)),$(KS10_CASES) $(CAPI_LIB))
 	$(PYTHON) tb/mutate.py --module $(MODULE) --count $(MUTANTS) $(if $(MATCH),--match '$(MATCH)')
 
 # Vivado builds of rtl/memprobe. The design is checked at 100 MHz; the other

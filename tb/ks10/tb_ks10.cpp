@@ -20,17 +20,25 @@
 // build gives the same value as KS10_FILL.
 //
 // A stop of the model ("not modelled") or a microcycle of the core outside
-// the scope of R1 ends a run. It is neither a pass nor a fault of the core;
-// the summary lists each such run.
+// the scope of R1 ends a run, as NOT RUN. It is not a fault of the core,
+// but it is not a pass: the summary lists each such run, and the exit
+// status is 1. A request of the core for a nonexistent address (512 Ki
+// words or more) gets an answer without data; the core must report scope
+// bit 2 at the end of that microcycle, else the run differs.
 //
 // Usage: tb_ks10 --cases FILE [--seed N] [--quick] [--case TEXT] [--max-wait N]
-//                [--coverage CRAM]
-//   --quick     only the power-up and every eighth case
-//   --case      only the cases whose name contains TEXT
-//   --coverage  print the values of the dispatch, skip, special, RAM file
-//               address and DBus fields of the words that ran, from the
-//               control RAM file CRAM (rtl/gen/ks10_cram.mem)
-// Exit status 0 if no run differs.
+//                [--coverage CRAM] [--expect-scope MASK]
+//   --quick         only the power-up and every eighth case
+//   --case          only the cases whose name contains TEXT
+//   --coverage      print the values of the dispatch, skip, special, RAM
+//                   file address and DBus fields of the words that ran,
+//                   from the control RAM file CRAM (rtl/gen/ks10_cram.mem)
+//   --expect-scope  the check of the scope edge (the cases of
+//                   `scope_cases`): each case must end as NOT RUN, with a
+//                   bit of the octal MASK in the scope bits of the core
+// Exit status 0 if each run is equal at each microcycle (with
+// --expect-scope: if the power-up is equal and each case ends as
+// expected).
 
 #include <cinttypes>
 #include <cstdint>
@@ -151,6 +159,9 @@ struct Run {
     ks10_uop* m = nullptr;
     std::vector<uint64_t> mem;
     int wait_left = -1;
+    bool nxm = false;  // the core asked for a nonexistent address in this microcycle
+    uint32_t nxm_address = 0;
+    unsigned scope_bits = 0;  // the scope bits of the core at the end of the run
     uint64_t last_upc = 0;  // the address of the word of the last microcycle
     uint64_t compared = 0;  // microcycles compared
     uint64_t reads = 0, writes = 0, waits = 0;  // memory requests and their wait clocks
@@ -180,10 +191,12 @@ struct Run {
             if (wait_left == 0) {
                 uint32_t a = core->mem_address;
                 if (a >= MEMORY_WORDS) {
-                    std::fprintf(stderr, "FATAL [%s]: memory address %o\n", name.c_str(), a);
-                    std::exit(1);
-                }
-                if (core->mem_we) {
+                    // A nonexistent address: no data, and the core must
+                    // report scope bit 2 (step()).
+                    nxm = true;
+                    nxm_address = a;
+                    if (!core->mem_we) core->mem_rdata = 0;
+                } else if (core->mem_we) {
                     mem[a] = core->mem_wdata & WORD_MASK;
                     writes++;
                 } else {
@@ -217,6 +230,7 @@ struct Run {
     }
 
     bool core_step() {
+        nxm = false;
         core->step = 1;
         clock();
         core->step = 0;
@@ -322,7 +336,19 @@ struct Run {
             reason = "the core does not end the microcycle";
             return End::Differ;
         }
-        if (!in_scope(u)) return End::Scope;
+        if (nxm && !(core->o_scope & 04)) {
+            char text[160];
+            std::snprintf(text, sizeof text,
+                          "microcycle %" PRIu64 ", upc %04" PRIo64
+                          ": the core asks for the nonexistent address %o without scope bit 2",
+                          u.cycles, last_upc, nxm_address);
+            reason = text;
+            return End::Differ;
+        }
+        if (!in_scope(u)) {
+            scope_bits = core->o_scope;
+            return End::Scope;
+        }
         if (!compare(u)) return End::Differ;
         compared++;
         cov.runs[last_upc & 07777]++;
@@ -476,6 +502,8 @@ int main(int argc, char** argv) {
     const char* only = nullptr;
     uint32_t max_wait = 4;
     const char* coverage = nullptr;
+    bool expect = false;
+    unsigned expect_mask = 0;
     for (int i = 1; i < argc; i++) {
         if (!std::strcmp(argv[i], "--cases") && i + 1 < argc) cases_path = argv[++i];
         else if (!std::strcmp(argv[i], "--seed") && i + 1 < argc) seed = std::strtoull(argv[++i], nullptr, 0);
@@ -483,9 +511,13 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--case") && i + 1 < argc) only = argv[++i];
         else if (!std::strcmp(argv[i], "--max-wait") && i + 1 < argc) max_wait = uint32_t(std::strtoul(argv[++i], nullptr, 0));
         else if (!std::strcmp(argv[i], "--coverage") && i + 1 < argc) coverage = argv[++i];
+        else if (!std::strcmp(argv[i], "--expect-scope") && i + 1 < argc) {
+            expect = true;
+            expect_mask = unsigned(std::strtoul(argv[++i], nullptr, 8));
+        }
         else if (argv[i][0] == '+') continue;  // Verilator arguments
         else {
-            std::fprintf(stderr, "usage: tb_ks10 --cases FILE [--seed N] [--quick] [--case TEXT] [--max-wait N] [--coverage CRAM]\n");
+            std::fprintf(stderr, "usage: tb_ks10 --cases FILE [--seed N] [--quick] [--case TEXT] [--max-wait N] [--coverage CRAM] [--expect-scope MASK]\n");
             return 2;
         }
     }
@@ -512,6 +544,22 @@ int main(int argc, char** argv) {
         waits += r.waits;
     };
     std::vector<std::string> not_run;
+    int unexpected = 0;  // --expect-scope: cases that did not end as expected
+    // --expect-scope: a case must end outside the scope with a bit of the mask.
+    auto expected = [&](const std::string& name, End e, const std::string& why, unsigned bits) {
+        runs++;
+        if (e == End::Scope && (bits & expect_mask)) {
+            passed++;
+            std::printf("SCOPE [%s] fill %" PRIo64 ": scope bits %02o: %s\n", name.c_str(), FILL,
+                        bits, why.c_str());
+        } else {
+            unexpected++;
+            std::printf("FAIL [%s] fill %" PRIo64 ": not the end outside the scope with scope bits %02o"
+                        " (end %d, scope bits %02o): %s\n",
+                        name.c_str(), FILL, expect_mask, int(e), bits, why.c_str());
+        }
+        std::fflush(stdout);
+    };
     auto report = [&](const std::string& name, End e, const std::string& why) {
         runs++;
         switch (e) {
@@ -544,16 +592,23 @@ int main(int argc, char** argv) {
         if (only && c.name.find(only) == std::string::npos) continue;
         Run r(cf, rng, max_wait, c.name, cov);
         End e = r.single(c);
-        report(c.name, e, r.reason);
+        if (expect) expected(c.name, e, r.reason, r.scope_bits);
+        else report(c.name, e, r.reason);
         count(r);
+    }
+    if (expect && runs < 2) {
+        std::printf("FAIL: --expect-scope and no case of the case file is selected\n");
+        unexpected++;
     }
     for (auto& s : not_run) std::printf("NOT RUN %s\n", s.c_str());
     if (coverage) print_coverage(coverage, cov);
     std::printf("tb_ks10 fill %" PRIo64 " CYCLE_CLOCKS %d seed %" PRIu64
-                ": %d runs, %d equal at each microcycle, %d differ, %zu not run; %" PRIu64
+                ": %d runs, %d %s, %d differ, %zu not run; %" PRIu64
                 " microcycles compared; memory: %" PRIu64 " reads, %" PRIu64 " writes, %" PRIu64
                 " wait clocks\n",
-                FILL, KS10_CYCLE_CLOCKS, seed, runs, passed, differed, not_run.size(), microcycles,
-                reads, writes, waits);
-    return differed == 0 ? 0 : 1;
+                FILL, KS10_CYCLE_CLOCKS, seed, runs, passed,
+                expect ? "as expected" : "equal at each microcycle", differed + unexpected,
+                not_run.size(), microcycles, reads, writes, waits);
+    // NOT RUN is not a pass (AGENTS.md: a skip is not a pass).
+    return differed == 0 && unexpected == 0 && not_run.empty() ? 0 : 1;
 }
