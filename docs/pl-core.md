@@ -229,6 +229,14 @@ latency of B4, and a microcycle of 20 ns or 30 ns.
 - With m = 10 %, this gives about 4.7 million instructions in each
   second at 20 ns, and 3.3 million at 30 ns. Without a PL cache, it
   gives 2.7 and 2.2 million. The stops for the PS come in addition.
+- Part A of the memory path experiment gives m **[measured]** for the
+  boot to the listing of `SYS;`: 1.2 % for 16 Ki words, lines of 8
+  words, 2-way ([`mem-path-experiment.md`](mem-path-experiment.md), A1).
+  With 10.08 microcycles and 0.67 reads for each instruction of that
+  workload, this gives about 4.6 million instructions in each second at
+  20 ns and 3.2 million at 30 ns; without a PL cache, 2.9 and 2.2
+  million **[estimate]**. The microcycles, not the misses, set most of
+  the time.
 
 **Stops inside a microcycle.** Some functions of the PS take place in
 the middle of a microcycle of the model. The core keeps the clock enable
@@ -449,7 +457,8 @@ the guest is busy, and uses the interrupt after a time without a stop.
 
 - The clocks of a microcycle: the timing of the longest path at 100 MHz.
   Step R1a decides it.
-- The size of the PL cache: Part A of the memory path experiment.
+- The size of the PL cache: Part A of the memory path experiment has one
+  workload (A1); the other workloads are not recorded yet.
 - The latency of a register access on M_AXI_GP0 and of the UIO interrupt.
 - The speed of Verilator for the ITS boot (904 million microcycles).
 

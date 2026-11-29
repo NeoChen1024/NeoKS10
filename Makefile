@@ -6,7 +6,7 @@ CARGO     ?= cargo
 VERILATOR ?= verilator
 NICE      ?= nice -n 19
 
-.PHONY: gen check check-gen check-py check-rust check-rtl check-capi check-oracle cosim formal mutate synth cross references its-boot its-boot-soft its-boot-neoks10 its-checkpoint mips its-build microcode microcode-test diag diag-soft diag-uop csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
+.PHONY: gen check check-gen check-py check-rust check-rtl check-capi check-cachesim check-oracle mem-trace cosim formal mutate synth cross references its-boot its-boot-soft its-boot-neoks10 its-checkpoint mips its-build microcode microcode-test diag diag-soft diag-uop csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
 
 # The targets that need these give them to cargo themselves. Without this,
 # a variable on the command line reaches every recipe, and `cargo test` of
@@ -36,7 +36,7 @@ gen:
 
 # Format, lint, unit tests, a check that the generated files are current,
 # and a short random differential run against the reference emulator.
-check: check-gen check-py check-rust check-rtl check-capi check-oracle
+check: check-gen check-py check-rust check-rtl check-capi check-cachesim check-oracle
 
 # The instruction table is also compared with the ITS sources of the
 # submodule 3rdparty/its (microcode, MIDAS, KSDEFS).
@@ -92,6 +92,25 @@ check-capi:
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -Itb/gen -o $(CAPI_SMOKE) tb/capi/smoke.cpp \
 	    $(CAPI_LIB) -lgcc_s -lutil -lrt -lpthread -lm -ldl
 	$(CAPI_SMOKE)
+
+# The cache model of Part A of docs/mem-path-experiment.md and its tests.
+CACHESIM = $(BUILD_DIR)/tb/cachesim/cachesim
+$(CACHESIM): tb/cachesim/cachesim.cpp
+	mkdir -p $(dir $@)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -Werror -o $@ $<
+
+check-cachesim: $(CACHESIM)
+	$(CACHESIM) --test
+
+# Part A of docs/mem-path-experiment.md: the trace of the ITS boot on the
+# microcode-level model (a copy of the disk image), and the cache model.
+MEM_TRACE_DIR = $(abspath $(BUILD_DIR))/mem-trace
+mem-trace: $(CACHESIM)
+	@test -n "$(KS10_ITS_DISK)" || { echo "mem-trace: KS10_ITS_DISK must name rp0.dsk of the ITS build" >&2; exit 2; }
+	cd emu && $(NICE) $(CARGO) build --locked --release -p ks10-core-uop --example mem_trace
+	mkdir -p $(MEM_TRACE_DIR)
+	$(NICE) emu/target/release/examples/mem_trace "$(KS10_ITS_DISK)" $(MEM_TRACE_DIR)/rp0.dsk $(MEM_TRACE_DIR)/its-boot.trace
+	$(NICE) $(CACHESIM) $(MEM_TRACE_DIR)/its-boot.trace
 
 # Verilator testbenches. Each seed also selects the ratio of the two clocks.
 TB_CORE = $(BUILD_DIR)/tb/memprobe/tb_core

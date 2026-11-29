@@ -185,9 +185,9 @@ then, the model takes each value as a parameter, or stops.
   The timing experiment of step R1a gives the longest path (RAM file,
   DBus, the 40-bit sum, the next address) and selects one of the
   candidates of [`pl-core.md`](pl-core.md), "Microcycle".
-- **Answer not found.** The miss rate of the PL cache for each size, line
-  size and associativity: Part A of
-  [`mem-path-experiment.md`](mem-path-experiment.md).
+- **Answer not found.** The miss rate of the PL cache for the workloads
+  other than the ITS boot (Part A of
+  [`mem-path-experiment.md`](mem-path-experiment.md); the boot is A1).
 - **Answer not found.** The latency of a register read and write on
   M_AXI_GP0, and of the UIO interrupt to a waiting thread. They set the
   time of a stop for the PS.

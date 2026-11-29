@@ -105,7 +105,7 @@ impl Uba {
         } else {
             W36::from_halves(half, old.rh())
         };
-        mem.write(a, new);
+        mem.device_write(a, new);
         Some(())
     }
 

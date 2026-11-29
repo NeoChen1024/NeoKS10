@@ -220,6 +220,10 @@ pub struct Memory {
     /// of its data.
     wrong: BTreeMap<usize, u8>,
     status: MemStatus,
+    /// The addresses of the device writes, if [`Memory::log_device_writes`]
+    /// turned the log on: for a trace of the memory references
+    /// (docs/mem-path-experiment.md, Part A).
+    device_log: Option<Vec<u32>>,
     /// No word has wrong check bits and no force check bit is set: a read
     /// is [`Read::Good`] and a write stores correct check bits. The test
     /// of the fast paths ([`Memory::read_fast`], [`Memory::write`]).
@@ -350,6 +354,30 @@ impl Memory {
         self.store_slow(a, w, force)
     }
 
+    /// A write by a device (a Unibus adapter, the 8080): as
+    /// [`Memory::write`], and an entry of the device log.
+    pub fn device_write(&mut self, a: usize, w: W36) -> bool {
+        if let Some(log) = &mut self.device_log
+            && a < self.words.len()
+        {
+            log.push(a as u32);
+        }
+        self.write(a, w)
+    }
+
+    /// Turn the log of the device writes on or off.
+    pub fn log_device_writes(&mut self, on: bool) {
+        self.device_log = on.then(Vec::new);
+    }
+
+    /// The device writes since the last call.
+    pub fn take_device_log(&mut self) -> Vec<u32> {
+        self.device_log
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
     /// Store `w` in word `a` with correct check bits, without the force
     /// check bits: a deposit of the operator, a load. Returns false past
     /// the end of the memory.
@@ -475,6 +503,7 @@ impl From<Vec<W36>> for Memory {
             words,
             wrong: BTreeMap::new(),
             status: MemStatus::default(),
+            device_log: None,
             plain: true,
             device_reads: DeviceReads::default(),
         }

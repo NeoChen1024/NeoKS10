@@ -124,10 +124,10 @@ impl Console {
             return false;
         };
         if let Some(a) = e.clear {
-            mem.write(a as usize, W36::ZERO);
+            mem.device_write(a as usize, W36::ZERO);
         }
         if let Some(w) = e.input {
-            mem.write(CTYIN as usize, w);
+            mem.device_write(CTYIN as usize, w);
         }
         e.interrupt
     }

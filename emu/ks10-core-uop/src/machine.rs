@@ -50,6 +50,18 @@ const CONSOLE_REGISTER_BIT: u32 = 0o200000;
 /// microcode, as the delay loops of the 8080 do (cmds.m80, HLTCM, DNF).
 const CONSOLE_WAIT_CYCLES: u64 = 100_000;
 
+/// The kinds of an entry of [`Machine::trace`].
+pub const TRACE_READ: u64 = 0;
+pub const TRACE_FETCH: u64 = 1;
+pub const TRACE_WRITE: u64 = 2;
+pub const TRACE_DEVICE_WRITE: u64 = 3;
+
+/// An entry of [`Machine::trace`]: the address in bits 0 to 21, the kind
+/// in bits 22 and 23, the instruction count in bits 24 to 63.
+pub fn trace_entry(instructions: u64, kind: u64, address: usize) -> u64 {
+    instructions << 24 | kind << 22 | (address as u64 & 0o17777777)
+}
+
 /// APR flag 27, NXM, in [`Machine::apr_flags`] (bit 0 is flag 31).
 const APR_NXM: u8 = 1 << (31 - 27);
 /// APR flag 28, bad memory data.
@@ -381,6 +393,11 @@ pub struct Machine {
     /// Memory reads that the cache answered (CACHE HIT in the word that
     /// completes a read).
     pub cache_hits: u64,
+    /// A trace of the main memory cycles on the bus, if not `None`
+    /// (docs/mem-path-experiment.md, Part A): one entry for each read and
+    /// write of the processor and each write of a device, see
+    /// [`trace_entry`].
+    pub trace: Option<Vec<u64>>,
     pub ticks: u64,
     /// The record of the last completed instruction (`record`). `step`
     /// sets it at the end of a `NICOND` word; a caller can take it.
@@ -626,6 +643,7 @@ impl Machine {
             flags,
             cycles: 0,
             cache_hits: 0,
+            trace: None,
             ticks: 0,
             record: None,
             debug: ks10_machine::debug::Debug::default(),
@@ -1228,6 +1246,16 @@ impl Machine {
         } else {
             None
         };
+        if read.is_some()
+            && let Some(t) = &mut self.trace
+        {
+            let kind = if self.vma_flags.fetch {
+                TRACE_FETCH
+            } else {
+                TRACE_READ
+            };
+            t.push(trace_entry(self.instructions, kind, address));
+        }
         // The memory references for the stops of the operator: a cycle of
         // the program to memory, also with a cache hit, not one that the
         // microcode makes with VMA PHYSICAL (the page tables, the vectors).
@@ -1374,8 +1402,14 @@ impl Machine {
                     .io
                     .write_cycle(&mut self.memory, now, a, dp.get(), byte);
                 self.device_reads();
+                if self.trace.is_some() {
+                    self.trace_device_writes();
+                }
             } else {
                 self.memory.write(address, dp);
+                if let Some(t) = &mut self.trace {
+                    t.push(trace_entry(self.instructions, TRACE_WRITE, address));
+                }
                 self.writes += 1;
                 self.write_hash = record::hash_write(self.write_hash, address as u64, dp);
             }
@@ -2084,6 +2118,23 @@ impl Machine {
         if !self.io.events.is_empty() {
             self.io.run_events(&mut self.memory, now);
             self.device_reads();
+        }
+        if self.trace.is_some() {
+            self.trace_device_writes();
+        }
+    }
+
+    /// The device writes of the log of the memory into the trace.
+    fn trace_device_writes(&mut self) {
+        let log = self.memory.take_device_log();
+        if let Some(t) = &mut self.trace {
+            for a in log {
+                t.push(trace_entry(
+                    self.instructions,
+                    TRACE_DEVICE_WRITE,
+                    a as usize,
+                ));
+            }
         }
     }
 

@@ -26,8 +26,11 @@ board, and it needs no PDP-10 logic.
 
 ## Conditions
 
-- Part A needs a reference emulator that boots ITS, with a hook that writes
-  a memory trace (`oracle/`).
+- Part A needs a model that boots ITS, with a hook that writes a memory
+  trace. The microcode-level model has it (`Machine::trace`,
+  `emu/ks10-core-uop/examples/mem_trace.rs`). Its trace has the cycles on
+  the bus: a hit of the KS10 cache in the RAM file and an AC reference
+  are not in it, as for the PL cache.
 - Part B needs the PS/PL interface of the board repository: the reserved
   memory region, the UIO node and the PL clocks. See `docs/pl-interface.md`
   in <https://github.com/NeoChen1024/PYNQ-Z2>.
@@ -62,6 +65,8 @@ From each trace, calculate:
 | Associativity | Direct-mapped, 2-way |
 
 The cache model is a small program. Keep it in `tb/` with a test of its own.
+It is `tb/cachesim/cachesim.cpp`; `make mem-trace KS10_ITS_DISK=<rp0.dsk>`
+records the trace of the ITS boot and runs the model.
 
 ## Part B: the supply of the path
 
@@ -227,6 +232,49 @@ design, the kernel version, and the method. Small tables of data go to
 Do not replace a planned value with a result silently. If a result
 contradicts an estimate in `architecture.md` or in a design note, correct that text
 in the same commit.
+
+### A1: the ITS boot on the microcode-level model
+
+**[measured]** 2026-11-29, the commit that adds `make mem-trace` (parent
+a8798e7), x86-64 host. Method: `make mem-trace` (the boot of
+`emu/ks10-core-uop/tests/its_boot.rs`: BT, `its` ESC G, a login,
+`:listf sys;`, fill 0, `step_idle`, 1000 instructions for each
+millisecond), then `tb/cachesim`. The trace starts after BT and ends at
+the listing.
+
+| Quantity | Value |
+|---|---|
+| Instructions | 137 370 648, of which 117 929 940 passes of the idle loop at once |
+| Active instructions | 19 440 708 |
+| Reads on the bus (data, fetch) | 5 488 039, 7 520 767: 0.67 for each active instruction |
+| Writes of the processor | 3 684 021: 0.19 for each active instruction |
+| Writes of devices (DMA, the 8080) | 1 438 533 |
+| Longest run of writes without a read | 261 055 (a BLT that clears memory) |
+
+The miss rate of the model, for each size, line size and
+associativity, is in [`data/part-a-its-boot-miss.csv`](data/part-a-its-boot-miss.csv).
+The model loads a line on a read miss, writes through without
+allocation, invalidates a line at a write of a device, and replaces the
+least recently used way. Some rows:
+
+| Size (words) | Line (words) | Direct-mapped | 2-way |
+|---|---|---|---|
+| 4 Ki | 1 | 15.4 % | 12.4 % |
+| 4 Ki | 8 | 5.7 % | 3.7 % |
+| 16 Ki | 4 | 2.8 % | 2.0 % |
+| 16 Ki | 8 | 2.0 % | 1.2 % |
+| 64 Ki | 8 | 0.7 % | 0.6 % |
+
+Limits:
+
+- One workload. The idle system, an assembly with MIDAS, a part of the
+  ITS build and a DEC diagnostic are not recorded yet.
+- The passes of the idle loop at once are not in the trace. On the core
+  each pass reads memory; most of these reads hit the cache, so the miss
+  rate of the core is lower **[estimate]**.
+- The windows of the program count all instructions, also the idle
+  passes. Their numbers of different words and pages are thus not per
+  active instruction; the output of `make mem-trace` has them.
 
 ### M1: first version of the test design, 100 MHz, PS idle
 
