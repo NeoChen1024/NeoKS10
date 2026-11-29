@@ -647,3 +647,1012 @@ depth = 1024
 width = 32
 access = "ro"
 description = "Histogram of WR_RESP."
+
+# ==========================================================================
+
+[[block]]
+name = "ks10"
+description = """
+The first processor core in the PL: the KS10 data path with the ITS \
+microcode (docs/pl-core.md). The devices, the console and the operator \
+console stay on the PS (neoks10). Version 1 is a design: no logic exists \
+yet. The registers follow docs/pl-core.md, "Registers"; the core writes \
+the stop record at a stop, and the PS reads it in one pass \
+(docs/pl-core.md, "Stop cost")."""
+id = 0x4B53_3130       # "KS10"
+version = 1
+window_bytes = 0x10_0000
+
+[block.hp]
+base = 0x1F00_0000
+size = 0x0040_0000
+source = """
+The first 4 MiB of the reserved region of the board interface \
+(docs/pl-interface.md of https://github.com/NeoChen1024/PYNQ-Z2, tag \
+pl-interface-v1): 512 Ki words of 8 bytes (docs/memory-word.md)."""
+
+[[block.note]]
+title = "Words of 36 bits"
+text = """
+A guest word takes two registers or two memory words. The register _LO \
+has DEC bits 4 to 35 in bits 31:0; the register _HI has DEC bits 0 to 3 \
+in bits 3:0. A read of _LO latches _HI, so that the PS reads a word that \
+the core changes in one piece. A write of _HI after _LO stores the word."""
+
+[[block.note]]
+title = "Values of 64 bits"
+text = """
+A 64-bit value takes two registers: _LO with bits 31:0, _HI with bits \
+63:32. A read of _LO latches _HI. A write of _HI after _LO stores the \
+value."""
+
+[[block.note]]
+title = "Writes while the core runs"
+text = """
+The registers of the state of the core (TIME, INSTRUCTIONS, the console \
+word, the memories) take a write only while STATUS.RUNNING is 0. A write \
+while the core runs is lost and sets STATUS.BAD_WRITE."""
+
+[[block.note]]
+title = "Addresses"
+text = """
+An address of a guest word is a physical address of 22 bits (bits 14 to \
+35 of the address of the KS10 bus). The memory has MEM_WORDS words; a \
+larger address is nonexistent memory."""
+
+# ---- Identification ------------------------------------------------------
+
+[[block.register]]
+name = "ID"
+offset = 0x000
+access = "ro"
+reset = 0x4B53_3130
+description = "Constant. Identifies the design. Read it before any other register."
+
+[[block.register]]
+name = "VERSION"
+offset = 0x004
+access = "ro"
+reset = 1
+description = "Version of this register map."
+
+[[block.register]]
+name = "BUILD"
+offset = 0x008
+access = "ro"
+reset = 0
+description = "The first 8 hexadecimal digits of the git commit of the build."
+
+[[block.register]]
+name = "CAPS"
+offset = 0x00C
+access = "ro"
+reset = 0
+description = "What the design has."
+
+[[block.register.field]]
+name = "CLK_MHZ"
+lsb = 0
+width = 8
+description = "The clock of the core, in MHz."
+
+[[block.register.field]]
+name = "CACHE_LOG2"
+lsb = 8
+width = 5
+description = "The words of the PL cache, as a power of 2 (14: 16 Ki words; docs/pl-core.md, decision 11)."
+
+[[block.register.field]]
+name = "LINE_LOG2"
+lsb = 13
+width = 3
+description = "The words of a line of the PL cache, as a power of 2."
+
+[[block.register.field]]
+name = "WAYS"
+lsb = 16
+width = 2
+description = "The ways of the PL cache."
+
+[[block.register.field]]
+name = "TRACE_LOG2"
+lsb = 20
+width = 5
+description = "The entries of TRACE, as a power of 2."
+
+[[block.register.field]]
+name = "ECC"
+lsb = 25
+width = 1
+description = "1: the memory bridge writes and checks the check bits of docs/memory-word.md."
+
+# ---- Control ---------------------------------------------------------------
+
+[[block.register]]
+name = "CTRL"
+offset = 0x010
+access = "wo"
+reset = 0
+description = "Commands. Write 1 to a bit."
+
+[[block.register.field]]
+name = "RUN"
+lsb = 0
+width = 1
+description = "The clock of the core runs. STATUS.CAUSE becomes NONE. After a stop for an I/O cycle, write IO_REPLY first."
+
+[[block.register.field]]
+name = "STOP"
+lsb = 1
+width = 1
+description = "Stop at the next instruction boundary (the end of the SPEC/NICOND word), or in the halt loop. CAUSE OPERATOR."
+
+[[block.register.field]]
+name = "STEP"
+lsb = 2
+width = 1
+description = "Run one microcycle, then stop with CAUSE STEP."
+
+[[block.register.field]]
+name = "CRAM_RESET"
+lsb = 3
+width = 1
+description = "CRA/M RESET: clear the microinstruction register (EK-OKS10-TM-002 5.4.6)."
+
+[[block.register.field]]
+name = "DP_RESET"
+lsb = 4
+width = 1
+description = "DP RESET: clear the APR flags (MP00540 DPMA, DPMB)."
+
+[[block.register]]
+name = "IRQ_EN"
+offset = 0x014
+access = "rw"
+reset = 0
+description = "Interrupt enable. The interrupt is IRQF2P[0], high while an enabled cause is 1. The PS polls while the guest runs, and enables the interrupt for a long wait (docs/pl-core.md, \"Stop cost\")."
+
+[[block.register.field]]
+name = "STOPPED"
+lsb = 0
+width = 1
+description = "1: STATUS.RUNNING 0 gives the interrupt."
+
+[[block.register]]
+name = "DIAG_ADDRESS"
+offset = 0x018
+access = "rw"
+reset = 0
+description = "The CRA diagnostic address: the address of the next microword after CRAM_RESET (EK-OKS10-TM-002 5.4.6)."
+
+[[block.register.field]]
+name = "ADDRESS"
+lsb = 0
+width = 12
+description = "A control RAM address."
+
+[[block.register]]
+name = "TICK_MODE"
+offset = 0x01C
+access = "rw"
+reset = 0
+description = "The source of the 1 ms ticks of the core (docs/pl-core.md, \"Determinism\")."
+
+[[block.register.field]]
+name = "MODE"
+lsb = 0
+width = 2
+description = "DEVICE: from the device time, at each PER_MS units after LAST_TICK. WALL: from a timer of the PL, each 1 ms. OFF: none."
+values = { DEVICE = 0, WALL = 1, OFF = 2 }
+
+# ---- The stop record: read from STATUS on, in one pass ----------------------
+
+[[block.register]]
+name = "STATUS"
+offset = 0x040
+access = "ro"
+reset = 0
+description = "The state of the core, and the cause of the last stop."
+
+[[block.register.field]]
+name = "RUNNING"
+lsb = 0
+width = 1
+description = "1: the clock of the core runs."
+
+[[block.register.field]]
+name = "HALT_LOOP"
+lsb = 1
+width = 1
+description = "HALT LOOP of the console (CSL4 E161): the microcode is in the halt loop."
+
+[[block.register.field]]
+name = "QUEUE_EMPTY"
+lsb = 2
+width = 1
+description = "1: the write queue of the memory bridge is empty and each write has its response. The PS reaches the guest memory only with RUNNING 0 and QUEUE_EMPTY 1."
+
+[[block.register.field]]
+name = "BUS_ERROR"
+lsb = 3
+width = 1
+description = "An AXI transfer of the memory bridge got an error response. The core stopped with CAUSE BUS_ERROR."
+
+[[block.register.field]]
+name = "BAD_WRITE"
+lsb = 4
+width = 1
+description = "A write of a register of the state while the core ran. Cleared by CTRL.RUN."
+
+[[block.register.field]]
+name = "CAUSE"
+lsb = 8
+width = 5
+description = """
+Why the core stopped. IO_READ, IO_WRITE, WRU and VECTOR: an I/O cycle of \
+the processor, in IO_REQUEST and IO_DATA; the PS answers in IO_REPLY. \
+DEADLINE: TIME reached DEADLINE. DOORBELL: the processor set APR flag 25. \
+CTY: a write of the processor to the word of CTY_WATCH. BREAKPOINT, WATCH, \
+STOP_COUNT: the stops of the operator, in HIT. HALT: the microcode entered \
+the halt loop with CONTINUE 0. OPERATOR: CTRL.STOP. STEP: CTRL.STEP. \
+BUS_ERROR: STATUS.BUS_ERROR. ECC: an event of the memory controller \
+while ECC_STOP is 1 (a test)."""
+values = { NONE = 0, IO_READ = 1, IO_WRITE = 2, WRU = 3, VECTOR = 4, DEADLINE = 5, DOORBELL = 6, CTY = 7, BREAKPOINT = 8, WATCH = 9, STOP_COUNT = 10, HALT = 11, OPERATOR = 12, STEP = 13, BUS_ERROR = 14, ECC = 15 }
+
+[[block.register]]
+name = "TIME_LO"
+offset = 0x044
+access = "rw"
+reset = 0
+description = "The device time, bits 31:0: the instruction count plus the time with the clock stopped (docs/pl-core.md, decision 7)."
+
+[[block.register]]
+name = "TIME_HI"
+offset = 0x048
+access = "rw"
+reset = 0
+description = "The device time, bits 63:32."
+
+[[block.register]]
+name = "INSTRUCTIONS_LO"
+offset = 0x04C
+access = "rw"
+reset = 0
+description = "The completed instructions (the SPEC/NICOND words), bits 31:0."
+
+[[block.register]]
+name = "INSTRUCTIONS_HI"
+offset = 0x050
+access = "rw"
+reset = 0
+description = "The completed instructions, bits 63:32."
+
+[[block.register]]
+name = "IO_REQUEST"
+offset = 0x054
+access = "ro"
+reset = 0
+description = "The I/O cycle of a stop with CAUSE IO_READ, IO_WRITE, WRU or VECTOR."
+
+[[block.register.field]]
+name = "ADDRESS"
+lsb = 0
+width = 22
+description = "The I/O address: the controller in bits 21:18, the register in bits 17:0."
+
+[[block.register.field]]
+name = "BYTE"
+lsb = 22
+width = 1
+description = "I/O BYTE: a byte reference."
+
+[[block.register.field]]
+name = "LEVEL"
+lsb = 24
+width = 3
+description = "WRU and VECTOR: the PI level."
+
+[[block.register]]
+name = "IO_DATA_LO"
+offset = 0x058
+access = "ro"
+reset = 0
+description = "IO_WRITE: the word that the processor writes, DEC bits 4 to 35."
+
+[[block.register]]
+name = "IO_DATA_HI"
+offset = 0x05C
+access = "ro"
+reset = 0
+description = "IO_WRITE: DEC bits 0 to 3 of the word."
+
+# ---- The answer to an I/O cycle ---------------------------------------------
+
+[[block.register]]
+name = "IO_REPLY_LO"
+offset = 0x060
+access = "rw"
+reset = 0
+description = "IO_READ, WRU, VECTOR: the word of the answer, DEC bits 4 to 35."
+
+[[block.register]]
+name = "IO_REPLY_HI"
+offset = 0x064
+access = "rw"
+reset = 0
+description = "The answer: DEC bits 0 to 3 of the word, and the bus timing in microcycles. The function of ks10-machine that the model uses gives the values (docs/pl-core.md, \"Run loop\")."
+
+[[block.register.field]]
+name = "DATA_HI"
+lsb = 0
+width = 4
+description = "DEC bits 0 to 3 of the word."
+
+[[block.register.field]]
+name = "ANSWER"
+lsb = 4
+width = 1
+description = "1: a controller answers. 0: no device; the microcode gives the page fail of a nonexistent I/O register."
+
+[[block.register.field]]
+name = "IO_DATA_CYCLE"
+lsb = 5
+width = 1
+description = "The data comes with I/O DATA CYCLE, not DATA CYCLE."
+
+[[block.register.field]]
+name = "BUSY"
+lsb = 8
+width = 8
+description = "The microcycles of I/O BUSY."
+
+[[block.register.field]]
+name = "DATA_AT"
+lsb = 16
+width = 8
+description = "The microcycles to the data cycle of a read."
+
+[[block.register]]
+name = "BUS_REQ"
+offset = 0x068
+access = "rw"
+reset = 0
+description = "The bus request lines of the devices (Io::requests): the core latches them at each microcycle, as DPEB E167 does."
+
+[[block.register.field]]
+name = "LINES"
+lsb = 0
+width = 7
+description = "Bit 6 is PI level 1, bit 0 is PI level 7 (ks10_machine::unibus::level_bit)."
+
+[[block.register]]
+name = "INT10"
+offset = 0x06C
+access = "wo"
+reset = 0
+description = "The 8080 interrupts the KS10 (CSL4 INT 10): APR flag 31."
+
+[[block.register.field]]
+name = "SET"
+lsb = 0
+width = 1
+description = "Write 1: preset APR flag 31."
+
+# ---- Console -----------------------------------------------------------------
+
+[[block.register]]
+name = "CSL"
+offset = 0x070
+access = "rw"
+reset = 0
+description = "The inputs of the console board to the processor (docs/pl-core.md, decision 10; the Csl structure of the model)."
+
+[[block.register.field]]
+name = "RUN"
+lsb = 0
+width = 1
+description = "RUN."
+
+[[block.register.field]]
+name = "CONT"
+lsb = 1
+width = 1
+description = "CONTINUE."
+
+[[block.register.field]]
+name = "EXECUTE"
+lsb = 2
+width = 1
+description = "EXECUTE."
+
+[[block.register.field]]
+name = "TRAP_EN"
+lsb = 3
+width = 1
+description = "TRAP EN."
+
+[[block.register.field]]
+name = "ONE_MS_EN"
+lsb = 4
+width = 1
+description = "1 MSEC EN."
+
+[[block.register.field]]
+name = "CACHE_EN"
+lsb = 5
+width = 1
+description = "CACHE EN."
+
+[[block.register.field]]
+name = "IO_DATA_CYCLE"
+lsb = 6
+width = 1
+description = "The console answers a read with I/O DATA CYCLE (register 114 bit 1 of the 8080)."
+
+[[block.register]]
+name = "CSL_DATA_LO"
+offset = 0x074
+access = "rw"
+reset = 0
+description = "The console instruction register (I/O address 0,,200000), DEC bits 4 to 35."
+
+[[block.register]]
+name = "CSL_DATA_HI"
+offset = 0x078
+access = "rw"
+reset = 0
+description = "The console instruction register, DEC bits 0 to 3."
+
+# ---- Time ------------------------------------------------------------------
+
+[[block.register]]
+name = "DEADLINE_LO"
+offset = 0x080
+access = "rw"
+reset = 0
+description = "The core stops when TIME reaches DEADLINE (CAUSE DEADLINE), bits 31:0."
+
+[[block.register]]
+name = "DEADLINE_HI"
+offset = 0x084
+access = "rw"
+reset = 0
+description = "DEADLINE, bits 63:32."
+
+[[block.register]]
+name = "PER_MS"
+offset = 0x088
+access = "rw"
+reset = 1000
+description = "Units of device time in one millisecond of the 1 ms clock (Machine::per_ms of the model)."
+
+[[block.register]]
+name = "LAST_TICK_LO"
+offset = 0x08C
+access = "rw"
+reset = 0
+description = "The device time of the last 1 ms tick, bits 31:0."
+
+[[block.register]]
+name = "LAST_TICK_HI"
+offset = 0x090
+access = "rw"
+reset = 0
+description = "The device time of the last 1 ms tick, bits 63:32."
+
+[[block.register]]
+name = "MICROCYCLES_LO"
+offset = 0x094
+access = "ro"
+reset = 0
+description = "The microcycles since the load of the design, bits 31:0."
+
+[[block.register]]
+name = "MICROCYCLES_HI"
+offset = 0x098
+access = "ro"
+reset = 0
+description = "The microcycles, bits 63:32."
+
+[[block.register]]
+name = "TICKS_LO"
+offset = 0x09C
+access = "ro"
+reset = 0
+description = "The ticks (2 + T of each microword, docs/pl-core.md, decision 2), bits 31:0."
+
+[[block.register]]
+name = "TICKS_HI"
+offset = 0x0A0
+access = "ro"
+reset = 0
+description = "The ticks, bits 63:32."
+
+# ---- The CTY service ---------------------------------------------------------
+
+[[block.register]]
+name = "CTY_WATCH"
+offset = 0x0B0
+access = "rw"
+reset = 0
+description = "A write of the processor to this word stops the core with CAUSE CTY at the next instruction boundary, so that the PS sees each change of word 32 (docs/pl-core.md, \"Run loop\"). Not a stop of the operator."
+
+[[block.register.field]]
+name = "ADDRESS"
+lsb = 0
+width = 22
+description = "The physical address of the word."
+
+[[block.register.field]]
+name = "ENABLE"
+lsb = 31
+width = 1
+description = "1: the comparison is on."
+
+# ---- Stops of the operator (docs/memory-word.md, "Watch registers") ---------
+
+[[block.register]]
+name = "BREAKPOINT"
+offset = 0x0C0
+access = "rw"
+reset = 0
+description = "The breakpoint. A hit stops the core before the instruction (CAUSE BREAKPOINT)."
+
+[[block.register.field]]
+name = "ADDRESS"
+lsb = 0
+width = 22
+description = "PHYS: the physical address of a fetch. EXEC, USER: the PC (bits 17:0) in that mode."
+
+[[block.register.field]]
+name = "KIND"
+lsb = 24
+width = 2
+description = "The kind of the address."
+values = { PHYS = 0, EXEC = 1, USER = 2 }
+
+[[block.register.field]]
+name = "ENABLE"
+lsb = 31
+width = 1
+description = "1: the breakpoint is on."
+
+[[block.register]]
+name = "WATCH"
+offset = 0x0C4
+access = "rw"
+reset = 0
+description = "The watch address. A hit stops the core after the instruction (CAUSE WATCH). The references that match are those of docs/emulator.md, \"Debug stops\"."
+
+[[block.register.field]]
+name = "ADDRESS"
+lsb = 0
+width = 22
+description = "The physical address."
+
+[[block.register.field]]
+name = "READ"
+lsb = 24
+width = 1
+description = "1: a read matches."
+
+[[block.register.field]]
+name = "WRITE"
+lsb = 25
+width = 1
+description = "1: a write matches."
+
+[[block.register.field]]
+name = "ENABLE"
+lsb = 31
+width = 1
+description = "1: the watch is on."
+
+[[block.register]]
+name = "STOP_AT_LO"
+offset = 0x0C8
+access = "rw"
+reset = 0
+description = "The stop count, bits 31:0: the core stops before the instruction with this count (CAUSE STOP_COUNT)."
+
+[[block.register]]
+name = "STOP_AT_HI"
+offset = 0x0CC
+access = "rw"
+reset = 0
+description = "The stop count, bits 62:32, and its enable."
+
+[[block.register.field]]
+name = "COUNT_HI"
+lsb = 0
+width = 31
+description = "Bits 62:32 of the count."
+
+[[block.register.field]]
+name = "ENABLE"
+lsb = 31
+width = 1
+description = "1: the stop count is on. The core clears it at the stop."
+
+[[block.register]]
+name = "HIT"
+offset = 0x0D0
+access = "ro"
+reset = 0
+description = "The reference of the last stop of the operator."
+
+[[block.register.field]]
+name = "ADDRESS"
+lsb = 0
+width = 22
+description = "The physical address of the reference."
+
+[[block.register.field]]
+name = "KIND"
+lsb = 24
+width = 2
+description = "The kind of the reference."
+values = { FETCH = 0, READ = 1, WRITE = 2 }
+
+[[block.register]]
+name = "HIT_PC"
+offset = 0x0D4
+access = "ro"
+reset = 0
+description = "The PC of the instruction of the last stop of the operator."
+
+[[block.register.field]]
+name = "PC"
+lsb = 0
+width = 18
+description = "The PC."
+
+[[block.register.field]]
+name = "USER"
+lsb = 18
+width = 1
+description = "1: user mode."
+
+# ---- Memory bridge (docs/pl-core.md, "Memory") ------------------------------
+
+[[block.register]]
+name = "MEM_WORDS"
+offset = 0x100
+access = "rw"
+reset = 0x8_0000
+description = "The words of the guest memory. A reference to a larger address is nonexistent memory."
+
+[[block.register]]
+name = "BRIDGE_CTRL"
+offset = 0x104
+access = "wo"
+reset = 0
+description = "Commands of the PL cache. Write 1 to a bit. Only while STATUS.RUNNING is 0."
+
+[[block.register.field]]
+name = "INVALIDATE_ALL"
+lsb = 0
+width = 1
+description = "Invalidate each line."
+
+[[block.register.field]]
+name = "INVALIDATE_RANGE"
+lsb = 1
+width = 1
+description = "Invalidate the lines of the words INVALIDATE_FIRST to INVALIDATE_FIRST + INVALIDATE_COUNT - 1: the words that the PS wrote."
+
+[[block.register]]
+name = "INVALIDATE_FIRST"
+offset = 0x108
+access = "rw"
+reset = 0
+description = "The first word of BRIDGE_CTRL.INVALIDATE_RANGE."
+
+[[block.register]]
+name = "INVALIDATE_COUNT"
+offset = 0x10C
+access = "rw"
+reset = 0
+description = "The number of words of BRIDGE_CTRL.INVALIDATE_RANGE."
+
+[[block.register]]
+name = "CACHE_HITS_LO"
+offset = 0x110
+access = "ro"
+reset = 0
+description = "Reads that the PL cache answered, bits 31:0."
+
+[[block.register]]
+name = "CACHE_HITS_HI"
+offset = 0x114
+access = "ro"
+reset = 0
+description = "CACHE_HITS, bits 63:32."
+
+[[block.register]]
+name = "CACHE_MISSES_LO"
+offset = 0x118
+access = "ro"
+reset = 0
+description = "Reads that missed the PL cache, bits 31:0."
+
+[[block.register]]
+name = "CACHE_MISSES_HI"
+offset = 0x11C
+access = "ro"
+reset = 0
+description = "CACHE_MISSES, bits 63:32."
+
+[[block.register]]
+name = "WAIT_CLOCKS_LO"
+offset = 0x120
+access = "ro"
+reset = 0
+description = "Clocks in which the core waited for the memory bridge, bits 31:0."
+
+[[block.register]]
+name = "WAIT_CLOCKS_HI"
+offset = 0x124
+access = "ro"
+reset = 0
+description = "WAIT_CLOCKS, bits 63:32."
+
+# ---- Memory controller (docs/memory-word.md) --------------------------------
+
+[[block.register]]
+name = "MEMSTAT"
+offset = 0x140
+access = "rw"
+reset = 0x10
+description = "The state of the memory status register of the KS10 (ks10_machine::memory::MemStatus). The core answers the I/O reads and writes of the guest at 0,,100000 from it. The PS reads and writes it for a checkpoint, and when its own read of the guest memory finds an error."
+
+[[block.register.field]]
+name = "HOLD"
+lsb = 0
+width = 1
+description = "ERROR HOLD."
+
+[[block.register.field]]
+name = "BAD"
+lsb = 1
+width = 1
+description = "BAD DATA of the held error."
+
+[[block.register.field]]
+name = "PAR"
+lsb = 2
+width = 1
+description = "PAR ERR."
+
+[[block.register.field]]
+name = "ECC_OFF"
+lsb = 3
+width = 1
+description = "ECC OFF."
+
+[[block.register.field]]
+name = "POWER_FAILED"
+lsb = 4
+width = 1
+description = "POWER FAILED: 1 after power on."
+
+[[block.register.field]]
+name = "FORCE"
+lsb = 8
+width = 7
+description = "The force check bits, in the order of spec/ecc.toml."
+
+[[block.register.field]]
+name = "CODE"
+lsb = 16
+width = 7
+description = "The correction code of the held error."
+
+[[block.register]]
+name = "MEMSTAT_ADDRESS"
+offset = 0x144
+access = "rw"
+reset = 0
+description = "The address of the held error."
+
+[[block.register.field]]
+name = "ADDRESS"
+lsb = 0
+width = 22
+description = "The physical address."
+
+[[block.register]]
+name = "ECC_CORRECTED"
+offset = 0x148
+access = "ro"
+reset = 0
+description = "The reads of the PL with one wrong bit (docs/memory-word.md, \"Errors\"). ECC_CTRL.CLEAR clears it."
+
+[[block.register]]
+name = "ECC_UNCORRECTABLE"
+offset = 0x14C
+access = "ro"
+reset = 0
+description = "The reads of the PL with two wrong bits."
+
+[[block.register]]
+name = "ECC_FORMAT"
+offset = 0x150
+access = "ro"
+reset = 0
+description = "The reads of the PL of a word with a reserved bit set (a format error)."
+
+[[block.register]]
+name = "ECC_LATCH"
+offset = 0x154
+access = "ro"
+reset = 0
+description = "The last event of the operator part: it holds the last event, not the first."
+
+[[block.register.field]]
+name = "ADDRESS"
+lsb = 0
+width = 22
+description = "The physical address of the word."
+
+[[block.register.field]]
+name = "CODE"
+lsb = 22
+width = 7
+description = "The correction code."
+
+[[block.register.field]]
+name = "KIND"
+lsb = 29
+width = 2
+description = "The event."
+values = { NONE = 0, CORRECTED = 1, UNCORRECTABLE = 2, FORMAT = 3 }
+
+[[block.register]]
+name = "ECC_CTRL"
+offset = 0x158
+access = "rw"
+reset = 0
+description = "The operator part of the ECC."
+
+[[block.register.field]]
+name = "CLEAR"
+lsb = 0
+width = 1
+access = "wo"
+description = "Write 1: clear the counters and ECC_LATCH."
+
+[[block.register.field]]
+name = "ECC_STOP"
+lsb = 1
+width = 1
+description = "1: each event stops the core with CAUSE ECC (test mode, docs/memory-word.md)."
+
+# ---- The record of the last instruction (spec/capi.toml, ks10_record) -------
+
+[[block.register]]
+name = "REC_CYCLES_LO"
+offset = 0x180
+access = "ro"
+reset = 0
+description = "The microcycles to the end of the NICOND word of the last instruction, bits 31:0."
+
+[[block.register]]
+name = "REC_CYCLES_HI"
+offset = 0x184
+access = "ro"
+reset = 0
+description = "REC_CYCLES, bits 63:32."
+
+[[block.register]]
+name = "REC_PC_FLAGS"
+offset = 0x188
+access = "ro"
+reset = 0
+description = "The PC and the program flags after the last instruction."
+
+[[block.register.field]]
+name = "PC"
+lsb = 0
+width = 18
+description = "The 2901 register PC: the address of the next instruction."
+
+[[block.register.field]]
+name = "FLAGS"
+lsb = 18
+width = 13
+description = "The program flags, DEC bits 0 to 12 of the left half of a PC word."
+
+[[block.register]]
+name = "REC_WRITES_LO"
+offset = 0x18C
+access = "ro"
+reset = 0
+description = "The memory writes of the processor since the record before, bits 31:0."
+
+[[block.register]]
+name = "REC_WRITES_HI"
+offset = 0x190
+access = "ro"
+reset = 0
+description = "REC_WRITES, bits 63:32."
+
+[[block.register]]
+name = "REC_WRITE_HASH_LO"
+offset = 0x194
+access = "ro"
+reset = 0
+description = "FNV-1a (64 bits) of the address and the word of each such write (spec/capi.toml), bits 31:0."
+
+[[block.register]]
+name = "REC_WRITE_HASH_HI"
+offset = 0x198
+access = "ro"
+reset = 0
+description = "REC_WRITE_HASH, bits 63:32."
+
+# ---- Memories ----------------------------------------------------------------
+
+[[block.memory]]
+name = "REC_AC"
+offset = 0x0200
+depth = 32
+width = 32
+access = "ro"
+description = "The 16 ACs of the current block after the last instruction: AC n in words 2n (_LO) and 2n + 1 (_HI)."
+
+[[block.memory]]
+name = "ALU_REGS"
+offset = 0x0400
+depth = 32
+width = 32
+access = "rw"
+description = "The 16 registers of the 40-bit unit: register n in words 2n (bits 31:0) and 2n + 1 (bits 39:32). Writes only while the core is stopped."
+
+[[block.memory]]
+name = "PAGE_TABLE"
+offset = 0x1000
+depth = 512
+width = 32
+access = "rw"
+description = "The page table by VMA 18 to 26 (MP00540 DPM6 rev C): page in bits 10:0, USER bit 11, CACHEABLE bit 12, WRITEABLE bit 13, VALID bit 14. Writes only while the core is stopped."
+
+[[block.memory]]
+name = "CACHE_DIR"
+offset = 0x1800
+depth = 512
+width = 32
+access = "rw"
+description = "The cache directory by VMA 27 to 35 (MP00540 DPM7 rev B): page (VMA 18 to 26) in bits 8:0, USER bit 9, VALID bit 10. Writes only while the core is stopped."
+
+[[block.memory]]
+name = "DROM"
+offset = 0x2000
+depth = 1024
+width = 32
+access = "ro"
+description = "The dispatch ROM: word n in words 2n (bits 31:0) and 2n + 1 (bits 35:32). The bitstream holds it (docs/pl-core.md, decision 9)."
+
+[[block.memory]]
+name = "RAM_FILE"
+offset = 0x4000
+depth = 2048
+width = 32
+access = "rw"
+description = "The RAM file: the AC blocks, the workspace, and the KS10 cache at 1000 to 1777 (octal). Word n in words 2n (_LO) and 2n + 1 (_HI). Writes only while the core is stopped."
+
+[[block.memory]]
+name = "CRAM"
+offset = 0x8000
+depth = 8192
+width = 32
+access = "rw"
+description = "The control RAM: microword n in words 4n (bits 31:0 of the 96 bits, the bit order of emu/ks10-core-uop/src/fields.rs), 4n + 1 (bits 63:32), 4n + 2 (bits 95:64); 4n + 3 reads 0. The bitstream holds the ITS microcode; a write is for tests, only while the core is stopped."
+
+[[block.memory]]
+name = "TRACE"
+offset = 0x10000
+depth = 4096
+width = 32
+access = "ro"
+description = "The last microcycles, for a fault on the board: 4 words for each microcycle, the oldest first after the stop. The fields come with the microcycle record of the C interface (docs/pl-core.md, step R0)."

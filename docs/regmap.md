@@ -144,3 +144,277 @@ Test design for the memory path between the PL and the PS DDR (docs/mem-path-exp
 | Bits | Name | Access | Description |
 |---|---|---|---|
 | 15:0 | VALUE | rw | Share of reads in units of 1/65536. |
+
+## Block `ks10`
+
+The first processor core in the PL: the KS10 data path with the ITS microcode (docs/pl-core.md). The devices, the console and the operator console stay on the PS (neoks10). Version 1 is a design: no logic exists yet. The registers follow docs/pl-core.md, "Registers"; the core writes the stop record at a stop, and the PS reads it in one pass (docs/pl-core.md, "Stop cost").
+
+- ID: 0x4B533130. Version: 1.
+- Window: 0x100000 bytes.
+- HP memory: 0x1F000000, 0x400000 bytes. The first 4 MiB of the reserved region of the board interface (docs/pl-interface.md of https://github.com/NeoChen1024/PYNQ-Z2, tag pl-interface-v1): 512 Ki words of 8 bytes (docs/memory-word.md).
+
+**Words of 36 bits.** A guest word takes two registers or two memory words. The register _LO has DEC bits 4 to 35 in bits 31:0; the register _HI has DEC bits 0 to 3 in bits 3:0. A read of _LO latches _HI, so that the PS reads a word that the core changes in one piece. A write of _HI after _LO stores the word.
+
+**Values of 64 bits.** A 64-bit value takes two registers: _LO with bits 31:0, _HI with bits 63:32. A read of _LO latches _HI. A write of _HI after _LO stores the value.
+
+**Writes while the core runs.** The registers of the state of the core (TIME, INSTRUCTIONS, the console word, the memories) take a write only while STATUS.RUNNING is 0. A write while the core runs is lost and sets STATUS.BAD_WRITE.
+
+**Addresses.** An address of a guest word is a physical address of 22 bits (bits 14 to 35 of the address of the KS10 bus). The memory has MEM_WORDS words; a larger address is nonexistent memory.
+
+| Offset | Name | Access | Reset | Description |
+|---|---|---|---|---|
+| 0x000 | ID | ro | 0x4B533130 | Constant. Identifies the design. Read it before any other register. |
+| 0x004 | VERSION | ro | 0x00000001 | Version of this register map. |
+| 0x008 | BUILD | ro | 0x00000000 | The first 8 hexadecimal digits of the git commit of the build. |
+| 0x00C | CAPS | ro | 0x00000000 | What the design has. |
+| 0x010 | CTRL | wo | 0x00000000 | Commands. Write 1 to a bit. |
+| 0x014 | IRQ_EN | rw | 0x00000000 | Interrupt enable. The interrupt is IRQF2P[0], high while an enabled cause is 1. The PS polls while the guest runs, and enables the interrupt for a long wait (docs/pl-core.md, "Stop cost"). |
+| 0x018 | DIAG_ADDRESS | rw | 0x00000000 | The CRA diagnostic address: the address of the next microword after CRAM_RESET (EK-OKS10-TM-002 5.4.6). |
+| 0x01C | TICK_MODE | rw | 0x00000000 | The source of the 1 ms ticks of the core (docs/pl-core.md, "Determinism"). |
+| 0x040 | STATUS | ro | 0x00000000 | The state of the core, and the cause of the last stop. |
+| 0x044 | TIME_LO | rw | 0x00000000 | The device time, bits 31:0: the instruction count plus the time with the clock stopped (docs/pl-core.md, decision 7). |
+| 0x048 | TIME_HI | rw | 0x00000000 | The device time, bits 63:32. |
+| 0x04C | INSTRUCTIONS_LO | rw | 0x00000000 | The completed instructions (the SPEC/NICOND words), bits 31:0. |
+| 0x050 | INSTRUCTIONS_HI | rw | 0x00000000 | The completed instructions, bits 63:32. |
+| 0x054 | IO_REQUEST | ro | 0x00000000 | The I/O cycle of a stop with CAUSE IO_READ, IO_WRITE, WRU or VECTOR. |
+| 0x058 | IO_DATA_LO | ro | 0x00000000 | IO_WRITE: the word that the processor writes, DEC bits 4 to 35. |
+| 0x05C | IO_DATA_HI | ro | 0x00000000 | IO_WRITE: DEC bits 0 to 3 of the word. |
+| 0x060 | IO_REPLY_LO | rw | 0x00000000 | IO_READ, WRU, VECTOR: the word of the answer, DEC bits 4 to 35. |
+| 0x064 | IO_REPLY_HI | rw | 0x00000000 | The answer: DEC bits 0 to 3 of the word, and the bus timing in microcycles. The function of ks10-machine that the model uses gives the values (docs/pl-core.md, "Run loop"). |
+| 0x068 | BUS_REQ | rw | 0x00000000 | The bus request lines of the devices (Io::requests): the core latches them at each microcycle, as DPEB E167 does. |
+| 0x06C | INT10 | wo | 0x00000000 | The 8080 interrupts the KS10 (CSL4 INT 10): APR flag 31. |
+| 0x070 | CSL | rw | 0x00000000 | The inputs of the console board to the processor (docs/pl-core.md, decision 10; the Csl structure of the model). |
+| 0x074 | CSL_DATA_LO | rw | 0x00000000 | The console instruction register (I/O address 0,,200000), DEC bits 4 to 35. |
+| 0x078 | CSL_DATA_HI | rw | 0x00000000 | The console instruction register, DEC bits 0 to 3. |
+| 0x080 | DEADLINE_LO | rw | 0x00000000 | The core stops when TIME reaches DEADLINE (CAUSE DEADLINE), bits 31:0. |
+| 0x084 | DEADLINE_HI | rw | 0x00000000 | DEADLINE, bits 63:32. |
+| 0x088 | PER_MS | rw | 0x000003E8 | Units of device time in one millisecond of the 1 ms clock (Machine::per_ms of the model). |
+| 0x08C | LAST_TICK_LO | rw | 0x00000000 | The device time of the last 1 ms tick, bits 31:0. |
+| 0x090 | LAST_TICK_HI | rw | 0x00000000 | The device time of the last 1 ms tick, bits 63:32. |
+| 0x094 | MICROCYCLES_LO | ro | 0x00000000 | The microcycles since the load of the design, bits 31:0. |
+| 0x098 | MICROCYCLES_HI | ro | 0x00000000 | The microcycles, bits 63:32. |
+| 0x09C | TICKS_LO | ro | 0x00000000 | The ticks (2 + T of each microword, docs/pl-core.md, decision 2), bits 31:0. |
+| 0x0A0 | TICKS_HI | ro | 0x00000000 | The ticks, bits 63:32. |
+| 0x0B0 | CTY_WATCH | rw | 0x00000000 | A write of the processor to this word stops the core with CAUSE CTY at the next instruction boundary, so that the PS sees each change of word 32 (docs/pl-core.md, "Run loop"). Not a stop of the operator. |
+| 0x0C0 | BREAKPOINT | rw | 0x00000000 | The breakpoint. A hit stops the core before the instruction (CAUSE BREAKPOINT). |
+| 0x0C4 | WATCH | rw | 0x00000000 | The watch address. A hit stops the core after the instruction (CAUSE WATCH). The references that match are those of docs/emulator.md, "Debug stops". |
+| 0x0C8 | STOP_AT_LO | rw | 0x00000000 | The stop count, bits 31:0: the core stops before the instruction with this count (CAUSE STOP_COUNT). |
+| 0x0CC | STOP_AT_HI | rw | 0x00000000 | The stop count, bits 62:32, and its enable. |
+| 0x0D0 | HIT | ro | 0x00000000 | The reference of the last stop of the operator. |
+| 0x0D4 | HIT_PC | ro | 0x00000000 | The PC of the instruction of the last stop of the operator. |
+| 0x100 | MEM_WORDS | rw | 0x00080000 | The words of the guest memory. A reference to a larger address is nonexistent memory. |
+| 0x104 | BRIDGE_CTRL | wo | 0x00000000 | Commands of the PL cache. Write 1 to a bit. Only while STATUS.RUNNING is 0. |
+| 0x108 | INVALIDATE_FIRST | rw | 0x00000000 | The first word of BRIDGE_CTRL.INVALIDATE_RANGE. |
+| 0x10C | INVALIDATE_COUNT | rw | 0x00000000 | The number of words of BRIDGE_CTRL.INVALIDATE_RANGE. |
+| 0x110 | CACHE_HITS_LO | ro | 0x00000000 | Reads that the PL cache answered, bits 31:0. |
+| 0x114 | CACHE_HITS_HI | ro | 0x00000000 | CACHE_HITS, bits 63:32. |
+| 0x118 | CACHE_MISSES_LO | ro | 0x00000000 | Reads that missed the PL cache, bits 31:0. |
+| 0x11C | CACHE_MISSES_HI | ro | 0x00000000 | CACHE_MISSES, bits 63:32. |
+| 0x120 | WAIT_CLOCKS_LO | ro | 0x00000000 | Clocks in which the core waited for the memory bridge, bits 31:0. |
+| 0x124 | WAIT_CLOCKS_HI | ro | 0x00000000 | WAIT_CLOCKS, bits 63:32. |
+| 0x140 | MEMSTAT | rw | 0x00000010 | The state of the memory status register of the KS10 (ks10_machine::memory::MemStatus). The core answers the I/O reads and writes of the guest at 0,,100000 from it. The PS reads and writes it for a checkpoint, and when its own read of the guest memory finds an error. |
+| 0x144 | MEMSTAT_ADDRESS | rw | 0x00000000 | The address of the held error. |
+| 0x148 | ECC_CORRECTED | ro | 0x00000000 | The reads of the PL with one wrong bit (docs/memory-word.md, "Errors"). ECC_CTRL.CLEAR clears it. |
+| 0x14C | ECC_UNCORRECTABLE | ro | 0x00000000 | The reads of the PL with two wrong bits. |
+| 0x150 | ECC_FORMAT | ro | 0x00000000 | The reads of the PL of a word with a reserved bit set (a format error). |
+| 0x154 | ECC_LATCH | ro | 0x00000000 | The last event of the operator part: it holds the last event, not the first. |
+| 0x158 | ECC_CTRL | rw | 0x00000000 | The operator part of the ECC. |
+| 0x180 | REC_CYCLES_LO | ro | 0x00000000 | The microcycles to the end of the NICOND word of the last instruction, bits 31:0. |
+| 0x184 | REC_CYCLES_HI | ro | 0x00000000 | REC_CYCLES, bits 63:32. |
+| 0x188 | REC_PC_FLAGS | ro | 0x00000000 | The PC and the program flags after the last instruction. |
+| 0x18C | REC_WRITES_LO | ro | 0x00000000 | The memory writes of the processor since the record before, bits 31:0. |
+| 0x190 | REC_WRITES_HI | ro | 0x00000000 | REC_WRITES, bits 63:32. |
+| 0x194 | REC_WRITE_HASH_LO | ro | 0x00000000 | FNV-1a (64 bits) of the address and the word of each such write (spec/capi.toml), bits 31:0. |
+| 0x198 | REC_WRITE_HASH_HI | ro | 0x00000000 | REC_WRITE_HASH, bits 63:32. |
+| 0x200 | REC_AC | ro | | 32 words of 32 bits. The 16 ACs of the current block after the last instruction: AC n in words 2n (_LO) and 2n + 1 (_HI). |
+| 0x400 | ALU_REGS | rw | | 32 words of 32 bits. The 16 registers of the 40-bit unit: register n in words 2n (bits 31:0) and 2n + 1 (bits 39:32). Writes only while the core is stopped. |
+| 0x1000 | PAGE_TABLE | rw | | 512 words of 32 bits. The page table by VMA 18 to 26 (MP00540 DPM6 rev C): page in bits 10:0, USER bit 11, CACHEABLE bit 12, WRITEABLE bit 13, VALID bit 14. Writes only while the core is stopped. |
+| 0x1800 | CACHE_DIR | rw | | 512 words of 32 bits. The cache directory by VMA 27 to 35 (MP00540 DPM7 rev B): page (VMA 18 to 26) in bits 8:0, USER bit 9, VALID bit 10. Writes only while the core is stopped. |
+| 0x2000 | DROM | ro | | 1024 words of 32 bits. The dispatch ROM: word n in words 2n (bits 31:0) and 2n + 1 (bits 35:32). The bitstream holds it (docs/pl-core.md, decision 9). |
+| 0x4000 | RAM_FILE | rw | | 2048 words of 32 bits. The RAM file: the AC blocks, the workspace, and the KS10 cache at 1000 to 1777 (octal). Word n in words 2n (_LO) and 2n + 1 (_HI). Writes only while the core is stopped. |
+| 0x8000 | CRAM | rw | | 8192 words of 32 bits. The control RAM: microword n in words 4n (bits 31:0 of the 96 bits, the bit order of emu/ks10-core-uop/src/fields.rs), 4n + 1 (bits 63:32), 4n + 2 (bits 95:64); 4n + 3 reads 0. The bitstream holds the ITS microcode; a write is for tests, only while the core is stopped. |
+| 0x10000 | TRACE | ro | | 4096 words of 32 bits. The last microcycles, for a fault on the board: 4 words for each microcycle, the oldest first after the stop. The fields come with the microcycle record of the C interface (docs/pl-core.md, step R0). |
+
+### CAPS
+
+| Bits | Name | Access | Description |
+|---|---|---|---|
+| 7:0 | CLK_MHZ | ro | The clock of the core, in MHz. |
+| 12:8 | CACHE_LOG2 | ro | The words of the PL cache, as a power of 2 (14: 16 Ki words; docs/pl-core.md, decision 11). |
+| 15:13 | LINE_LOG2 | ro | The words of a line of the PL cache, as a power of 2. |
+| 17:16 | WAYS | ro | The ways of the PL cache. |
+| 24:20 | TRACE_LOG2 | ro | The entries of TRACE, as a power of 2. |
+| 25 | ECC | ro | 1: the memory bridge writes and checks the check bits of docs/memory-word.md. |
+
+### CTRL
+
+| Bits | Name | Access | Description |
+|---|---|---|---|
+| 0 | RUN | wo | The clock of the core runs. STATUS.CAUSE becomes NONE. After a stop for an I/O cycle, write IO_REPLY first. |
+| 1 | STOP | wo | Stop at the next instruction boundary (the end of the SPEC/NICOND word), or in the halt loop. CAUSE OPERATOR. |
+| 2 | STEP | wo | Run one microcycle, then stop with CAUSE STEP. |
+| 3 | CRAM_RESET | wo | CRA/M RESET: clear the microinstruction register (EK-OKS10-TM-002 5.4.6). |
+| 4 | DP_RESET | wo | DP RESET: clear the APR flags (MP00540 DPMA, DPMB). |
+
+### IRQ_EN
+
+| Bits | Name | Access | Description |
+|---|---|---|---|
+| 0 | STOPPED | rw | 1: STATUS.RUNNING 0 gives the interrupt. |
+
+### DIAG_ADDRESS
+
+| Bits | Name | Access | Description |
+|---|---|---|---|
+| 11:0 | ADDRESS | rw | A control RAM address. |
+
+### TICK_MODE
+
+| Bits | Name | Access | Description |
+|---|---|---|---|
+| 1:0 | MODE | rw | DEVICE: from the device time, at each PER_MS units after LAST_TICK. WALL: from a timer of the PL, each 1 ms. OFF: none. Values: DEVICE = 0, WALL = 1, OFF = 2. |
+
+### STATUS
+
+| Bits | Name | Access | Description |
+|---|---|---|---|
+| 0 | RUNNING | ro | 1: the clock of the core runs. |
+| 1 | HALT_LOOP | ro | HALT LOOP of the console (CSL4 E161): the microcode is in the halt loop. |
+| 2 | QUEUE_EMPTY | ro | 1: the write queue of the memory bridge is empty and each write has its response. The PS reaches the guest memory only with RUNNING 0 and QUEUE_EMPTY 1. |
+| 3 | BUS_ERROR | ro | An AXI transfer of the memory bridge got an error response. The core stopped with CAUSE BUS_ERROR. |
+| 4 | BAD_WRITE | ro | A write of a register of the state while the core ran. Cleared by CTRL.RUN. |
+| 12:8 | CAUSE | ro | Why the core stopped. IO_READ, IO_WRITE, WRU and VECTOR: an I/O cycle of the processor, in IO_REQUEST and IO_DATA; the PS answers in IO_REPLY. DEADLINE: TIME reached DEADLINE. DOORBELL: the processor set APR flag 25. CTY: a write of the processor to the word of CTY_WATCH. BREAKPOINT, WATCH, STOP_COUNT: the stops of the operator, in HIT. HALT: the microcode entered the halt loop with CONTINUE 0. OPERATOR: CTRL.STOP. STEP: CTRL.STEP. BUS_ERROR: STATUS.BUS_ERROR. ECC: an event of the memory controller while ECC_STOP is 1 (a test). Values: NONE = 0, IO_READ = 1, IO_WRITE = 2, WRU = 3, VECTOR = 4, DEADLINE = 5, DOORBELL = 6, CTY = 7, BREAKPOINT = 8, WATCH = 9, STOP_COUNT = 10, HALT = 11, OPERATOR = 12, STEP = 13, BUS_ERROR = 14, ECC = 15. |
+
+### IO_REQUEST
+
+| Bits | Name | Access | Description |
+|---|---|---|---|
+| 21:0 | ADDRESS | ro | The I/O address: the controller in bits 21:18, the register in bits 17:0. |
+| 22 | BYTE | ro | I/O BYTE: a byte reference. |
+| 26:24 | LEVEL | ro | WRU and VECTOR: the PI level. |
+
+### IO_REPLY_HI
+
+| Bits | Name | Access | Description |
+|---|---|---|---|
+| 3:0 | DATA_HI | rw | DEC bits 0 to 3 of the word. |
+| 4 | ANSWER | rw | 1: a controller answers. 0: no device; the microcode gives the page fail of a nonexistent I/O register. |
+| 5 | IO_DATA_CYCLE | rw | The data comes with I/O DATA CYCLE, not DATA CYCLE. |
+| 15:8 | BUSY | rw | The microcycles of I/O BUSY. |
+| 23:16 | DATA_AT | rw | The microcycles to the data cycle of a read. |
+
+### BUS_REQ
+
+| Bits | Name | Access | Description |
+|---|---|---|---|
+| 6:0 | LINES | rw | Bit 6 is PI level 1, bit 0 is PI level 7 (ks10_machine::unibus::level_bit). |
+
+### INT10
+
+| Bits | Name | Access | Description |
+|---|---|---|---|
+| 0 | SET | wo | Write 1: preset APR flag 31. |
+
+### CSL
+
+| Bits | Name | Access | Description |
+|---|---|---|---|
+| 0 | RUN | rw | RUN. |
+| 1 | CONT | rw | CONTINUE. |
+| 2 | EXECUTE | rw | EXECUTE. |
+| 3 | TRAP_EN | rw | TRAP EN. |
+| 4 | ONE_MS_EN | rw | 1 MSEC EN. |
+| 5 | CACHE_EN | rw | CACHE EN. |
+| 6 | IO_DATA_CYCLE | rw | The console answers a read with I/O DATA CYCLE (register 114 bit 1 of the 8080). |
+
+### CTY_WATCH
+
+| Bits | Name | Access | Description |
+|---|---|---|---|
+| 21:0 | ADDRESS | rw | The physical address of the word. |
+| 31 | ENABLE | rw | 1: the comparison is on. |
+
+### BREAKPOINT
+
+| Bits | Name | Access | Description |
+|---|---|---|---|
+| 21:0 | ADDRESS | rw | PHYS: the physical address of a fetch. EXEC, USER: the PC (bits 17:0) in that mode. |
+| 25:24 | KIND | rw | The kind of the address. Values: PHYS = 0, EXEC = 1, USER = 2. |
+| 31 | ENABLE | rw | 1: the breakpoint is on. |
+
+### WATCH
+
+| Bits | Name | Access | Description |
+|---|---|---|---|
+| 21:0 | ADDRESS | rw | The physical address. |
+| 24 | READ | rw | 1: a read matches. |
+| 25 | WRITE | rw | 1: a write matches. |
+| 31 | ENABLE | rw | 1: the watch is on. |
+
+### STOP_AT_HI
+
+| Bits | Name | Access | Description |
+|---|---|---|---|
+| 30:0 | COUNT_HI | rw | Bits 62:32 of the count. |
+| 31 | ENABLE | rw | 1: the stop count is on. The core clears it at the stop. |
+
+### HIT
+
+| Bits | Name | Access | Description |
+|---|---|---|---|
+| 21:0 | ADDRESS | ro | The physical address of the reference. |
+| 25:24 | KIND | ro | The kind of the reference. Values: FETCH = 0, READ = 1, WRITE = 2. |
+
+### HIT_PC
+
+| Bits | Name | Access | Description |
+|---|---|---|---|
+| 17:0 | PC | ro | The PC. |
+| 18 | USER | ro | 1: user mode. |
+
+### BRIDGE_CTRL
+
+| Bits | Name | Access | Description |
+|---|---|---|---|
+| 0 | INVALIDATE_ALL | wo | Invalidate each line. |
+| 1 | INVALIDATE_RANGE | wo | Invalidate the lines of the words INVALIDATE_FIRST to INVALIDATE_FIRST + INVALIDATE_COUNT - 1: the words that the PS wrote. |
+
+### MEMSTAT
+
+| Bits | Name | Access | Description |
+|---|---|---|---|
+| 0 | HOLD | rw | ERROR HOLD. |
+| 1 | BAD | rw | BAD DATA of the held error. |
+| 2 | PAR | rw | PAR ERR. |
+| 3 | ECC_OFF | rw | ECC OFF. |
+| 4 | POWER_FAILED | rw | POWER FAILED: 1 after power on. |
+| 14:8 | FORCE | rw | The force check bits, in the order of spec/ecc.toml. |
+| 22:16 | CODE | rw | The correction code of the held error. |
+
+### MEMSTAT_ADDRESS
+
+| Bits | Name | Access | Description |
+|---|---|---|---|
+| 21:0 | ADDRESS | rw | The physical address. |
+
+### ECC_LATCH
+
+| Bits | Name | Access | Description |
+|---|---|---|---|
+| 21:0 | ADDRESS | ro | The physical address of the word. |
+| 28:22 | CODE | ro | The correction code. |
+| 30:29 | KIND | ro | The event. Values: NONE = 0, CORRECTED = 1, UNCORRECTABLE = 2, FORMAT = 3. |
+
+### ECC_CTRL
+
+| Bits | Name | Access | Description |
+|---|---|---|---|
+| 0 | CLEAR | wo | Write 1: clear the counters and ECC_LATCH. |
+| 1 | ECC_STOP | rw | 1: each event stops the core with CAUSE ECC (test mode, docs/memory-word.md). |
+
+### REC_PC_FLAGS
+
+| Bits | Name | Access | Description |
+|---|---|---|---|
+| 17:0 | PC | ro | The 2901 register PC: the address of the next instruction. |
+| 30:18 | FLAGS | ro | The program flags, DEC bits 0 to 12 of the left half of a PC word. |

@@ -375,8 +375,9 @@ The processor is the core in the PL. The loop of the machine thread:
 
 ### Registers
 
-The block `ks10` goes into `spec/regmap.toml`, the only definition of the
-interface. This list gives its contents; the offsets come with the file.
+The block `ks10` of `spec/regmap.toml` is the only definition of the
+interface; [`regmap.md`](regmap.md) shows it. Version 1 (2026-11-29) is a
+design: no logic uses it yet. This list gives its groups.
 
 | Group | Registers |
 |---|---|
@@ -386,15 +387,35 @@ interface. This list gives its contents; the offsets come with the file.
 | Console | `CSL`: RUN, CONTINUE, EXECUTE, TRAP EN, 1 MSEC EN, CACHE EN, I/O DATA CYCLE. `CSL_DATA_LO`, `CSL_DATA_HI`. `INT10` |
 | Time | `TIME` (device time, 64 bits), `DEADLINE` (64 bits), `PER_MS`, `LAST_TICK` (64 bits), `TICK_MODE` (device time, wall clock, off). The counts `INSTRUCTIONS`, `MICROCYCLES`, `TICKS` |
 | Bus | `BUS_REQ` (7 levels). `IO_REQUEST`: address, I/O BYTE, read or write, WRU, vector, PI level. `IO_DATA` (the word of a write). `IO_REPLY`: the word, a controller answers, I/O BUSY microcycles, microcycles to the data cycle, I/O DATA CYCLE |
-| Watch | `WATCH_ADDRESS` with an enable bit, for the CTY service (word 32). It is not a stop of the operator |
+| Watch | `CTY_WATCH`: an address with an enable bit, for the CTY service (word 32). It is not a stop of the operator |
 | Stops | Breakpoint, watch address, stop count and hit ([`memory-word.md`](memory-word.md), "Watch registers") |
 | Memory bridge | `MEM_WORDS` (larger addresses are nonexistent memory), `BRIDGE_CTRL` (invalidate all, invalidate a range), counters of hits, misses and wait clocks |
 | Memory controller | The memory status register of the KS10, with the force check bits. The ECC counters and the latch of the operator ([`memory-word.md`](memory-word.md), "Errors") |
 | Record | The last instruction record: the fields of `ks10_record` of `spec/capi.toml` |
 | Memories | Control RAM (4 words of 32 bits for each microword), dispatch ROM, RAM file, page table, cache directory, 2901 registers, trace. Writes only while the core is stopped |
 
-A 64-bit value has two registers. A read of the low register latches the
-high register, so the PS reads a value that the core changes in one piece.
+A 64-bit value and a 36-bit word have two registers. A read of the low
+register latches the high register, so the PS reads a value that the core
+changes in one piece.
+
+**The stop record.** The registers that the PS reads at a stop are one
+block, from `STATUS` (0x040) to `IO_DATA_HI` (0x05C): the cause, the
+device time, the instruction count, the I/O request and the data of an
+I/O write. A stop at a deadline needs `STATUS` and `TIME`: 3 reads. A stop
+for an I/O write needs the 8 registers. With the times of "Stop cost",
+the reads of a stop take 0.45 to 1.2 µs **[estimate]**.
+
+**Open item: the state of a checkpoint.** A checkpoint needs a path that
+reads and loads each item of the processor state
+([`checkpoint.md`](checkpoint.md), "What a core in the PL must have").
+The RAM file, the 2901 registers, the page table, the cache directory,
+the console inputs and the memory controller have registers in version 1.
+The copies in the hardware (APR enables and flags, the PI registers, the
+current and previous AC block, the microcode address and the stack, SC
+and FE) do not. Two ways are possible: registers for each of them, as the
+model sets them at a load (`Machine::set_processor_state`), or the
+microcode itself, through EXECUTE of the console with `WRAPR`, `WRPI`
+and `WRUBR`. The choice comes with step R2.
 
 ### Memory
 
@@ -513,5 +534,7 @@ Results for the design **[estimate]**:
 - A WRAP burst on an HP port is not measured on the board yet: memprobe
   makes INCR bursts only.
 - The speed of Verilator for the ITS boot (904 million microcycles).
+- The path of the state of a checkpoint to the copies in the hardware
+  ("Registers", the open item there).
 
 These items are also in [`unknowns.md`](unknowns.md).

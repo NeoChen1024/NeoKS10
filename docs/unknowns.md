@@ -195,6 +195,10 @@ then, the model takes each value as a parameter, or stops.
   The pipelined core needs it more than the first core.
 - **Answer not found.** The speed of the co-simulation in Verilator, for
   the ITS boot of 904 million microcycles.
+- **Design open.** How the PS reads and loads the copies of the
+  processor state in the hardware of the core (APR, PI, the AC blocks,
+  the microcode address) for a checkpoint: registers, or the microcode
+  through the console ([`pl-core.md`](pl-core.md), "Registers").
 
 ## AFI: 64-bit writes after 32-bit writes stop the PS
 

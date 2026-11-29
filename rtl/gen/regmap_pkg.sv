@@ -362,3 +362,609 @@ package memprobe_regmap_pkg;
   localparam [31:0] HIST_WR_RESP_DEPTH = 32'd1024;
   localparam [31:0] HIST_WR_RESP_WIDTH = 32'd32;
 endpackage : memprobe_regmap_pkg
+
+// The first processor core in the PL: the KS10 data path with the ITS microcode (docs/pl-core.md). The devices, the console and the operator console stay on the PS (neoks10). Version 1 is a design: no logic exists yet. The registers follow docs/pl-core.md, "Registers"; the core writes the stop record at a stop, and the PS reads it in one pass (docs/pl-core.md, "Stop cost").
+package ks10_regmap_pkg;
+  localparam [31:0] WINDOW_BYTES = 32'h00100000;
+  localparam [31:0] ID_VALUE = 32'h4B533130;
+  localparam [31:0] VERSION_VALUE = 32'h00000001;
+  // The first 4 MiB of the reserved region of the board interface (docs/pl-interface.md of https://github.com/NeoChen1024/PYNQ-Z2, tag pl-interface-v1): 512 Ki words of 8 bytes (docs/memory-word.md).
+  localparam [31:0] HP_BASE = 32'h1F000000;
+  localparam [31:0] HP_SIZE = 32'h00400000;
+  localparam [31:0] HP_SIZE_LOG2 = 32'd22;
+  // Words of 36 bits: A guest word takes two registers or two memory words. The register _LO has DEC bits 4 to 35 in bits 31:0; the register _HI has DEC bits 0 to 3 in bits 3:0. A read of _LO latches _HI, so that the PS reads a word that the core changes in one piece. A write of _HI after _LO stores the word.
+  // Values of 64 bits: A 64-bit value takes two registers: _LO with bits 31:0, _HI with bits 63:32. A read of _LO latches _HI. A write of _HI after _LO stores the value.
+  // Writes while the core runs: The registers of the state of the core (TIME, INSTRUCTIONS, the console word, the memories) take a write only while STATUS.RUNNING is 0. A write while the core runs is lost and sets STATUS.BAD_WRITE.
+  // Addresses: An address of a guest word is a physical address of 22 bits (bits 14 to 35 of the address of the KS10 bus). The memory has MEM_WORDS words; a larger address is nonexistent memory.
+
+  // ID (ro): Constant. Identifies the design. Read it before any other register.
+  localparam [31:0] ID_OFFSET = 32'h00000000;
+  localparam [31:0] ID_RESET = 32'h4B533130;
+  localparam [31:0] ID_MASK = 32'hFFFFFFFF;
+
+  // VERSION (ro): Version of this register map.
+  localparam [31:0] VERSION_OFFSET = 32'h00000004;
+  localparam [31:0] VERSION_RESET = 32'h00000001;
+  localparam [31:0] VERSION_MASK = 32'hFFFFFFFF;
+
+  // BUILD (ro): The first 8 hexadecimal digits of the git commit of the build.
+  localparam [31:0] BUILD_OFFSET = 32'h00000008;
+  localparam [31:0] BUILD_RESET = 32'h00000000;
+  localparam [31:0] BUILD_MASK = 32'hFFFFFFFF;
+
+  // CAPS (ro): What the design has.
+  localparam [31:0] CAPS_OFFSET = 32'h0000000C;
+  localparam [31:0] CAPS_RESET = 32'h00000000;
+  localparam [31:0] CAPS_MASK = 32'h03F3FFFF;
+  localparam [31:0] CAPS_CLK_MHZ_LSB = 32'd0;
+  localparam [31:0] CAPS_CLK_MHZ_WIDTH = 32'd8;
+  localparam [31:0] CAPS_CLK_MHZ_MASK = 32'h000000FF;
+  localparam [31:0] CAPS_CACHE_LOG2_LSB = 32'd8;
+  localparam [31:0] CAPS_CACHE_LOG2_WIDTH = 32'd5;
+  localparam [31:0] CAPS_CACHE_LOG2_MASK = 32'h00001F00;
+  localparam [31:0] CAPS_LINE_LOG2_LSB = 32'd13;
+  localparam [31:0] CAPS_LINE_LOG2_WIDTH = 32'd3;
+  localparam [31:0] CAPS_LINE_LOG2_MASK = 32'h0000E000;
+  localparam [31:0] CAPS_WAYS_LSB = 32'd16;
+  localparam [31:0] CAPS_WAYS_WIDTH = 32'd2;
+  localparam [31:0] CAPS_WAYS_MASK = 32'h00030000;
+  localparam [31:0] CAPS_TRACE_LOG2_LSB = 32'd20;
+  localparam [31:0] CAPS_TRACE_LOG2_WIDTH = 32'd5;
+  localparam [31:0] CAPS_TRACE_LOG2_MASK = 32'h01F00000;
+  localparam [31:0] CAPS_ECC_LSB = 32'd25;
+  localparam [31:0] CAPS_ECC_WIDTH = 32'd1;
+  localparam [31:0] CAPS_ECC_MASK = 32'h02000000;
+
+  // CTRL (wo): Commands. Write 1 to a bit.
+  localparam [31:0] CTRL_OFFSET = 32'h00000010;
+  localparam [31:0] CTRL_RESET = 32'h00000000;
+  localparam [31:0] CTRL_MASK = 32'h0000001F;
+  localparam [31:0] CTRL_RUN_LSB = 32'd0;
+  localparam [31:0] CTRL_RUN_WIDTH = 32'd1;
+  localparam [31:0] CTRL_RUN_MASK = 32'h00000001;
+  localparam [31:0] CTRL_STOP_LSB = 32'd1;
+  localparam [31:0] CTRL_STOP_WIDTH = 32'd1;
+  localparam [31:0] CTRL_STOP_MASK = 32'h00000002;
+  localparam [31:0] CTRL_STEP_LSB = 32'd2;
+  localparam [31:0] CTRL_STEP_WIDTH = 32'd1;
+  localparam [31:0] CTRL_STEP_MASK = 32'h00000004;
+  localparam [31:0] CTRL_CRAM_RESET_LSB = 32'd3;
+  localparam [31:0] CTRL_CRAM_RESET_WIDTH = 32'd1;
+  localparam [31:0] CTRL_CRAM_RESET_MASK = 32'h00000008;
+  localparam [31:0] CTRL_DP_RESET_LSB = 32'd4;
+  localparam [31:0] CTRL_DP_RESET_WIDTH = 32'd1;
+  localparam [31:0] CTRL_DP_RESET_MASK = 32'h00000010;
+
+  // IRQ_EN (rw): Interrupt enable. The interrupt is IRQF2P[0], high while an enabled cause is 1. The PS polls while the guest runs, and enables the interrupt for a long wait (docs/pl-core.md, "Stop cost").
+  localparam [31:0] IRQ_EN_OFFSET = 32'h00000014;
+  localparam [31:0] IRQ_EN_RESET = 32'h00000000;
+  localparam [31:0] IRQ_EN_MASK = 32'h00000001;
+  localparam [31:0] IRQ_EN_STOPPED_LSB = 32'd0;
+  localparam [31:0] IRQ_EN_STOPPED_WIDTH = 32'd1;
+  localparam [31:0] IRQ_EN_STOPPED_MASK = 32'h00000001;
+
+  // DIAG_ADDRESS (rw): The CRA diagnostic address: the address of the next microword after CRAM_RESET (EK-OKS10-TM-002 5.4.6).
+  localparam [31:0] DIAG_ADDRESS_OFFSET = 32'h00000018;
+  localparam [31:0] DIAG_ADDRESS_RESET = 32'h00000000;
+  localparam [31:0] DIAG_ADDRESS_MASK = 32'h00000FFF;
+  localparam [31:0] DIAG_ADDRESS_ADDRESS_LSB = 32'd0;
+  localparam [31:0] DIAG_ADDRESS_ADDRESS_WIDTH = 32'd12;
+  localparam [31:0] DIAG_ADDRESS_ADDRESS_MASK = 32'h00000FFF;
+
+  // TICK_MODE (rw): The source of the 1 ms ticks of the core (docs/pl-core.md, "Determinism").
+  localparam [31:0] TICK_MODE_OFFSET = 32'h0000001C;
+  localparam [31:0] TICK_MODE_RESET = 32'h00000000;
+  localparam [31:0] TICK_MODE_MASK = 32'h00000003;
+  localparam [31:0] TICK_MODE_MODE_LSB = 32'd0;
+  localparam [31:0] TICK_MODE_MODE_WIDTH = 32'd2;
+  localparam [31:0] TICK_MODE_MODE_MASK = 32'h00000003;
+  localparam [1:0] TICK_MODE_MODE_DEVICE = 2'd0;
+  localparam [1:0] TICK_MODE_MODE_WALL = 2'd1;
+  localparam [1:0] TICK_MODE_MODE_OFF = 2'd2;
+
+  // STATUS (ro): The state of the core, and the cause of the last stop.
+  localparam [31:0] STATUS_OFFSET = 32'h00000040;
+  localparam [31:0] STATUS_RESET = 32'h00000000;
+  localparam [31:0] STATUS_MASK = 32'h00001F1F;
+  localparam [31:0] STATUS_RUNNING_LSB = 32'd0;
+  localparam [31:0] STATUS_RUNNING_WIDTH = 32'd1;
+  localparam [31:0] STATUS_RUNNING_MASK = 32'h00000001;
+  localparam [31:0] STATUS_HALT_LOOP_LSB = 32'd1;
+  localparam [31:0] STATUS_HALT_LOOP_WIDTH = 32'd1;
+  localparam [31:0] STATUS_HALT_LOOP_MASK = 32'h00000002;
+  localparam [31:0] STATUS_QUEUE_EMPTY_LSB = 32'd2;
+  localparam [31:0] STATUS_QUEUE_EMPTY_WIDTH = 32'd1;
+  localparam [31:0] STATUS_QUEUE_EMPTY_MASK = 32'h00000004;
+  localparam [31:0] STATUS_BUS_ERROR_LSB = 32'd3;
+  localparam [31:0] STATUS_BUS_ERROR_WIDTH = 32'd1;
+  localparam [31:0] STATUS_BUS_ERROR_MASK = 32'h00000008;
+  localparam [31:0] STATUS_BAD_WRITE_LSB = 32'd4;
+  localparam [31:0] STATUS_BAD_WRITE_WIDTH = 32'd1;
+  localparam [31:0] STATUS_BAD_WRITE_MASK = 32'h00000010;
+  localparam [31:0] STATUS_CAUSE_LSB = 32'd8;
+  localparam [31:0] STATUS_CAUSE_WIDTH = 32'd5;
+  localparam [31:0] STATUS_CAUSE_MASK = 32'h00001F00;
+  localparam [4:0] STATUS_CAUSE_NONE = 5'd0;
+  localparam [4:0] STATUS_CAUSE_IO_READ = 5'd1;
+  localparam [4:0] STATUS_CAUSE_IO_WRITE = 5'd2;
+  localparam [4:0] STATUS_CAUSE_WRU = 5'd3;
+  localparam [4:0] STATUS_CAUSE_VECTOR = 5'd4;
+  localparam [4:0] STATUS_CAUSE_DEADLINE = 5'd5;
+  localparam [4:0] STATUS_CAUSE_DOORBELL = 5'd6;
+  localparam [4:0] STATUS_CAUSE_CTY = 5'd7;
+  localparam [4:0] STATUS_CAUSE_BREAKPOINT = 5'd8;
+  localparam [4:0] STATUS_CAUSE_WATCH = 5'd9;
+  localparam [4:0] STATUS_CAUSE_STOP_COUNT = 5'd10;
+  localparam [4:0] STATUS_CAUSE_HALT = 5'd11;
+  localparam [4:0] STATUS_CAUSE_OPERATOR = 5'd12;
+  localparam [4:0] STATUS_CAUSE_STEP = 5'd13;
+  localparam [4:0] STATUS_CAUSE_BUS_ERROR = 5'd14;
+  localparam [4:0] STATUS_CAUSE_ECC = 5'd15;
+
+  // TIME_LO (rw): The device time, bits 31:0: the instruction count plus the time with the clock stopped (docs/pl-core.md, decision 7).
+  localparam [31:0] TIME_LO_OFFSET = 32'h00000044;
+  localparam [31:0] TIME_LO_RESET = 32'h00000000;
+  localparam [31:0] TIME_LO_MASK = 32'hFFFFFFFF;
+
+  // TIME_HI (rw): The device time, bits 63:32.
+  localparam [31:0] TIME_HI_OFFSET = 32'h00000048;
+  localparam [31:0] TIME_HI_RESET = 32'h00000000;
+  localparam [31:0] TIME_HI_MASK = 32'hFFFFFFFF;
+
+  // INSTRUCTIONS_LO (rw): The completed instructions (the SPEC/NICOND words), bits 31:0.
+  localparam [31:0] INSTRUCTIONS_LO_OFFSET = 32'h0000004C;
+  localparam [31:0] INSTRUCTIONS_LO_RESET = 32'h00000000;
+  localparam [31:0] INSTRUCTIONS_LO_MASK = 32'hFFFFFFFF;
+
+  // INSTRUCTIONS_HI (rw): The completed instructions, bits 63:32.
+  localparam [31:0] INSTRUCTIONS_HI_OFFSET = 32'h00000050;
+  localparam [31:0] INSTRUCTIONS_HI_RESET = 32'h00000000;
+  localparam [31:0] INSTRUCTIONS_HI_MASK = 32'hFFFFFFFF;
+
+  // IO_REQUEST (ro): The I/O cycle of a stop with CAUSE IO_READ, IO_WRITE, WRU or VECTOR.
+  localparam [31:0] IO_REQUEST_OFFSET = 32'h00000054;
+  localparam [31:0] IO_REQUEST_RESET = 32'h00000000;
+  localparam [31:0] IO_REQUEST_MASK = 32'h077FFFFF;
+  localparam [31:0] IO_REQUEST_ADDRESS_LSB = 32'd0;
+  localparam [31:0] IO_REQUEST_ADDRESS_WIDTH = 32'd22;
+  localparam [31:0] IO_REQUEST_ADDRESS_MASK = 32'h003FFFFF;
+  localparam [31:0] IO_REQUEST_BYTE_LSB = 32'd22;
+  localparam [31:0] IO_REQUEST_BYTE_WIDTH = 32'd1;
+  localparam [31:0] IO_REQUEST_BYTE_MASK = 32'h00400000;
+  localparam [31:0] IO_REQUEST_LEVEL_LSB = 32'd24;
+  localparam [31:0] IO_REQUEST_LEVEL_WIDTH = 32'd3;
+  localparam [31:0] IO_REQUEST_LEVEL_MASK = 32'h07000000;
+
+  // IO_DATA_LO (ro): IO_WRITE: the word that the processor writes, DEC bits 4 to 35.
+  localparam [31:0] IO_DATA_LO_OFFSET = 32'h00000058;
+  localparam [31:0] IO_DATA_LO_RESET = 32'h00000000;
+  localparam [31:0] IO_DATA_LO_MASK = 32'hFFFFFFFF;
+
+  // IO_DATA_HI (ro): IO_WRITE: DEC bits 0 to 3 of the word.
+  localparam [31:0] IO_DATA_HI_OFFSET = 32'h0000005C;
+  localparam [31:0] IO_DATA_HI_RESET = 32'h00000000;
+  localparam [31:0] IO_DATA_HI_MASK = 32'hFFFFFFFF;
+
+  // IO_REPLY_LO (rw): IO_READ, WRU, VECTOR: the word of the answer, DEC bits 4 to 35.
+  localparam [31:0] IO_REPLY_LO_OFFSET = 32'h00000060;
+  localparam [31:0] IO_REPLY_LO_RESET = 32'h00000000;
+  localparam [31:0] IO_REPLY_LO_MASK = 32'hFFFFFFFF;
+
+  // IO_REPLY_HI (rw): The answer: DEC bits 0 to 3 of the word, and the bus timing in microcycles. The function of ks10-machine that the model uses gives the values (docs/pl-core.md, "Run loop").
+  localparam [31:0] IO_REPLY_HI_OFFSET = 32'h00000064;
+  localparam [31:0] IO_REPLY_HI_RESET = 32'h00000000;
+  localparam [31:0] IO_REPLY_HI_MASK = 32'h00FFFF3F;
+  localparam [31:0] IO_REPLY_HI_DATA_HI_LSB = 32'd0;
+  localparam [31:0] IO_REPLY_HI_DATA_HI_WIDTH = 32'd4;
+  localparam [31:0] IO_REPLY_HI_DATA_HI_MASK = 32'h0000000F;
+  localparam [31:0] IO_REPLY_HI_ANSWER_LSB = 32'd4;
+  localparam [31:0] IO_REPLY_HI_ANSWER_WIDTH = 32'd1;
+  localparam [31:0] IO_REPLY_HI_ANSWER_MASK = 32'h00000010;
+  localparam [31:0] IO_REPLY_HI_IO_DATA_CYCLE_LSB = 32'd5;
+  localparam [31:0] IO_REPLY_HI_IO_DATA_CYCLE_WIDTH = 32'd1;
+  localparam [31:0] IO_REPLY_HI_IO_DATA_CYCLE_MASK = 32'h00000020;
+  localparam [31:0] IO_REPLY_HI_BUSY_LSB = 32'd8;
+  localparam [31:0] IO_REPLY_HI_BUSY_WIDTH = 32'd8;
+  localparam [31:0] IO_REPLY_HI_BUSY_MASK = 32'h0000FF00;
+  localparam [31:0] IO_REPLY_HI_DATA_AT_LSB = 32'd16;
+  localparam [31:0] IO_REPLY_HI_DATA_AT_WIDTH = 32'd8;
+  localparam [31:0] IO_REPLY_HI_DATA_AT_MASK = 32'h00FF0000;
+
+  // BUS_REQ (rw): The bus request lines of the devices (Io::requests): the core latches them at each microcycle, as DPEB E167 does.
+  localparam [31:0] BUS_REQ_OFFSET = 32'h00000068;
+  localparam [31:0] BUS_REQ_RESET = 32'h00000000;
+  localparam [31:0] BUS_REQ_MASK = 32'h0000007F;
+  localparam [31:0] BUS_REQ_LINES_LSB = 32'd0;
+  localparam [31:0] BUS_REQ_LINES_WIDTH = 32'd7;
+  localparam [31:0] BUS_REQ_LINES_MASK = 32'h0000007F;
+
+  // INT10 (wo): The 8080 interrupts the KS10 (CSL4 INT 10): APR flag 31.
+  localparam [31:0] INT10_OFFSET = 32'h0000006C;
+  localparam [31:0] INT10_RESET = 32'h00000000;
+  localparam [31:0] INT10_MASK = 32'h00000001;
+  localparam [31:0] INT10_SET_LSB = 32'd0;
+  localparam [31:0] INT10_SET_WIDTH = 32'd1;
+  localparam [31:0] INT10_SET_MASK = 32'h00000001;
+
+  // CSL (rw): The inputs of the console board to the processor (docs/pl-core.md, decision 10; the Csl structure of the model).
+  localparam [31:0] CSL_OFFSET = 32'h00000070;
+  localparam [31:0] CSL_RESET = 32'h00000000;
+  localparam [31:0] CSL_MASK = 32'h0000007F;
+  localparam [31:0] CSL_RUN_LSB = 32'd0;
+  localparam [31:0] CSL_RUN_WIDTH = 32'd1;
+  localparam [31:0] CSL_RUN_MASK = 32'h00000001;
+  localparam [31:0] CSL_CONT_LSB = 32'd1;
+  localparam [31:0] CSL_CONT_WIDTH = 32'd1;
+  localparam [31:0] CSL_CONT_MASK = 32'h00000002;
+  localparam [31:0] CSL_EXECUTE_LSB = 32'd2;
+  localparam [31:0] CSL_EXECUTE_WIDTH = 32'd1;
+  localparam [31:0] CSL_EXECUTE_MASK = 32'h00000004;
+  localparam [31:0] CSL_TRAP_EN_LSB = 32'd3;
+  localparam [31:0] CSL_TRAP_EN_WIDTH = 32'd1;
+  localparam [31:0] CSL_TRAP_EN_MASK = 32'h00000008;
+  localparam [31:0] CSL_ONE_MS_EN_LSB = 32'd4;
+  localparam [31:0] CSL_ONE_MS_EN_WIDTH = 32'd1;
+  localparam [31:0] CSL_ONE_MS_EN_MASK = 32'h00000010;
+  localparam [31:0] CSL_CACHE_EN_LSB = 32'd5;
+  localparam [31:0] CSL_CACHE_EN_WIDTH = 32'd1;
+  localparam [31:0] CSL_CACHE_EN_MASK = 32'h00000020;
+  localparam [31:0] CSL_IO_DATA_CYCLE_LSB = 32'd6;
+  localparam [31:0] CSL_IO_DATA_CYCLE_WIDTH = 32'd1;
+  localparam [31:0] CSL_IO_DATA_CYCLE_MASK = 32'h00000040;
+
+  // CSL_DATA_LO (rw): The console instruction register (I/O address 0,,200000), DEC bits 4 to 35.
+  localparam [31:0] CSL_DATA_LO_OFFSET = 32'h00000074;
+  localparam [31:0] CSL_DATA_LO_RESET = 32'h00000000;
+  localparam [31:0] CSL_DATA_LO_MASK = 32'hFFFFFFFF;
+
+  // CSL_DATA_HI (rw): The console instruction register, DEC bits 0 to 3.
+  localparam [31:0] CSL_DATA_HI_OFFSET = 32'h00000078;
+  localparam [31:0] CSL_DATA_HI_RESET = 32'h00000000;
+  localparam [31:0] CSL_DATA_HI_MASK = 32'hFFFFFFFF;
+
+  // DEADLINE_LO (rw): The core stops when TIME reaches DEADLINE (CAUSE DEADLINE), bits 31:0.
+  localparam [31:0] DEADLINE_LO_OFFSET = 32'h00000080;
+  localparam [31:0] DEADLINE_LO_RESET = 32'h00000000;
+  localparam [31:0] DEADLINE_LO_MASK = 32'hFFFFFFFF;
+
+  // DEADLINE_HI (rw): DEADLINE, bits 63:32.
+  localparam [31:0] DEADLINE_HI_OFFSET = 32'h00000084;
+  localparam [31:0] DEADLINE_HI_RESET = 32'h00000000;
+  localparam [31:0] DEADLINE_HI_MASK = 32'hFFFFFFFF;
+
+  // PER_MS (rw): Units of device time in one millisecond of the 1 ms clock (Machine::per_ms of the model).
+  localparam [31:0] PER_MS_OFFSET = 32'h00000088;
+  localparam [31:0] PER_MS_RESET = 32'h000003E8;
+  localparam [31:0] PER_MS_MASK = 32'hFFFFFFFF;
+
+  // LAST_TICK_LO (rw): The device time of the last 1 ms tick, bits 31:0.
+  localparam [31:0] LAST_TICK_LO_OFFSET = 32'h0000008C;
+  localparam [31:0] LAST_TICK_LO_RESET = 32'h00000000;
+  localparam [31:0] LAST_TICK_LO_MASK = 32'hFFFFFFFF;
+
+  // LAST_TICK_HI (rw): The device time of the last 1 ms tick, bits 63:32.
+  localparam [31:0] LAST_TICK_HI_OFFSET = 32'h00000090;
+  localparam [31:0] LAST_TICK_HI_RESET = 32'h00000000;
+  localparam [31:0] LAST_TICK_HI_MASK = 32'hFFFFFFFF;
+
+  // MICROCYCLES_LO (ro): The microcycles since the load of the design, bits 31:0.
+  localparam [31:0] MICROCYCLES_LO_OFFSET = 32'h00000094;
+  localparam [31:0] MICROCYCLES_LO_RESET = 32'h00000000;
+  localparam [31:0] MICROCYCLES_LO_MASK = 32'hFFFFFFFF;
+
+  // MICROCYCLES_HI (ro): The microcycles, bits 63:32.
+  localparam [31:0] MICROCYCLES_HI_OFFSET = 32'h00000098;
+  localparam [31:0] MICROCYCLES_HI_RESET = 32'h00000000;
+  localparam [31:0] MICROCYCLES_HI_MASK = 32'hFFFFFFFF;
+
+  // TICKS_LO (ro): The ticks (2 + T of each microword, docs/pl-core.md, decision 2), bits 31:0.
+  localparam [31:0] TICKS_LO_OFFSET = 32'h0000009C;
+  localparam [31:0] TICKS_LO_RESET = 32'h00000000;
+  localparam [31:0] TICKS_LO_MASK = 32'hFFFFFFFF;
+
+  // TICKS_HI (ro): The ticks, bits 63:32.
+  localparam [31:0] TICKS_HI_OFFSET = 32'h000000A0;
+  localparam [31:0] TICKS_HI_RESET = 32'h00000000;
+  localparam [31:0] TICKS_HI_MASK = 32'hFFFFFFFF;
+
+  // CTY_WATCH (rw): A write of the processor to this word stops the core with CAUSE CTY at the next instruction boundary, so that the PS sees each change of word 32 (docs/pl-core.md, "Run loop"). Not a stop of the operator.
+  localparam [31:0] CTY_WATCH_OFFSET = 32'h000000B0;
+  localparam [31:0] CTY_WATCH_RESET = 32'h00000000;
+  localparam [31:0] CTY_WATCH_MASK = 32'h803FFFFF;
+  localparam [31:0] CTY_WATCH_ADDRESS_LSB = 32'd0;
+  localparam [31:0] CTY_WATCH_ADDRESS_WIDTH = 32'd22;
+  localparam [31:0] CTY_WATCH_ADDRESS_MASK = 32'h003FFFFF;
+  localparam [31:0] CTY_WATCH_ENABLE_LSB = 32'd31;
+  localparam [31:0] CTY_WATCH_ENABLE_WIDTH = 32'd1;
+  localparam [31:0] CTY_WATCH_ENABLE_MASK = 32'h80000000;
+
+  // BREAKPOINT (rw): The breakpoint. A hit stops the core before the instruction (CAUSE BREAKPOINT).
+  localparam [31:0] BREAKPOINT_OFFSET = 32'h000000C0;
+  localparam [31:0] BREAKPOINT_RESET = 32'h00000000;
+  localparam [31:0] BREAKPOINT_MASK = 32'h833FFFFF;
+  localparam [31:0] BREAKPOINT_ADDRESS_LSB = 32'd0;
+  localparam [31:0] BREAKPOINT_ADDRESS_WIDTH = 32'd22;
+  localparam [31:0] BREAKPOINT_ADDRESS_MASK = 32'h003FFFFF;
+  localparam [31:0] BREAKPOINT_KIND_LSB = 32'd24;
+  localparam [31:0] BREAKPOINT_KIND_WIDTH = 32'd2;
+  localparam [31:0] BREAKPOINT_KIND_MASK = 32'h03000000;
+  localparam [1:0] BREAKPOINT_KIND_PHYS = 2'd0;
+  localparam [1:0] BREAKPOINT_KIND_EXEC = 2'd1;
+  localparam [1:0] BREAKPOINT_KIND_USER = 2'd2;
+  localparam [31:0] BREAKPOINT_ENABLE_LSB = 32'd31;
+  localparam [31:0] BREAKPOINT_ENABLE_WIDTH = 32'd1;
+  localparam [31:0] BREAKPOINT_ENABLE_MASK = 32'h80000000;
+
+  // WATCH (rw): The watch address. A hit stops the core after the instruction (CAUSE WATCH). The references that match are those of docs/emulator.md, "Debug stops".
+  localparam [31:0] WATCH_OFFSET = 32'h000000C4;
+  localparam [31:0] WATCH_RESET = 32'h00000000;
+  localparam [31:0] WATCH_MASK = 32'h833FFFFF;
+  localparam [31:0] WATCH_ADDRESS_LSB = 32'd0;
+  localparam [31:0] WATCH_ADDRESS_WIDTH = 32'd22;
+  localparam [31:0] WATCH_ADDRESS_MASK = 32'h003FFFFF;
+  localparam [31:0] WATCH_READ_LSB = 32'd24;
+  localparam [31:0] WATCH_READ_WIDTH = 32'd1;
+  localparam [31:0] WATCH_READ_MASK = 32'h01000000;
+  localparam [31:0] WATCH_WRITE_LSB = 32'd25;
+  localparam [31:0] WATCH_WRITE_WIDTH = 32'd1;
+  localparam [31:0] WATCH_WRITE_MASK = 32'h02000000;
+  localparam [31:0] WATCH_ENABLE_LSB = 32'd31;
+  localparam [31:0] WATCH_ENABLE_WIDTH = 32'd1;
+  localparam [31:0] WATCH_ENABLE_MASK = 32'h80000000;
+
+  // STOP_AT_LO (rw): The stop count, bits 31:0: the core stops before the instruction with this count (CAUSE STOP_COUNT).
+  localparam [31:0] STOP_AT_LO_OFFSET = 32'h000000C8;
+  localparam [31:0] STOP_AT_LO_RESET = 32'h00000000;
+  localparam [31:0] STOP_AT_LO_MASK = 32'hFFFFFFFF;
+
+  // STOP_AT_HI (rw): The stop count, bits 62:32, and its enable.
+  localparam [31:0] STOP_AT_HI_OFFSET = 32'h000000CC;
+  localparam [31:0] STOP_AT_HI_RESET = 32'h00000000;
+  localparam [31:0] STOP_AT_HI_MASK = 32'hFFFFFFFF;
+  localparam [31:0] STOP_AT_HI_COUNT_HI_LSB = 32'd0;
+  localparam [31:0] STOP_AT_HI_COUNT_HI_WIDTH = 32'd31;
+  localparam [31:0] STOP_AT_HI_COUNT_HI_MASK = 32'h7FFFFFFF;
+  localparam [31:0] STOP_AT_HI_ENABLE_LSB = 32'd31;
+  localparam [31:0] STOP_AT_HI_ENABLE_WIDTH = 32'd1;
+  localparam [31:0] STOP_AT_HI_ENABLE_MASK = 32'h80000000;
+
+  // HIT (ro): The reference of the last stop of the operator.
+  localparam [31:0] HIT_OFFSET = 32'h000000D0;
+  localparam [31:0] HIT_RESET = 32'h00000000;
+  localparam [31:0] HIT_MASK = 32'h033FFFFF;
+  localparam [31:0] HIT_ADDRESS_LSB = 32'd0;
+  localparam [31:0] HIT_ADDRESS_WIDTH = 32'd22;
+  localparam [31:0] HIT_ADDRESS_MASK = 32'h003FFFFF;
+  localparam [31:0] HIT_KIND_LSB = 32'd24;
+  localparam [31:0] HIT_KIND_WIDTH = 32'd2;
+  localparam [31:0] HIT_KIND_MASK = 32'h03000000;
+  localparam [1:0] HIT_KIND_FETCH = 2'd0;
+  localparam [1:0] HIT_KIND_READ = 2'd1;
+  localparam [1:0] HIT_KIND_WRITE = 2'd2;
+
+  // HIT_PC (ro): The PC of the instruction of the last stop of the operator.
+  localparam [31:0] HIT_PC_OFFSET = 32'h000000D4;
+  localparam [31:0] HIT_PC_RESET = 32'h00000000;
+  localparam [31:0] HIT_PC_MASK = 32'h0007FFFF;
+  localparam [31:0] HIT_PC_PC_LSB = 32'd0;
+  localparam [31:0] HIT_PC_PC_WIDTH = 32'd18;
+  localparam [31:0] HIT_PC_PC_MASK = 32'h0003FFFF;
+  localparam [31:0] HIT_PC_USER_LSB = 32'd18;
+  localparam [31:0] HIT_PC_USER_WIDTH = 32'd1;
+  localparam [31:0] HIT_PC_USER_MASK = 32'h00040000;
+
+  // MEM_WORDS (rw): The words of the guest memory. A reference to a larger address is nonexistent memory.
+  localparam [31:0] MEM_WORDS_OFFSET = 32'h00000100;
+  localparam [31:0] MEM_WORDS_RESET = 32'h00080000;
+  localparam [31:0] MEM_WORDS_MASK = 32'hFFFFFFFF;
+
+  // BRIDGE_CTRL (wo): Commands of the PL cache. Write 1 to a bit. Only while STATUS.RUNNING is 0.
+  localparam [31:0] BRIDGE_CTRL_OFFSET = 32'h00000104;
+  localparam [31:0] BRIDGE_CTRL_RESET = 32'h00000000;
+  localparam [31:0] BRIDGE_CTRL_MASK = 32'h00000003;
+  localparam [31:0] BRIDGE_CTRL_INVALIDATE_ALL_LSB = 32'd0;
+  localparam [31:0] BRIDGE_CTRL_INVALIDATE_ALL_WIDTH = 32'd1;
+  localparam [31:0] BRIDGE_CTRL_INVALIDATE_ALL_MASK = 32'h00000001;
+  localparam [31:0] BRIDGE_CTRL_INVALIDATE_RANGE_LSB = 32'd1;
+  localparam [31:0] BRIDGE_CTRL_INVALIDATE_RANGE_WIDTH = 32'd1;
+  localparam [31:0] BRIDGE_CTRL_INVALIDATE_RANGE_MASK = 32'h00000002;
+
+  // INVALIDATE_FIRST (rw): The first word of BRIDGE_CTRL.INVALIDATE_RANGE.
+  localparam [31:0] INVALIDATE_FIRST_OFFSET = 32'h00000108;
+  localparam [31:0] INVALIDATE_FIRST_RESET = 32'h00000000;
+  localparam [31:0] INVALIDATE_FIRST_MASK = 32'hFFFFFFFF;
+
+  // INVALIDATE_COUNT (rw): The number of words of BRIDGE_CTRL.INVALIDATE_RANGE.
+  localparam [31:0] INVALIDATE_COUNT_OFFSET = 32'h0000010C;
+  localparam [31:0] INVALIDATE_COUNT_RESET = 32'h00000000;
+  localparam [31:0] INVALIDATE_COUNT_MASK = 32'hFFFFFFFF;
+
+  // CACHE_HITS_LO (ro): Reads that the PL cache answered, bits 31:0.
+  localparam [31:0] CACHE_HITS_LO_OFFSET = 32'h00000110;
+  localparam [31:0] CACHE_HITS_LO_RESET = 32'h00000000;
+  localparam [31:0] CACHE_HITS_LO_MASK = 32'hFFFFFFFF;
+
+  // CACHE_HITS_HI (ro): CACHE_HITS, bits 63:32.
+  localparam [31:0] CACHE_HITS_HI_OFFSET = 32'h00000114;
+  localparam [31:0] CACHE_HITS_HI_RESET = 32'h00000000;
+  localparam [31:0] CACHE_HITS_HI_MASK = 32'hFFFFFFFF;
+
+  // CACHE_MISSES_LO (ro): Reads that missed the PL cache, bits 31:0.
+  localparam [31:0] CACHE_MISSES_LO_OFFSET = 32'h00000118;
+  localparam [31:0] CACHE_MISSES_LO_RESET = 32'h00000000;
+  localparam [31:0] CACHE_MISSES_LO_MASK = 32'hFFFFFFFF;
+
+  // CACHE_MISSES_HI (ro): CACHE_MISSES, bits 63:32.
+  localparam [31:0] CACHE_MISSES_HI_OFFSET = 32'h0000011C;
+  localparam [31:0] CACHE_MISSES_HI_RESET = 32'h00000000;
+  localparam [31:0] CACHE_MISSES_HI_MASK = 32'hFFFFFFFF;
+
+  // WAIT_CLOCKS_LO (ro): Clocks in which the core waited for the memory bridge, bits 31:0.
+  localparam [31:0] WAIT_CLOCKS_LO_OFFSET = 32'h00000120;
+  localparam [31:0] WAIT_CLOCKS_LO_RESET = 32'h00000000;
+  localparam [31:0] WAIT_CLOCKS_LO_MASK = 32'hFFFFFFFF;
+
+  // WAIT_CLOCKS_HI (ro): WAIT_CLOCKS, bits 63:32.
+  localparam [31:0] WAIT_CLOCKS_HI_OFFSET = 32'h00000124;
+  localparam [31:0] WAIT_CLOCKS_HI_RESET = 32'h00000000;
+  localparam [31:0] WAIT_CLOCKS_HI_MASK = 32'hFFFFFFFF;
+
+  // MEMSTAT (rw): The state of the memory status register of the KS10 (ks10_machine::memory::MemStatus). The core answers the I/O reads and writes of the guest at 0,,100000 from it. The PS reads and writes it for a checkpoint, and when its own read of the guest memory finds an error.
+  localparam [31:0] MEMSTAT_OFFSET = 32'h00000140;
+  localparam [31:0] MEMSTAT_RESET = 32'h00000010;
+  localparam [31:0] MEMSTAT_MASK = 32'h007F7F1F;
+  localparam [31:0] MEMSTAT_HOLD_LSB = 32'd0;
+  localparam [31:0] MEMSTAT_HOLD_WIDTH = 32'd1;
+  localparam [31:0] MEMSTAT_HOLD_MASK = 32'h00000001;
+  localparam [31:0] MEMSTAT_BAD_LSB = 32'd1;
+  localparam [31:0] MEMSTAT_BAD_WIDTH = 32'd1;
+  localparam [31:0] MEMSTAT_BAD_MASK = 32'h00000002;
+  localparam [31:0] MEMSTAT_PAR_LSB = 32'd2;
+  localparam [31:0] MEMSTAT_PAR_WIDTH = 32'd1;
+  localparam [31:0] MEMSTAT_PAR_MASK = 32'h00000004;
+  localparam [31:0] MEMSTAT_ECC_OFF_LSB = 32'd3;
+  localparam [31:0] MEMSTAT_ECC_OFF_WIDTH = 32'd1;
+  localparam [31:0] MEMSTAT_ECC_OFF_MASK = 32'h00000008;
+  localparam [31:0] MEMSTAT_POWER_FAILED_LSB = 32'd4;
+  localparam [31:0] MEMSTAT_POWER_FAILED_WIDTH = 32'd1;
+  localparam [31:0] MEMSTAT_POWER_FAILED_MASK = 32'h00000010;
+  localparam [31:0] MEMSTAT_FORCE_LSB = 32'd8;
+  localparam [31:0] MEMSTAT_FORCE_WIDTH = 32'd7;
+  localparam [31:0] MEMSTAT_FORCE_MASK = 32'h00007F00;
+  localparam [31:0] MEMSTAT_CODE_LSB = 32'd16;
+  localparam [31:0] MEMSTAT_CODE_WIDTH = 32'd7;
+  localparam [31:0] MEMSTAT_CODE_MASK = 32'h007F0000;
+
+  // MEMSTAT_ADDRESS (rw): The address of the held error.
+  localparam [31:0] MEMSTAT_ADDRESS_OFFSET = 32'h00000144;
+  localparam [31:0] MEMSTAT_ADDRESS_RESET = 32'h00000000;
+  localparam [31:0] MEMSTAT_ADDRESS_MASK = 32'h003FFFFF;
+  localparam [31:0] MEMSTAT_ADDRESS_ADDRESS_LSB = 32'd0;
+  localparam [31:0] MEMSTAT_ADDRESS_ADDRESS_WIDTH = 32'd22;
+  localparam [31:0] MEMSTAT_ADDRESS_ADDRESS_MASK = 32'h003FFFFF;
+
+  // ECC_CORRECTED (ro): The reads of the PL with one wrong bit (docs/memory-word.md, "Errors"). ECC_CTRL.CLEAR clears it.
+  localparam [31:0] ECC_CORRECTED_OFFSET = 32'h00000148;
+  localparam [31:0] ECC_CORRECTED_RESET = 32'h00000000;
+  localparam [31:0] ECC_CORRECTED_MASK = 32'hFFFFFFFF;
+
+  // ECC_UNCORRECTABLE (ro): The reads of the PL with two wrong bits.
+  localparam [31:0] ECC_UNCORRECTABLE_OFFSET = 32'h0000014C;
+  localparam [31:0] ECC_UNCORRECTABLE_RESET = 32'h00000000;
+  localparam [31:0] ECC_UNCORRECTABLE_MASK = 32'hFFFFFFFF;
+
+  // ECC_FORMAT (ro): The reads of the PL of a word with a reserved bit set (a format error).
+  localparam [31:0] ECC_FORMAT_OFFSET = 32'h00000150;
+  localparam [31:0] ECC_FORMAT_RESET = 32'h00000000;
+  localparam [31:0] ECC_FORMAT_MASK = 32'hFFFFFFFF;
+
+  // ECC_LATCH (ro): The last event of the operator part: it holds the last event, not the first.
+  localparam [31:0] ECC_LATCH_OFFSET = 32'h00000154;
+  localparam [31:0] ECC_LATCH_RESET = 32'h00000000;
+  localparam [31:0] ECC_LATCH_MASK = 32'h7FFFFFFF;
+  localparam [31:0] ECC_LATCH_ADDRESS_LSB = 32'd0;
+  localparam [31:0] ECC_LATCH_ADDRESS_WIDTH = 32'd22;
+  localparam [31:0] ECC_LATCH_ADDRESS_MASK = 32'h003FFFFF;
+  localparam [31:0] ECC_LATCH_CODE_LSB = 32'd22;
+  localparam [31:0] ECC_LATCH_CODE_WIDTH = 32'd7;
+  localparam [31:0] ECC_LATCH_CODE_MASK = 32'h1FC00000;
+  localparam [31:0] ECC_LATCH_KIND_LSB = 32'd29;
+  localparam [31:0] ECC_LATCH_KIND_WIDTH = 32'd2;
+  localparam [31:0] ECC_LATCH_KIND_MASK = 32'h60000000;
+  localparam [1:0] ECC_LATCH_KIND_NONE = 2'd0;
+  localparam [1:0] ECC_LATCH_KIND_CORRECTED = 2'd1;
+  localparam [1:0] ECC_LATCH_KIND_UNCORRECTABLE = 2'd2;
+  localparam [1:0] ECC_LATCH_KIND_FORMAT = 2'd3;
+
+  // ECC_CTRL (rw): The operator part of the ECC.
+  localparam [31:0] ECC_CTRL_OFFSET = 32'h00000158;
+  localparam [31:0] ECC_CTRL_RESET = 32'h00000000;
+  localparam [31:0] ECC_CTRL_MASK = 32'h00000003;
+  localparam [31:0] ECC_CTRL_CLEAR_LSB = 32'd0;
+  localparam [31:0] ECC_CTRL_CLEAR_WIDTH = 32'd1;
+  localparam [31:0] ECC_CTRL_CLEAR_MASK = 32'h00000001;
+  localparam [31:0] ECC_CTRL_ECC_STOP_LSB = 32'd1;
+  localparam [31:0] ECC_CTRL_ECC_STOP_WIDTH = 32'd1;
+  localparam [31:0] ECC_CTRL_ECC_STOP_MASK = 32'h00000002;
+
+  // REC_CYCLES_LO (ro): The microcycles to the end of the NICOND word of the last instruction, bits 31:0.
+  localparam [31:0] REC_CYCLES_LO_OFFSET = 32'h00000180;
+  localparam [31:0] REC_CYCLES_LO_RESET = 32'h00000000;
+  localparam [31:0] REC_CYCLES_LO_MASK = 32'hFFFFFFFF;
+
+  // REC_CYCLES_HI (ro): REC_CYCLES, bits 63:32.
+  localparam [31:0] REC_CYCLES_HI_OFFSET = 32'h00000184;
+  localparam [31:0] REC_CYCLES_HI_RESET = 32'h00000000;
+  localparam [31:0] REC_CYCLES_HI_MASK = 32'hFFFFFFFF;
+
+  // REC_PC_FLAGS (ro): The PC and the program flags after the last instruction.
+  localparam [31:0] REC_PC_FLAGS_OFFSET = 32'h00000188;
+  localparam [31:0] REC_PC_FLAGS_RESET = 32'h00000000;
+  localparam [31:0] REC_PC_FLAGS_MASK = 32'h7FFFFFFF;
+  localparam [31:0] REC_PC_FLAGS_PC_LSB = 32'd0;
+  localparam [31:0] REC_PC_FLAGS_PC_WIDTH = 32'd18;
+  localparam [31:0] REC_PC_FLAGS_PC_MASK = 32'h0003FFFF;
+  localparam [31:0] REC_PC_FLAGS_FLAGS_LSB = 32'd18;
+  localparam [31:0] REC_PC_FLAGS_FLAGS_WIDTH = 32'd13;
+  localparam [31:0] REC_PC_FLAGS_FLAGS_MASK = 32'h7FFC0000;
+
+  // REC_WRITES_LO (ro): The memory writes of the processor since the record before, bits 31:0.
+  localparam [31:0] REC_WRITES_LO_OFFSET = 32'h0000018C;
+  localparam [31:0] REC_WRITES_LO_RESET = 32'h00000000;
+  localparam [31:0] REC_WRITES_LO_MASK = 32'hFFFFFFFF;
+
+  // REC_WRITES_HI (ro): REC_WRITES, bits 63:32.
+  localparam [31:0] REC_WRITES_HI_OFFSET = 32'h00000190;
+  localparam [31:0] REC_WRITES_HI_RESET = 32'h00000000;
+  localparam [31:0] REC_WRITES_HI_MASK = 32'hFFFFFFFF;
+
+  // REC_WRITE_HASH_LO (ro): FNV-1a (64 bits) of the address and the word of each such write (spec/capi.toml), bits 31:0.
+  localparam [31:0] REC_WRITE_HASH_LO_OFFSET = 32'h00000194;
+  localparam [31:0] REC_WRITE_HASH_LO_RESET = 32'h00000000;
+  localparam [31:0] REC_WRITE_HASH_LO_MASK = 32'hFFFFFFFF;
+
+  // REC_WRITE_HASH_HI (ro): REC_WRITE_HASH, bits 63:32.
+  localparam [31:0] REC_WRITE_HASH_HI_OFFSET = 32'h00000198;
+  localparam [31:0] REC_WRITE_HASH_HI_RESET = 32'h00000000;
+  localparam [31:0] REC_WRITE_HASH_HI_MASK = 32'hFFFFFFFF;
+
+  // REC_AC (ro): The 16 ACs of the current block after the last instruction: AC n in words 2n (_LO) and 2n + 1 (_HI).
+  localparam [31:0] REC_AC_OFFSET = 32'h00000200;
+  localparam [31:0] REC_AC_DEPTH = 32'd32;
+  localparam [31:0] REC_AC_WIDTH = 32'd32;
+
+  // ALU_REGS (rw): The 16 registers of the 40-bit unit: register n in words 2n (bits 31:0) and 2n + 1 (bits 39:32). Writes only while the core is stopped.
+  localparam [31:0] ALU_REGS_OFFSET = 32'h00000400;
+  localparam [31:0] ALU_REGS_DEPTH = 32'd32;
+  localparam [31:0] ALU_REGS_WIDTH = 32'd32;
+
+  // PAGE_TABLE (rw): The page table by VMA 18 to 26 (MP00540 DPM6 rev C): page in bits 10:0, USER bit 11, CACHEABLE bit 12, WRITEABLE bit 13, VALID bit 14. Writes only while the core is stopped.
+  localparam [31:0] PAGE_TABLE_OFFSET = 32'h00001000;
+  localparam [31:0] PAGE_TABLE_DEPTH = 32'd512;
+  localparam [31:0] PAGE_TABLE_WIDTH = 32'd32;
+
+  // CACHE_DIR (rw): The cache directory by VMA 27 to 35 (MP00540 DPM7 rev B): page (VMA 18 to 26) in bits 8:0, USER bit 9, VALID bit 10. Writes only while the core is stopped.
+  localparam [31:0] CACHE_DIR_OFFSET = 32'h00001800;
+  localparam [31:0] CACHE_DIR_DEPTH = 32'd512;
+  localparam [31:0] CACHE_DIR_WIDTH = 32'd32;
+
+  // DROM (ro): The dispatch ROM: word n in words 2n (bits 31:0) and 2n + 1 (bits 35:32). The bitstream holds it (docs/pl-core.md, decision 9).
+  localparam [31:0] DROM_OFFSET = 32'h00002000;
+  localparam [31:0] DROM_DEPTH = 32'd1024;
+  localparam [31:0] DROM_WIDTH = 32'd32;
+
+  // RAM_FILE (rw): The RAM file: the AC blocks, the workspace, and the KS10 cache at 1000 to 1777 (octal). Word n in words 2n (_LO) and 2n + 1 (_HI). Writes only while the core is stopped.
+  localparam [31:0] RAM_FILE_OFFSET = 32'h00004000;
+  localparam [31:0] RAM_FILE_DEPTH = 32'd2048;
+  localparam [31:0] RAM_FILE_WIDTH = 32'd32;
+
+  // CRAM (rw): The control RAM: microword n in words 4n (bits 31:0 of the 96 bits, the bit order of emu/ks10-core-uop/src/fields.rs), 4n + 1 (bits 63:32), 4n + 2 (bits 95:64); 4n + 3 reads 0. The bitstream holds the ITS microcode; a write is for tests, only while the core is stopped.
+  localparam [31:0] CRAM_OFFSET = 32'h00008000;
+  localparam [31:0] CRAM_DEPTH = 32'd8192;
+  localparam [31:0] CRAM_WIDTH = 32'd32;
+
+  // TRACE (ro): The last microcycles, for a fault on the board: 4 words for each microcycle, the oldest first after the stop. The fields come with the microcycle record of the C interface (docs/pl-core.md, step R0).
+  localparam [31:0] TRACE_OFFSET = 32'h00010000;
+  localparam [31:0] TRACE_DEPTH = 32'd4096;
+  localparam [31:0] TRACE_WIDTH = 32'd32;
+endpackage : ks10_regmap_pkg
