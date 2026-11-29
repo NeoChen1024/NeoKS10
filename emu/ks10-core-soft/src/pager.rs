@@ -36,6 +36,8 @@ pub mod pfw {
     pub const USER: u64 = 1 << 35;
     pub const NO_IO: u64 = 1 << 34;
     pub const NO_MEMORY: u64 = 1 << 33;
+    /// Uncorrectable memory error (4.6): itspag, `BADDATA`, `[040000] XWD 0`.
+    pub const BAD_DATA: u64 = 1 << 32;
     pub const WRITE: u64 = 1 << 30;
     pub const ACCESS_29: u64 = 1 << 29;
     pub const ACCESS_28: u64 = 1 << 28;
@@ -123,7 +125,7 @@ pub fn peek(m: &Machine, a: Half, user: bool) -> Option<u32> {
         (false, false) => m.dbr[3],
     };
     let ptw_addr = (dbr.get().wrapping_add((v >> 11) & 0o77) & 0o3777777) as u32;
-    let ptw = m.phys_read(ptw_addr).ok()?;
+    let ptw = m.mem.get(ptw_addr as usize)?;
     let h = if v & 0o2000 != 0 { ptw.rh() } else { ptw.lh() }.get();
     if h >> 16 == 0 {
         return None;

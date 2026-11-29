@@ -74,8 +74,8 @@ fn wr(m: &mut impl Processor, off: u32, v: u16) {
 fn rd(m: &mut impl Processor, off: u32) -> u16 {
     let d = devregs::DISK;
     let a = (d.adapter << 18) | (d.base + off);
-    let (_, io, now) = m.bus();
-    match io.read(a, now) {
+    let (mem, io, now) = m.bus();
+    match io.read(mem, a, now) {
         Reply::Value(v) => v as u16,
         Reply::NoDevice => 0,
     }
@@ -219,8 +219,8 @@ fn twr(m: &mut impl Processor, off: u32, v: u16) {
 fn trd(m: &mut impl Processor, off: u32) -> u16 {
     let d = devregs::TAPE;
     let a = (d.adapter << 18) | (d.base + off);
-    let (_, io, now) = m.bus();
-    match io.read(a, now) {
+    let (mem, io, now) = m.bus();
+    match io.read(mem, a, now) {
         Reply::Value(v) => v as u16,
         Reply::NoDevice => 0,
     }

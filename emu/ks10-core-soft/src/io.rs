@@ -38,7 +38,7 @@ fn no_register(m: &Machine, a: u32, byte: bool) -> Fault {
 pub fn io_read(m: &mut Machine, a: u32, byte: bool) -> Result<u64, Fault> {
     m.wake();
     let now = m.count;
-    match m.io.read_cycle(a, byte, now) {
+    match m.io.read_cycle(&m.mem, a, byte, now) {
         Reply::Value(v) => Ok(v),
         Reply::NoDevice => Err(no_register(m, a, byte)),
     }
@@ -50,6 +50,7 @@ pub fn io_write(m: &mut Machine, a: u32, value: u64, byte: bool) -> Result<(), F
     m.wake();
     let Machine { io, mem, count, .. } = m;
     if io.write_cycle(mem, *count, a, value, byte) {
+        m.device_reads();
         Ok(())
     } else {
         Err(no_register(m, a, byte))

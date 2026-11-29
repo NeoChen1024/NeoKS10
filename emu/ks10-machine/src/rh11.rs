@@ -568,29 +568,28 @@ impl Rh11 {
                             error = true;
                             break 'outer;
                         };
-                        let Some(old) = mem.get(addr) else {
+                        let w = &mut buf[h / 2];
+                        // A memory reference that does not complete is a
+                        // timeout of the Unibus: NEM.
+                        let done = if write {
+                            uba.dma_read(mem, addr).map(|old| {
+                                let src = if right { old.rh() } else { old.lh() };
+                                *w = if h % 2 == 0 {
+                                    pdp10::W36::from_halves(src, w.rh())
+                                } else {
+                                    pdp10::W36::from_halves(w.lh(), src)
+                                };
+                            })
+                        } else if !check {
+                            let half = if h % 2 == 0 { w.lh() } else { w.rh() };
+                            uba.dma_write_half(mem, addr, right, half)
+                        } else {
+                            mem.get(addr).map(|_| ())
+                        };
+                        if done.is_none() {
                             self.cs2 |= r::cs2::NEM as u16;
                             error = true;
                             break 'outer;
-                        };
-                        let w = &mut buf[h / 2];
-                        let src = if right { old.rh() } else { old.lh() };
-                        if write {
-                            *w = if h % 2 == 0 {
-                                pdp10::W36::from_halves(src, w.rh())
-                            } else {
-                                pdp10::W36::from_halves(w.lh(), src)
-                            };
-                        } else if !check {
-                            let half = if h % 2 == 0 { w.lh() } else { w.rh() };
-                            mem.set(
-                                addr,
-                                if right {
-                                    pdp10::W36::from_halves(old.lh(), half)
-                                } else {
-                                    pdp10::W36::from_halves(half, old.rh())
-                                },
-                            );
                         }
                         ba = (ba + inc) & 0o777777;
                         wc = wc.wrapping_add(1);

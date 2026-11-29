@@ -18,6 +18,7 @@ use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
 use ks10_machine::console::Console;
+use ks10_machine::memory::{ControllerState, Memory};
 use ks10_machine::state::{ProcState, SOURCE_SHA256};
 use ks10_machine::unibus::Io;
 use pdp10::W36;
@@ -32,7 +33,7 @@ const MAGIC: &str = "neoks10 checkpoint";
 /// The version of the file format. It changes when the header or the
 /// state of a device changes its form; a change of spec/state.toml
 /// changes `state_spec`.
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 
 /// An image of the machine at the point.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,7 +62,8 @@ pub struct Header {
     pub state_hash: String,
     pub memory_words: usize,
     pub processor: ProcState,
-    /// `console` and `io`: the state of the console and of the devices.
+    /// `console`, `io` and `memory`: the state of the console, of the
+    /// devices and of the memory controller.
     pub devices: Value,
     pub media: Vec<Medium>,
 }
@@ -70,6 +72,7 @@ pub struct Header {
 pub struct Checkpoint {
     pub header: Header,
     pub mem: Vec<W36>,
+    pub controller: ControllerState,
     pub console: Console,
     pub io: Io,
 }
@@ -97,7 +100,7 @@ pub struct Save<'a> {
     pub cpu: cpu::Kind,
     pub running: bool,
     pub processor: ProcState,
-    pub mem: &'a [W36],
+    pub mem: &'a Memory,
     pub console: &'a Console,
     pub io: &'a Io,
     /// The images: kind, unit, path, read only.
@@ -128,10 +131,11 @@ pub fn save(file: &Path, s: &Save) -> Result<u64, String> {
             sha256: sha256_file(&copy)?,
         });
     }
-    let hash = s.processor.hash(s.mem);
+    let hash = s.processor.hash(s.mem.data());
     let devices = serde_json::json!({
         "console": serde_json::to_value(s.console).map_err(|e| e.to_string())?,
         "io": serde_json::to_value(s.io).map_err(|e| e.to_string())?,
+        "memory": serde_json::to_value(s.mem.controller_state()).map_err(|e| e.to_string())?,
     });
     let header = Header {
         format: FORMAT,
@@ -153,7 +157,7 @@ pub fn save(file: &Path, s: &Save) -> Result<u64, String> {
     let line = serde_json::to_string(&header).map_err(|e| e.to_string())?;
     writeln!(w, "{MAGIC}").map_err(io_err(file))?;
     writeln!(w, "{line}").map_err(io_err(file))?;
-    for x in s.mem {
+    for x in s.mem.data() {
         w.write_all(&x.get().to_le_bytes()).map_err(io_err(file))?;
     }
     w.flush().map_err(io_err(file))?;
@@ -212,6 +216,8 @@ pub fn read(file: &Path) -> Result<Checkpoint, String> {
     let console: Console =
         serde_json::from_value(dev("console")).map_err(|e| bad(&format!("console: {e}")))?;
     let io: Io = serde_json::from_value(dev("io")).map_err(|e| bad(&format!("devices: {e}")))?;
+    let controller: ControllerState = serde_json::from_value(dev("memory"))
+        .map_err(|e| bad(&format!("memory controller: {e}")))?;
     let dir = file.parent().unwrap_or(Path::new(""));
     for m in &header.media {
         let p = dir.join(&m.file);
@@ -230,6 +236,7 @@ pub fn read(file: &Path) -> Result<Checkpoint, String> {
     Ok(Checkpoint {
         header,
         mem,
+        controller,
         console,
         io,
     })

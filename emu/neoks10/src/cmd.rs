@@ -78,6 +78,7 @@ pub enum Id {
     TapeUnmount,
     MemExamine,
     MemDeposit,
+    MemInject,
     CtySend,
     Send,
     CtyRead,
@@ -257,6 +258,12 @@ pub const SPECS: &[Spec] = &[
         halted: true,
     },
     Spec {
+        id: Id::MemInject,
+        toks: &[Lit("mem"), Lit("inject"), Addr, Word, Word],
+        help: "Complement bits of a stored word: data bits, check bits (0 to 177: CP C40 C20 C10 C4 C2 C1)",
+        halted: true,
+    },
+    Spec {
         id: Id::CtySend,
         toks: &[
             Lit("cty"),
@@ -368,7 +375,7 @@ pub const NOUNS: &[(&str, &str)] = &[
     ("dz", "The DZ11 lines: Telnet listeners and connections"),
     ("expect", "Wait for text in the CTY output"),
     ("help", "List the commands"),
-    ("mem", "The memory: examine, deposit"),
+    ("mem", "The memory: examine, deposit, inject an error"),
     ("quit", "End the program"),
     ("record", "The record file"),
     ("script", "Run a script file while the machine runs"),
@@ -432,6 +439,8 @@ pub enum Command {
     TapeUnmount(usize),
     MemExamine(Space, u32, u32),
     MemDeposit(Space, u32, u64),
+    /// Data bits and check bits to complement.
+    MemInject(Space, u32, u64, u64),
     CtySend(Vec<u8>),
     /// `cty send --when-quiet` or `--quiet N`: the text waits until the
     /// CTY output was quiet for N instructions (`console::QUIET` with
@@ -461,6 +470,7 @@ impl Command {
             Command::CpuStep(_) => Id::CpuStep,
             Command::CpuStart(..) => Id::CpuStart,
             Command::MemDeposit(..) => Id::MemDeposit,
+            Command::MemInject(..) => Id::MemInject,
             _ => return false,
         };
         SPECS.iter().any(|s| s.id == id && s.halted)
@@ -923,6 +933,18 @@ fn build(id: Id, v: Vec<Val>) -> Result<Command, String> {
                 .unwrap_or(0);
             Command::MemDeposit(s, a, w)
         }
+        Id::MemInject => {
+            let (s, a) = addr();
+            let mut ws = v
+                .iter()
+                .filter_map(|x| if let Val::Word(w) = x { Some(*w) } else { None });
+            let data = ws.next().unwrap_or(0);
+            let check = ws.next().unwrap_or(0);
+            if check > 0o177 {
+                return Err(format!("check bits {check:o}: 0 to 177 expected"));
+            }
+            Command::MemInject(s, a, data, check)
+        }
         Id::CtySend | Id::Send if flag("--when-quiet") || num("--quiet").is_some() => {
             Command::CtyAnswer(
                 unescape(&text())?,
@@ -1192,6 +1214,11 @@ mod tests {
             parse("mem deposit 1000 254000,,1000").unwrap(),
             Some(Command::MemDeposit(Space::Phys, 0o1000, 0o254000_001000))
         );
+        assert_eq!(
+            parse("mem inject 1000 3,,0 177").unwrap(),
+            Some(Command::MemInject(Space::Phys, 0o1000, 0o3_000000, 0o177))
+        );
+        assert!(parse("mem inject 1000 3 200").is_err());
         assert_eq!(parse("cpu step").unwrap(), Some(Command::CpuStep(1)));
         assert_eq!(parse("cpu step 25").unwrap(), Some(Command::CpuStep(25)));
         assert_eq!(

@@ -749,20 +749,15 @@ impl Tm03 {
                     dma_error = true;
                     break 'words;
                 };
-                let Some(m) = mem.get(addr) else {
+                let done = if store {
+                    uba.dma_write_half(mem, addr, right, half)
+                } else {
+                    mem.get(addr).map(|_| ())
+                };
+                if done.is_none() {
                     self.cs2 |= t::cs2::NEM as u16;
                     dma_error = true;
                     break 'words;
-                };
-                if store {
-                    mem.set(
-                        addr,
-                        if right {
-                            W36::from_halves(m.lh(), half)
-                        } else {
-                            W36::from_halves(half, m.rh())
-                        },
-                    );
                 }
                 ba = (ba + inc) & 0o777777;
                 wc = wc.wrapping_add(1);
@@ -798,7 +793,7 @@ impl Tm03 {
                     dma_error = true;
                     break 'words;
                 };
-                let Some(m) = mem.get(addr) else {
+                let Some(m) = uba.dma_read(mem, addr) else {
                     self.cs2 |= t::cs2::NEM as u16;
                     dma_error = true;
                     break 'words;
@@ -979,6 +974,26 @@ mod tests {
         assert!(r.tm.irq);
     }
 
+    // A read into a word with two wrong bits: the half-word write is a
+    // read-pause-write, and the controller writes nothing after bad data
+    // (EK-OKS10-TM-002 5.7.6). The transfer ends with NEM [estimate:
+    // MP00540 UBA2 rev C, E67] and the word keeps its error.
+    #[test]
+    fn read_into_a_wrong_word() {
+        let mut r = Rig::new("read-bad", &record(&[0o377, 0, 0, 0, 0o17]), true);
+        r.wr(t::TC, (t::tc_den::D1600 << t::tc::DEN_LSB) as u16);
+        r.mem.inject(0o1000, W36::wrap(3), 0);
+        r.wr(t::WC, (-2i16) as u16);
+        r.wr(t::BA, 0o4000);
+        r.wr(t::FC, 0);
+        r.wr(t::CS1, t::cs1_cmd::READF as u16);
+        r.run();
+        assert_eq!(r.mem[0o1000], W36::wrap(3));
+        assert_eq!(r.mem.stored(0o1000).code(), 0o003);
+        assert_ne!(r.tm.read(t::CS2) & t::cs2::NEM as u16, 0);
+        assert!(r.mem.take_device_bad());
+    }
+
     // cmds.m80, MBINT: a space forward with FC 0 stops after the tape mark
     // of the first file with a frame count error; FS has TM; the space
     // sets attention. FC counts the records and the tape mark.
@@ -1031,6 +1046,46 @@ mod tests {
         want.extend([0; 4]);
         assert_eq!(img, want);
         assert_eq!(r.tm.read(t::ER), 0);
+    }
+
+    // A DMA read of a word with two wrong bits: the controller sends the
+    // word as stored with BAD DATA (EK-OKS10-TM-002 Table 5-6), and the
+    // adapter notes it (MP00540 UBA4 rev C, E76, E85). With "disable
+    // transfer on uncorrectable data" (ksdefs, %UBDXF) the transfer stops
+    // with NEM. One wrong bit is corrected.
+    #[test]
+    fn write_record_of_a_wrong_word() {
+        for dxf in [false, true] {
+            let mut r = Rig::new(&format!("bad-{dxf}"), &[], false);
+            r.mem.set(0o1000, W36::wrap(0o123456_701234));
+            r.mem.inject(0o1000, W36::wrap(0o3), 0);
+            r.mem.set(0o1001, W36::wrap(0o123456_701234));
+            r.mem.inject(0o1001, W36::wrap(0o4), 0);
+            if dxf {
+                r.uba.status |= uba::sta::DXF;
+            }
+            r.wr(t::WC, (-4i16) as u16);
+            r.wr(t::BA, 0o4000);
+            r.wr(t::FC, (-10i16) as u16);
+            r.wr(t::CS1, t::cs1_cmd::WRITE as u16);
+            r.run();
+            assert!(r.mem.take_device_bad(), "dxf {dxf}");
+            // With DXF the transfer ends at the bad word.
+            assert_eq!(r.mem.take_device_corrected(), !dxf, "dxf {dxf}");
+            let nem = r.tm.read(t::CS2) & t::cs2::NEM as u16 != 0;
+            assert_eq!(nem, dxf);
+            if !dxf {
+                r.wr(t::CS1, t::cs1_cmd::WTM as u16);
+                r.run();
+                let img = std::fs::read(&r.path).unwrap();
+                // 123456,,701237 and 123456,,701234 (bit 33 corrected).
+                let mut want = record(&[
+                    0o51, 0o313, 0o270, 0o51, 0o17, 0o51, 0o313, 0o270, 0o51, 0o14,
+                ]);
+                want.extend([0; 4]);
+                assert_eq!(img, want);
+            }
+        }
     }
 
     // KLH10 tm_cmdxct: Rewind turns GO off at once and sets PIP; NOP runs

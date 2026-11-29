@@ -95,13 +95,18 @@ An I/O reference to an address without a device gives a page fail with
 bit `%PFNXI` **[its]** (`ksdefs.194`, page fail word). The memory status
 register is at I/O address 100000 **[its]** (`ksdefs.194`, `KSECCS`).
 Its bits come from EK-OKS10-TM-002 figure 5-30 and the memory controller
-drawings (`unibus.rs`, `MemStatus`) **[manual]**:
+drawings (`memory.rs`, `MemStatus`) **[manual]**:
 
-- The emulator has no memory errors, so HOLD, BAD DATA and REF ERR are 0.
+- Each word has the check bits of the KS10 memory controller
+  ([`memory-word.md`](memory-word.md)). The memory status register, the
+  force check bits, ECC OFF, corrected data and bad data work as on the
+  KS10. All code reaches the memory through `ks10_machine::memory`.
+- Memory errors come only from an injection (`mem inject`) or from the
+  force check bits of the guest. REF ERR stays 0.
 - POWER FAIL is 1 after power on. ECC ON is 1 after the bus RESET.
-- The error address is that of the read itself.
-- The emulator has no check bits, so the force check bits of a write have
-  no effect.
+- Without a held error, the error address is that of the read itself.
+- The 8080 of the high-level console reads the communication words as
+  stored, without the controller. Its writes go through the controller.
 
 ### Processor registers outside the Unibus
 

@@ -97,6 +97,11 @@ for its restart.
 - The core with the KS10 data path stays available as a bitstream. It
   separates a question of the contract from an error of the pipelined
   core.
+- A memory error comes only from an injection, from the force check
+  bits of the guest, or from a fault of the hardware
+  ([`memory-word.md`](memory-word.md)). Each core gives the effects of
+  the KS10 for an injected error, at level A. An event that no injection
+  made is a fault, not a behaviour.
 
 ## Comparisons
 

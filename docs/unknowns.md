@@ -55,17 +55,17 @@ tapes"). Not known yet:
   UART from switches but gives no baud rate (`hcore.m80`, `PWRUP`). For
   each output character it waits for the transmitter before it clears
   word 33 (`CTYPCHR`) **[its]**.
-- **Answer not found.** What the memory controller sends for a single
-  error while ECC OFF is set: corrected data, bad data or neither. It
-  detects the error and does not correct it **[manual]** (KSREF rev 4).
-  [`memory-word.md`](memory-word.md), open item 1.
-- **Answer not found.** Whether a device read (NPR) of a wrong word sets
-  APR flag 28 or 29. The Unibus adapter then sets `%UBBAD`, and with
-  `%UBDXF` it does not transfer **[its]** (`ksdefs.194`, `UBASTA`).
-  [`memory-word.md`](memory-word.md), open item 2.
-- **Answer not found.** Whether a check-bit error alone sets HOLD in the
-  memory status register. Its correction code is not 0, and the manual
-  calls each such code a read error (EK-OKS10-TM-002 page 5-64).
+- **Answer not found.** Whether a device read (NPR) with corrected data
+  sets APR flag 29. MMCA CORRECTED DATA presets the flag with no gate for
+  the cycles of the processor (MP00540 MMCA rev B1, E403; DPMB rev B,
+  E147), but the backplane wiring is not traced. The models set it
+  **[estimate]**. [`memory-word.md`](memory-word.md), open item 1.
+- **Answer not found.** What a device sees after a device read with bad
+  data while `%UBDXF` is set. The adapter gives no SSYN (MP00540 UBA4 rev
+  C, E88; UBA2 rev C, E55, E71); the models end the transfer with NEM, as
+  for a timeout **[estimate]**. A half-word write of a device after a
+  read with bad data also ends with NEM (UBA2 E67; EK-OKS10-TM-002
+  5.7.6: no write) **[estimate]**.
 - **Answer not found.** Whether the bus RESET (register 100 ← 200)
   clears the UBA paging RAM. The 8080 writes map entry 1 for the boot,
   then resets the bus again before the start (`dr.m80`, `DSKSEQ`;

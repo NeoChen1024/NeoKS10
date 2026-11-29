@@ -7,9 +7,11 @@ This document is a design. It gives:
   code and the memory status register of the KS10;
 - the watch function of a core in the PL.
 
-State (2026-11-29): no part of the ECC is built. The watch function is
-built in the processors in software ([`emulator.md`](emulator.md),
-"Debug stops").
+State (2026-11-29): the ECC is built in the processors in software,
+with the store of the first row of "The PS side" (`ks10_machine::memory`)
+and the command `mem inject`. The PL side is not built. The watch
+function is built in the processors in software
+([`emulator.md`](emulator.md), "Debug stops").
 
 ## Design decisions
 
@@ -89,15 +91,36 @@ The memory status register (I/O address 100000; Figure 5-30;
   write.
 - With ECC OFF, the controller detects errors and does not correct them
   **[manual]** (KSREF rev 4: "errors will still be detected but no
-  corrections made").
+  corrections made"). The drawings give the details **[manual]**
+  (MP00540 MMC5 rev A2, MMC4 rev A1, MMCA rev B1): each code that is not
+  0 sets HOLD, also a code of one check bit. CORRECT EN and
+  UNCORRECTABLE ERR need ECC ON. So with ECC OFF the word goes out as
+  stored with BUS DATA CYCLE only, and BAD DATA of the status register
+  stays 0.
+- A code of one check bit, or a code with odd parity of no data bit,
+  complements no data bit. It still gives CORRECTED DATA (MMC2 rev A1:
+  the decoders cover the codes of the data bits only).
 
 The processor **[manual]** (EK-OKS10-TM-002 5.6, pages 5-55 and 5-56;
-KSREF rev 4):
+KSREF rev 4; MP00540 DPMC rev D, DPMB rev B):
 
-- Corrected data sets APR flag 29.
-- Bad data sets APR flag 28 and gives a page fail. The microcode stores
-  the bad word in word 0 of AC block 7 and makes the page fail word with
-  bit 4.6 **[microcode]** (itspag, `PFD`, `BADDATA`).
+- MMCA CORRECTED DATA, a line of its own, presets APR flag 29 (DPMB
+  E147). No gate selects the cycles of the processor, so a corrected
+  read of a device sets it too **[estimate]** (basis: the drawings; the
+  backplane wiring is not traced).
+- BUS BAD DATA CYCLE in a memory cycle of the processor sets BAD DATA ERR
+  (DPMC E4, E10). It holds until CLEAR MEM CYCLE, as NXM ERR does, gives
+  a page fail in the word that completes the cycle, and presets APR flag
+  28 (DPMB E139). A device read does not set it: BUS MEM CYCLE is 1 only
+  for a cycle of the processor (DPMC E39, E45).
+- The microcode makes the page fail word with bit 4.6 **[microcode]**
+  (itspag, `PFD` code 3, `BADDATA`, `HARD`). It stores 0 in word 0 of AC
+  block 7, not the bad word that a comment of the microcode names
+  ([`discrepancies.md`](discrepancies.md)).
+- On a device read with bad data, the Unibus adapter sets "bad mem
+  data" (`%UBBAD`). With "disable transfer on uncorrectable data"
+  (`%UBDXF`) it gives no SSYN, so the device times out **[estimate]**
+  (basis: MP00540 UBA4 rev C, E76, E85, E88; UBA2 rev C, E55, E71).
 
 What ITS does **[its]** (`its.1652`):
 
@@ -108,9 +131,10 @@ What ITS does **[its]** (`its.1652`):
   HALT`. Otherwise the job that ran gets a parity error interrupt
   (`%PIPAR`).
 - A page fail for bad data outside the scan is `BUG AWFUL` (`PFAIL`,
-  "NXM OR PARITY ERROR DIDN'T INTERRUPT").
-
-Thus a double error in a user page tests a full path of ITS.
+  "NXM OR PARITY ERROR DIDN'T INTERRUPT"). The page fail of the
+  processor comes before the APR interrupt, so a read of bad data by a
+  program ends there. The comment of ITS itself asks "Bad stuff should
+  interrupt us, right?".
 
 ## The code
 
@@ -269,18 +293,9 @@ address and a stop count. The PL has one register for each:
 
 Each item needs a source or a design decision.
 
-1. **ECC OFF and a single error.** The KS10 does not correct it. Whether
-   the bus then shows corrected data, bad data or neither is not known.
-   The MMC drawings can give it ([`unknowns.md`](unknowns.md)).
-2. **A device read of a wrong word.** The Unibus adapter has "bad memory
-   data on an NPR transfer" (`%UBBAD`) and "disable transfer on
-   uncorrectable data" (`%UBDXF`) **[its]** (`ksdefs.194`, `UBASTA`).
-   Whether such a read also sets APR flags 28 or 29 is not known.
-3. **BAD DATA ERR in the processor.** The flip-flop, its preset and its
-   clear on the DPMC and DPM6 drawings, as for NXM ERR
-   ([`microcode-model.md`](microcode-model.md), "The page fail from INT
-   OR ERR").
-4. **The 32-bit mode of the HP ports.** If the bridge uses 32-bit beats,
+1. **A device read and APR flag 29.** The drawings show no gate, but the
+   backplane wiring from MMCA to DPMB is not traced.
+2. **The 32-bit mode of the HP ports.** If the bridge uses 32-bit beats,
    one word is two beats. This document assumes that both beats of a word
    are written together.
    [`mem-path-experiment.md`](mem-path-experiment.md), M2c, has the

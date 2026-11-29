@@ -5,6 +5,7 @@
 use ks10_machine::boot::{self, BootError};
 use ks10_machine::console::Console;
 use ks10_machine::debug::{Debug, Hit};
+use ks10_machine::memory::{ControllerState, Memory};
 use ks10_machine::state::ProcState;
 use ks10_machine::unibus::Io;
 use pdp10::{Half, W36};
@@ -96,6 +97,21 @@ impl Cpu {
         }
     }
 
+    /// The memory with its controller.
+    pub fn memory(&self) -> &Memory {
+        match self {
+            Cpu::Soft(m) => &m.mem,
+            Cpu::Uop(m) => &m.memory,
+        }
+    }
+
+    pub fn memory_mut(&mut self) -> &mut Memory {
+        match self {
+            Cpu::Soft(m) => &mut m.mem,
+            Cpu::Uop(m) => &mut m.memory,
+        }
+    }
+
     pub fn io(&mut self) -> &mut Io {
         match self {
             Cpu::Soft(m) => &mut m.io,
@@ -113,10 +129,10 @@ impl Cpu {
     /// The state of a checkpoint (docs/checkpoint.md): the processor, the
     /// memory, the console and the devices. The model must be at an
     /// instruction boundary or in the halt loop.
-    pub fn machine_state(&self) -> Result<(ProcState, &[W36], &Console, &Io), String> {
+    pub fn machine_state(&self) -> Result<(ProcState, &Memory, &Console, &Io), String> {
         match self {
-            Cpu::Soft(m) => Ok((m.processor_state(), m.mem.data(), &m.console, &m.io)),
-            Cpu::Uop(m) => Ok((m.processor_state()?, m.memory.data(), &m.cty, &m.io)),
+            Cpu::Soft(m) => Ok((m.processor_state(), &m.mem, &m.console, &m.io)),
+            Cpu::Uop(m) => Ok((m.processor_state()?, &m.memory, &m.cty, &m.io)),
         }
     }
 
@@ -128,12 +144,16 @@ impl Cpu {
         &mut self,
         s: &ProcState,
         mem: &[W36],
+        controller: &ControllerState,
         console: Console,
         io: Io,
         running: bool,
     ) -> Result<(), String> {
         match self {
-            Cpu::Soft(m) => m.set_machine_state(s, mem, console, io),
+            Cpu::Soft(m) => {
+                m.set_machine_state(s, mem, console, io)?;
+                m.mem.set_controller_state(controller)
+            }
             Cpu::Uop(m) => {
                 if mem.len() != m.memory.len() {
                     return Err(format!(
@@ -143,6 +163,7 @@ impl Cpu {
                     ));
                 }
                 m.memory.set_from(0, mem);
+                m.memory.set_controller_state(controller)?;
                 m.cty = console;
                 m.io = io;
                 m.set_processor_state(s, running)
@@ -338,14 +359,14 @@ impl Cpu {
 
     pub fn phys_read(&self, a: u32) -> Option<W36> {
         match self {
-            Cpu::Soft(m) => m.phys_read(a).ok(),
+            Cpu::Soft(m) => m.mem.get(a as usize),
             Cpu::Uop(m) => m.memory.get(a as usize),
         }
     }
 
     pub fn phys_write(&mut self, a: u32, w: W36) -> Result<(), String> {
         let ok = match self {
-            Cpu::Soft(m) => m.phys_write(a, w).is_ok(),
+            Cpu::Soft(m) => m.mem.set(a as usize, w),
             Cpu::Uop(m) => m.memory.set(a as usize, w),
         };
         ok.then_some(()).ok_or_else(|| format!("{a:o}: no memory"))

@@ -454,6 +454,27 @@ at 0 (`its.1652`, after `PARSCN`).
 
 The project uses Figure 5-29: 156 (`spec/ecc.toml`).
 
+## The word in AC block 7 after bad data
+
+- **[microcode]** `src/kshack/ks10.47`, edit 67: "ON A BAD DATA ERROR,
+  STORE THE BAD WORD IN AC BLOCK 7 WORD 0". Edit 74: edit 67 "GENERATES
+  A DATA PATH PARITY ERROR BECAUSE OF THE BAD DATA".
+- **[microcode]** `src/kshack/itspag.98`, `PFD` code 3: `[BRX]_IO DATA,
+  AD PARITY OK/0, J/BADDATA`, then `WORK[BADW0]_[BRX]`. The macro
+  `[]_IO DATA` is `AD/D,DBUS/DBM,RAMADR/VMA,DEST/AD,B/@1` (ks10.47): it
+  does not select DBM/MEM. The assembled word (control RAM 2443) has DBM
+  7 and the number field 0. The assembly equals the listing of the ITS
+  build (`make microcode`).
+- **[manual]** MP00540 DPM1 and DPM2 rev B: each bit of the DBM mixer is a
+  74LS151; DBM 7 selects the number field for all 36 bits. Only the
+  microword register drives the selects (CRM2 rev B), apart from the
+  byte insertion. The memory buffer reaches the DBus only through DBM 6.
+
+The project uses the microcode on the data path (rank 1): AC block 7
+word 0 takes 0. `ks10-core-soft` stores 0 too
+(`ks10-core-soft/src/machine.rs`, `read_word`). ITS reads the word in its
+scan of memory (`its.1652`, `PARSCN`, `UMOVE C,0` with `AC7CTX`).
+
 ## Register 210 bit 7 (MEM) and the NXM check
 
 - **[manual]** EK-OKS10-TM-002 Table 5-9, CSL3 MEM (register 210):

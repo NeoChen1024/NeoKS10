@@ -17,7 +17,8 @@
 //!   Two 18-bit Unibus words fill one KS10 word: A mod 4 = 0 is the left
 //!   half (simple.42, UBABLT: "Unibus format").
 
-use crate::memory::Memory;
+use crate::memory::{Memory, Read};
+use pdp10::{Half, W36};
 
 use crate::ch11::Ch11;
 use crate::devregs::{self, Instance, uba};
@@ -69,6 +70,45 @@ impl Uba {
         Some(((page << 9) | ((a as usize >> 2) & 0o777), a & 2 != 0))
     }
 
+    /// A DMA read of word `a` for a device. `None` if the device does not
+    /// get the word: past the end of the memory, or bad data while
+    /// "disable transfer on uncorrectable data" is set. Then the adapter
+    /// gives no SSYN, and the device times out **[estimate]** (basis:
+    /// MP00540 UBA4 rev C, E88 DIS BD NPR XFER; UBA2 rev C, E55, E71).
+    pub fn dma_read(&self, mem: &mut Memory, a: usize) -> Option<W36> {
+        match mem.device_read(a)? {
+            Read::Bad(_) if self.status & uba::sta::DXF != 0 => None,
+            r => Some(r.data()),
+        }
+    }
+
+    /// A DMA write of one half of word `a` (`right`: the right half): a
+    /// read-pause-write of the memory. `None` if the device does not
+    /// complete it: past the end of the memory, or bad data in the read.
+    /// The controller then ends the cycle without the write **[manual]**
+    /// (EK-OKS10-TM-002 5.7.6), and the adapter gives no SSYN for the
+    /// write, so the device times out **[estimate]** (basis: MP00540 UBA2
+    /// rev C, E67).
+    pub fn dma_write_half(
+        &self,
+        mem: &mut Memory,
+        a: usize,
+        right: bool,
+        half: Half,
+    ) -> Option<()> {
+        let old = match mem.device_read(a)? {
+            Read::Bad(_) => return None,
+            r => r.data(),
+        };
+        let new = if right {
+            W36::from_halves(old.lh(), half)
+        } else {
+            W36::from_halves(half, old.rh())
+        };
+        mem.write(a, new);
+        Some(())
+    }
+
     /// PI level of a request on bus request level `br`.
     fn level(&self, br: u32) -> u8 {
         let s = self.status;
@@ -112,77 +152,6 @@ pub struct Io {
     pub imp: Imp,
     /// Pending events, unordered.
     pub events: Vec<(u64, Event)>,
-    /// The memory status register.
-    pub memstat: MemStatus,
-}
-
-/// The memory status register of the memory controller **[manual]**
-/// (EK-OKS10-TM-002 5.7.8 and figure 5-30; M8618-0-MMC3, MMC4, MMC5, MMC8).
-/// The model has no memory errors, so HOLD, BAD DATA and REF ERR are 0.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct MemStatus {
-    /// PAR ERR: a write loads it from its bit.
-    pub par: bool,
-    /// MMC3 E131 loads ECC ON from the complement of bit 35 at each status
-    /// write, and at RESET.
-    pub ecc_off: bool,
-    /// The force check bits CP to C01 (MMC3 E144, E131). The model has no
-    /// check bits, so they have no effect (docs/emulator.md).
-    pub force: u8,
-    /// POWER FAILED (MMC5 E58): the power-up clears E58, which sets the
-    /// flag. A write with bit 12 set clears it **[its]** (ksdefs,
-    /// `%KEPWR` "[R/C]"; docs/discrepancies.md).
-    pub power_failed: bool,
-}
-
-impl Default for MemStatus {
-    /// The state at power on.
-    fn default() -> Self {
-        MemStatus {
-            par: false,
-            ecc_off: false,
-            force: 0,
-            power_failed: true,
-        }
-    }
-}
-
-impl MemStatus {
-    /// The bus RESET: STATUS LOAD EN with the data lines 0 (MMC3 E70):
-    /// ECC ON, no force bits. It clears PAR ERR **[manual]** (KS10
-    /// reference card, memory status register, bit 3). POWER FAILED stays.
-    fn reset(&mut self) {
-        *self = MemStatus {
-            power_failed: self.power_failed,
-            ..MemStatus::default()
-        };
-    }
-
-    /// A status read. ERR ADD LOAD loads the error address at each
-    /// command/address cycle while no error is held (MMC5 E48; MMCA E53;
-    /// MMC8 E100, E149, E135), so it has the address of this read. The
-    /// correction code is the syndrome of the last data strobe (MMC4
-    /// E104): 0 for a correct word **[manual]** (EK-OKS10-TM-002 page
-    /// 5-64: "all-zeros").
-    pub fn read(&self) -> u64 {
-        use devregs::memctl::status as s;
-        let bit = |on: bool, m: u64| if on { m } else { 0 };
-        bit(self.par, s::PAR)
-            | bit(!self.ecc_off, s::ENA)
-            | bit(self.power_failed, s::PWR)
-            | u64::from(devregs::memctl::STATUS)
-    }
-
-    /// A status write (figure 5-30).
-    pub fn write(&mut self, v: u64) {
-        use devregs::memctl::status as s;
-        self.par = v & s::PAR != 0;
-        self.ecc_off = v & s::OFF != 0;
-        self.force = ((v & s::FRC) >> s::FRC_LSB) as u8;
-        if v & s::PWR != 0 {
-            self.power_failed = false;
-        }
-    }
 }
 
 impl Default for Io {
@@ -196,7 +165,6 @@ impl Default for Io {
             chaos: Ch11::new(devregs::CHAOS, 0o177002),
             imp: Imp::new(devregs::IMP),
             events: Vec::new(),
-            memstat: MemStatus::default(),
         }
     }
 }
@@ -299,8 +267,8 @@ impl Io {
 
     /// An I/O read cycle of the processor. A byte read reads the word at
     /// the even address.
-    pub fn read_cycle(&mut self, a: u32, byte: bool, now: u64) -> Reply {
-        self.read(if byte { a & !1 } else { a }, now)
+    pub fn read_cycle(&mut self, mem: &Memory, a: u32, byte: bool, now: u64) -> Reply {
+        self.read(mem, if byte { a & !1 } else { a }, now)
     }
 
     /// An I/O write cycle of the processor. A byte write changes the byte
@@ -323,24 +291,25 @@ impl Io {
     }
 
     /// The bus RESET of the console (hcore.m80, MRINT): the adapters and
-    /// the devices return to their state at power on.
-    pub fn reset(&mut self) {
+    /// the devices return to their state at power on, and the memory
+    /// controller gets its reset.
+    pub fn reset(&mut self, mem: &mut Memory) {
+        mem.reset();
         self.uba = Default::default();
         self.disk.reset();
         self.dz.reset();
         self.chaos.reset();
         self.imp.reset();
         self.events.clear();
-        self.memstat.reset();
     }
 
     /// A read of I/O address `addr` (adapter in bits 14 to 17).
-    pub fn read(&mut self, addr: u32, now: u64) -> Reply {
+    pub fn read(&mut self, mem: &Memory, addr: u32, now: u64) -> Reply {
         let a = addr >> 18;
         let ub = addr & 0o777777;
         if a == 0 {
             return if ub == devregs::memctl::STATUS {
-                Reply::Value(self.memstat.read())
+                Reply::Value(mem.status().read())
             } else {
                 Reply::NoDevice
             };
@@ -384,7 +353,7 @@ impl Io {
         let ub = addr & 0o777777;
         if a == 0 {
             if ub == devregs::memctl::STATUS {
-                self.memstat.write(value);
+                mem.write_status(value);
                 return true;
             }
             return false;
@@ -414,6 +383,7 @@ impl Io {
                 uba, disk, events, ..
             } = self;
             disk.write(off, value as u16, mask, &uba[a as usize], mem, now, events);
+            self.note_bad_data(a as usize, mem);
             return true;
         }
         if let Some(off) = self.tape.offset(a, ub) {
@@ -421,6 +391,7 @@ impl Io {
                 uba, tape, events, ..
             } = self;
             tape.write(off, value as u16, mask, &uba[a as usize], mem, now, events);
+            self.note_bad_data(a as usize, mem);
             return true;
         }
         if let Some(off) = self.dz.offset(a, ub) {
@@ -438,6 +409,15 @@ impl Io {
         }
         self.uba[a as usize].status |= uba::sta::NXD;
         false
+    }
+
+    /// A DMA read of adapter `a` gave bad data: "bad mem data" in its
+    /// status register, until a write of 1 or INIT **[manual]** (MP00540
+    /// UBA4 rev C, E76, E85; ksdefs.194, `%UBBAD`).
+    fn note_bad_data(&mut self, a: usize, mem: &mut Memory) {
+        if mem.take_device_bad() {
+            self.uba[a].status |= uba::sta::BAD;
+        }
     }
 
     /// UBASTA as read: the latched bits, the request bits HIG and LOW.
@@ -509,6 +489,7 @@ impl Io {
                     let Io { uba, disk, .. } = self;
                     let a = disk.inst.adapter as usize;
                     disk.finish(unit, serial, &uba[a], mem);
+                    self.note_bad_data(a, mem);
                 }
                 Event::Dz => self.dz.tick(now, &mut self.events),
                 Event::Chaos => self.chaos.done(),
@@ -516,6 +497,7 @@ impl Io {
                     let Io { uba, tape, .. } = self;
                     let a = tape.inst.adapter as usize;
                     tape.finish(serial, &uba[a], mem);
+                    self.note_bad_data(a, mem);
                 }
                 Event::Rewind(n, serial) => {
                     let Io {
@@ -523,6 +505,7 @@ impl Io {
                     } = self;
                     let a = tape.inst.adapter as usize;
                     tape.rewound(n, serial, &uba[a], mem, now, events);
+                    self.note_bad_data(a, mem);
                 }
             }
         }
@@ -542,19 +525,68 @@ mod tests {
         let mut io = Io::default();
         let mut mem = Memory::new(16);
         let a = 0o100000;
-        let read = |io: &mut Io| match io.read(a, 0) {
+        let read = |io: &mut Io, mem: &Memory| match io.read(mem, a, 0) {
             Reply::Value(v) => format!("{v:o}"),
             _ => panic!(),
         };
-        assert_eq!(read(&mut io), "20040100000", "power on");
+        assert_eq!(read(&mut io, &mem), "20040100000", "power on");
         assert!(io.write(&mut mem, 0, a, 0o040_000_000_001, 0o177777));
-        assert_eq!(read(&mut io), "40040100000", "PAR ERR, ECC OFF");
-        io.reset();
-        assert_eq!(read(&mut io), "20040100000", "after RESET");
+        assert_eq!(read(&mut io, &mem), "40040100000", "PAR ERR, ECC OFF");
+        io.reset(&mut mem);
+        assert_eq!(read(&mut io, &mem), "20040100000", "after RESET");
         assert!(io.write(&mut mem, 0, a, 0o000_040_000_000, 0o177777));
-        assert_eq!(read(&mut io), "20000100000", "POWER FAIL cleared");
+        assert_eq!(read(&mut io, &mem), "20000100000", "POWER FAIL cleared");
         assert!(io.write(&mut mem, 0, a, 0o000_000_000_376, 0o177777));
-        assert_eq!(io.memstat.force, 0o177, "force bits");
+        assert_eq!(mem.status().force, 0o177, "force bits");
+    }
+
+    // A tape write from a word with two wrong bits: the adapter of the
+    // tape sets "bad mem data" (ksdefs.194, %UBBAD; MP00540 UBA4 rev C,
+    // E85), and a status write with the bit clears it.
+    #[test]
+    fn a_device_read_of_bad_data_sets_ubbad() {
+        use crate::devregs::tm03 as t;
+        let path = std::env::temp_dir().join(format!("ks10-unibus-bad-{}", std::process::id()));
+        std::fs::write(&path, []).unwrap();
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let mut io = Io::default();
+        let mut mem = Memory::new(0o2000);
+        io.tape.attach(0, f, false);
+        let d = devregs::TAPE;
+        let reg = |off: u32| (d.adapter << 18) | (d.base + off);
+        // Unibus page 1 to memory page 1: Unibus 4000 is word 1000.
+        io.write(
+            &mut mem,
+            0,
+            (d.adapter << 18) | (uba::PAGE + 1),
+            uba::page::W_VAL | 1,
+            0o177777,
+        );
+        mem.inject(0o1000, W36::wrap(3), 0);
+        for (off, v) in [
+            (t::WC, (-2i16) as u16),
+            (t::BA, 0o4000),
+            (t::FC, (-5i16) as u16),
+            (t::CS1, t::cs1_cmd::WRITE as u16),
+        ] {
+            io.write(&mut mem, 0, reg(off), u64::from(v), 0o177777);
+        }
+        io.run_events(&mut mem, 1_000_000);
+        let sta = (d.adapter << 18) | uba::STA;
+        let Reply::Value(v) = io.read(&mem, sta, 0) else {
+            panic!()
+        };
+        assert_ne!(v & uba::sta::BAD, 0);
+        io.write(&mut mem, 0, sta, uba::sta::BAD, 0o177777);
+        let Reply::Value(v) = io.read(&mem, sta, 0) else {
+            panic!()
+        };
+        assert_eq!(v & uba::sta::BAD, 0);
+        std::fs::remove_file(&path).unwrap();
     }
 
     // ksdefs.194, UBAPAG: written 2.6 valid, 2.7 fast, 2.2-1.1 the page;
@@ -571,7 +603,7 @@ mod tests {
             uba::page::W_VAL | uba::page::W_FST | 0o123,
             0o177777
         ));
-        let Reply::Value(v) = io.read(a, 0) else {
+        let Reply::Value(v) = io.read(&mem, a, 0) else {
             panic!()
         };
         assert_eq!(v, uba::page::R_VAL | uba::page::R_FST | (0o123 << 9));
@@ -591,12 +623,15 @@ mod tests {
         let a = (1 << 18) | uba::STA;
         io.uba[1].status = uba::sta::NXD;
         io.write(&mut mem, 0, a, uba::sta::NXD | 0o50, 0o177777);
-        let Reply::Value(v) = io.read(a, 0) else {
+        let Reply::Value(v) = io.read(&mem, a, 0) else {
             panic!()
         };
         assert_eq!(v, 0o50);
         // A reference to a missing Unibus address sets NXD.
-        assert!(matches!(io.read((1 << 18) | 0o760000, 0), Reply::NoDevice));
+        assert!(matches!(
+            io.read(&mem, (1 << 18) | 0o760000, 0),
+            Reply::NoDevice
+        ));
         assert_ne!(io.uba[1].status & uba::sta::NXD, 0);
     }
 }

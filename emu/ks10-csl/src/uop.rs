@@ -15,18 +15,23 @@ impl Ks10 for Machine {
 
     /// A memory that does not have the address does not answer: the rule
     /// of the model for its own cycles (`Machine::step`, NXM ERR;
-    /// EK-OKS10-TM-002 5.6.5).
+    /// EK-OKS10-TM-002 5.6.5). A word with a memory error stops the run:
+    /// the board has no model of BAD DATA and CORRECTED DATA.
     fn memory_read(&mut self, address: u32) -> Result<Reply, &'static str> {
-        Ok(self
-            .memory
-            .get(address as usize)
-            .map_or(Reply::None, Reply::Data))
+        let a = address as usize;
+        if a >= self.memory.len() {
+            return Ok(Reply::None);
+        }
+        if self.memory.stored(a).code() != 0 {
+            return Err("a memory read of the 8080: a word with a memory error");
+        }
+        Ok(Reply::Data(self.memory[a]))
     }
 
     /// A write to the memory of the model, as the devices write it: the
-    /// cache does not see it.
+    /// cache does not see it. The force check bits apply.
     fn memory_write(&mut self, address: u32, value: W36) -> Result<bool, &'static str> {
-        Ok(self.memory.set(address as usize, value))
+        Ok(self.memory.write(address as usize, value))
     }
 
     fn time(&self) -> Option<u64> {
@@ -39,7 +44,7 @@ impl Ks10 for Machine {
 
     fn io_read(&mut self, address: u32, byte: bool) -> Result<Reply, &'static str> {
         let now = self.now();
-        Ok(match self.io.read_cycle(address, byte, now) {
+        Ok(match self.io.read_cycle(&self.memory, address, byte, now) {
             IoReply::Value(v) => Reply::Data(W36::wrap(v)),
             IoReply::NoDevice => Reply::None,
         })

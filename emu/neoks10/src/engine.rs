@@ -80,6 +80,14 @@ pub enum Input {
         addr: u32,
         word: u64,
     },
+    /// Complement bits of a stored word (docs/memory-word.md, "Injection
+    /// of errors").
+    Inject {
+        space: Space,
+        addr: u32,
+        data: u64,
+        check: u8,
+    },
     Mark(String),
     /// A host connects to a DZ11 line (carrier on).
     DzConnect(usize),
@@ -569,6 +577,26 @@ impl Engine {
                 self.m.phys_write(p, W36::wrap(word))?;
                 Ok(format!("{p:o}/ {}", W36::wrap(word).halves_text()))
             }
+            Input::Inject {
+                space,
+                addr,
+                data,
+                check,
+            } => {
+                let p = self
+                    .physical(space, addr)?
+                    .ok_or("no access to this address")?;
+                let data = W36::new(data).ok_or("more than 36 data bits")?;
+                if !self.m.memory_mut().inject(p as usize, data, check) {
+                    return Err(format!("{p:o}: no such memory word"));
+                }
+                let s = self.m.memory().stored(p as usize);
+                Ok(format!(
+                    "{p:o}/ {}, correction code {:03o}",
+                    s.data.halves_text(),
+                    s.code()
+                ))
+            }
             Input::Mark(t) => Ok(format!("mark at {}: {t}", self.m.count())),
             Input::Cpu(kind) => {
                 if self.configured {
@@ -754,8 +782,14 @@ impl Engine {
         }) {
             return Err(format!("{}: a disk drive without an image", file.display()));
         }
-        self.m
-            .set_machine_state(&h.processor, &c.mem, c.console, c.io, h.running)?;
+        self.m.set_machine_state(
+            &h.processor,
+            &c.mem,
+            &c.controller,
+            c.console,
+            c.io,
+            h.running,
+        )?;
         self.images = Default::default();
         for (m, (path, f)) in files {
             match m.kind {
@@ -936,6 +970,12 @@ impl Engine {
                 unit: u,
             })),
             Command::MemExamine(space, a, b) => self.examine(space, a, b),
+            Command::MemInject(space, addr, data, check) => r(self.input(Input::Inject {
+                space,
+                addr,
+                data,
+                check: check as u8,
+            })),
             Command::MemDeposit(space, addr, word) => {
                 r(self.input(Input::Deposit { space, addr, word }))
             }
@@ -1085,17 +1125,29 @@ impl Engine {
                 Some(p) => (format!("{p:o}"), self.m.phys_read(p)),
                 None => ("-".into(), None),
             };
-            let wt = w.map_or("no access".to_string(), |w| w.halves_text());
+            let mut wt = w.map_or("no access".to_string(), |w| w.halves_text());
+            // A word whose check bits are not those of its data.
+            let code = p
+                .filter(|&p| w.is_some() && (p as usize) < self.m.memory().len())
+                .map(|p| self.m.memory().stored(p as usize).code())
+                .filter(|&c| c != 0 && !(space != Space::Phys && v < 0o20));
+            if let Some(c) = code {
+                wt += &format!("  correction code {c:03o}");
+            }
             if space == Space::Phys {
                 text += &format!("{v:06o}/ {wt}\n");
             } else {
                 text += &format!("{v:06o} ({shown})/ {wt}\n");
             }
-            words.push(json!({
+            let mut j = json!({
                 "addr": format!("{v:o}"),
                 "phys": shown,
                 "word": w.map(|w| format!("{:012o}", w.get())),
-            }));
+            });
+            if let Some(c) = code {
+                j["code"] = json!(format!("{c:03o}"));
+            }
+            words.push(j);
         }
         Reply::ok(text, json!({"words": words}))
     }
@@ -1929,7 +1981,7 @@ mod tests {
 
     fn state_hash(e: &Engine) -> u64 {
         let (p, mem, _, _) = e.m.machine_state().unwrap();
-        p.hash(mem)
+        p.hash(mem.data())
     }
 
     /// A run of the program of `record_and_replay` with a read-only tape
@@ -2186,6 +2238,45 @@ mod tests {
                 run_on(e, 1000);
             }
             assert_eq!(state_hash(&a), state_hash(&c), "{what}: after CO");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    // An injected memory error (docs/memory-word.md, "Injection of
+    // errors"): `mem examine` shows its correction code (data bits 34
+    // and 35: 065 XOR 066 = 003, EK-OKS10-TM-002 Table 5-5), and a
+    // checkpoint keeps the word and the memory status register for each
+    // processor.
+    #[test]
+    fn memory_errors_in_a_checkpoint() {
+        use cpu::Kind::{Soft, Uop};
+        for (from, to) in [(Soft, Soft), (Soft, Uop), (Uop, Soft), (Uop, Uop)] {
+            let what = format!("{} to {}", from.name(), to.name());
+            let dir = test_dir(&format!("ecc-{}-{}", from.name(), to.name()));
+            let mut a = Engine::new(options(None, None)).unwrap();
+            a.input(Input::Cpu(from)).unwrap();
+            let r = a
+                .input(Input::Inject {
+                    space: Space::Phys,
+                    addr: 0o1000,
+                    data: 3,
+                    check: 0,
+                })
+                .unwrap();
+            assert!(r.ends_with("correction code 003"), "{what}: {r}");
+            let r = cmd(&mut a, "mem examine 1000");
+            assert!(r.text.contains("correction code 003"), "{what}: {}", r.text);
+            assert_eq!(r.result["words"][0]["code"], "003", "{what}");
+            let r = cmd(&mut a, "mem examine 1001");
+            assert!(!r.text.contains("correction"), "{what}: {}", r.text);
+            a.m.memory_mut().write_status(0o052 << 1 | 1);
+            let file = dir.join("e.ckpt");
+            let r = cmd(&mut a, &format!("checkpoint save {}", file.display()));
+            assert!(r.ok, "{what}: {}", r.text);
+            let b = loaded_on(&file, to, None).unwrap();
+            assert_eq!(b.m.memory(), a.m.memory(), "{what}");
+            assert_eq!(b.m.memory().stored(0o1000).code(), 0o003, "{what}");
+            assert_eq!(b.m.memory().status().force, 0o052, "{what}");
             std::fs::remove_dir_all(&dir).unwrap();
         }
     }

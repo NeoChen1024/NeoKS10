@@ -13,7 +13,7 @@
 //! 1PROC-TRAP), then the instruction. A page failure delivers the page fail
 //! trap (itspag.98, PFTRAP).
 
-use ks10_machine::memory::Memory;
+use ks10_machine::memory::{Memory, Read};
 use pdp10::instructions::{self as ins, Class};
 use pdp10::{Half, W36};
 
@@ -278,7 +278,7 @@ impl Machine {
         self.hsb = W36::wrap(0o500);
         self.pxct = 0;
         self.oneproc = OneProc::Off;
-        self.io.reset();
+        self.io.reset(&mut self.mem);
     }
 
     /// The physical address of a word of the EPT: the EBR plus the
@@ -459,15 +459,52 @@ impl Machine {
         }
     }
 
-    /// A physical read; a nonexistent address is a hard page failure.
-    pub fn phys_read(&self, a: u32) -> Result<W36, Fault> {
-        self.mem.get(a as usize).ok_or(Fault::PageFail(W36::wrap(
-            pfw::NO_MEMORY | pfw::PHYSICAL | u64::from(a),
-        )))
+    /// A physical read; a nonexistent address or bad data is a hard page
+    /// failure.
+    pub fn phys_read(&mut self, a: u32) -> Result<W36, Fault> {
+        let hard = |e| Fault::PageFail(W36::wrap(e | pfw::PHYSICAL | u64::from(a)));
+        if a as usize >= self.mem.len() {
+            return Err(hard(pfw::NO_MEMORY));
+        }
+        if let Some(w) = self.mem.read_fast(a as usize) {
+            return Ok(w);
+        }
+        self.read_word(a as usize).map_err(|_| hard(pfw::BAD_DATA))
+    }
+
+    /// A read of word `p` of the memory through the memory controller
+    /// (docs/memory-word.md, "What the KS10 has"). Corrected data presets
+    /// APR flag 29 (MP00540 MMCA rev B1, E403; DPMB rev B, E147). Bad data
+    /// presets APR flag 28 (DPMC rev D, E10; DPMB E139) and gives a hard
+    /// page failure. The microcode stores `IO DATA` in AC block 7 word 0
+    /// (itspag, `PFD` code 3, `BADDATA`; ks10, `BADW0=160`): that word has
+    /// DBM 7 and the number field 0, so the data path stores 0, not the
+    /// bad word **[microcode]** **[manual]** (MP00540 DPM1, DPM2 rev B;
+    /// docs/discrepancies.md).
+    /// The callers take the fast path ([`Memory::read_fast`]) first.
+    #[cold]
+    #[inline(never)]
+    fn read_word(&mut self, p: usize) -> Result<W36, ()> {
+        match self.mem.read(p) {
+            Read::Good(w) => Ok(w),
+            Read::Corrected(w) => {
+                self.apr.flags |= flag::CORRECTED;
+                Ok(w)
+            }
+            Read::Bad(_) => {
+                self.apr.flags |= flag::BAD_MEMORY;
+                if self.cur_block == 7 {
+                    self.ac[0] = W36::ZERO;
+                } else {
+                    self.blocks[7][0] = W36::ZERO;
+                }
+                Err(())
+            }
+        }
     }
 
     pub fn phys_write(&mut self, a: u32, w: W36) -> Result<(), Fault> {
-        match self.mem.set(a as usize, w) {
+        match self.mem.write(a as usize, w) {
             true => Ok(()),
             false => Err(Fault::PageFail(W36::wrap(
                 pfw::NO_MEMORY | pfw::PHYSICAL | u64::from(a),
@@ -504,7 +541,11 @@ impl Machine {
         if self.debug.on && r != Ref::Fetch {
             self.debug.data_ref(p as u32, false);
         }
-        Ok(self.mem[p])
+        if let Some(w) = self.mem.read_fast(p) {
+            return Ok(w);
+        }
+        self.read_word(p)
+            .map_err(|()| Fault::PageFail(pager::fail_word(a, user, false, pfw::BAD_DATA)))
     }
 
     pub fn vwrite(&mut self, a: Half, w: W36, r: Ref) -> Result<(), Fault> {
@@ -518,7 +559,7 @@ impl Machine {
         if self.debug.on {
             self.debug.data_ref(p as u32, true);
         }
-        self.mem.set(p, w);
+        self.mem.write(p, w);
         Ok(())
     }
 
@@ -587,6 +628,15 @@ impl Machine {
         self.io.poll(self.count);
         if !self.io.events.is_empty() {
             self.io.run_events(&mut self.mem, self.count);
+            self.device_reads();
+        }
+    }
+
+    /// A device read with corrected data presets APR flag 29, as a read of
+    /// the processor does ([`ks10_machine::memory::Memory::take_device_corrected`]).
+    pub(crate) fn device_reads(&mut self) {
+        if self.mem.take_device_corrected() {
+            self.apr.flags |= flag::CORRECTED;
         }
     }
 
@@ -1319,6 +1369,81 @@ mod tests {
             assert_eq!(m.pc.get(), 0o1500);
             assert_eq!(m.apr.flags, flag::NO_MEMORY);
         }
+    }
+
+    // A read of a word with two wrong bits (EK-OKS10-TM-002 Table 5-6:
+    // bad data) is a hard failure (itspag, `PFD` code 3, `BADDATA`,
+    // `HARD`): the page fail word is 040000,,0 (4.6) with the user bit and
+    // the address of the VMA. APR flag 28 is RDAPR 1.8 (ksdefs). A
+    // read-pause-write (AOS) writes nothing (EK-OKS10-TM-002 5.7.6). The
+    // microcode-level model gives the same (ks10-core-uop/tests/ecc.rs).
+    #[test]
+    fn bad_data_page_fails() {
+        let two = W36::wrap(3 << 34);
+        for (op, user) in [(0o200, false), (0o350, false), (0o200, true)] {
+            let mut m = paged();
+            // Word 1 of each table maps ITS page 2 (4000-5777) to itself.
+            put(&mut m, 0o101, 0o600002_000000);
+            put(&mut m, 0o201, 0o600002_000000);
+            if user {
+                m.flags = Flags(Flags::USER);
+            }
+            let at = if user { 0o5000 } else { 0o1000 };
+            put(&mut m, at, op << 27 | 1 << 23 | 0o4000);
+            put(&mut m, 0o442, 0o1500);
+            put(&mut m, 0o4000, 0o123456_701234);
+            m.mem.inject(0o4000, two, 0);
+            m.blocks[7][0] = W36::ONES;
+            m.step().unwrap();
+            let want = if user {
+                0o440000_004000
+            } else {
+                0o040000_004000
+            };
+            assert_eq!(m.mem[0o440].get(), want, "{op:o}, user {user}");
+            // The PC of the instruction: 1000, also in user mode, where
+            // the user table maps page 0 to ITS page 2.
+            assert_eq!(m.mem[0o441].get() & 0o777777, 0o1000);
+            assert_eq!(m.pc.get(), 0o1500);
+            assert_eq!(m.apr.flags, flag::BAD_MEMORY);
+            assert_eq!(m.mem.stored(0o4000).code(), 0o003, "no write");
+            assert_eq!(m.blocks[7][0], W36::ZERO, "BADW0");
+            assert_eq!(m.mem.status().read() >> 34, 3, "HOLD, BAD DATA");
+        }
+    }
+
+    // The force check bits of the memory status register (I/O 100000,
+    // bits 28-34; EK-OKS10-TM-002 figure 5-30) complement the check bits
+    // of each write of the program (EK-0KS10-TM-001 page 5-56). Code 052
+    // is data bit 25 (Table 5-5), so the read complements it.
+    #[test]
+    fn force_check_bits_apply_to_the_writes_of_the_program() {
+        let mut m = paged();
+        put(&mut m, 0o101, 0o600002_000000);
+        put(&mut m, 0o1000, 0o713100_001300); // IOWR 2,1300
+        put(&mut m, 0o1001, 0o202040_004000); // MOVEM 1,4000
+        put(&mut m, 0o1300, 0o100000);
+        m.ac[1] = W36::wrap(0o123456_701234);
+        m.ac[2] = W36::wrap(0o052 << 1);
+        m.step().unwrap();
+        m.step().unwrap();
+        assert_eq!(m.mem.stored(0o4000).code(), 0o052);
+    }
+
+    // One wrong bit: the data is corrected, APR flag 29 (RDAPR 1.7) sets,
+    // and the instruction completes (EK-OKS10-TM-002 Table 5-6).
+    #[test]
+    fn corrected_data_sets_flag_29() {
+        let mut m = paged();
+        put(&mut m, 0o101, 0o600002_000000);
+        put(&mut m, 0o1000, 0o200040_004000); // MOVE 1,4000
+        put(&mut m, 0o4000, 0o123456_701234);
+        m.mem.inject(0o4000, W36::wrap(1 << 10), 0);
+        m.step().unwrap();
+        assert_eq!(m.ac[1].get(), 0o123456_701234);
+        assert_eq!(m.pc.get(), 0o1001);
+        assert_eq!(m.apr.flags, flag::CORRECTED);
+        assert_eq!(m.mem.status().read() >> 24 & 0o177, 0o052);
     }
 
     // PRM 2.9 (traps): with paging on, an overflow executes the

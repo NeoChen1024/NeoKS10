@@ -8,7 +8,7 @@
 use ks10_machine::INSTRUCTIONS_PER_MS;
 use ks10_machine::boot;
 use ks10_machine::console::Console as Cty;
-use ks10_machine::memory::Memory;
+use ks10_machine::memory::{Memory, Read};
 use ks10_machine::state::ProcState;
 use ks10_machine::unibus::{Io, Reply, level_bit};
 use pdp10::instructions as ins;
@@ -52,6 +52,10 @@ const CONSOLE_WAIT_CYCLES: u64 = 100_000;
 
 /// APR flag 27, NXM, in [`Machine::apr_flags`] (bit 0 is flag 31).
 const APR_NXM: u8 = 1 << (31 - 27);
+/// APR flag 28, bad memory data.
+const APR_BAD_DATA: u8 = 1 << (31 - 28);
+/// APR flag 29, corrected memory data.
+const APR_CORRECTED: u8 = 1 << (31 - 29);
 
 /// Why the machine stopped.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -239,7 +243,7 @@ struct IdleView {
     vma: (W36, VmaFlags, bool, u16),
     memory: (bool, Cycle, bool, W36, Pxct),
     latches: (bool, bool, bool, bool),
-    apr: (W36, u8, bool, W36),
+    apr: (W36, u8, bool, bool, W36),
     requests: (bool, u8),
     dp_bounds: Option<(W36, W36)>,
     csl: Csl,
@@ -322,6 +326,9 @@ pub struct Machine {
     /// NXM ERR (DPMC E10 R3): a memory cycle that no memory answered
     /// ([`Machine::nonexistent_memory`]).
     pub nxm_err: bool,
+    /// BAD DATA ERR (DPMC E10 R0): a memory cycle of the processor that
+    /// got BUS BAD DATA CYCLE ([`Machine::bad_data`]).
+    pub bad_data_err: bool,
     /// The DP word of the last `SPEC/LDPI` (DPEB E175, E126, E140). The
     /// registers hold the complement of DP.
     pub pi: W36,
@@ -592,6 +599,7 @@ impl Machine {
             apr_enables: pw,
             apr_flags: all(0o377),
             nxm_err: p,
+            bad_data_err: p,
             byte_loop: None,
             dp_bounds: None,
             byte_loop_alu: None,
@@ -917,7 +925,13 @@ impl Machine {
                 self.one_ms,
                 self.one_ms_sync,
             ),
-            apr: (self.apr_enables, self.apr_flags, self.nxm_err, self.pi),
+            apr: (
+                self.apr_enables,
+                self.apr_flags,
+                self.nxm_err,
+                self.bad_data_err,
+                self.pi,
+            ),
             requests: (self.interrupt_req, self.bus_requests),
             dp_bounds: self.dp_bounds,
             csl: self.csl,
@@ -1193,6 +1207,27 @@ impl Machine {
             self.nonexistent_memory(mw);
             return Ok(());
         }
+        // A read through the memory controller (docs/memory-word.md).
+        // Corrected data presets APR flag 29 for one clock (MP00540 MMCA
+        // rev B1, E403; DPMB rev B, E147).
+        let read = if bus_cycle && !io_cycle && self.cycle.read {
+            match self.memory.read(address) {
+                Read::Good(w) => Some(w),
+                Read::Corrected(w) => {
+                    self.apr_flags |= APR_CORRECTED;
+                    Some(w)
+                }
+                Read::Bad(w) => {
+                    if spec_en & 1 != 0 && spec_low == 5 {
+                        return Err(self.unmodelled("page fail in a word with SPEC/NICOND"));
+                    }
+                    self.bad_data(mw, w);
+                    return Ok(());
+                }
+            }
+        } else {
+            None
+        };
         // The memory references for the stops of the operator: a cycle of
         // the program to memory, also with a cache hit, not one that the
         // microcode makes with VMA PHYSICAL (the page tables, the vectors).
@@ -1202,10 +1237,9 @@ impl Machine {
         // A read gives MB on DBM MEM. For an AC reference, FORCE RAMFILE
         // makes the DBus take the RAM file (DPM5 E14, DPE3 E70).
         if bus_cycle && self.cycle.read {
-            self.mb = if io_cycle {
-                self.io_read_data()?
-            } else {
-                self.memory[address]
+            self.mb = match read {
+                Some(w) => w,
+                None => self.io_read_data()?,
             };
         }
         // DPM5 E14: FORCE RAMFILE for an AC reference or a cache hit.
@@ -1339,11 +1373,9 @@ impl Machine {
                 io_written = self
                     .io
                     .write_cycle(&mut self.memory, now, a, dp.get(), byte);
-                if self.io.memstat.force != 0 {
-                    return Err(self.unmodelled("force check bits: the model has no check bits"));
-                }
+                self.device_reads();
             } else {
-                self.memory.set(address, dp);
+                self.memory.write(address, dp);
                 self.writes += 1;
                 self.write_hash = record::hash_write(self.write_hash, address as u64, dp);
             }
@@ -1399,8 +1431,10 @@ impl Machine {
             let start = mem_en && !rpw && (self.cycle.read || self.cycle.write);
             self.memory_cycle = start;
             started = start;
-            // CLEAR MEM CYCLE (DPM5 E54) ends the hold of NXM ERR (DPMC E4).
+            // CLEAR MEM CYCLE (DPM5 E54) ends the hold of NXM ERR and BAD
+            // DATA ERR (DPMC E4).
             self.nxm_err = false;
+            self.bad_data_err = false;
             self.int_latched = self.interrupt_req;
             self.one_ms_latched = self.one_ms_sync;
         }
@@ -1754,13 +1788,16 @@ impl Machine {
     /// (DPM6 E16, latched at MEM WAIT) in a memory cycle that is virtual
     /// and not a write, or NXM ERR, or BAD DATA EN. Both inputs of the E9
     /// gate of NXM ERR are NXM ERR H, so a physical reference and a write
-    /// fail too. The model has no parity, so BAD DATA EN is 0.
+    /// fail too. BAD DATA EN is the input of BAD DATA ERR (DPMC E4, E23):
+    /// 1 while BAD DATA ERR holds, and in the word that gets the bad data
+    /// ([`Machine::bad_data`]).
     fn int_or_err(&self) -> bool {
         (self.memory_cycle
             && !self.vma_flags.physical
             && !self.cycle.write
             && (self.int_latched || self.one_ms_latched))
             || self.nxm_err
+            || self.bad_data_err
     }
 
     /// A memory cycle that no memory answers **[manual]**
@@ -1777,6 +1814,20 @@ impl Machine {
     fn nonexistent_memory(&mut self, mw: Microword) {
         self.nxm_err = true;
         self.apr_flags |= APR_NXM;
+        self.page_fail(mw);
+    }
+
+    /// A read of the processor that got BUS BAD DATA CYCLE **[manual]**
+    /// (M8621-0-DPMC rev D, E37, E4, E10, E23). E4 gives BAD DATA EN from
+    /// BAD DATA in a BUS MEM CYCLE; E10 R0 loads it at T CLK J as BAD
+    /// DATA ERR, which holds until CLEAR MEM CYCLE, as NXM ERR does. BAD
+    /// DATA EN gives INT OR ERR (DPM6 E9), so the word that completes the
+    /// cycle page-fails. BAD DATA ERR presets APR flag 28 (DPMB rev B,
+    /// E139) and gives 1 in PF DISP 02 (DPM6 E115). MB takes the word.
+    fn bad_data(&mut self, mw: Microword, w: W36) {
+        self.mb = w;
+        self.bad_data_err = true;
+        self.apr_flags |= APR_BAD_DATA;
         self.page_fail(mw);
     }
 
@@ -1813,8 +1864,8 @@ impl Machine {
     /// nonexistent page, 13 exec/user mismatch, 10 read-only page, 11 the
     /// 1 ms timer). NXM ERR gives 1 in PF DISP 04 and BAD DATA ERR gives
     /// 1 in PF DISP 02 (E115). With INT OR ERR, PAGING OK is 0 and E116
-    /// is off, so NXM alone gives code 5 (itspag, `PFD`: "(5) NXM"). BAD
-    /// DATA ERR is 0: the model has no parity.
+    /// is off, so NXM alone gives code 5 (itspag, `PFD`: "(5) NXM"), and
+    /// BAD DATA ERR alone code 3 ("(3) Parity").
     fn pf_disp(&self) -> Result<u8, Stop> {
         let f = self.vma_flags;
         let int_or_err = self.int_or_err();
@@ -1839,7 +1890,7 @@ impl Machine {
         // E116 outputs A0–A2, active low; all 1 if disabled or no input.
         let a = !input.unwrap_or(0u8) & 7;
         let d01 = a & 1;
-        let d02 = u8::from(a & 2 == 0);
+        let d02 = u8::from(a & 2 == 0 || self.bad_data_err);
         let d04 = u8::from(a & 4 == 0 || self.nxm_err);
         let d10 = u8::from(!int_or_err);
         Ok(d10 << 3 | d04 << 2 | d02 << 1 | d01)
@@ -1956,6 +2007,9 @@ impl Machine {
             if self.nxm_err {
                 new |= APR_NXM;
             }
+            if self.bad_data_err {
+                new |= APR_BAD_DATA;
+            }
             self.apr_flags = new;
         }
         if en & 1 != 0 {
@@ -2029,6 +2083,17 @@ impl Machine {
         self.io.poll(now);
         if !self.io.events.is_empty() {
             self.io.run_events(&mut self.memory, now);
+            self.device_reads();
+        }
+    }
+
+    /// A device read with corrected data presets APR flag 29: MMCA
+    /// CORRECTED DATA has no gate for the cycles of the processor
+    /// (MP00540 MMCA rev B1, E403; DPMB rev B, E147) **[estimate]**
+    /// (docs/memory-word.md, open item 2).
+    fn device_reads(&mut self) {
+        if self.memory.take_device_corrected() {
+            self.apr_flags |= APR_CORRECTED;
         }
     }
 
@@ -2330,7 +2395,7 @@ impl Machine {
         }
         if ctl == 0 {
             if a == ks10_machine::devregs::memctl::STATUS {
-                let v = self.io.memstat.read();
+                let v = self.memory.status().read();
                 self.bus.reply = Some(W36::wrap(v));
                 self.bus.data_in = Some((MEMORY_STATUS_CYCLES, true));
                 return Ok(());
@@ -2349,7 +2414,7 @@ impl Machine {
         // DATA CYCLE (EK-OKS10-TM-002 5.3.6, 5.9.5). For an address with
         // no device the adapter does not answer (docs/unknowns.md).
         let now = self.now();
-        if let Reply::Value(v) = self.io.read_cycle(a, f.io_byte, now) {
+        if let Reply::Value(v) = self.io.read_cycle(&self.memory, a, f.io_byte, now) {
             self.answer(v, UBA_BUSY_CYCLES, true);
         }
         Ok(())
@@ -2512,7 +2577,7 @@ impl Machine {
     /// The bus RESET of the console (register 100 bit 7): the Unibus
     /// adapters and the bus state.
     pub fn bus_reset(&mut self) {
-        self.io.reset();
+        self.io.reset(&mut self.memory);
         self.bus = Bus::default();
     }
 
@@ -2522,6 +2587,7 @@ impl Machine {
     pub fn dp_reset(&mut self) {
         self.apr_flags = 0;
         self.nxm_err = false;
+        self.bad_data_err = false;
     }
 
     /// CRA/M RESET (register 204 bit 0) clears the microinstruction
@@ -2842,6 +2908,23 @@ mod tests {
             m.nxm_err = nxm;
             m.step().unwrap();
             assert_eq!(m.apr_flags, want, "NXM ERR {nxm}");
+        }
+    }
+
+    #[test]
+    fn bad_data_err_holds_apr_flag_28() {
+        // The same for flag 28 and BAD DATA ERR (DPMB E139; DPMC E10).
+        for (bad, want) in [(true, APR_BAD_DATA), (false, 0)] {
+            let mut cram = vec![Microword::from_bits(0); CRAM_WORDS];
+            cram[0] = Microword::from_bits(0)
+                .with(u::SPEC, 0o23)
+                .with(u::DISP, 0o70)
+                .with(u::J, 1);
+            let mut m = Machine::new(cram, vec![0; DROM_WORDS], W40::ZERO);
+            m.apr_flags = APR_BAD_DATA;
+            m.bad_data_err = bad;
+            m.step().unwrap();
+            assert_eq!(m.apr_flags, want, "BAD DATA ERR {bad}");
         }
     }
 
