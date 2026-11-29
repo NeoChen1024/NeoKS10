@@ -15,6 +15,13 @@
 //! not count it as a pass or a failure. A halt, an error message or a
 //! wrong pass count fails the test. The test needs `KS10_DIAG_DIR` (the
 //! .SAV files, `make diag`).
+//!
+//! The same programs also run on DEC microcode in the control RAM
+//! (docs/microcode-model.md, "DEC microcode"): V117 from the RAM file of
+//! the diagnostic tape, and V130 from its listing (`KS10_UCODE_V130`).
+//! With the DEC microcode, SUBSM gets the left half switches 0: paging
+//! and traps are on, as on a DEC system, and DSKCG, DSKEA and DSKEC run
+//! to the end of a pass.
 
 mod common;
 
@@ -22,6 +29,7 @@ use std::path::Path;
 
 use common::{FILLS, label, machine, symbol};
 use ks10_core_uop::alu;
+use ks10_core_uop::cram::{self, Microword};
 use ks10_core_uop::machine::Machine;
 use ks10_machine::boot::Processor;
 use ks10_machine::console::Script;
@@ -53,7 +61,7 @@ enum End {
 /// instructions. The console script runs between instructions.
 fn run(
     m: &mut Machine,
-    haltlp: u16,
+    haltlp: Option<u16>,
     limit: u64,
     script: &mut Script,
     mut done: impl FnMut(&Machine) -> bool,
@@ -69,7 +77,7 @@ fn run(
                 return End::Limit;
             }
             script.tick(m.now(), &mut m.cty);
-        } else if m.upc == haltlp && m.csl.halt_loop {
+        } else if m.csl.halt_loop && haltlp.map_or(!m.csl.cont, |h| m.upc == h) {
             return End::Halt {
                 code: m.memory[0].get(),
                 pc: m.memory[1].get() & 0o777777,
@@ -83,10 +91,22 @@ fn run(
     }
 }
 
+/// The microcode in the control RAM.
+#[derive(Clone, Copy)]
+enum Ucode<'a> {
+    /// The ITS microcode of `ucode`.
+    Its,
+    /// A DEC microcode.
+    Dec(&'a [Microword]),
+}
+
 /// A model after the power-up sequence and the master reset, with the
 /// programs loaded and started at 30000.
-fn started(d: &Path, programs: &[&str]) -> Machine {
-    let mut m = machine(FILLS[0]);
+fn started(u: Ucode, d: &Path, programs: &[&str]) -> Machine {
+    let mut m = match u {
+        Ucode::Its => machine(FILLS[0]),
+        Ucode::Dec(c) => Machine::with_microcode(c.to_vec(), FILLS[0]),
+    };
     m.master_reset();
     for p in programs {
         load(&mut m, d, p);
@@ -95,13 +115,26 @@ fn started(d: &Path, programs: &[&str]) -> Machine {
     m
 }
 
-fn one(d: &Path, name: &str, how: &How, rh: &str, iterations: u64) -> Result<String, String> {
-    let haltlp = label("HALTLP");
+fn one(
+    u: Ucode,
+    d: &Path,
+    name: &str,
+    how: &How,
+    rh: &str,
+    iterations: u64,
+) -> Result<String, String> {
+    // The halt loop of the ITS microcode. With another microcode: HALT
+    // LOOP, which the microcode sets in its halt loop, after it cleared
+    // CONTINUE: just after CO, HALT LOOP is still set.
+    let haltlp = match u {
+        Ucode::Its => Some(label("HALTLP")),
+        Ucode::Dec(_) => None,
+    };
     let lower = name.to_lowercase();
     match how {
         How::Skip(why) => Ok(format!("{name}: not run, it tests {why}")),
         How::Alone => {
-            let mut m = started(d, &[&lower]);
+            let mut m = started(u, d, &[&lower]);
             let pascnt = |m: &Machine| m.memory[0o30047];
             let end = run(&mut m, haltlp, 200_000_000, &mut Script::default(), |m| {
                 pascnt(m).get() >= iterations && !pascnt(m).bit(0)
@@ -119,7 +152,7 @@ fn one(d: &Path, name: &str, how: &How, rh: &str, iterations: u64) -> Result<Str
             // The fixture and the end of `emu/ks10-core-soft/tests/diag.rs`
             // (`How::Dskcg`): the ITS form of the UBR of SUBSM at 7103, and
             // the run ends at the first PAGSET (35223), after tests 1 to 8.
-            let mut m = started(d, &["subsm", &lower]);
+            let mut m = started(u, d, &["subsm", &lower]);
             m.memory.set(0o7103, pdp10::W36::wrap(0o100000_000000));
             let pc = symbol("A", "PC");
             let mut script = subsm_script("000100", rh);
@@ -140,7 +173,7 @@ fn one(d: &Path, name: &str, how: &How, rh: &str, iterations: u64) -> Result<Str
         }
         How::Subsm(lh) => {
             let want = format!("END PASS {iterations}.");
-            let mut m = started(d, &["subsm", &lower]);
+            let mut m = started(u, d, &["subsm", &lower]);
             let mut script = subsm_script(lh, rh);
             // The text comes one character at a time: look at the end.
             let end = run(&mut m, haltlp, 1_000_000_000, &mut script, |m| {
@@ -194,13 +227,16 @@ fn smcpu_run_file() {
             (n, h, rh, i)
         })
         .collect();
+    run_jobs(Ucode::Its, &d, &jobs);
+}
+
+/// Run the jobs, each in its own thread, print the results, and fail if
+/// a program failed.
+fn run_jobs(u: Ucode, d: &Path, jobs: &[(String, How, String, u64)]) {
     let results: Vec<Result<String, String>> = std::thread::scope(|s| {
         let hs: Vec<_> = jobs
             .iter()
-            .map(|(n, h, rh, i)| {
-                let d = &d;
-                s.spawn(move || one(d, n, h, rh, *i))
-            })
+            .map(|(n, h, rh, i)| s.spawn(move || one(u, d, n, h, rh, *i)))
             .collect();
         hs.into_iter()
             .map(|h| h.join().expect("a thread"))
@@ -221,4 +257,72 @@ fn smcpu_run_file() {
         }
     }
     assert!(failed.is_empty(), "{} programs failed", failed.len());
+}
+
+/// How a program of SMCPU.CMD runs on a DEC microcode: the first eight
+/// alone, the others under SUBSM with the left half switches 0 (paging
+/// and traps on). DSKEB tells cache hits from misses by time, as on the
+/// ITS microcode.
+fn how_dec(name: &str) -> Option<How> {
+    Some(match ks10_machine::diag::how(name, DSKEB)? {
+        How::Alone => How::Alone,
+        How::Skip(why) if name == "DSKEB" => How::Skip(why),
+        _ => How::Subsm("000000"),
+    })
+}
+
+/// SMCPU.CMD on a DEC microcode.
+fn smcpu_dec(what: &str, cram: Result<Vec<Microword>, String>) {
+    let Some(d) = dir() else {
+        println!("SKIPPED: diagnostics on {what}: KS10_DIAG_DIR is not set");
+        return;
+    };
+    let cram = match cram {
+        Ok(c) => c,
+        Err(e) => {
+            println!("SKIPPED: diagnostics on {what}: {e}");
+            return;
+        }
+    };
+    let jobs: Vec<(String, How, String, u64)> = run_file(&d)
+        .into_iter()
+        .map(|(n, rh, i)| {
+            let h = how_dec(&n)
+                .unwrap_or_else(|| panic!("{n}: a program of SMCPU.CMD without a decision"));
+            (n, h, rh, i)
+        })
+        .collect();
+    println!("{what}:");
+    run_jobs(Ucode::Dec(&cram), &d, &jobs);
+}
+
+/// The DEC microcode V117: KS10.RAM of the diagnostic tape. The file
+/// must have no entry with a bad parity bit or pad.
+#[test]
+fn smcpu_dec_v117() {
+    let cram = dir()
+        .ok_or_else(|| "KS10_DIAG_DIR is not set".to_string())
+        .and_then(|d| {
+            let p = d.join("diagnostics..ks10.ram");
+            std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))
+        })
+        .and_then(|bytes| {
+            let words = ks10_machine::sav::words(&bytes);
+            let bad = cram::ram_file_errors(&words);
+            assert!(bad.is_empty(), "KS10.RAM: entries with errors {bad:?}");
+            cram::cram_from_ram_file(&words).map_err(|e| format!("KS10.RAM: {e:?}"))
+        });
+    smcpu_dec("DEC microcode V117", cram);
+}
+
+/// The DEC microcode V130 from its listing KS10.MCR, which
+/// `KS10_UCODE_V130` names (KS10FPGA, `microcode/V130/ks10.mcr`). The RAM
+/// file next to it lost bit 35 of each word (docs/discrepancies.md).
+#[test]
+fn smcpu_dec_v130() {
+    let cram = std::env::var_os("KS10_UCODE_V130")
+        .ok_or_else(|| "KS10_UCODE_V130 is not set".to_string())
+        .and_then(|p| std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display())))
+        .and_then(|b| cram::cram_from_listing(&String::from_utf8_lossy(&b)));
+    smcpu_dec("DEC microcode V130", cram);
 }

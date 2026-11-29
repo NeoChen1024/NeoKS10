@@ -1464,7 +1464,8 @@ PENDING: it is neither a pass nor a failure.
   `emu/ks10-core-soft`, to the start of test 9 (035223). The model counts
   1 706 706 instructions and `emu/ks10-core-soft` 1 706 705. The model
   also counts the JRST with which the console starts the program.
-- Not run: DSKEA and DSKEC, for the reasons of `emu/ks10-core-soft`.
+- Not run: DSKEA and DSKEC, for the reasons of `emu/ks10-core-soft`. On
+  the DEC microcode they pass ("DEC microcode").
 - Not run: DSKEB. Its cache tests tell a hit from a miss by time: RDTIME
   before and after a page of JFCLs, against a threshold in ticks of the
   4 MHz clock (DSKEBM.MAC, `PHYCHK`, `CACCHK`). The time base of the
@@ -1472,6 +1473,104 @@ PENDING: it is neither a pass nor a failure.
   without hits. **[measured]** 2026-11-28: under SUBSM with the switches
   000100, the model fails the first cache test, "PHYSICAL EXEC CACHE
   CHECK, CACHE HITS WHEN MISSES EXPECTED".
+
+## DEC microcode
+
+Design decision 2026-11-29: the project does not exclude systems other
+than ITS. TOPS-10 and TOPS-20 run on the DEC microcode, so the model
+loads any microcode into the control RAM, as the 8080 does. The
+dispatch ROM stays: it is a ROM on the DPEA board, and the console does
+not load it. The 512 D words of the ITS listing 262 and of the DEC
+listings V117 and V130 are the same **[measured]** (2026-11-29, a
+comparison of the D lines of the three listings).
+
+A DEC microcode is also a test of the data path. The DEC diagnostics
+were written for it, so all of SMCPU.CMD applies: the paging tests
+DSKEA and DSKEC, and DSKCG test 9. These programs use parts of the data
+path that the ITS microcode uses in another way, for example the page
+table with the KI and KL paging of the DEC microcode.
+
+### Load
+
+- `Machine::with_microcode` makes a model with a given control RAM.
+  `Machine::load_cram` loads a control RAM into a running model, as
+  MEM2CRAM does (cmds.m80): the 8080 then starts the microcode again
+  (BT.GO, SM1).
+- The 8080 sends the eight 12-bit segments of each RAM file entry and
+  does not look at the parity bits or the pads **[its]** (cmds.m80,
+  MEM2CRAM, BBLOOP). `cram::cram_from_ram_file_unchecked` does the same.
+  `cram::ram_file_errors` lists the entries with a bad parity bit or pad.
+- `cram::cram_from_listing` takes the U lines of a MICRO listing. The
+  ITS listing `MCR 262` and the DEC listings `KS10.MCR` have the same
+  format.
+
+### The microcodes
+
+| Version | File | Source |
+|---|---|---|
+| V117, 12 January 1979 | `KS10.RAM` and `KS10.MCR` (same tape as the diagnostics) | `ks_diag_gs.tap.bz2` (`third-party.lock`), files `diagnostics..ks10.*` |
+| V130, 7 January 1986 | `ks10.mcr` | KS10FPGA, `microcode/V130/`, commit 5090e7a1 |
+
+**[measured]** 2026-11-29:
+
+- The 2010 (decimal) U words of the V117 listing agree with `KS10.RAM` in
+  all bits, with the layout and the parity of `.RAMFILE` of the ITS
+  microcode. The file has no entry with a bad parity bit or pad. Thus the
+  RAM file layout of the DEC microcode V117 is that of the ITS microcode.
+- The RAM file of V130 in KS10FPGA lost bit 35 of each word
+  ([`discrepancies.md`](discrepancies.md)). The tests take V130 from its
+  listing.
+- In both listings, the 2901 register `PC` is 1, as in the ITS
+  microcode (`KS10.ULD`, `FIELD A`, `PC=1`) **[microcode]**. The model
+  reads the PC of a record there.
+
+### Functions for the ITS microcode only
+
+`Machine::its_microcode` is true if each control RAM word is the word of
+`ucode`. The model keeps a count of the words that differ, at each CRAM
+write. These functions need the ITS microcode:
+
+- The processor state of a checkpoint (`processor_state`,
+  `set_processor_state`). `spec/state.toml` gives the places where the
+  ITS microcode keeps the state. With another microcode, both functions
+  give an error.
+- The passes of the ITS idle loop at once (`step_idle`). With another
+  microcode, `step_idle` does one instruction.
+
+### DEC diagnostics on the DEC microcode
+
+`emu/ks10-core-uop/tests/diag.rs` runs SMCPU.CMD on V117 and on V130, with
+the pass criteria of "DEC diagnostics on the model". The differences:
+
+- SUBSM gets the left half switches 0. Paging and traps are on, as on a
+  DEC system (`DSKAM.TXT`, section 4.0).
+- DSKCG, DSKEA and DSKEC run under SUBSM to the end of a pass. DSKCG
+  needs no fixture.
+- A halt is HALT LOOP after the microcode cleared CONTINUE: the tag
+  `HALTLP` is a symbol of the ITS microcode.
+- DSKEB is not run, for the reason of "DEC diagnostics on the model".
+
+**[measured]** 2026-11-29, instructions to the pass criterion:
+
+| Program | V117 | V130 |
+|---|---|---|
+| DSKAA to DSKAG (64 passes) | 34763 to 121483 | 34763 to 121483 |
+| DSKAH (8 passes) | 223427 | 223907 |
+| DSKAI to DSKAM, DSKCA to DSKCE (`END PASS 64.`) | 2150537 to 2382973 | 2256509 to 2489014 |
+| DSKCF (`END PASS 64.`) | 5334073 | 5583948 |
+| DSKCG (`END PASS 64.`) | 24842132 | 25144333 |
+| DSKBA (`END PASS 1.`) | 10350184 | 10551937 |
+| DSKEA (`END PASS 1.`) | 4083055 | 4304369 |
+| DSKEC (`END PASS 1.`) | 1232824 | 1340909 |
+
+All 23 programs pass on both microcodes. Tests of the test, 2026-11-29:
+
+- Without the page fail of a write test to a page that is not writable
+  (`Machine::page_fails`, DPM6 E41), DSKEC printed an error message on
+  V117. With the same change, all programs of the ITS microcode passed:
+  with `INHPAG`, they do not use paging.
+- With the V130 RAM file of KS10FPGA (bit 35 lost), DSKAA to DSKAH stop
+  at the second instruction.
 
 ## Field tables
 

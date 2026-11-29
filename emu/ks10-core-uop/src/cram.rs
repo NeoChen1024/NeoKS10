@@ -223,10 +223,190 @@ pub fn cram_from_ram_file(words: &[W36]) -> Result<Vec<Microword>, RamFileError>
         .collect()
 }
 
+/// The microword that the 8080 puts into the control RAM from a RAM file
+/// entry: the eight segments of MEM2CRAM. The 8080 does not look at the
+/// pads or the parity bits **[its]** (cmds.m80, MEM2CRAM, BBLOOP), so this
+/// function does not check them; [`ram_file_errors`] does.
+pub fn ram_entry_microword(words: [W36; 3]) -> Microword {
+    entry_fields(entry_bits(words))
+}
+
+/// The control RAM that the 8080 loads from a RAM file, with no check of
+/// the pads and the parity bits. The file must have at least three words
+/// for each control RAM word: the loader stops at address 4000, and words
+/// after that are not read.
+pub fn cram_from_ram_file_unchecked(words: &[W36]) -> Result<Vec<Microword>, RamFileError> {
+    if words.len() < 3 * CRAM_WORDS {
+        return Err(RamFileError::Length(words.len()));
+    }
+    Ok(words[..3 * CRAM_WORDS]
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|w| ram_entry_microword(*w))
+        .collect())
+}
+
+/// The entries of a RAM file with a bad pad or a bad parity bit, with the
+/// address of each.
+pub fn ram_file_errors(words: &[W36]) -> Vec<(usize, RamError)> {
+    words
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .take(CRAM_WORDS)
+        .enumerate()
+        .filter_map(|(addr, w)| from_ram_entry(*w).err().map(|e| (addr, e)))
+        .collect()
+}
+
+/// The RAM file of a control RAM: three words for each control RAM word,
+/// with the parity bits of `.RAMFILE`.
+pub fn ram_file_of(cram: &[Microword]) -> Vec<W36> {
+    cram.iter().flat_map(|mw| to_ram_entry(*mw)).collect()
+}
+
+/// The control RAM of a MICRO listing. A line `U aaaa, ` followed by nine
+/// groups of four octal digits gives the 108 bits of the word at address
+/// aaaa **[microcode]** (micro, the listing format of the U lines; the same
+/// in the ITS listing `MCR 262` and in the DEC listings `KS10.MCR`). The
+/// other addresses have the word 0, as in the RAM file. A word with a bit
+/// outside the fields of the RAM file, an address that is not in the
+/// control RAM, or a second word for an address is an error.
+pub fn cram_from_listing(text: &str) -> Result<Vec<Microword>, String> {
+    let mut cram = vec![Microword::default(); CRAM_WORDS];
+    let mut seen = vec![false; CRAM_WORDS];
+    let mut words = 0;
+    for (n, line) in text.lines().enumerate() {
+        let Some(rest) = line.strip_prefix("U ") else {
+            continue;
+        };
+        // The cross reference has lines "U aaaa<TAB>..." without a comma.
+        let Some((addr, tail)) = rest.split_once(", ") else {
+            continue;
+        };
+        let line_no = n + 1;
+        let addr = usize::from_str_radix(addr, 8)
+            .map_err(|_| format!("line {line_no}: address \"{addr}\" is not octal"))?;
+        let groups: Vec<&str> = tail
+            .split(['\t', ' ', ';'])
+            .next()
+            .unwrap_or("")
+            .split(',')
+            .collect();
+        if groups.len() != 9
+            || groups
+                .iter()
+                .any(|g| g.len() != 4 || !g.bytes().all(|b| (b'0'..=b'7').contains(&b)))
+        {
+            return Err(format!(
+                "line {line_no}: nine groups of four octal digits expected"
+            ));
+        }
+        let bits = u128::from_str_radix(&groups.concat(), 8)
+            .map_err(|_| format!("line {line_no}: a bad word"))?;
+        if addr >= CRAM_WORDS {
+            return Err(format!(
+                "line {line_no}: address {addr:o} is not in the control RAM"
+            ));
+        }
+        if seen[addr] {
+            return Err(format!("line {line_no}: a second word for {addr:04o}"));
+        }
+        if bits & !ram_mask() != 0 {
+            return Err(format!(
+                "line {line_no}: word {addr:04o} has bits outside the fields of the RAM file"
+            ));
+        }
+        seen[addr] = true;
+        cram[addr] = Microword::from_bits(bits);
+        words += 1;
+    }
+    if words == 0 {
+        return Err("no U lines: not a MICRO listing".into());
+    }
+    Ok(cram)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fields::u;
+
+    /// The U line of a word, as MICRO writes it.
+    fn u_line(addr: usize, w: u128) -> String {
+        let digits = format!("{w:036o}");
+        let groups: Vec<&str> = (0..9).map(|k| &digits[4 * k..4 * k + 4]).collect();
+        format!("U {addr:04o}, {}\t; 1\tcomment", groups.join(","))
+    }
+
+    #[test]
+    fn a_listing_of_the_its_microcode_gives_its_control_ram() {
+        let mut text = String::from("; a header\n");
+        for &(a, w) in crate::ucode::CRAM {
+            text += &u_line(usize::from(a), w);
+            text += "\n";
+            // A line of the cross reference.
+            text += &format!("U {a:04o}\t\t2151:\t7947:\n");
+        }
+        let cram = cram_from_listing(&text).unwrap();
+        let mut want = vec![Microword::default(); CRAM_WORDS];
+        for &(a, w) in crate::ucode::CRAM {
+            want[usize::from(a)] = Microword::from_bits(w);
+        }
+        assert_eq!(cram, want);
+    }
+
+    #[test]
+    fn a_bad_listing_is_an_error() {
+        assert!(cram_from_listing("; nothing\n").is_err());
+        let one = u_line(5, 0);
+        assert!(
+            cram_from_listing(&format!("{one}\n{one}\n"))
+                .unwrap_err()
+                .contains("second")
+        );
+        assert!(
+            cram_from_listing(&u_line(0o4000, 0))
+                .unwrap_err()
+                .contains("not in")
+        );
+        assert!(
+            cram_from_listing("U 0001, 0002,3771\n")
+                .unwrap_err()
+                .contains("nine")
+        );
+        let outside = !ram_mask() & MASK108;
+        if outside != 0 {
+            let bit = outside & outside.wrapping_neg();
+            assert!(
+                cram_from_listing(&u_line(1, bit))
+                    .unwrap_err()
+                    .contains("outside")
+            );
+        }
+    }
+
+    #[test]
+    fn the_unchecked_load_keeps_the_fields_and_drops_the_parity() {
+        let mw = Microword::from_bits(0o123456701234567012345670123456701234 & ram_mask());
+        let mut e = to_ram_entry(mw);
+        assert_eq!(ram_entry_microword(e), mw);
+        // A wrong bit 35 of the third word (the last bit of DISP_HIGH in
+        // the RAM file) changes the field and makes the parity wrong.
+        e[2] = W36::wrap(e[2].get() ^ 1);
+        assert_ne!(ram_entry_microword(e), mw);
+        let mut words = ram_file_of(&vec![Microword::default(); CRAM_WORDS]);
+        words[3 * 7..3 * 7 + 3].copy_from_slice(&e);
+        let errors = ram_file_errors(&words);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].0, 7);
+        assert_eq!(
+            cram_from_ram_file_unchecked(&words).unwrap()[7],
+            ram_entry_microword(e)
+        );
+        assert!(cram_from_ram_file_unchecked(&words[..30]).is_err());
+    }
 
     #[test]
     fn the_ram_file_layout_fills_108_bits_without_overlap() {

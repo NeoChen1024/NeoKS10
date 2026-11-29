@@ -424,6 +424,9 @@ pub struct Machine {
     at_boundary: bool,
     /// The 2901 register PC (ks10, `A/PC`) **[microcode]**.
     pc_register: usize,
+    /// The number of control RAM words that differ from the ITS microcode
+    /// ([`Machine::its_microcode`]).
+    its_mismatch: usize,
     /// The memory writes since the last record, and their hash.
     writes: u64,
     write_hash: u64,
@@ -523,6 +526,23 @@ impl Decoded {
     }
 }
 
+/// The control RAM of the ITS microcode (`ucode`): the U words, and 0 at
+/// the other addresses.
+fn its_cram() -> &'static [Microword] {
+    static CRAM: std::sync::OnceLock<Vec<Microword>> = std::sync::OnceLock::new();
+    CRAM.get_or_init(|| {
+        let mut cram = vec![Microword::from_bits(0); crate::cram::CRAM_WORDS];
+        for &(a, w) in crate::ucode::CRAM {
+            cram[usize::from(a)] = Microword::from_bits(w);
+        }
+        cram
+    })
+}
+
+/// The error of a function that needs the ITS microcode in the control
+/// RAM ([`Machine::its_microcode`]).
+const NOT_ITS: &str = "the control RAM does not have the ITS microcode: the processor state of a checkpoint is defined for the ITS microcode only (spec/state.toml)";
+
 /// The highest level (1 is the highest) of a 7-bit mask in which level n
 /// is bit 7 − n.
 fn highest_level(mask: u8) -> Option<u8> {
@@ -534,11 +554,49 @@ impl Machine {
     /// microcode (`ucode`, assembled by spec/micro.py). `fill` as in
     /// [`Machine::new`].
     pub fn its(fill: W40) -> Self {
-        let mut cram = vec![Microword::from_bits(0); crate::cram::CRAM_WORDS];
-        for &(a, w) in crate::ucode::CRAM {
-            cram[usize::from(a)] = Microword::from_bits(w);
-        }
+        Machine::new(its_cram().to_vec(), crate::ucode::DROM.to_vec(), fill)
+    }
+
+    /// The machine with the given control RAM, for example a DEC
+    /// microcode, and the dispatch ROM of the KS10. The console loads only
+    /// the control RAM (docs/microcode-model.md, "The dispatch ROM"); the
+    /// D words of the ITS listing 262 and of the DEC listings V117 and
+    /// V130 are the same **[measured]** (2026-11-29, a comparison of the D
+    /// lines of the three listings). `fill` as in [`Machine::new`].
+    pub fn with_microcode(cram: Vec<Microword>, fill: W40) -> Self {
         Machine::new(cram, crate::ucode::DROM.to_vec(), fill)
+    }
+
+    /// The control RAM has the ITS microcode of `ucode`. Functions that
+    /// read the state of the processor from the places where the ITS
+    /// microcode keeps it need this: the checkpoints
+    /// ([`Machine::processor_state`]) and the passes of the ITS idle loop
+    /// ([`Machine::step_idle`]).
+    pub fn its_microcode(&self) -> bool {
+        self.its_mismatch == 0
+    }
+
+    /// Put a control RAM word, and keep the decoded word and the count of
+    /// [`Machine::its_microcode`].
+    fn set_cram_word(&mut self, a: usize, mw: Microword) {
+        let its = its_cram()[a];
+        self.its_mismatch -= usize::from(self.cram[a] != its);
+        self.its_mismatch += usize::from(mw != its);
+        self.cram[a] = mw;
+        self.decoded[a] = Decoded::new(mw);
+    }
+
+    /// Load the whole control RAM, as the 8080 does with MEM2CRAM
+    /// (cmds.m80, MEM2CRAM): a CRAM address and eight CRAM writes for each
+    /// word, from address 0 to 3777. The 8080 does this before it starts
+    /// the microcode (BT.GO, SM1), so a caller does a master reset after
+    /// it.
+    pub fn load_cram(&mut self, cram: &[Microword]) {
+        assert_eq!(cram.len(), crate::cram::CRAM_WORDS);
+        for (a, mw) in cram.iter().enumerate() {
+            self.set_cram_word(a, *mw);
+        }
+        self.diag_address = 0o4000;
     }
 
     /// A machine with the given control RAM and dispatch ROM. `fill` is
@@ -583,6 +641,7 @@ impl Machine {
             io_byte: p,
             extended: p,
         };
+        let its_mismatch = cram.iter().zip(its_cram()).filter(|(a, b)| a != b).count();
         Machine {
             decoded: cram.iter().map(|&w| Decoded::new(w)).collect(),
             cram,
@@ -662,6 +721,7 @@ impl Machine {
             record_due: false,
             at_boundary: false,
             pc_register: crate::ucode::symbol("A", "PC").expect("the symbol A/PC") as usize,
+            its_mismatch,
             writes: 0,
             write_hash: record::HASH_START,
         }
@@ -901,7 +961,12 @@ impl Machine {
     /// an `AOJA` in an AC that jumps to itself and does not count in its
     /// own AC.
     fn idle_loop(&self) -> Option<usize> {
-        if !self.at_boundary || self.csl_model || self.flags.trap1 || self.flags.trap2 {
+        if !self.at_boundary
+            || self.csl_model
+            || self.flags.trap1
+            || self.flags.trap2
+            || !self.its_microcode()
+        {
             return None;
         }
         let pc = alu::word(self.alu.reg[self.pc_register]).field(18, 35) as usize;
@@ -2220,6 +2285,9 @@ impl Machine {
     /// before. In the halt loop the state is that of the halt: the 2901
     /// register PC holds the address at which CONT fetches (inout, CONT).
     pub fn processor_state(&self) -> Result<ProcState, String> {
+        if !self.its_microcode() {
+            return Err(NOT_ITS.into());
+        }
         if !self.at_boundary && !self.csl.halt_loop {
             return Err("the model is not at an instruction boundary".into());
         }
@@ -2280,6 +2348,9 @@ impl Machine {
     /// the console command CO then continues at PC (inout, CONT).
     pub fn set_processor_state(&mut self, s: &ProcState, running: bool) -> Result<(), String> {
         s.check()?;
+        if !self.its_microcode() {
+            return Err(NOT_ITS.into());
+        }
         if s.per_ms == 0 {
             return Err("per_ms: 0".into());
         }
@@ -2700,8 +2771,7 @@ impl Machine {
             return Err("a CRAM write without CRA/M RESET");
         }
         let a = usize::from(self.diag_address & 0o3777);
-        self.cram[a] = crate::cram::write_segment(self.cram[a], function, data);
-        self.decoded[a] = Decoded::new(self.cram[a]);
+        self.set_cram_word(a, crate::cram::write_segment(self.cram[a], function, data));
         Ok(())
     }
 
@@ -3162,6 +3232,40 @@ mod tests {
         m.cram_address_load(0o2345);
         m.step().unwrap();
         assert_eq!(m.upc, 0o2345);
+    }
+
+    #[test]
+    fn the_model_knows_when_the_control_ram_has_the_its_microcode() {
+        let mut m = Machine::its(W40::ZERO);
+        assert!(m.its_microcode());
+        let a = usize::from(crate::ucode::CRAM[5].0);
+        let old = m.cram()[a];
+        // A CRAM write that changes a word, then one that restores it.
+        let first = crate::cram::segment_first(0);
+        let piece = |mw: Microword| {
+            (crate::cram::to_ram_entry(mw)
+                .iter()
+                .fold(0u128, |acc, w| (acc << 36) | u128::from(w.get()))
+                >> (108 - first - 12)) as u16
+                & 0o7777
+        };
+        m.cram_address_load(a as u16);
+        m.cram_reset();
+        m.cram_write(0, piece(old) ^ 1).unwrap();
+        assert!(!m.its_microcode());
+        assert!(m.processor_state().unwrap_err().contains("ITS microcode"));
+        m.cram_write(0, piece(old)).unwrap();
+        assert_eq!(m.cram()[a], old);
+        assert!(m.its_microcode());
+        // A whole control RAM.
+        let mut other = m.cram().to_vec();
+        other[a] = Microword::from_bits(0);
+        m.load_cram(&other);
+        assert!(!m.its_microcode());
+        let mut d = Machine::with_microcode(other, W40::ZERO);
+        assert!(!d.its_microcode());
+        d.load_cram(Machine::its(W40::ZERO).cram());
+        assert!(d.its_microcode());
     }
 
     #[test]

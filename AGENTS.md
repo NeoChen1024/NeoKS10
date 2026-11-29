@@ -31,6 +31,10 @@ source.
    definitions of `ks10` and the DEC KS10 hardware documents (rank 3)
    give the data path. A model of the data path that runs the assembled
    microcode is the executable form of this rank.
+   If the control RAM has a DEC microcode, its listing (`KS10.MCR`) has
+   this rank for the steps of that microcode. It does not decide the
+   behaviour of the ITS microcode. A DEC microcode that runs on the model
+   tests the data path: an error there is an error of the data path.
 2. The expected values of the DEC KS10 diagnostics: recorded data of the
    machine. A value applies only if the ITS microcode takes the path of
    the DEC microcode, and only to the class of operands of the test.

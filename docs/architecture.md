@@ -20,9 +20,12 @@ program `neoks10`, which supplies the memory and all the devices.
 | Front panel | PL to HDMI | Lamps only. The PL makes the video signal. It has no switches and does not change the processor state |
 | Operation | PS, software | The operator console of `neoks10`: a command line, a configuration file, a control socket and scripts. Its escape character is Ctrl-]. The functions of the prompt `KS10>` of the 8080 program (`msg.m80`, `KSPRMT`) **[its]** are commands of the operator console |
 
-The processor implements the behaviour of the ITS microcode: ITS paging
-and the ITS I/O instructions. The paging of TOPS-10 and TOPS-20 is not a
-goal.
+The first core runs the ITS microcode: ITS paging and the ITS I/O
+instructions. Design decision 2026-11-29: systems other than ITS are not
+excluded. The KS10 data path runs any KS10 microcode. The
+microcode-level model already runs the DEC microcode, which TOPS-10 and
+TOPS-20 need ([`microcode-model.md`](microcode-model.md), "DEC
+microcode"). The software processor implements the ITS microcode only.
 
 The PS maps the guest memory without the CPU cache. Thus the PS and the PL
 see the same data without cache maintenance.
@@ -58,7 +61,7 @@ see the same data without cache maintenance.
 | Device register table | Data file | One definition of each I/O device register |
 | Register map | Data file | One definition of the PS/PL interface. A SystemVerilog package and Rust constants come from it |
 | Emulator | Rust | Console, devices, image formats, and the software processor |
-| Microcode-level model | Rust | `emu/ks10-core-uop`: the data path and the assembled ITS microcode ([`microcode-model.md`](microcode-model.md)). For tests, a model of the CSL board that runs the DEC console program (`emu/ks10-csl`; with `ks10-core-uop` it boots ITS from the disk to `IN OPERATION`) |
+| Microcode-level model | Rust | `emu/ks10-core-uop`: the data path and the assembled ITS microcode, or a DEC microcode that the console loads ([`microcode-model.md`](microcode-model.md)). For tests, a model of the CSL board that runs the DEC console program (`emu/ks10-csl`; with `ks10-core-uop` it boots ITS from the disk to `IN OPERATION`) |
 | Implementation differences | Data file | `spec/impldef.toml`: one case for each behaviour in which the implementations differ, with the choice of each core ([`impldef.md`](impldef.md)) |
 | Processor core | SystemVerilog | The KS10 data path. It is multi-cycle ([`pl-core.md`](pl-core.md)) |
 | Pipelined core | SystemVerilog | Later: a PDP-10 of its own design that runs ITS. It follows levels A and B of [`conformance.md`](conformance.md), not the microcode steps |
@@ -72,7 +75,9 @@ The microcode-level model and the first core follow one configuration of
 the machine:
 
 - The microcode is that of the ITS build, `KSHACK; MCR 262`
-  ([`microcode-model.md`](microcode-model.md)).
+  ([`microcode-model.md`](microcode-model.md)). The DEC microcodes V117
+  and V130 also run on the model. They test the data path with the DEC
+  diagnostics and do not define the behaviour of the target.
 - The data path follows the drawings of MP00540 (KS10 maintenance
   schematics, March 1981). MP00540 has two revisions of several sheets,
   for example DPM5, DPM6, DPMC, MMC5, DPE9 and CRA2. The code and the
@@ -127,7 +132,7 @@ project agree, that is not a proof that one of them is correct.
 | 1 | The Rust emulator with the software processor passes the diagnostics and boots ITS on a host computer | Done ([`emulator.md`](emulator.md), "Device model" and "Diagnostics") |
 | 2 | The same emulator runs on the PS of the board | It builds for the board and passes its tests in qemu-arm; no run on the board yet |
 | 3 | Measurements of the PS/PL memory path: latency of the HP ports, uncached mapping, write queue | The path is measured (Part B of [`mem-path-experiment.md`](mem-path-experiment.md)); the demand of the guest (Parts A and C) is open |
-| 4 | The microcode-level model, then the processor core, which agrees with it in co-simulation | The model runs the microcode that `spec/micro.py` assembles. It passes the DEC diagnostics that apply to the ITS microcode, and boots ITS to a login. It gives a record at each instruction, through a C interface for the co-simulation. The model of the 8080 boots ITS on it. Next: a record at each microcycle for the co-simulation, and the processor core ([`microcode-model.md`](microcode-model.md)). The design of the core and of its interface to `neoks10` is in [`pl-core.md`](pl-core.md). Step R1 is done: the data path and the microsequencer in `rtl/ks10/` agree with the model at each microcycle in the single-instruction programs |
+| 4 | The microcode-level model, then the processor core, which agrees with it in co-simulation | The model runs the microcode that `spec/micro.py` assembles. It passes the DEC diagnostics that apply to the ITS microcode, and boots ITS to a login. With the DEC microcode V117 or V130 in the control RAM, it passes all of SMCPU.CMD but the cache test DSKEB. It gives a record at each instruction, through a C interface for the co-simulation. The model of the 8080 boots ITS on it. Next: a record at each microcycle for the co-simulation, and the processor core ([`microcode-model.md`](microcode-model.md)). The design of the core and of its interface to `neoks10` is in [`pl-core.md`](pl-core.md). Step R1 is done: the data path and the microsequencer in `rtl/ks10/` agree with the model at each microcycle in the single-instruction programs |
 | 5 | The core runs on the board with the devices on the PS | Not started; the interface is designed ([`pl-core.md`](pl-core.md), "Interface to `neoks10`") |
 | 6 | Front panel on HDMI, Chaosnet, IMP interface | Not started |
 | 7 | The pipelined core ([`conformance.md`](conformance.md)) | Not started |

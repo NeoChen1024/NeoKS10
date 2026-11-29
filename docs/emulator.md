@@ -1264,7 +1264,9 @@ submodule update --init tools/tapeutils`). The files stay in
   bits 16 to 35 as the address, so the UPT is at 400000. The `DSKCG` test
   writes the ITS form, 100000,,0, into the literal at 7103.
 
-`make diag` leaves out the programs and tests that do not apply. For the
+`make diag` leaves out the programs and tests that do not apply. On the
+microcode-level model with a DEC microcode, all of them apply but DSKEB
+([`microcode-model.md`](microcode-model.md), "DEC microcode"). For the
 other programs, a difference that comes from the ITS microcode goes into
 `docs/discrepancies.md`, with the instruction and the two behaviours.
 

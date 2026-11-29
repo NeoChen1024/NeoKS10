@@ -11,7 +11,7 @@ NICE      ?= nice -n 19
 # The targets that need these give them to cargo themselves. Without this,
 # a variable on the command line reaches every recipe, and `cargo test` of
 # check-rust also runs the tests of the disk image.
-unexport KS10_ITS_DISK KS10_DIAG_DIR KS10_ORACLE KS10_ORACLE_KLH10
+unexport KS10_ITS_DISK KS10_DIAG_DIR KS10_ORACLE KS10_ORACLE_KLH10 KS10_UCODE_V130
 
 BUILD_DIR ?= build
 MEMPROBE_RTL = rtl/gen/regmap_pkg.sv rtl/memprobe/memprobe_sync.sv \
@@ -449,7 +449,9 @@ microcode-test: $(if $(KS10_ITS_DISK),$(MICROCODE_LISTING))
 # submodule tools/tapeutils of 3rdparty/its, pinned there) extracts the
 # files into the build output. The test emu/ks10-core-soft/tests/diag.rs runs the
 # programs of the run file SMCPU.CMD. emu/ks10-core-uop/tests/diag.rs runs
-# them on the microcode-level model.
+# them on the microcode-level model: with the ITS microcode, with the DEC
+# microcode V117 of the same tape, and with the DEC microcode V130 from its
+# listing in the submodule 3rdparty/KS10FPGA (SKIPPED without it).
 # The files are extracted again only if the tape is newer than the stamp.
 DIAG_DIR = $(abspath $(BUILD_DIR))/diag
 DIAG_TAPE = references/trailing-edge/tapes/ks_diag_gs.tap.bz2
@@ -470,8 +472,10 @@ diag-soft: $(DIAG_STAMP)
 	cd emu && KS10_DIAG_DIR=$(DIAG_DIR)/files $(NICE) $(CARGO) test --locked --release -p ks10-core-soft \
 	    --test diag -- --nocapture
 
+UCODE_V130 ?= $(abspath 3rdparty/KS10FPGA/microcode/V130/ks10.mcr)
 diag-uop: $(DIAG_STAMP)
-	cd emu && KS10_DIAG_DIR=$(DIAG_DIR)/files $(NICE) $(CARGO) test --locked --release -p ks10-core-uop \
+	cd emu && KS10_DIAG_DIR=$(DIAG_DIR)/files KS10_UCODE_V130=$(UCODE_V130) \
+	    $(NICE) $(CARGO) test --locked --release -p ks10-core-uop \
 	    --test diag -- --nocapture
 
 # The DEC 8080 console program for the model of the CSL board

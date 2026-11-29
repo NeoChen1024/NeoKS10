@@ -525,3 +525,26 @@ The project uses the drawing: a write to 114 or 115 clears NEXM.
 The model follows the program for a memory write: it accepts 362 and the
 same bits without MEM. An I/O write is 160, as in Table 5-10 (`DI`,
 `DIFLAG`).
+
+## The RAM file of the DEC microcode V130 in KS10FPGA
+
+- **[microcode]** The DEC listing V130 (`microcode/V130/ks10.mcr` of
+  KS10FPGA, commit 5090e7a1, header `KS10 MICROCODE V130, 7-JAN-86`): the
+  U lines give 2024 (decimal) control RAM words.
+- **[emulator]** The RAM file next to it (`microcode/V130/ks10.ram`, the
+  same commit): bit 35 of each 36-bit word is 0. The file keeps a word in
+  five bytes of seven bits, and the eighth bit of the fifth byte holds
+  bit 35 (`ks10_machine::sav::words`). No fifth byte of the file has that
+  bit set. `t10ki.ram` is the same.
+
+**[measured]** 2026-11-29: the RAM file entries made from the listing
+with the layout of `.RAMFILE` agree with the file in all bits but entry
+bits 71 and 107, the last bits of `NUM_HIGH` and `DISP_HIGH`. They differ
+in 1887 (decimal) entries, and those entries have a wrong parity bit. The
+RAM file `KS10.RAM` of the DEC microcode V117 on the diagnostic tape has
+the bit, and it agrees with its own listing in all bits. With the V130
+file in the control RAM, the model stops at the second instruction, at a
+dispatch that it does not have.
+
+The project uses the listing: the tests load V130 from `ks10.mcr`
+(`ks10_core_uop::cram::cram_from_listing`).

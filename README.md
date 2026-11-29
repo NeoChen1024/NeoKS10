@@ -26,7 +26,9 @@ The hardware does not exist yet. The software side works:
 
 - A model of the KS10 data path runs the ITS microcode. It passes the
   same diagnostics and boots ITS to a login
-  ([`docs/microcode-model.md`](docs/microcode-model.md)).
+  ([`docs/microcode-model.md`](docs/microcode-model.md)). It also runs
+  the DEC microcode and passes the DEC processor diagnostics on it, the
+  paging tests included. TOPS-10 and TOPS-20 are possible later goals.
 
 Next is the logic in the FPGA, which follows that model. Its first step
 runs: the data path and the microsequencer agree with the model at each
