@@ -258,9 +258,10 @@ fails.
   of the 8080, in tests. The core is multi-cycle. Do not add a pipeline to
   it. The pipelined core is a second core, after the first core runs ITS.
 - The first core keeps the structure of the microcode machine: the
-  registers and the functions that the microword fields name. A part gives
-  the results of the KS10 part only for the values that the assembled
-  microcode uses (`docs/pl-core.md`, decision 12). Do not copy the chips.
+  registers and the functions that the microword fields name. For each
+  microword that the model runs, it gives the results of the model; the
+  control RAM takes other versions of the microcode (`docs/pl-core.md`,
+  decisions 9 and 12). Do not copy the chips.
 - The co-simulation compares the first core with the microcode-level model
   at each microcycle. The core also gives a record at each completed
   instruction.

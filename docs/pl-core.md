@@ -181,9 +181,25 @@ Design decisions of 2026-11-29.
    8n, as a little-endian 64-bit value with the word in bits 35:0. The
    PL keeps a cache and a write queue. The PS reads and writes guest
    memory only while the core is stopped and the write queue is empty.
-9. **The control RAM and the dispatch ROM come in the bitstream.**
-   `make gen` writes their contents from `spec/micro.py`. The PS can
-   also write the control RAM while the core is stopped, for tests.
+9. **The PS loads the control RAM; the dispatch ROM is in the
+   bitstream.** The control RAM is a block RAM with a second port for
+   the PS. The PS writes whole microwords while the core is stopped
+   (the memory `CRAM` of the register block), from a RAM file or a
+   listing of MICRO, with the code of `ks10-core-uop` (`cram.rs`). The
+   bitstream has the ITS microcode as the initial contents of the
+   control RAM; `make gen` writes it from `spec/micro.py`. Reasons:
+   - The dispatch ROM is three ROM chips on the DPEA board, and the
+     console loads only the control RAM **[manual]** (EK-OKS10-TM-002
+     5.4.4.1, 5.4.6) **[its]** (cmds.m80, DMEM2CR). The D words of the
+     ITS listing 262 and of the DEC microcode 130 are the same
+     **[measured]** ([`microcode-model.md`](microcode-model.md), "The
+     dispatch ROM").
+   - Other versions of the microcode run on the same core: the DEC
+     microcode for the DEC diagnostics, and later versions of the ITS
+     microcode.
+   - The high-level console of the PS does the work of MEM2CRAM of the
+     8080, so the core does not need the diagnostic writes of 12 bits
+     (cmds.m80, MEM2CRAM).
 10. **The console registers are in the PL.** They are the inputs of the
     `Csl` structure of the model: RUN, CONTINUE, EXECUTE, TRAP EN, 1 MSEC
     EN, CACHE EN, the console instruction register and I/O DATA CYCLE.
@@ -219,25 +235,25 @@ Design decisions of 2026-11-29.
 12. **The structure of the microcode machine, not of the chips.** The
     core keeps the registers, the stores and the functions that the
     microword fields name, and the order of their effects in a
-    microcycle. A part must give the results of the KS10 part only for
-    the field values and the combinations that the assembled microcode
-    uses. It does not copy the chips, their internal signals, or their
-    results for other inputs. Reasons:
+    microcycle. For each microword that the model runs without a stop,
+    the core gives the results of the model. It does not copy the chips
+    or their internal signals. Where the model stops ("unmodelled"), the
+    result of the core is not defined. Reasons:
     - The comparison with the model is at the end of each microcycle, on
       the state that the microcode can see. The signals inside a chip
       are not in it.
-    - A structure for the FPGA gives shorter paths and less logic. Examples:
-      one 40-bit adder in place of ten 2901 slices, one wide multiplexer in
-      place of a chain of 74-series parts, block RAM in place of
-      registers.
-    - The microcode is fixed. `make gen` writes, for each short field,
-      the set of values that the assembly uses
-      (`rtl/gen/ks10_ucode_pkg.sv`, `USED_*`). The logic can treat the
-      other values as "don't care", and an assertion of the simulation
-      finds a microword that has one.
-    Decisions 4 and 5 are cases of this decision. If the PS writes a
-    control RAM word with an unused value (decision 9), the result of the
-    core is not defined.
+    - A structure for the FPGA gives shorter paths and less logic.
+      Examples: one 40-bit adder in place of ten 2901 slices, one wide
+      multiplexer in place of a chain of 74-series parts, block RAM in
+      place of registers.
+    - The control RAM takes other versions of the microcode (decision
+      9), so the values that one assembly uses do not limit the core.
+      The sets `USED_*` of `rtl/gen/ks10_ucode_pkg.sv` describe the ITS
+      microcode only.
+    - The PS checks a microcode before it loads it: a scan for the field
+      values and combinations that the model does not cover. Such a word
+      gives a warning.
+    Decisions 4 and 5 are cases of this decision.
 13. **A microcycle is `CYCLE_CLOCKS` clocks, a parameter of the core.**
     The core uses 3 clocks (30 ns) in steps R1 to R3. Step R4 synthesizes
     the whole core with 2 clocks (20 ns) and keeps 2 if it meets timing.
@@ -266,9 +282,6 @@ Design decisions of 2026-11-29.
     no bypass is necessary, and the paths from MB keep the multicycle
     constraint. A write goes out in the last clock with DP of the word.
 16. **Values of decision 12 in step R1.**
-    - With `RAMADR` 7 and with `SPEC/FLAGS`, the core takes # in place of
-      DBM. Each such word of the microcode has `DBM/#` **[measured]**
-      (2026-11-29, a scan of `rtl/gen/ks10_cram.mem`).
     - A shift line of E603 that nothing drives takes a value. The model
       stops if a word reads such a line.
     - VMA, the APR enables and PI keep 36 bits, as in the model. The
@@ -276,7 +289,7 @@ Design decisions of 2026-11-29.
     - The I/O bus state stays at its power-on value 0, and the
       diagnostic address of the CRA is 0. Step R2 adds both.
     - A simulation output (`o_scope`) shows a microcycle that leaves the
-      scope of R1, or a field value that no word of the microcode has.
+      scope of R1.
 17. **The program flags have a test port.** The single-instruction
     programs set the flags between microcycles, as
     `emu/ks10-core-uop/tests/instructions.rs` does. Version 1 of the
@@ -654,6 +667,11 @@ Results for the design **[estimate]**:
 
 ## Step R1
 
+State (2026-11-29): the logic of step R1 has the control RAM as a ROM,
+takes # in place of DBM with `RAMADR` 7 and with `SPEC/FLAGS`, and
+reports field values outside the ITS microcode through `o_scope`. These
+three follow the old forms of decisions 9 and 12. Step R1b changes them.
+
 **[measured]** 2026-11-29: `make cosim`, Verilator 5.054,
 `tb/ks10/tb_ks10.cpp` against the model at the same commit.
 
@@ -721,6 +739,7 @@ the ITS boot of step R2 use them.
 | R0 | `make gen` writes the field package and the memory files. The I/O answer moves to `ks10-machine`. The C interface gets the microcycle functions | `make check`, `make microcode` |
 | R1a | The timing experiment: the longest path of "Microcycle" alone, synthesized for the `xc7z020clg400-1` | Timing report; the selection of a candidate |
 | R1 | The data path and the microsequencer without paging and I/O, on a memory of the testbench, with the parts of memory control, APR and PI that power-up uses. Done ("Step R1") | Co-simulation with the single-instruction programs |
+| R1b | The control RAM with the port of the PS (decision 9). The core follows the model for each microword that the model runs (decision 12): no shortcut from the values of the ITS microcode. A C interface function makes the model with a given control RAM. A co-simulation of random microwords, and of the ITS microcode loaded through the port | Co-simulation: the single-instruction programs after a load of the control RAM, and random microwords |
 | R2 | Memory control, page table, cache directory, APR, PI, the I/O mailbox, device time | Co-simulation with the diagnostics and the ITS boot |
 | R3 | The memory bridge with an AXI model of random latency | Co-simulation, formal proof of the order |
 | R4 | The register block, the top level, `make synth` at 100 MHz | Timing report, resource counts |
