@@ -1,0 +1,538 @@
+/* verilator lint_off PROCASSINIT */  // the power-on state is the initial values (ks10_core.sv)
+// The first core without AXI (docs/pl-core.md, "Parts of the core"), step
+// R1: the data path and the microsequencer, without paging and I/O, on a
+// memory port of the testbench. It runs the assembled ITS microcode
+// (rtl/gen/ks10_cram.mem, rtl/gen/ks10_drom.mem). The reference is the
+// microcode-level model emu/ks10-core-uop: tb/ks10 compares the two at the
+// end of each microcycle.
+//
+// FILL is the fill of the model (`Machine::new`): the 2901 registers, Q and
+// the RAM file take it, and the other state that no reset defines takes all
+// ones if it is not 0, else 0. The core has no reset: its power-on state is
+// the initial value of each register.
+//
+// The ports of the PS (the RAM file, the 2901 registers, the program flags,
+// the console register and the 1 ms tick) work only while `busy` is 0.
+module ks10_core
+  import ks10_ucode_pkg::*;
+  import ks10_core_pkg::*;
+#(
+    parameter logic [39:0] FILL = 40'h0,
+    parameter int CYCLE_CLOCKS = 3,
+    parameter string CRAM_FILE = "rtl/gen/ks10_cram.mem",
+    parameter string DROM_FILE = "rtl/gen/ks10_drom.mem"
+) (
+    input  logic         clk,
+    input  logic         step,
+    output logic         busy,
+    // The memory port of the testbench.
+    output logic         mem_req,
+    output logic         mem_we,
+    output logic [21:0]  mem_address,
+    output logic [35:0]  mem_wdata,
+    input  logic         mem_ack,
+    input  logic [35:0]  mem_rdata,
+    // The ports of the PS.
+    input  logic         ram_we,
+    input  logic [9:0]   ram_waddr,
+    input  logic [35:0]  ram_wdata,
+    input  logic         alu_we,
+    input  logic [4:0]   alu_index,
+    input  logic [39:0]  alu_wdata,
+    input  logic         flags_we,
+    input  logic [17:0]  flags_wdata,
+    input  logic         csl_we,
+    input  logic [6:0]   csl_wdata,
+    input  logic         tick,
+    // The state after the last microcycle, in the form of the fields of
+    // ks10_ucycle (spec/capi.toml), and the log of that microcycle.
+    output logic [63:0]  o_cycles,
+    output logic [63:0]  o_ticks,
+    output logic [63:0]  o_instructions,
+    output logic [11:0]  o_upc,
+    output logic [3:0]   o_sp,
+    output logic [11:0]  o_stack[16],
+    output logic [39:0]  o_r[16],
+    output logic [39:0]  o_q,
+    output logic [35:0]  o_dp = '0,
+    output logic [9:0]   o_sc,
+    output logic [9:0]   o_fe,
+    output logic [12:0]  o_ir,
+    output logic [4:0]   o_xr,
+    output logic [5:0]   o_blocks,
+    output logic [35:0]  o_vma,
+    output logic [8:0]   o_vma_flags,
+    output logic [4:0]   o_cycle,
+    output logic [35:0]  o_mb,
+    output logic [17:0]  o_flags,
+    output logic [35:0]  o_apr_enables,
+    output logic [7:0]   o_apr_flags,
+    output logic [35:0]  o_pi,
+    output logic [3:0]   o_writes = '0,
+    output logic [9:0]   o_ram_address = '0,
+    output logic [21:0]  o_mem_address = '0,
+    output logic [35:0]  o_ram_word = '0,
+    output logic [7:0]   o_csl,
+    output logic [27:0]  o_latches,
+    output logic [4:0]   o_e603,
+    // The microcycle left the scope of R1 (bit 0 paging, 1 I/O, 2 a
+    // nonexistent address, 3 the doorbell, 4 PF DISP with paging, 5 a field
+    // value that the microcode does not use).
+    output logic [5:0]   o_scope = '0
+);
+  localparam logic P = FILL != 40'h0;
+
+  // ---- The microword.
+  logic [107:0] mir;
+  logic [5:0] spec;
+  logic [2:0] spec_en, spec_low, dest, ramadr, dbm_sel;
+  logic [1:0] dbus_sel;
+  logic [17:0] num;
+  assign spec = u_spec(mir);
+  assign spec_en = spec[5:3];
+  assign spec_low = spec[2:0];
+  assign dest = u_dest(mir);
+  assign ramadr = u_ramadr(mir);
+  assign dbus_sel = u_dbus(mir);
+  assign dbm_sel = u_dbm(mir);
+  assign num = u_num(mir);
+
+  logic ir_load, xr_load, ac_blocks, pc_flags, ash_test, exp_test, nicond_word;
+  assign ir_load = spec_en[2] && spec_low == 3'd1;
+  assign xr_load = spec_en[1] && spec_low == 3'd1;
+  assign ac_blocks = spec_en[2] && spec_low == 3'd7;
+  assign pc_flags = spec_en[2] && spec_low == 3'd6;
+  assign ash_test = spec_en[2] && spec_low == 3'd4;
+  assign exp_test = spec_en[2] && spec_low == 3'd5;
+  assign nicond_word = spec_en[0] && spec_low == 3'd5;
+
+  // ---- The state of DPEA and DPE5: IR, AC, XR, the AC blocks.
+  logic [8:0] ir = {9{P}};
+  logic [3:0] ac = {4{P}}, xr = {4{P}};
+  logic indirect = P, xr_prev = P;
+  logic [2:0] cur_block = {3{P}}, prev_block = {3{P}};
+
+  // ---- The parts.
+  logic ce, page_fail, fe_sign, multi_shift_off, hold;
+  logic [9:0] sc, fe, scad_d, scad_l;
+  logic [39:0] f, y, d;
+  logic [35:0] a_word;
+  logic carry_out, carry_02, flag_qr_37;
+  logic [35:0] dp_d, dp_l, dbus_d, dbus_s, ram_rdata;
+  logic [9:0] ram_address;
+
+  assign fe_sign = fe[9];
+  // MULTI SHIFT (CSL5 E52): with FE SIGN 1 the CRA clock stops; with FE SIGN
+  // 0 the DPE/M clock is off.
+  assign hold = u_multi_shift(mir) & fe_sign;
+  assign multi_shift_off = u_multi_shift(mir) & ~fe_sign;
+
+  logic [35:0] dw;
+  logic [3:0] j_low, j_high, rom_a, rom_b;
+  logic a_eq_j;
+  logic [8:0] ir_next;
+  assign ir_next = ce && !page_fail && ir_load ? dbus_s[35:27] : ir;
+  ks10_drom #(
+      .DROM_FILE(DROM_FILE),
+      .IR_INIT  ({9{P}})
+  ) i_drom (
+      .clk,
+      .ce,
+      .ir_next,
+      .ac,
+      .dw,
+      .j_low,
+      .j_high,
+      .a_eq_j,
+      .rom_a,
+      .rom_b
+  );
+
+  // E603 and the 2901 registers.
+  logic [4:0] e603;
+  ks10_alu #(
+      .FILL(FILL)
+  ) i_alu (
+      .clk,
+      .ce,
+      .clock_en(~page_fail & ~multi_shift_off),
+      .ad(u_ad(mir)),
+      .rsrc(u_rsrc(mir)),
+      .dest,
+      .a(u_a(mir)),
+      .b(u_b(mir)),
+      .cry38(u_cry38(mir)),
+      .inhibit_18(spec_en[2] && spec_low == 3'd0),
+      .clkl(u_clkl(mir)),
+      .clkr(u_clkr(mir)),
+      .shstyle(spec_low),
+      .multi_prec(u_multi_prec(mir)),
+      .divide(u_divide(mir)),
+      .d,
+      .port_we(alu_we),
+      .port_index(alu_index),
+      .port_data(alu_wdata),
+      .f,
+      .y,
+      .a_word,
+      .carry_out,
+      .carry_02,
+      .flag_qr_37,
+      .r_out(o_r),
+      .q_out(o_q),
+      .e603_out(e603)
+  );
+
+  // DP before the clock: Y is the A register with DEST/A. In the other
+  // words that take D from DP, the model gives 0 for the bits of DP that
+  // depend on D (the byte loop of DBM), or F does not depend on D (decision
+  // 5 of docs/pl-core.md).
+  assign dp_d = dest == 3'd0 ? a_word : 36'h0;
+  assign dp_l = y[37:2];
+  assign d = d_input(dbus_d);
+
+  ks10_scad #(
+      .SC_INIT({10{P}}),
+      .FE_INIT({10{P}})
+  ) i_scad (
+      .clk,
+      .ce,
+      .clock_en(~page_fail & ~multi_shift_off),
+      .num,
+      .load_sc(u_loadsc(mir)),
+      .load_fe(u_loadfe(mir)),
+      .dp_d,
+      .dp_l,
+      .scad_d,
+      .scad_l,
+      .sc,
+      .fe
+  );
+
+  // Program flags.
+  logic [17:0] flags;
+  logic flag_user_next, flag_pcu_next;
+  logic jfcl_skip, flag_user, flag_pcu, flag_fpd, trap1, trap2;
+  ks10_flags #(
+      .FLAGS_INIT({18{P}})
+  ) i_flags (
+      .clk,
+      .ce,
+      .clock_en(~page_fail),
+      .pc_flags,
+      .ash_test,
+      .exp_test,
+      .num,
+      .ac,
+      .y,
+      .carry_out,
+      .scad_00_01(scad_l[9:8]),
+      .port_we(flags_we),
+      .port_data(flags_wdata),
+      .flags,
+      .jfcl_skip,
+      .user(flag_user),
+      .pcu(flag_pcu),
+      .fpd(flag_fpd),
+      .trap1,
+      .trap2,
+      .user_next(flag_user_next),
+      .pcu_next(flag_pcu_next)
+  );
+
+  // Memory control.
+  logic [35:0] vma, mb, vma_word;
+  logic [8:0] vma_flags;
+  logic [3:0] cycle;
+  logic memory_cycle, vma_previous, ac_ref, int_or_err, nxm_err, bad_data_err, mem_wait;
+  logic force_ramfile, ram_write, mem_read, mem_write, page_write, cache_write, previous_en;
+  logic int_latched, one_ms_latched, page_write_en, vma_sweep, pxct_on;
+  logic [3:0] pxct_bits;
+  logic scope_paging, scope_io, scope_nxm, mb_load;
+  logic interrupt_req, one_ms_sync, page_en, csl_execute;
+  ks10_mem #(
+      .P(P)
+  ) i_mem (
+      .clk,
+      .ce,
+      .mem(u_mem(mir)),
+      .num,
+      .spec_en(spec_en[1:0]),
+      .spec_low,
+      .drom_cond_func(d_cond_func(dw)),
+      .drom_vma(d_vma(dw)),
+      .drom_read(d_read(dw)),
+      .drom_test(d_test(dw)),
+      .drom_write(d_write(dw)),
+      .dp(dp_l),
+      .flag_user_next,
+      .flag_pcu_next,
+      .csl_execute,
+      .interrupt_req,
+      .one_ms_sync,
+      .page_en,
+      .fmwrite(u_fmwrite(mir)),
+      .mb_load,
+      .rdata(mem_rdata),
+      .vma,
+      .vma_flags,
+      .vma_previous,
+      .cycle,
+      .memory_cycle,
+      .mb,
+      .vma_word,
+      .ac_ref,
+      .int_or_err,
+      .nxm_err,
+      .bad_data_err,
+      .page_fail,
+      .mem_wait,
+      .force_ramfile,
+      .ram_write,
+      .mem_read,
+      .mem_write,
+      .address(mem_address),
+      .page_write,
+      .cache_write,
+      .previous_en,
+      .int_latched,
+      .one_ms_latched,
+      .page_write_en,
+      .vma_sweep,
+      .pxct_on,
+      .pxct_bits,
+      .scope_paging,
+      .scope_io,
+      .scope_nxm
+  );
+  assign mem_wdata = dp_l;
+
+  // APR, PI, the console and the 1 ms flag.
+  logic [35:0] apr_enables, pi;
+  logic [7:0] apr_flags;
+  logic [6:0] bus_requests, csl;
+  logic one_ms, trap_cycle, halt_loop, doorbell;
+  logic [2:0] nicond, pi_new;
+  logic [17:0] apr_right;
+  logic [9:0] msec_count;
+  ks10_apr #(
+      .P(P)
+  ) i_apr (
+      .clk,
+      .ce,
+      .clock_en(~page_fail),
+      .req_en(~page_fail & ~multi_shift_off),
+      .spec_en,
+      .spec_low,
+      .num,
+      .dp(dp_l),
+      .nxm_err,
+      .bad_data_err,
+      .mem_wait,
+      .int_or_err,
+      .trap1,
+      .trap2,
+      .csl_we,
+      .csl_wdata,
+      .tick,
+      .apr_enables,
+      .apr_flags,
+      .pi,
+      .interrupt_req,
+      .bus_requests,
+      .one_ms,
+      .one_ms_sync,
+      .trap_cycle,
+      .csl,
+      .halt_loop,
+      .nicond,
+      .pi_new,
+      .apr_right,
+      .msec_count,
+      .page_en,
+      .doorbell
+  );
+  assign csl_execute = csl[2];
+
+  // The RAM file.
+  ks10_ramfile #(
+      .FILL_WORD(FILL[37:2])
+  ) i_ramfile (
+      .clk,
+      .ce,
+      .we(ram_write & ~page_fail),
+      .wdata(dbus_s),
+      .ramadr,
+      .acalu(u_acalu(mir)),
+      .acn(u_acn(mir)),
+      .num_low(num[9:0]),
+      .ac,
+      .xr,
+      .xr_prev,
+      .cur_block,
+      .prev_block,
+      .ac_ref,
+      .vma_previous,
+      .vma_ram(vma[9:0]),
+      .port_we(ram_we),
+      .port_address(ram_waddr),
+      .port_data(ram_wdata),
+      .address(ram_address),
+      .rdata(ram_rdata)
+  );
+
+  // The DBus. Input 0 has the flags, PI NEW, 1 in DEC 22-25 and VMA 26-35.
+  logic [35:0] pc_flags_word;
+  assign pc_flags_word = {flags, 1'b0, pi_new, 4'b1111, vma[9:0]};
+  ks10_dbus i_dbus (
+      .dbus_sel,
+      .dbm_sel,
+      .spec_low,
+      .force_ramfile,
+      .num,
+      .dp_d,
+      .scad_d,
+      .dp_l,
+      .scad_l,
+      .ram_word(ram_rdata),
+      .pc_flags_word,
+      .apr_right,
+      .msec_count,
+      .vma_word,
+      .mb,
+      .dbus_d,
+      .dbus_s
+  );
+
+  // The microsequencer. The bus of the I/O cycles stays at its power-on
+  // state in R1: I/O LATCH is 0.
+  logic [11:0] upc;
+  logic [3:0] sp;
+  ks10_cra #(
+      .CRAM_FILE(CRAM_FILE)
+  ) i_cra (
+      .clk,
+      .ce,
+      .page_fail,
+      .hold,
+      .f,
+      .y,
+      .carry_out,
+      .carry_02,
+      .scad_00(scad_l[9]),
+      .jfcl_skip,
+      .drom_txxx(dw[35-9]),
+      .j_low,
+      .j_high,
+      .a_eq_j,
+      .rom_a,
+      .rom_b,
+      .flag_user,
+      .flag_fpd,
+      .flag_pcu,
+      .ir,
+      .ac,
+      .xr,
+      .indirect,
+      .interrupt_req,
+      .trap_cycle,
+      .sc_sign(sc[9]),
+      .csl_execute,
+      .csl_cont(csl[1]),
+      .io_latch_skip(1'b0),
+      .one_ms_sync,
+      .memory_cycle,
+      .nicond,
+      .flag_qr_37,
+      .mir,
+      .upc,
+      .sp,
+      .stack_out(o_stack)
+  );
+
+  ks10_seq #(
+      .CYCLE_CLOCKS(CYCLE_CLOCKS)
+  ) i_seq (
+      .clk,
+      .step,
+      .mem_read,
+      .mem_write,
+      .mem_ack,
+      .t(u_t(mir)),
+      .nicond(nicond_word & ~page_fail),
+      .ce,
+      .busy,
+      .mem_req,
+      .mem_we,
+      .mb_load,
+      .cycles(o_cycles),
+      .ticks(o_ticks),
+      .instructions(o_instructions)
+  );
+
+  // ---- The loads of DPEA and DPE5 at the end of the microcycle.
+  always_ff @(posedge clk) begin
+    if (ce && !page_fail) begin
+      if (ir_load) begin
+        ir <= dbus_s[35:27];
+        ac <= dbus_s[26:23];
+      end
+      if (xr_load) begin
+        indirect <= dbus_s[22];
+        xr <= dbus_s[21:18];
+        xr_prev <= previous_en;
+      end
+      // AC BLOCKS EN: DP 06-08 and DP 09-11 (DPE5 E308).
+      if (ac_blocks) begin
+        cur_block <= dp_l[29:27];
+        prev_block <= dp_l[26:24];
+      end
+    end
+  end
+
+  // ---- The scope of R1, and the field values of decision 12: a value that
+  // no word of the microcode has, and DBM other than # with RAMADR 7 or
+  // SPEC/FLAGS (ks10_ramfile and ks10_flags take # in place of DBM).
+  logic paging_ok, unused;
+  logic [5:0] scope;
+  assign paging_ok = ~ac_ref & page_en & ~vma_flags[2] & ~int_or_err;
+  assign unused = ~USED_DISP[u_disp(mir)] | ~USED_SKIP[u_skip(mir)] | ~USED_SPEC[spec]
+      | ~USED_RAMADR[ramadr] | ~USED_DBM[dbm_sel]
+      | ((ramadr == 3'd7 || pc_flags) && dbm_sel != 3'd7);
+  assign scope = {unused, paging_ok && dbus_sel == 2'd3 && dbm_sel == 3'd0, doorbell, scope_nxm,
+                  scope_io, scope_paging};
+
+  // ---- The log of the microcycle (CycleLog of the model). A page fail
+  // writes nothing and gives DP 0.
+  always_ff @(posedge clk) begin
+    if (ce) begin
+      o_dp <= page_fail ? 36'h0 : dp_l;
+      o_writes <= page_fail ? 4'd0 : {cache_write, page_write, mem_write, ram_write};
+      o_ram_address <= ram_write && !page_fail ? ram_address : 10'd0;
+      o_ram_word <= ram_write && !page_fail ? dbus_s : 36'h0;
+      o_mem_address <= mem_write && !page_fail ? mem_address : 22'd0;
+      o_scope <= scope;
+    end
+  end
+
+  assign o_upc = upc;
+  assign o_sp = sp;
+  assign o_sc = sc;
+  assign o_fe = fe;
+  assign o_ir = {ir, ac};
+  assign o_xr = {indirect, xr};
+  assign o_blocks = {prev_block, cur_block};
+  assign o_vma = vma;
+  assign o_vma_flags = vma_flags;
+  assign o_cycle = {memory_cycle, cycle};
+  assign o_mb = mb;
+  assign o_flags = flags;
+  assign o_apr_enables = apr_enables;
+  assign o_apr_flags = apr_flags;
+  assign o_pi = pi;
+  assign o_csl = {halt_loop, csl};
+  assign o_latches = {pxct_bits, 3'd0, pxct_on, 1'b0, xr_prev, vma_sweep, page_write_en, 1'b0,
+                      bus_requests, bad_data_err, nxm_err, one_ms_latched, int_latched, trap_cycle,
+                      one_ms_sync, one_ms, interrupt_req};
+  assign o_e603 = e603;
+endmodule

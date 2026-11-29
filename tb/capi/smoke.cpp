@@ -110,6 +110,27 @@ int main() {
     uint64_t a = 0, d = 0;
     check(ks10_uop_device_writes(m, &a, &d, 1) == 0, "no device writes");
     ks10_uop_free(m);
+
+    // The functions that set state between microcycles, each once. The
+    // record of the next microcycle (in the halt loop) shows the flags,
+    // the console inputs and the 1 ms flag, with the bits of their
+    // definitions in spec/capi.toml.
+    m = ks10_uop_new(0);
+    check(m != nullptr && ks10_uop_master_reset(m) == KS10_OK, "third model");
+    if (m == nullptr) {
+        return 1;
+    }
+    check(ks10_uop_set_ram_file(m, 2, 0765432) == KS10_OK, "set the RAM file");
+    check(ks10_uop_set_ram_file(m, 02000, 0) == KS10_BAD_ARG, "RAM file address 2000");
+    check(ks10_uop_set_alu(m, 16, 5) == KS10_OK, "set Q");
+    check(ks10_uop_set_flags(m, 0400000) == KS10_OK, "set Overflow");
+    check(ks10_uop_set_console(m, 1u << 4) == KS10_OK, "1 MSEC EN");
+    check(ks10_uop_millisecond(m) == KS10_OK, "a tick");
+    check(ks10_uop_step(m, &u) == KS10_OK, "a step after the settings");
+    check((u.flags & 0400000) != 0, "Overflow in the record");
+    check((u.csl & 0177) == (1u << 4), "the console inputs in the record");
+    check((u.latches & 2) != 0, "the 1 ms flag in the record");
+    ks10_uop_free(m);
     ks10_uop_free(nullptr);
     if (failures == 0) {
         std::printf("capi: OK\n");

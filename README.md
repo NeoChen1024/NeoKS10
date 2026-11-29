@@ -28,8 +28,10 @@ The hardware does not exist yet. The software side works:
   same diagnostics and boots ITS to a login
   ([`docs/microcode-model.md`](docs/microcode-model.md)).
 
-Next is the logic in the FPGA, which follows that model. The parts, the
-plan and the state of each step are in
+Next is the logic in the FPGA, which follows that model. Its first step
+runs: the data path and the microsequencer agree with the model at each
+microcycle in simulation ([`docs/pl-core.md`](docs/pl-core.md)). The
+parts, the plan and the state of each step are in
 [`docs/architecture.md`](docs/architecture.md).
 
 ## Quick start

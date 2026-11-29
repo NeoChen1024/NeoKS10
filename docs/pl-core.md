@@ -7,9 +7,11 @@ reference is the microcode-level model
 `emu/ks10-core-uop` ([`microcode-model.md`](microcode-model.md)): the two
 are compared at each microcycle, exactly.
 
-State (2026-11-29): design only. No logic of the core exists yet. The
-sections "Decisions" and "Interface to `neoks10`" give the plan. The
-section "Plan" gives the order of the work.
+State (2026-11-29): step R1 is done. The core in `rtl/ks10/` has the data
+path and the microsequencer, without paging and I/O. It agrees with the
+model at each microcycle in the single-instruction programs ("Step R1").
+The sections "Decisions" and "Interface to `neoks10`" give the plan of the
+other steps. The section "Plan" gives their order.
 
 ## Goal and limits
 
@@ -149,10 +151,23 @@ Design decisions of 2026-11-29.
    as on the KS10. The I/O bus timing is in microcycles in both.
 4. **The arithmetic unit is one 40-bit unit,** as in the model and in
    KS10FPGA. No 2901 slices.
-5. **No combinational loop through DP.** If the DBus selects DP, the D
-   input of the 2901 does not take it. The microcode does not use D in
-   such a word; the model stops if it does. The RAM file, IR and XR can
-   take DP from the DBus, because they load at the end of the microcycle.
+5. **No combinational loop through DP: the D input never takes F.** The
+   DBus and SCAD have two copies (`ks10_dbus.sv`, `ks10_scad.sv`):
+   - The copy for the D input takes DP before the clock. With `DEST/A`,
+     this is the A register: Y is then A and does not depend on F. In
+     the other words it is 0.
+   - The copy for the loads at the end of the microcycle (the RAM file,
+     IR, XR, SC and FE) takes DP of the word.
+   - 71 words of the microcode take DP into D with `DEST/A`, for example
+     `[]_[] SWAP` **[measured]** (2026-11-29, a scan of
+     `rtl/gen/ks10_cram.mem`). The model gives A as DP there
+     (`Alu::early`).
+   - 9 words take DP into D with another `DEST` **[measured]** (the same
+     scan). In 7 of them F does not depend on D, so D = 0 gives the
+     results of the model. Words 121 and 3320 are the byte loop of DBM.
+     There the model takes the undefined bits as 0, and the registers
+     after the word show them, so the core must use 0 too.
+   - In any other word that takes D from DP, the model stops.
 6. **The devices stay on the PS.** An I/O cycle stops the core. The PS
    computes the answer with the code of `ks10-machine`, and the core
    continues. The bus timing (I/O BUSY, data cycle, I/O LATCH) runs in
@@ -237,6 +252,39 @@ Design decisions of 2026-11-29.
       state elements get a multicycle constraint of `CYCLE_CLOCKS`.
     - 2 clocks give about 4.6 million instructions in each second, 3
       clocks about 3.2 million ("Speed").
+14. **The power-on state is the initial value of each register.** The
+    core has no reset input. The parameter `FILL` gives the state that no
+    reset defines, as the fill of the model (`Machine::new`). Reasons: the
+    configuration of the FPGA sets the initial values, and a reset cannot
+    clear the RAM file in distributed RAM in one clock. The master reset
+    of the PS runs the microcode, as in the model (step R2).
+15. **A read of main memory loads MB before the microcycle continues.**
+    The word that completes a read sends its request at the start of the
+    microcycle. MB takes the answer, and then the microcycle takes its
+    `CYCLE_CLOCKS` clocks. Reasons: in the model, DBM input 6 of that word
+    gives the new word (`Machine::step_word` loads MB before the DBus), so
+    no bypass is necessary, and the paths from MB keep the multicycle
+    constraint. A write goes out in the last clock with DP of the word.
+16. **Values of decision 12 in step R1.**
+    - With `RAMADR` 7 and with `SPEC/FLAGS`, the core takes # in place of
+      DBM. Each such word of the microcode has `DBM/#` **[measured]**
+      (2026-11-29, a scan of `rtl/gen/ks10_cram.mem`).
+    - A shift line of E603 that nothing drives takes a value. The model
+      stops if a word reads such a line.
+    - VMA, the APR enables and PI keep 36 bits, as in the model. The
+      co-simulation then compares them without masks.
+    - The I/O bus state stays at its power-on value 0, and the
+      diagnostic address of the CRA is 0. Step R2 adds both.
+    - A simulation output (`o_scope`) shows a microcycle that leaves the
+      scope of R1, or a field value that no word of the microcode has.
+17. **The program flags have a test port.** The single-instruction
+    programs set the flags between microcycles, as
+    `emu/ks10-core-uop/tests/instructions.rs` does. Version 1 of the
+    register map has no path for the flags ("Registers", the open item).
+18. **The microcycle record shows more state.** `ks10_ucycle` has the
+    console inputs with HALT LOOP, the latches of the data path, E603 and
+    the word of a RAM file write (`spec/capi.toml`). Reason: an error in
+    this state shows up only some microcycles later, or never.
 
 ## Microcycle
 
@@ -343,12 +391,14 @@ checks the order.
 
 ## Parts of the core
 
-The planned files are in `rtl/ks10/`, as `rtl/memprobe/` is for its
-design. [`AGENTS.md`](../AGENTS.md) gets the name when the directory
-exists.
+The files are in `rtl/ks10/`, as `rtl/memprobe/` is for its design. Step
+R1 has the files from `ks10_core_pkg.sv` to `ks10_core.sv`, except
+`ks10_pag.sv` and `ks10_bus.sv`. In R1, `ks10_mem.sv` also has INT OR ERR
+and the page fail, and `ks10_cra.sv` has the dispatch ROM inputs of DPEA.
 
 | File | Contents | Drawings |
 |---|---|---|
+| `ks10_core_pkg.sv` | The D input, the byte pattern of BYTES, the PI level | |
 | `ks10_cra.sv` | Control RAM, microinstruction register, next address, skip and dispatch mixers, the stack, NICOND, page fail address | CRA1–CRA3 |
 | `ks10_drom.sv` | Dispatch ROM, AREAD, AC dispatch | DPEA |
 | `ks10_alu.sv` | The 40-bit unit, the 16 registers, Q, the shift mixers, the E603 flags (DIVIDE, MULTI PREC) | DPE1, DPE2, DPE5 |
@@ -580,8 +630,61 @@ Results for the design **[estimate]**:
   the same line, and each request gets one answer. The register block:
   the AXI protocol. The stack of the CRA.
 - **Mutants.** `make mutate` for each module with new behaviour.
+- **The testbench of the core** is `tb/ks10/tb_ks10.cpp` (`make cosim`).
+  It runs one build for each fill and each `CYCLE_CLOCKS` of
+  `KS10_CYCLE_CLOCKS`. Its memory answers after a random number of clocks
+  from the seed. The case list comes from the Rust side
+  (`emu/ks10-core-uop/examples/cosim_cases.rs`), from the same file as
+  the test of the model (`tests/common/cases.rs`).
 - **On the board.** `neoks10 run --cpu pl` records a run; the replay on
   `uop` must give the same CTY output and the same instruction count.
+
+## Step R1
+
+**[measured]** 2026-11-29: `make cosim`, Verilator 5.054,
+`tb/ks10/tb_ks10.cpp` against the model at the same commit.
+
+- Builds: the fills 0 and `a5a5a5a5a5` (hex), each with `CYCLE_CLOCKS` 1
+  and 3. Seeds 1, 2 and 3 of the memory wait clocks (0 to 4 clocks).
+- Runs: the power-up sequence to HALTLP, then 369 single-instruction
+  cases. Each case runs power-up again, then the console command SI.
+  The cases are the fixed ones, the random ones from fixed seeds and
+  those with flags set.
+- Result: in each build and with each seed, all 370 runs agree with the
+  model at each microcycle. That is 284 644 microcycles for each run of
+  the testbench. Power-up takes 642 microcycles from each fill.
+- No run left the scope of R1, and the model did not stop in any run.
+- The fields compared: each field of `ks10_ucycle`, with E603 where the
+  model defines it. The fields of I/O and devices are 0 in the model; the
+  core has no such state in R1.
+- The runs use 602 addresses of the control RAM. The deepest stack is 5
+  places. No word page-fails.
+
+Mutants **[measured]** 2026-11-29 (`tb/mutate.py` of `make mutate`, 20 mutants for each
+module, mutation seed 1; each mutant ran all cases with `CYCLE_CLOCKS` 1
+and the fill `a5a5a5a5a5`, and with `CYCLE_CLOCKS` 3 and the fill 0):
+
+| Module | Killed | Surviving mutants |
+|---|---|---|
+| `ks10_core_pkg` | 0 of 2 | Bit 35 of BYTES, which no user reads; PI level 1, no PI in the cases |
+| `ks10_alu` | 18 of 20 | The power-on value of E603 FL 02 and FUNC 01: the first word loads E603 before a word reads it |
+| `ks10_drom` | 0 of 0 | The module has no operator to mutate |
+| `ks10_cra` | 17 of 20 | TXXX and DP CRY1 with both inputs 1; the skip of an unused select value |
+| `ks10_scad` | 5 of 8 | SCAD function A*2 and SCADA PTR44, which the cases do not reach |
+| `ks10_dbus` | 12 of 12 | |
+| `ks10_ramfile` | 2 of 2 | |
+| `ks10_flags` | 18 of 20 | PCU in user mode: the cases run in executive mode |
+| `ks10_mem` | 16 of 20 | FORCE USER, PXCT, NXM ERR apart from BAD DATA ERR, MEM CLR with a quiet memory |
+| `ks10_apr` | 13 of 20 | MSEC COUNT (RDTIME), SPEC/APR FLAGS with NXM ERR, TRAP EN, PI NEW |
+| `ks10_seq` | 16 of 20 | Power-on and start values of the clock count, and the write strobe of a read: no change of the state |
+| `ks10_core` | 13 of 20 | The checks of `o_scope`, which no run sets, and the hold of INTERRUPT REQ in a MULTI SHIFT word: no PI in the cases |
+
+The cases do not use these parts of the core: the page fail, the PAGE
+FAIL dispatch, CRAM RESET and the diagnostic address, the program
+interrupts, the user mode, PXCT ON, DBM inputs 0 and 1, and the
+special functions APR FLAGS, PXCT EN (16) and CLR 1 MSEC
+**[measured]** (`tb_ks10 --coverage`, the same runs). The diagnostics and
+the ITS boot of step R2 use them.
 
 ## Plan
 
@@ -589,7 +692,7 @@ Results for the design **[estimate]**:
 |---|---|---|
 | R0 | `make gen` writes the field package and the memory files. The I/O answer moves to `ks10-machine`. The C interface gets the microcycle functions | `make check`, `make microcode` |
 | R1a | The timing experiment: the longest path of "Microcycle" alone, synthesized for the `xc7z020clg400-1` | Timing report; the selection of a candidate |
-| R1 | The data path and the microsequencer without paging and I/O, on a memory of the testbench | Co-simulation with the single-instruction programs |
+| R1 | The data path and the microsequencer without paging and I/O, on a memory of the testbench, with the parts of memory control, APR and PI that power-up uses. Done ("Step R1") | Co-simulation with the single-instruction programs |
 | R2 | Memory control, page table, cache directory, APR, PI, the I/O mailbox, device time | Co-simulation with the diagnostics and the ITS boot |
 | R3 | The memory bridge with an AXI model of random latency | Co-simulation, formal proof of the order |
 | R4 | The register block, the top level, `make synth` at 100 MHz | Timing report, resource counts |
@@ -599,6 +702,8 @@ Results for the design **[estimate]**:
 
 - Whether the whole core meets timing with a microcycle of 2 clocks
   (decision 13). Step R4 decides it.
+- A formal proof of the stack of the CRA ("Verification"). Step R1 has
+  none.
 - The speed of Verilator for the ITS boot (904 million microcycles).
 - The path of the state of a checkpoint to the copies in the hardware
   ("Registers", the open item there).

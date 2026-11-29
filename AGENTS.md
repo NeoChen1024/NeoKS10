@@ -99,8 +99,8 @@ Each statement about the machine in `docs/` or in a code comment has a mark.
 |---|---|
 | `spec/` | Instruction table, register map (`regmap.toml`), the C interface (`capi.toml`), the implementation differences (`impldef.toml`), the processor state of a checkpoint (`state.toml`), the check bits of the memory (`ecc.toml`), and their generators. `micro.py` is the microcode assembler |
 | `emu/` | The Rust workspace: emulator, software processor, image tools. `pdp10` has the word type, the instruction tables and the implementation differences from `spec/`. `ks10-machine` is the machine around the processor: the memory size, the Unibus adapters, the devices, the 8080 console and boot commands. `ks10-core-soft` is the software processor. `ks10-core-uop` is the microcode-level model. `ks10-capi` is its C interface, a static library. `ks10-csl` is the CSL board with the DEC 8080 console program, for tests only. `plio` is the access to the PL. `memprobe` is the program of the memory path test. `neoks10` is the program `neoks10`: configuration, operator console, control socket, scripts |
-| `rtl/` | SystemVerilog: core, memory bridge, panel. `rtl/memprobe/` is the test design of the memory path. `rtl/ks10-path/` is the timing experiment of the microcycle (step R1a of `docs/pl-core.md`). `rtl/gen/` has generated files |
-| `tb/` | Verilator co-simulation, mutation scripts (`mutate.py`), SymbiYosys proofs. `tb/cachesim/` is the cache model of Part A of the memory path experiment. `tb/memprobe/` tests `rtl/memprobe/`. `tb/capi/` is a C++ caller of the C interface. `tb/gen/` has generated files |
+| `rtl/` | SystemVerilog: core, memory bridge, panel. `rtl/memprobe/` is the test design of the memory path. `rtl/ks10/` is the first core (`docs/pl-core.md`). `rtl/ks10-path/` is the timing experiment of the microcycle (step R1a of `docs/pl-core.md`). `rtl/gen/` has generated files |
+| `tb/` | Verilator co-simulation, mutation scripts (`mutate.py`), SymbiYosys proofs. `tb/cachesim/` is the cache model of Part A of the memory path experiment. `tb/memprobe/` tests `rtl/memprobe/`. `tb/ks10/` is the co-simulation of `rtl/ks10/` with the microcode-level model. `tb/capi/` is a C++ caller of the C interface. `tb/gen/` has generated files |
 | `fpga/` | Vivado scripts and constraints for the PYNQ-Z2. `fpga/memprobe/` builds `rtl/memprobe/`, `fpga/ks10-path/` builds `rtl/ks10-path/` |
 | `oracle/` | Pinned commits and patch files for the reference emulators |
 | `3rdparty/` | Git submodules: `its` is the PDP-10/its fork with the build changes, `PYNQ-Z2` is the board data, `KS10FPGA` is the FPGA KS10 that is a reference for the data path (shallow) |
@@ -184,9 +184,15 @@ fails.
   cache model.
 - `make cross` builds the programs of `emu/` for the board (armv7, musl,
   static), and runs their lint and unit tests for that target (qemu-arm).
+- `make cosim` runs the testbenches of `tb/memprobe/` and the
+  co-simulation of `rtl/ks10/` (`tb/ks10/`): each single-instruction case
+  of `emu/ks10-core-uop/tests/common/cases.rs` against the model at each
+  microcycle, for each fill and for `CYCLE_CLOCKS` 1 and 3
+  (`KS10_CYCLE_CLOCKS`).
 - `make formal MODULE=<name>` runs `tb/memprobe/<name>.sby`, for example
   `gen` or `regs`. `make mutate MODULE=<file>` mutates
-  `rtl/memprobe/<file>.sv`, for example `memprobe_gen`.
+  `rtl/memprobe/<file>.sv` or `rtl/ks10/<file>.sv`, for example
+  `memprobe_gen` or `ks10_alu`.
 - `make synth-ks10-path` builds the timing experiment of the microcycle
   (`fpga/ks10-path/`) for each value of `PATH_CLOCKS` (default `2 1`),
   to the routed design. Read `build/fpga/ks10-path-<n>/timing.rpt`.

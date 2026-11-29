@@ -20,6 +20,12 @@ MEMPROBE_RTL = rtl/gen/regmap_pkg.sv rtl/memprobe/memprobe_sync.sv \
                rtl/memprobe/memprobe_regs.sv \
                rtl/memprobe/memprobe_core.sv
 MEMPROBE_TOP = rtl/memprobe/memprobe_top.sv
+# The first core (docs/pl-core.md, step R1).
+KS10_RTL = rtl/gen/ks10_ucode_pkg.sv rtl/ks10/ks10_core_pkg.sv rtl/ks10/ks10_alu.sv \
+           rtl/ks10/ks10_drom.sv rtl/ks10/ks10_cra.sv rtl/ks10/ks10_scad.sv \
+           rtl/ks10/ks10_dbus.sv rtl/ks10/ks10_ramfile.sv rtl/ks10/ks10_flags.sv \
+           rtl/ks10/ks10_mem.sv rtl/ks10/ks10_apr.sv rtl/ks10/ks10_seq.sv \
+           rtl/ks10/ks10_core.sv
 COSIM_SEEDS ?= 1 2 3 4 5 6
 
 # Write the files that come from spec/.
@@ -83,6 +89,7 @@ check-rtl:
 	    rtl/gen/ks10_ucode_pkg.sv rtl/ks10-path/ks10_path.sv
 	$(VERILATOR) --lint-only -Wall --top-module memprobe_top \
 	    tb/memprobe/lint_stubs.sv $(MEMPROBE_RTL) $(MEMPROBE_TOP)
+	$(VERILATOR) --lint-only -Wall --top-module ks10_core $(KS10_RTL)
 
 # A C++ caller of the C interface of the microcode-level model
 # (spec/capi.toml): it links the static library of emu/ks10-capi. The
@@ -139,12 +146,45 @@ $(TB_HIST1): $(HIST_SRC)
 	$(NICE) $(VERILATOR) --cc --exe --build -j 0 -Wall --top-module memprobe_hist -GBANKS_LOG2=0 \
 	    -Mdir $(BUILD_DIR)/tb/memprobe/obj_hist1 -o ../tb_hist1 -CFLAGS -O1 -CFLAGS -std=c++17 $(HIST_SRC)
 
-cosim: $(TB_CORE) $(TB_HIST4) $(TB_HIST1)
+# The co-simulation of the first core with the microcode-level model
+# (tb/ks10/tb_ks10.cpp): one build for each fill of the tests and each
+# value of CYCLE_CLOCKS in KS10_CYCLE_CLOCKS. The case file comes from the
+# Rust side (emu/ks10-core-uop/examples/cosim_cases.rs); it is build output.
+KS10_FILLS = 0000000000 a5a5a5a5a5
+KS10_CYCLE_CLOCKS ?= 1 3
+KS10_SEEDS ?= 1 2 3
+KS10_CASES = $(BUILD_DIR)/tb/ks10/cases.txt
+TB_KS10 = $(foreach c,$(KS10_CYCLE_CLOCKS),$(foreach f,$(KS10_FILLS),$(BUILD_DIR)/tb/ks10/tb_ks10_c$(c)_f$(f)))
+
+$(KS10_CASES): $(wildcard emu/ks10-core-uop/tests/common/*.rs) emu/ks10-core-uop/examples/cosim_cases.rs
+	mkdir -p $(dir $@)
+	cd emu && $(CARGO) run -q --locked --release -p ks10-core-uop --example cosim_cases > $(abspath $@).new
+	mv $@.new $@
+
+# tb_ks10_c<CYCLE_CLOCKS>_f<FILL in hex>
+ks10_c = $(word 1,$(subst _f, ,$(1)))
+ks10_f = $(word 2,$(subst _f, ,$(1)))
+$(BUILD_DIR)/tb/ks10/tb_ks10_c%: $(KS10_RTL) rtl/gen/ks10_cram.mem rtl/gen/ks10_drom.mem tb/ks10/tb_ks10.cpp tb/gen/ks10_capi.h
+	cd emu && $(NICE) $(CARGO) build -q --locked --release -p ks10-capi
+	mkdir -p $(BUILD_DIR)/tb/ks10/obj_c$*
+	$(NICE) $(VERILATOR) --cc --exe --build -j 0 -Wall --top-module ks10_core \
+	    -GCYCLE_CLOCKS=$(call ks10_c,$*) -GFILL=40\'h$(call ks10_f,$*) -Mdir $(BUILD_DIR)/tb/ks10/obj_c$* -o ../tb_ks10_c$* \
+	    -CFLAGS -O1 -CFLAGS -std=c++17 -CFLAGS -DKS10_FILL=0x$(call ks10_f,$*)ull \
+	    -CFLAGS -DKS10_CYCLE_CLOCKS=$(call ks10_c,$*) \
+	    -LDFLAGS "$(abspath $(CAPI_LIB)) -lgcc_s -lutil -lrt -lpthread -lm -ldl" \
+	    $(KS10_RTL) tb/ks10/tb_ks10.cpp
+
+cosim: $(TB_CORE) $(TB_HIST4) $(TB_HIST1) $(TB_KS10) $(KS10_CASES)
 	for s in $(COSIM_SEEDS); do \
 	    $(NICE) $(TB_HIST4) --banks 4 --seed $$s || exit 1; \
 	    $(NICE) $(TB_HIST1) --banks 1 --seed $$s || exit 1; \
 	    $(NICE) $(TB_CORE) --pattern tests/memprobe-pattern.txt --seed $$s || exit 1; \
 	done
+	for s in $(KS10_SEEDS); do for t in $(TB_KS10); do \
+	    $(NICE) $$t --cases $(KS10_CASES) --seed $$s --coverage rtl/gen/ks10_cram.mem \
+	        > $(BUILD_DIR)/tb/ks10/run.log; rc=$$?; \
+	    tail -n 40 $(BUILD_DIR)/tb/ks10/run.log; test $$rc -eq 0 || exit 1; \
+	done; done
 
 # SymbiYosys tasks: proof and reachability, each with a limit of 600 s
 # (the timeout option of the .sby file). A timeout is not a pass. All modules
@@ -161,10 +201,13 @@ formal:
 	    if [ $$rc -ne 0 ]; then echo "$$m: sby exit status $$rc, see $$log"; fail=1; fi; \
 	done; exit $$fail
 
-# Mutation test of one module of rtl/memprobe: make mutate MODULE=memprobe_gen
-# MATCH=<regex> mutates only the lines that match it (the code of a new behaviour).
+# Mutation test of one module of rtl/memprobe or rtl/ks10: make mutate
+# MODULE=memprobe_gen or MODULE=ks10_alu. MATCH=<regex> mutates only the
+# lines that match it (the code of a new behaviour). A module of rtl/ks10
+# needs the case file and the library of the C interface.
 MUTANTS ?= 20
-mutate:
+mutate: $(if $(filter ks10_%,$(MODULE)),$(KS10_CASES))
+	$(if $(filter ks10_%,$(MODULE)),cd emu && $(NICE) $(CARGO) build -q --locked --release -p ks10-capi)
 	$(PYTHON) tb/mutate.py --module $(MODULE) --count $(MUTANTS) $(if $(MATCH),--match '$(MATCH)')
 
 # Vivado builds of rtl/memprobe. The design is checked at 100 MHz; the other

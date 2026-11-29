@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+pub mod cases;
+
 use ks10_core_uop::alu::W40;
 use ks10_core_uop::machine::{Machine, PcFlags, Stop};
 use ks10_core_uop::ucode;

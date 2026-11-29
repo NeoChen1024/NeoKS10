@@ -1,0 +1,246 @@
+/* verilator lint_off PROCASSINIT */  // the power-on state is the initial values (ks10_core.sv)
+// The arithmetic unit of the first core: one 40-bit unit in place of the
+// ten Am2901 slices (docs/pl-core.md, decisions 4 and 12), the 16
+// registers, Q, the shift mixers and the register E603 of DPE5. The
+// reference is emu/ks10-core-uop, alu.rs and `Machine::step_word`.
+//
+// Bits: [39:0], DEC bit k (-2 to 37) is bit 37-k (ks10_core_pkg). LEFT is
+// [39:20] (bits -2 to 17, DPE1), RIGHT is [19:0] (bits 18 to 37, DPE2).
+// Slice j (0 is the rightmost) is [4j+3:4j].
+module ks10_alu #(
+    parameter logic [39:0] FILL = 40'h0
+) (
+    input  logic        clk,
+    input  logic        ce,          // the end of a microcycle
+    input  logic        clock_en,    // the DPE clock runs in this microcycle
+    // The fields of the microword.
+    input  logic [5:0]  ad,
+    input  logic [2:0]  rsrc,
+    input  logic [2:0]  dest,
+    input  logic [3:0]  a,
+    input  logic [3:0]  b,
+    input  logic        cry38,
+    input  logic        inhibit_18,  // SPEC/INHCRY18
+    input  logic        clkl,
+    input  logic        clkr,
+    input  logic [2:0]  shstyle,     // SPEC bits 2:0, in every word
+    input  logic        multi_prec,
+    input  logic        divide,
+    input  logic [39:0] d,
+    // The write port of the PS (decision 9 of docs/pl-core.md), while the
+    // core is stopped: register 0 to 15, or Q for 16.
+    input  logic        port_we,
+    input  logic [4:0]  port_index,
+    input  logic [39:0] port_data,
+    output logic [39:0] f,
+    output logic [39:0] y,
+    output logic [35:0] a_word,      // DP 00-35 of register A, for DP before the clock
+    output logic        carry_out,
+    output logic        carry_02,
+    output logic        flag_qr_37,  // E603 FLAG QR 37 of the last word (DISP/MUL)
+    output logic [39:0] r_out[16],
+    output logic [39:0] q_out,
+    // E603: bit 0 FUNC 01, 1 CARRY 02, 2 CARRY OUT, 3 FL 02, 4 QR 37.
+    output logic [4:0]  e603_out
+);
+  localparam logic [39:0] LEFT = {20'hFFFFF, 20'h0};
+  localparam logic [39:0] RIGHT = {20'h0, 20'hFFFFF};
+
+  logic [39:0] r[16] = '{default: FILL};
+  logic [39:0] q = FILL;
+  // E603 of DPE5: the values of the last word. At power on FUNC 01 is 0; the
+  // others are not defined in the model (Flags603::default), and a word
+  // that reads one stops the model.
+  logic e_func_01 = 1'b0, e_carry_02 = 1'b0, e_carry_out = 1'b0, e_fl_02 = 1'b0, e_qr_37 = 1'b0;
+
+  // ---- Controls (Machine::step_word, DPE5 E503, E602).
+  // MULTI PREC and DIVIDE OR into the weight-1 bit of the function and into
+  // CARRY IN.
+  logic func_01, carry_in, multi_shift, divide_shift;
+  logic [2:0] func;
+  assign func_01 = ad[3] | (multi_prec & e_func_01) | (divide & e_carry_out);
+  assign func = {ad[5:4], func_01};
+  assign carry_in = cry38 | (multi_prec & e_carry_02) | (divide & e_carry_out);
+  // MULTI SHIFT reaches only F 37 of a left shift of F with style 0.
+  assign multi_shift = multi_prec & e_fl_02;
+  assign divide_shift = divide & e_carry_out;
+
+  // ---- Operands.
+  logic [39:0] ra, rb;
+  assign ra = r[a];
+  assign rb = r[b];
+  assign a_word = ra[37:2];
+
+  function automatic logic [79:0] operands(input logic [2:0] src, input logic [39:0] av,
+                                           input logic [39:0] bv, input logic [39:0] qv,
+                                           input logic [39:0] dv);
+    case (src)
+      3'd0: return {av, qv};
+      3'd1: return {av, bv};
+      3'd2: return {40'h0, qv};
+      3'd3: return {40'h0, bv};
+      3'd4: return {40'h0, av};
+      3'd5: return {dv, av};
+      3'd6: return {dv, qv};
+      default: return {dv, 40'h0};
+    endcase
+  endfunction
+
+  logic [79:0] opl, opr;
+  logic [39:0] rr, ss, gr, gs;
+  assign opl = operands(ad[2:0], ra, rb, q, d);
+  assign opr = operands(rsrc, ra, rb, q, d);
+  assign rr = (opl[79:40] & LEFT) | (opr[79:40] & RIGHT);
+  assign ss = (opl[39:0] & LEFT) | (opr[39:0] & RIGHT);
+  // The R and S of the G and P definitions [manual] (Am2901A, Figure 8):
+  // the complement of R for S-R, NOT R AND S and R XOR S, of S for R-S.
+  always_comb begin
+    case (func)
+      3'd1, 3'd5, 3'd6: begin gr = ~rr; gs = ss; end
+      3'd2: begin gr = rr; gs = ~ss; end
+      default: begin gr = rr; gs = ss; end
+    endcase
+  end
+
+  // ---- Arithmetic functions: ADD, SUBR, SUBS.
+  logic [20:0] sum_lo, sum_hi;
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic [16:0] sum_02;  // only the carry out is used
+  /* verilator lint_on UNUSEDSIGNAL */
+  logic into_left;
+  assign sum_lo = {1'b0, gr[19:0]} + {1'b0, gs[19:0]} + {20'h0, carry_in};
+  assign into_left = sum_lo[20] & ~inhibit_18;
+  assign sum_hi = {1'b0, gr[39:20]} + {1'b0, gs[39:20]} + {20'h0, into_left};
+  assign sum_02 = {1'b0, gr[35:20]} + {1'b0, gs[35:20]} + {16'h0, into_left};
+
+  // ---- Logic functions: F, and the carries of the slices (G and P of
+  // Figure 8, the carry chain of the 2902 chips of DPE2).
+  logic [39:0] f_logic;
+  logic logic_carry_out, logic_carry_02;
+  always_comb begin
+    logic [39:0] p, g;
+    logic gj, pj, c;
+    case (func)
+      3'd3: f_logic = rr | ss;
+      3'd4: f_logic = rr & ss;
+      3'd5: f_logic = ~rr & ss;
+      3'd6: f_logic = rr ^ ss;
+      default: f_logic = ~(rr ^ ss);
+    endcase
+    p = gr | gs;
+    g = gr & gs;
+    c = carry_in;
+    logic_carry_02 = 1'b0;
+    for (int j = 0; j < 10; j++) begin
+      case (func)
+        3'd3: begin gj = ~&p[4*j+:4]; pj = 1'b1; end
+        3'd4, 3'd5: begin gj = |g[4*j+:4]; pj = 1'b1; end
+        // The last term has P0, not G0.
+        default: begin
+          gj = ~(g[4*j+3] | (p[4*j+3] & g[4*j+2]) | (p[4*j+3] & p[4*j+2] & g[4*j+1])
+                 | (p[4*j+3] & p[4*j+2] & p[4*j+1] & p[4*j]));
+          pj = ~|g[4*j+:4];
+        end
+      endcase
+      c = gj | (pj & c);
+      if (j == 8) logic_carry_02 = c;
+      // SPEC/INHCRY18 stops the carry out of the slice of bits 18-21.
+      if (j == 4) c = c & ~inhibit_18;
+    end
+    logic_carry_out = c;
+  end
+
+  logic arith;
+  assign arith = func <= 3'd2;
+  assign f = arith ? {sum_hi[19:0], sum_lo[19:0]} : f_logic;
+  assign carry_out = arith ? sum_hi[20] : logic_carry_out;
+  assign carry_02 = arith ? sum_02[16] : logic_carry_02;
+
+  // ---- Y: the A register for DEST 0 (RAMA), else F.
+  assign y = dest == 3'd0 ? ra : f;
+
+  // ---- Destinations and the shift mixers (DPE1, DPE5). DEST bit 2 (the
+  // weight 2 of the field) gives the direction: 0 left, 1 right.
+  logic left, shift_f, shift_q;
+  assign left = ~dest[1];
+  assign shift_f = dest[2];
+  assign shift_q = dest == 3'd4 || dest == 3'd6;
+
+  logic into_f01, into_f37, into_q37, into_f02, into_q02;
+  always_comb begin
+    case (shstyle)
+      3'd0, 3'd5, 3'd6: into_f01 = f[35];
+      default: into_f01 = y[39];
+    endcase
+    case (shstyle)
+      3'd0: into_f37 = multi_shift;
+      3'd1: into_f37 = 1'b0;
+      3'd2: into_f37 = 1'b1;
+      3'd3: into_f37 = f[35];
+      default: into_f37 = q[35];
+    endcase
+    case (shstyle)
+      3'd0, 3'd1, 3'd4, 3'd5: into_q37 = 1'b0;
+      3'd2: into_q37 = 1'b1;
+      3'd3: into_q37 = q[35];
+      3'd6: into_q37 = divide_shift;
+      default: into_q37 = f[35];
+    endcase
+    case (shstyle)
+      3'd0, 3'd4: into_f02 = f[36];
+      3'd1, 3'd5: into_f02 = 1'b0;
+      3'd2, 3'd6: into_f02 = 1'b1;
+      3'd3: into_f02 = f[0];
+      default: into_f02 = q[0];
+    endcase
+    case (shstyle)
+      3'd0: into_q02 = q[36];
+      3'd1: into_q02 = 1'b0;
+      3'd2: into_q02 = 1'b1;
+      3'd3: into_q02 = q[0];
+      default: into_q02 = f[0];
+    endcase
+  end
+
+  logic [39:0] new_b, new_q;
+  logic b_we, q_we;
+  always_comb begin
+    if (!shift_f) new_b = f;
+    else if (left) new_b = {f[38:36], into_f01, f[34:0], into_f37};
+    else new_b = {f[39], f[39:37], into_f02, f[35:1]};
+    if (dest == 3'd2) new_q = f;
+    else if (left) new_q = {q[38:0], into_q37};
+    else new_q = {1'b0, q[39:37], into_q02, q[35:1]};
+  end
+  assign b_we = dest == 3'd0 || dest == 3'd1 || shift_f;
+  assign q_we = dest == 3'd2 || shift_q;
+
+  // The lines of E603 that nothing drives in a word are not defined in the
+  // model; the model stops if a later word reads one. These take a value.
+  logic fl_02, qr_37;
+  assign fl_02 = left ? f[35] : into_f02;
+  assign qr_37 = left ? into_q37 : q[0];
+
+  logic [39:0] mask;
+  assign mask = (clkl ? LEFT : 40'h0) | (clkr ? RIGHT : 40'h0);
+
+  always_ff @(posedge clk) begin
+    if (ce && clock_en) begin
+      if (b_we) r[b] <= (rb & ~mask) | (new_b & mask);
+      if (q_we) q <= (q & ~mask) | (new_q & mask);
+      e_func_01 <= func_01;
+      e_carry_02 <= carry_02;
+      e_carry_out <= carry_out;
+      e_fl_02 <= fl_02;
+      e_qr_37 <= qr_37;
+    end else if (port_we && !ce) begin
+      if (port_index[4]) q <= port_data;
+      else r[port_index[3:0]] <= port_data;
+    end
+  end
+
+  assign flag_qr_37 = e_qr_37;
+  assign r_out = r;
+  assign q_out = q;
+  assign e603_out = {e_qr_37, e_fl_02, e_carry_out, e_carry_02, e_func_01};
+endmodule

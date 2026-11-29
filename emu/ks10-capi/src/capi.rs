@@ -108,6 +108,14 @@ pub struct Ks10Ucycle {
     pub bus_req: u64,
     /// The main memory words that the devices wrote in the microcycle; ks10_uop_device_writes gives them.
     pub device_writes: u64,
+    /// The word of the RAM file write (the DBus); 0 if the microcycle wrote none.
+    pub ram_word: u64,
+    /// The console inputs, with the fields of the register CSL of spec/regmap.toml: bit 0 RUN, 1 CONTINUE, 2 EXECUTE, 3 TRAP EN, 4 1 MSEC EN, 5 CACHE EN, 6 I/O DATA CYCLE; and bit 7 HALT LOOP.
+    pub csl: u64,
+    /// Flip-flops of the data path: bit 0 INTERRUPT REQ, 1 the 1 ms flag, 2 its copy for SKIP/-1 MS, 3 TRAP CYCLE, 4 INT and 5 1MS as MEM WAIT latched them, 6 NXM ERR, 7 BAD DATA ERR, bits 8 to 14 the latched bus PI requests (level n in bit 15 - n), 16 PAGE WRITE EN, 17 VMA SWEEP, 18 XR PREV, 20 PXCT ON, bits 24 to 27 PXCT B12 to B09.
+    pub latches: u64,
+    /// The register E603 of DPE5: bit 0 FUNC 01, 1 CARRY 02, 2 CARRY OUT, 3 FL 02, 4 QR 37. Bits 9 to 12 are 1 where bits 1 to 4 are defined; a word that reads an undefined bit stops the model.
+    pub e603: u64,
 }
 
 /// `ks10_uop_new`.
@@ -132,3 +140,13 @@ pub type UopStep = unsafe extern "C" fn(*mut Ks10Uop, *mut Ks10Ucycle) -> c_int;
 pub type UopTakeRecord = unsafe extern "C" fn(*mut Ks10Uop, *mut Ks10Record) -> c_int;
 /// `ks10_uop_device_writes`.
 pub type UopDeviceWrites = unsafe extern "C" fn(*const Ks10Uop, *mut u64, *mut u64, usize) -> usize;
+/// `ks10_uop_set_ram_file`.
+pub type UopSetRamFile = unsafe extern "C" fn(*mut Ks10Uop, u32, u64) -> c_int;
+/// `ks10_uop_set_alu`.
+pub type UopSetAlu = unsafe extern "C" fn(*mut Ks10Uop, u32, u64) -> c_int;
+/// `ks10_uop_set_flags`.
+pub type UopSetFlags = unsafe extern "C" fn(*mut Ks10Uop, u64) -> c_int;
+/// `ks10_uop_millisecond`.
+pub type UopMillisecond = unsafe extern "C" fn(*mut Ks10Uop) -> c_int;
+/// `ks10_uop_set_console`.
+pub type UopSetConsole = unsafe extern "C" fn(*mut Ks10Uop, u64) -> c_int;

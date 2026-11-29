@@ -18,10 +18,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 pub use capi::*;
 use ks10_core_uop::alu::W40;
-use ks10_core_uop::machine::{CycleLog, Machine};
+use ks10_core_uop::machine::{CycleLog, Machine, RAM_FILE_WORDS};
 use ks10_core_uop::record::{self, Record};
 use ks10_machine::boot::Processor;
-use pdp10::W36;
+use pdp10::{Half, W36};
 
 /// A model behind the C interface (`ks10_uop`).
 pub struct Ks10Uop {
@@ -49,6 +49,11 @@ const _: UopStopText = ks10_uop_stop_text;
 const _: UopStep = ks10_uop_step;
 const _: UopTakeRecord = ks10_uop_take_record;
 const _: UopDeviceWrites = ks10_uop_device_writes;
+const _: UopSetRamFile = ks10_uop_set_ram_file;
+const _: UopSetAlu = ks10_uop_set_alu;
+const _: UopSetFlags = ks10_uop_set_flags;
+const _: UopMillisecond = ks10_uop_millisecond;
+const _: UopSetConsole = ks10_uop_set_console;
 
 /// A bit of a field of `ks10_ucycle`.
 fn bit(on: bool, n: u32) -> u64 {
@@ -62,6 +67,9 @@ fn ucycle(m: &Machine, log: &CycleLog, device_writes: usize) -> Ks10Ucycle {
     let c = m.cycle;
     let b = &m.bus;
     let (data_at, data_io) = b.data_in.unwrap_or((0, false));
+    let csl = &m.csl;
+    let e = m.e603;
+    let defined = |v: Option<bool>, n: u32| bit(v.is_some(), n + 8) | bit(v.unwrap_or(false), n);
     let (io, io_word) = match (log.io_read, log.io_write) {
         (Some(Some(a)), _) => (
             1 | bit(true, 1)
@@ -126,6 +134,36 @@ fn ucycle(m: &Machine, log: &CycleLog, device_writes: usize) -> Ks10Ucycle {
         events: bit(log.int_10, 0) | bit(log.corrected, 1),
         bus_req: u64::from(m.io.requests()),
         device_writes: device_writes as u64,
+        ram_word: log
+            .ram_write
+            .map_or(0, |a| m.ram_file[usize::from(a)].get()),
+        csl: bit(csl.run, 0)
+            | bit(csl.cont, 1)
+            | bit(csl.execute, 2)
+            | bit(csl.trap_en, 3)
+            | bit(csl.one_ms_en, 4)
+            | bit(csl.cache_en, 5)
+            | bit(csl.io_data_cycle, 6)
+            | bit(csl.halt_loop, 7),
+        latches: bit(m.interrupt_req, 0)
+            | bit(m.one_ms, 1)
+            | bit(m.one_ms_sync, 2)
+            | bit(m.trap_cycle, 3)
+            | bit(m.int_latched, 4)
+            | bit(m.one_ms_latched, 5)
+            | bit(m.nxm_err, 6)
+            | bit(m.bad_data_err, 7)
+            | u64::from(m.bus_requests & 0o177) << 8
+            | bit(m.page_write_en, 16)
+            | bit(m.vma_sweep, 17)
+            | bit(m.xr_prev, 18)
+            | bit(m.pxct.on, 20)
+            | u64::from(m.pxct.bits & 15) << 24,
+        e603: bit(e.func_01, 0)
+            | defined(e.carry_02, 1)
+            | defined(e.carry_out, 2)
+            | defined(e.fl_02, 3)
+            | defined(e.qr_37, 4),
     }
 }
 
@@ -425,6 +463,109 @@ pub unsafe extern "C" fn ks10_uop_device_writes(
     u.device.len()
 }
 
+/// `ks10_uop_set_ram_file` (spec/capi.toml).
+///
+/// # Safety
+/// Each pointer is NULL or valid: `m` from `ks10_uop_new` and not freed,
+/// and not used by another thread at the same time.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ks10_uop_set_ram_file(m: *mut Ks10Uop, address: u32, word: u64) -> c_int {
+    // SAFETY: the contract of this function.
+    unsafe {
+        with_mut(m, |u| match W36::new(word) {
+            Some(w) if (address as usize) < RAM_FILE_WORDS => {
+                u.m.ram_file[address as usize] = w;
+                KS10_OK
+            }
+            _ => KS10_BAD_ARG,
+        })
+    }
+}
+
+/// `ks10_uop_set_alu` (spec/capi.toml).
+///
+/// # Safety
+/// Each pointer is NULL or valid: `m` from `ks10_uop_new` and not freed,
+/// and not used by another thread at the same time.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ks10_uop_set_alu(m: *mut Ks10Uop, index: u32, value: u64) -> c_int {
+    // SAFETY: the contract of this function.
+    unsafe {
+        with_mut(m, |u| match W40::new(value) {
+            Some(v) if index < 16 => {
+                u.m.alu.reg[index as usize] = v;
+                KS10_OK
+            }
+            Some(v) if index == 16 => {
+                u.m.alu.q = v;
+                KS10_OK
+            }
+            _ => KS10_BAD_ARG,
+        })
+    }
+}
+
+/// The 11 bits of the program flags in the left half of a PC word
+/// (`record::flag_half`).
+const FLAG_BITS: u64 = 0o774740;
+
+/// `ks10_uop_set_flags` (spec/capi.toml).
+///
+/// # Safety
+/// Each pointer is NULL or valid: `m` from `ks10_uop_new` and not freed,
+/// and not used by another thread at the same time.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ks10_uop_set_flags(m: *mut Ks10Uop, flags: u64) -> c_int {
+    // SAFETY: the contract of this function.
+    unsafe {
+        with_mut(m, |u| {
+            if flags & !FLAG_BITS != 0 {
+                return KS10_BAD_ARG;
+            }
+            u.m.flags = record::flags_of_half(Half::wrap(flags));
+            KS10_OK
+        })
+    }
+}
+
+/// `ks10_uop_millisecond` (spec/capi.toml).
+///
+/// # Safety
+/// Each pointer is NULL or valid: `m` from `ks10_uop_new` and not freed,
+/// and not used by another thread at the same time.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ks10_uop_millisecond(m: *mut Ks10Uop) -> c_int {
+    // SAFETY: the contract of this function.
+    unsafe {
+        with_mut(m, |u| {
+            u.m.millisecond();
+            KS10_OK
+        })
+    }
+}
+
+/// `ks10_uop_set_console` (spec/capi.toml).
+///
+/// # Safety
+/// Each pointer is NULL or valid: `m` from `ks10_uop_new` and not freed,
+/// and not used by another thread at the same time.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ks10_uop_set_console(m: *mut Ks10Uop, bits: u64) -> c_int {
+    // SAFETY: the contract of this function.
+    unsafe {
+        with_mut(m, |u| {
+            if bits & !0o177 != 0 {
+                return KS10_BAD_ARG;
+            }
+            let on = |n: u32| bits >> n & 1 != 0;
+            let c = &mut u.m.csl;
+            (c.run, c.cont, c.execute, c.trap_en) = (on(0), on(1), on(2), on(3));
+            (c.one_ms_en, c.cache_en, c.io_data_cycle) = (on(4), on(5), on(6));
+            KS10_OK
+        })
+    }
+}
+
 /// `ks10_uop_stop_text` (spec/capi.toml).
 ///
 /// # Safety
@@ -633,6 +774,101 @@ mod tests {
         // passes of JRST .
         assert!(records > 7);
         assert_eq!(unsafe { ks10_uop_step(m, std::ptr::null_mut()) }, KS10_NULL);
+        // SAFETY: from ks10_uop_new, freed once.
+        unsafe { ks10_uop_free(m) };
+    }
+
+    // The functions that set state between microcycles check their
+    // arguments: the RAM file has 1024 words of 36 bits, the 2901 unit 16
+    // registers and Q of 40 bits, the flags 11 bits of the left half of a
+    // PC word, the console register 7 fields.
+    #[test]
+    fn set_functions_check_their_arguments() {
+        let null = std::ptr::null_mut();
+        assert_eq!(unsafe { ks10_uop_set_ram_file(null, 0, 0) }, KS10_NULL);
+        assert_eq!(unsafe { ks10_uop_set_alu(null, 0, 0) }, KS10_NULL);
+        assert_eq!(unsafe { ks10_uop_set_flags(null, 0) }, KS10_NULL);
+        assert_eq!(unsafe { ks10_uop_millisecond(null) }, KS10_NULL);
+        assert_eq!(unsafe { ks10_uop_set_console(null, 0) }, KS10_NULL);
+        let m = ks10_uop_new(0);
+        assert_eq!(unsafe { ks10_uop_set_ram_file(m, 0o1777, 1) }, KS10_OK);
+        assert_eq!(unsafe { ks10_uop_set_ram_file(m, 0o2000, 1) }, KS10_BAD_ARG);
+        assert_eq!(
+            unsafe { ks10_uop_set_ram_file(m, 0, 1 << 36) },
+            KS10_BAD_ARG
+        );
+        assert_eq!(unsafe { ks10_uop_set_alu(m, 16, (1 << 40) - 1) }, KS10_OK);
+        assert_eq!(unsafe { ks10_uop_set_alu(m, 17, 0) }, KS10_BAD_ARG);
+        assert_eq!(unsafe { ks10_uop_set_alu(m, 0, 1 << 40) }, KS10_BAD_ARG);
+        assert_eq!(unsafe { ks10_uop_set_flags(m, 0o774740) }, KS10_OK);
+        assert_eq!(unsafe { ks10_uop_set_flags(m, 0o000020) }, KS10_BAD_ARG);
+        assert_eq!(unsafe { ks10_uop_set_console(m, 0o177) }, KS10_OK);
+        assert_eq!(unsafe { ks10_uop_set_console(m, 0o200) }, KS10_BAD_ARG);
+        // SAFETY: from ks10_uop_new, freed once.
+        unsafe { ks10_uop_free(m) };
+    }
+
+    /// Step until `done`, at most `limit` microcycles.
+    fn step_until(m: *mut Ks10Uop, limit: u32, done: impl Fn(&Ks10Ucycle) -> bool) -> Ks10Ucycle {
+        let mut u = Ks10Ucycle::default();
+        for _ in 0..limit {
+            assert_eq!(unsafe { ks10_uop_step(m, &mut u) }, KS10_OK);
+            if done(&u) {
+                return u;
+            }
+        }
+        panic!("no end after {limit} microcycles, upc {:o}", u.upc);
+    }
+
+    // The console command SI of a single instruction, from the functions
+    // of the C interface alone: power-up to the halt loop, then the AC, the
+    // instruction MOVEM 1,2000 at 1000, PC 1000 in the 2901 register A/PC
+    // (ks10, `A/PC`), a tick of the 1 ms timer, the flags, and CONTINUE
+    // without RUN (cmds.m80, SICMD). The expected values: the microcode
+    // halts at HALTLP after one instruction with the halt code 2 in
+    // location 0 and the PC 1001 in location 1 (inout, HALTED), and MOVEM
+    // stores AC 1 at 2000. The flags are those of the left half of a PC
+    // word (PRM 2.9): Trap 1 is bit 10.
+    #[test]
+    fn a_single_instruction_from_the_console_functions() {
+        let haltlp = u64::from(ks10_core_uop::ucode::tag("HALTLP").expect("HALTLP"));
+        let pc = ks10_core_uop::ucode::symbol("A", "PC").expect("A/PC") as u32;
+        let halted = |u: &Ks10Ucycle| u.upc == haltlp && u.csl & 1 << 7 != 0;
+        let m = ks10_uop_new(0);
+        let u = step_until(m, 100_000, halted);
+        // E603 CARRY 02 and CARRY OUT are defined after a word.
+        assert_eq!(u.e603 & 0o3000, 0o3000);
+        assert_eq!(
+            unsafe { ks10_uop_set_ram_file(m, 1, 0o123456_654321) },
+            KS10_OK
+        );
+        assert_eq!(
+            unsafe { ks10_uop_deposit(m, 0o1000, 0o202040_002000) },
+            KS10_OK
+        );
+        let d_1000 = ks10_core_uop::alu::d_input(W36::wrap(0o1000)).get();
+        assert_eq!(unsafe { ks10_uop_set_alu(m, pc, d_1000) }, KS10_OK);
+        // 1 MSEC EN, then a tick: the 1 ms flag and, after a microcycle,
+        // its copy are 1.
+        assert_eq!(unsafe { ks10_uop_set_console(m, 1 << 4) }, KS10_OK);
+        assert_eq!(unsafe { ks10_uop_millisecond(m) }, KS10_OK);
+        let u = step_until(m, 1, |_| true);
+        assert_eq!((u.latches & 6, u.csl & 0o177), (6, 1 << 4));
+        assert!(halted(&u), "CONTINUE is 0: the halt loop");
+        assert_eq!(unsafe { ks10_uop_set_flags(m, 1 << (17 - 10)) }, KS10_OK);
+        let u = step_until(m, 1, |_| true);
+        assert_eq!(u.flags, 1 << (17 - 10));
+        assert_eq!(unsafe { ks10_uop_set_console(m, 1 << 1) }, KS10_OK);
+        step_until(m, 50, |u| u.csl & 1 << 7 == 0);
+        step_until(m, 20_000, halted);
+        let word = |a: u32| {
+            let mut w = 0;
+            assert_eq!(unsafe { ks10_uop_examine(m, a, &mut w) }, KS10_OK);
+            w
+        };
+        assert_eq!(word(0), 2);
+        assert_eq!(word(1) & 0o777777, 0o1001);
+        assert_eq!(word(0o2000), 0o123456_654321);
         // SAFETY: from ks10_uop_new, freed once.
         unsafe { ks10_uop_free(m) };
     }

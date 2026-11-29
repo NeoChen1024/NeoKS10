@@ -262,6 +262,20 @@ The project uses the schematic: group 20 drives bits 00–07. The
 microcode text counts 7 bits because bit 00 is outside the 4000 words of
 the control RAM.
 
+## The subroutine stack of the CRA: 15 or 16 places
+
+- **[manual]** EK-OKS10-TM-002, 5.4.5: the stack holds 15 levels (as
+  [`microcode-model.md`](microcode-model.md), "Subroutine stack", gives
+  it).
+- The microcode-level model (`emu/ks10-core-uop/src/machine.rs`, the
+  field `stack`, with the drawing CRA3): 16 places and a 4-bit counter
+  that wraps.
+
+The first core follows the model, its reference at each microcycle
+(`rtl/ks10/ks10_cra.sv`). The two statements differ only if the microcode
+nests more than 15 calls. In the co-simulation of step R1 the stack holds
+at most 5 places ([`pl-core.md`](pl-core.md), "Step R1").
+
 ## Trap 1 and Trap 2: each flag word loads them
 
 - **[microcode]** Trap 1 and Trap 2 have no hold term (M8620-0-DPE9 rev

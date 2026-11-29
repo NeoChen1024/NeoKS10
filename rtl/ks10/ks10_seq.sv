@@ -1,0 +1,64 @@
+/* verilator lint_off PROCASSINIT */  // the power-on state is the initial values (ks10_core.sv)
+// The clock enable of the core, the wait clocks and the counts
+// (docs/pl-core.md, "Microcycle", decisions 2, 3 and 13).
+//
+// A microcycle starts at `step` and takes CYCLE_CLOCKS clocks, plus the
+// clocks of a wait for memory. `ce` is 1 in its last clock: the state of
+// the core loads then. The state at the end of a microcycle does not depend
+// on CYCLE_CLOCKS or on the wait clocks.
+//
+// Memory is a request/response port. A read of this word goes out at the
+// start of the microcycle; MB takes the word at the response, and the
+// microcycle then takes its CYCLE_CLOCKS clocks, so that the paths from MB
+// have the same clocks as the others. A write goes out in the last clock,
+// with DP of the word; `ce` waits for its response.
+module ks10_seq #(
+    parameter int CYCLE_CLOCKS = 3
+) (
+    input  logic        clk,
+    input  logic        step,       // start one microcycle (CTRL.STEP)
+    input  logic        mem_read,   // this word reads main memory
+    input  logic        mem_write,  // this word writes main memory
+    input  logic        mem_ack,    // the memory answers the request
+    input  logic [1:0]  t,          // the T field
+    input  logic        nicond,     // SPEC/NICOND, not a page fail
+    output logic        ce,
+    output logic        busy = 1'b0,  // a microcycle is in progress
+    output logic        mem_req,
+    output logic        mem_we,
+    output logic        mb_load,
+    output logic [63:0] cycles = '0,
+    output logic [63:0] ticks = '0,
+    output logic [63:0] instructions = '0
+);
+  localparam int CW = CYCLE_CLOCKS > 1 ? $clog2(CYCLE_CLOCKS) : 1;
+  logic [CW-1:0] count = '0;
+  logic read_done = 1'b0;
+
+  logic reading, last;
+  assign reading = busy & mem_read & ~read_done;
+  assign last = busy & ~reading && count == CW'(CYCLE_CLOCKS - 1);
+  assign mem_req = reading | (last & mem_write);
+  assign mem_we = last & mem_write;
+  assign mb_load = reading & mem_ack;
+  assign ce = last & (~mem_write | mem_ack);
+
+  always_ff @(posedge clk) begin
+    if (!busy) begin
+      if (step) begin
+        busy <= 1'b1;
+        count <= '0;
+        read_done <= 1'b0;
+      end
+    end else if (reading) begin
+      if (mem_ack) read_done <= 1'b1;
+    end else if (ce) begin
+      busy <= 1'b0;
+      cycles <= cycles + 64'd1;
+      ticks <= ticks + 64'd2 + {62'd0, t};
+      if (nicond) instructions <= instructions + 64'd1;
+    end else if (!last) begin
+      count <= count + CW'(1);
+    end
+  end
+endmodule

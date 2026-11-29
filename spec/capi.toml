@@ -211,6 +211,22 @@ doc = "The bus request lines of the devices after the microcycle: level n (1 to 
 name = "device_writes"
 doc = "The main memory words that the devices wrote in the microcycle; ks10_uop_device_writes gives them."
 
+[[ucycle]]
+name = "ram_word"
+doc = "The word of the RAM file write (the DBus); 0 if the microcycle wrote none."
+
+[[ucycle]]
+name = "csl"
+doc = "The console inputs, with the fields of the register CSL of spec/regmap.toml: bit 0 RUN, 1 CONTINUE, 2 EXECUTE, 3 TRAP EN, 4 1 MSEC EN, 5 CACHE EN, 6 I/O DATA CYCLE; and bit 7 HALT LOOP."
+
+[[ucycle]]
+name = "latches"
+doc = "Flip-flops of the data path: bit 0 INTERRUPT REQ, 1 the 1 ms flag, 2 its copy for SKIP/-1 MS, 3 TRAP CYCLE, 4 INT and 5 1MS as MEM WAIT latched them, 6 NXM ERR, 7 BAD DATA ERR, bits 8 to 14 the latched bus PI requests (level n in bit 15 - n), 16 PAGE WRITE EN, 17 VMA SWEEP, 18 XR PREV, 20 PXCT ON, bits 24 to 27 PXCT B12 to B09."
+
+[[ucycle]]
+name = "e603"
+doc = "The register E603 of DPE5: bit 0 FUNC 01, 1 CARRY 02, 2 CARRY OUT, 3 FL 02, 4 QR 37. Bits 9 to 12 are 1 where bits 1 to 4 are defined; a word that reads an undefined bit stops the model."
+
 [[function]]
 name = "uop_new"
 returns = "ks10_uop *"
@@ -276,3 +292,33 @@ name = "uop_device_writes"
 returns = "size_t"
 args = [["const ks10_uop *", "m"], ["uint64_t *", "addresses"], ["uint64_t *", "words"], ["size_t", "size"]]
 doc = "The main memory words that the devices wrote in the last ks10_uop_step, at most size of them, in the order of the writes; a word written twice has its last value in each place. Returns the number of all such writes."
+
+[[function]]
+name = "uop_set_ram_file"
+returns = "int"
+args = [["ks10_uop *", "m"], ["uint32_t", "address"], ["uint64_t", "word"]]
+doc = "Write a word of the RAM file (address 0 to 1777 octal). No microcycle runs."
+
+[[function]]
+name = "uop_set_alu"
+returns = "int"
+args = [["ks10_uop *", "m"], ["uint32_t", "index"], ["uint64_t", "value"]]
+doc = "Write register index of the 2901 unit (0 to 15), or Q for index 16: the 40 bits of value, bit 39 is bit -2. No microcycle runs. BAD_ARG for another index or a value of more than 40 bits."
+
+[[function]]
+name = "uop_set_flags"
+returns = "int"
+args = [["ks10_uop *", "m"], ["uint64_t", "flags"]]
+doc = "Set the program flags, as the left half of a PC word (the form of ks10_ucycle.flags). No microcycle runs. BAD_ARG if a bit other than the 11 flag bits is 1."
+
+[[function]]
+name = "uop_millisecond"
+returns = "int"
+args = [["ks10_uop *", "m"]]
+doc = "A tick of the 1 ms timer: the 1 ms flag takes 1 MSEC EN. The device time and the time of the last tick do not change. No microcycle runs."
+
+[[function]]
+name = "uop_set_console"
+returns = "int"
+args = [["ks10_uop *", "m"], ["uint64_t", "bits"]]
+doc = "Set the console inputs, with bits 0 to 6 of ks10_ucycle.csl. HALT LOOP does not change. No microcycle runs. BAD_ARG for other bits."

@@ -7,12 +7,16 @@ the formal tasks of the module if they exist. A mutant is killed if a test
 fails. A mutant that does not compile is not counted.
 
 Usage: mutate.py --module NAME [--count N] [--seed S] [--jobs J] [--match REGEX]
-  NAME is a file rtl/memprobe/NAME.sv. With --match, only the lines whose
-  code matches REGEX get mutants (for the code of a new behaviour). The tests
-  are the testbenches of
-  tb/memprobe (tb_hist with 4 and 1 banks for the histogram modules, then
-  tb_core; seeds 1 to 3) and
+  NAME is a file rtl/memprobe/NAME.sv (memprobe_*) or rtl/ks10/NAME.sv
+  (ks10_*). With --match, only the lines whose code matches REGEX get
+  mutants (for the code of a new behaviour).
+  The tests of rtl/memprobe are the testbenches of tb/memprobe (tb_hist with
+  4 and 1 banks for the histogram modules, then tb_core; seeds 1 to 3) and
   the task "prove_region" (else "prove") of tb/memprobe/NAME.sby if it exists.
+  The test of rtl/ks10 is the co-simulation tb/ks10/tb_ks10.cpp with all
+  cases of build/tb/ks10/cases.txt, built twice: CYCLE_CLOCKS 1 with the
+  fill a5a5a5a5a5, and CYCLE_CLOCKS 3 with the fill 0 (seed 1). It needs the
+  case file and emu/target/release/libks10_capi.a (make mutate makes both).
 
 Exit status: 0 if at least one mutant is killed, 1 if none, 2 on an error.
 A surviving mutant needs a look: it is a gap in the tests, or a change that
@@ -59,6 +63,15 @@ TB_RTL = ["rtl/gen/regmap_pkg.sv"] + [f"rtl/memprobe/memprobe_{m}.sv"
 HIST_RTL = ["rtl/memprobe/memprobe_hist_bank.sv", "rtl/memprobe/memprobe_hist.sv"]
 COSIM_SEEDS = (1, 2, 3)
 
+# The first core: the files of KS10_RTL in the Makefile, in that order.
+KS10_RTL = ["rtl/gen/ks10_ucode_pkg.sv"] + [f"rtl/ks10/ks10_{m}.sv" for m in (
+    "core_pkg", "alu", "drom", "cra", "scad", "dbus", "ramfile", "flags", "mem", "apr", "seq",
+    "core")]
+KS10_CASES = "build/tb/ks10/cases.txt"
+CAPI_LIB = ROOT / "emu/target/release/libks10_capi.a"
+# (CYCLE_CLOCKS, FILL in hex) of the builds for a mutant.
+KS10_BUILDS = ((1, "a5a5a5a5a5"), (3, "0000000000"))
+
 
 def code_part(line):
     """The part of a line before a comment."""
@@ -101,8 +114,46 @@ def run(cmd, cwd, timeout):
         return None, "timeout"
 
 
+def test_ks10_mutant(module, text, workdir):
+    """The co-simulation of rtl/ks10 for a mutant: 'killed: reason', 'survived' or
+    'invalid: reason'."""
+    tree = Path(workdir)
+    for rel in KS10_RTL + ["rtl/gen/ks10_cram.mem", "rtl/gen/ks10_drom.mem",
+                           "tb/ks10/tb_ks10.cpp", "tb/gen/ks10_capi.h", KS10_CASES]:
+        (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / rel, tree / rel)
+    (tree / f"rtl/ks10/{module}.sv").write_text(text)
+    for clocks, fill in KS10_BUILDS:
+        name = f"tb_ks10_c{clocks}_f{fill}"
+        rc, out = run(["nice", "-n", "19", "verilator", "--cc", "--exe", "--build", "-j", "2",
+                       "-Wno-fatal", "--top-module", "ks10_core", f"-GCYCLE_CLOCKS={clocks}",
+                       f"-GFILL=40'h{fill}", "-Mdir", f"obj_{name}", "-o", f"../{name}",
+                       "-CFLAGS", "-O1", "-CFLAGS", "-std=c++17",
+                       "-CFLAGS", f"-DKS10_FILL=0x{fill}ull",
+                       "-CFLAGS", f"-DKS10_CYCLE_CLOCKS={clocks}",
+                       "-LDFLAGS", f"{CAPI_LIB} -lgcc_s -lutil -lrt -lpthread -lm -ldl"]
+                      + KS10_RTL + ["tb/ks10/tb_ks10.cpp"], tree, 600)
+        if rc != 0:
+            return "invalid: does not compile"
+        rc, out = run([f"./{name}", "--cases", KS10_CASES, "--seed", "1"], tree, 300)
+        if rc is None:
+            return f"killed: {name} timeout"
+        if rc != 0:
+            first = next((l for l in out.splitlines() if l.startswith(("FAIL", "FATAL", "%Error"))),
+                         out[-200:])
+            return f"killed: {name}: {first.strip()}"
+        if " 0 not run" not in out:
+            # The mutant leaves the scope of R1: the model stops, or the core
+            # reports a scope bit.
+            first = next((l for l in out.splitlines() if l.startswith("NOT RUN")), out[-200:])
+            return f"killed: {name}: {first.strip()}"
+    return "survived"
+
+
 def test_mutant(module, text, sby, workdir):
     """Return 'killed: reason', 'survived' or 'invalid: reason'."""
+    if module.startswith("ks10_"):
+        return test_ks10_mutant(module, text, workdir)
     tree = Path(workdir)
     for rel in TB_RTL + ["tb/memprobe/tb_core.cpp", "tb/memprobe/tb_hist.cpp", "tb/gen/regmap.h",
                          "tests/memprobe-pattern.txt"]:
@@ -157,7 +208,7 @@ def test_mutant(module, text, sby, workdir):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Mutation test of a module of rtl/memprobe.")
+    ap = argparse.ArgumentParser(description="Mutation test of a module of rtl/memprobe or rtl/ks10.")
     ap.add_argument("--module", required=True)
     ap.add_argument("--count", type=int, default=20)
     ap.add_argument("--seed", type=int, default=1)
@@ -165,21 +216,28 @@ def main(argv=None):
     ap.add_argument("--match", help="mutate only the lines whose code matches this regular expression")
     args = ap.parse_args(argv)
 
-    src = ROOT / f"rtl/memprobe/{args.module}.sv"
+    ks10 = args.module.startswith("ks10_")
+    src = ROOT / ("rtl/ks10" if ks10 else "rtl/memprobe") / f"{args.module}.sv"
     if not src.exists():
         print(f"no file {src}", file=sys.stderr)
         return 2
+    if ks10 and not ((ROOT / KS10_CASES).exists() and CAPI_LIB.exists()):
+        print(f"{KS10_CASES} or {CAPI_LIB.relative_to(ROOT)} is missing (make mutate makes them)",
+              file=sys.stderr)
+        return 2
     text = src.read_text()
     short = args.module.removeprefix("memprobe_")
-    sby = ROOT / f"tb/memprobe/{short}.sby"
-    sby = sby if sby.exists() else None
+    sby = None if ks10 else ROOT / f"tb/memprobe/{short}.sby"
+    sby = sby if sby and sby.exists() else None
 
     cands = candidates(text, args.match)
     rng = random.Random(args.seed)
     chosen = rng.sample(cands, min(args.count, len(cands)))
     where = f" in lines that match {args.match!r}" if args.match else ""
+    tests = (f"tb_ks10 builds {KS10_BUILDS}" if ks10 else
+             f"cosim seeds {COSIM_SEEDS}; formal {'yes' if sby else 'no'}")
     print(f"{args.module}: {len(cands)} possible mutants{where}, testing {len(chosen)} "
-          f"(seed {args.seed}; cosim seeds {COSIM_SEEDS}; formal {'yes' if sby else 'no'})")
+          f"(seed {args.seed}; {tests})")
 
     def one(c):
         mtext, line = apply(text, c)

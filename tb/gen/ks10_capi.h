@@ -109,6 +109,14 @@ typedef struct ks10_ucycle {
     uint64_t bus_req;
     /* The main memory words that the devices wrote in the microcycle; ks10_uop_device_writes gives them. */
     uint64_t device_writes;
+    /* The word of the RAM file write (the DBus); 0 if the microcycle wrote none. */
+    uint64_t ram_word;
+    /* The console inputs, with the fields of the register CSL of spec/regmap.toml: bit 0 RUN, 1 CONTINUE, 2 EXECUTE, 3 TRAP EN, 4 1 MSEC EN, 5 CACHE EN, 6 I/O DATA CYCLE; and bit 7 HALT LOOP. */
+    uint64_t csl;
+    /* Flip-flops of the data path: bit 0 INTERRUPT REQ, 1 the 1 ms flag, 2 its copy for SKIP/-1 MS, 3 TRAP CYCLE, 4 INT and 5 1MS as MEM WAIT latched them, 6 NXM ERR, 7 BAD DATA ERR, bits 8 to 14 the latched bus PI requests (level n in bit 15 - n), 16 PAGE WRITE EN, 17 VMA SWEEP, 18 XR PREV, 20 PXCT ON, bits 24 to 27 PXCT B12 to B09. */
+    uint64_t latches;
+    /* The register E603 of DPE5: bit 0 FUNC 01, 1 CARRY 02, 2 CARRY OUT, 3 FL 02, 4 QR 37. Bits 9 to 12 are 1 where bits 1 to 4 are defined; a word that reads an undefined bit stops the model. */
+    uint64_t e603;
 } ks10_ucycle;
 
 /* A model with the ITS microcode, at power on. The low 40 bits of fill are the content of the state that no reset defines. NULL after an error of the model. */
@@ -133,6 +141,16 @@ int ks10_uop_step(ks10_uop *m, ks10_ucycle *ucycle);
 int ks10_uop_take_record(ks10_uop *m, ks10_record *record);
 /* The main memory words that the devices wrote in the last ks10_uop_step, at most size of them, in the order of the writes; a word written twice has its last value in each place. Returns the number of all such writes. */
 size_t ks10_uop_device_writes(const ks10_uop *m, uint64_t *addresses, uint64_t *words, size_t size);
+/* Write a word of the RAM file (address 0 to 1777 octal). No microcycle runs. */
+int ks10_uop_set_ram_file(ks10_uop *m, uint32_t address, uint64_t word);
+/* Write register index of the 2901 unit (0 to 15), or Q for index 16: the 40 bits of value, bit 39 is bit -2. No microcycle runs. BAD_ARG for another index or a value of more than 40 bits. */
+int ks10_uop_set_alu(ks10_uop *m, uint32_t index, uint64_t value);
+/* Set the program flags, as the left half of a PC word (the form of ks10_ucycle.flags). No microcycle runs. BAD_ARG if a bit other than the 11 flag bits is 1. */
+int ks10_uop_set_flags(ks10_uop *m, uint64_t flags);
+/* A tick of the 1 ms timer: the 1 ms flag takes 1 MSEC EN. The device time and the time of the last tick do not change. No microcycle runs. */
+int ks10_uop_millisecond(ks10_uop *m);
+/* Set the console inputs, with bits 0 to 6 of ks10_ucycle.csl. HALT LOOP does not change. No microcycle runs. BAD_ARG for other bits. */
+int ks10_uop_set_console(ks10_uop *m, uint64_t bits);
 
 #ifdef __cplusplus
 }
