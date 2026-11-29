@@ -29,8 +29,8 @@ microcode, which TOPS-10 and TOPS-20 need
 The software processor `ks10-core-soft` gives the behaviour of the ITS
 microcode only (ITS paging and the ITS I/O instructions). It does not
 run microcode. It gets no new functions until the core in the PL runs
-ITS. [`emulator.md`](emulator.md), "Time", gives this decision of
-2026-11-29. [`unified-core.md`](unified-core.md) proposes to replace
+ITS. [`emulator.md`](emulator.md), "Design decisions", decision 29,
+gives this decision of 2026-11-29. [`unified-core.md`](unified-core.md) proposes to replace
 `ks10-core-soft` by a fast path of the microcode-level model.
 [`time.md`](time.md) proposes one time base in nanoseconds for all the
 cores.

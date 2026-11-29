@@ -6,7 +6,9 @@ State (2026-11-29): `ks10-core-soft` and `ks10-core-uop` save and load
 checkpoints, and each loads the checkpoints of the other
 ([`emulator.md`](emulator.md), "Checkpoints", gives the file format).
 Recipes, test items, the runs of segments, and the load into a core in
-the simulation or on the board are not built.
+the simulation or on the board are not built. `ks10-core-soft` gets no
+new functions until the core in the PL runs ITS
+([`emulator.md`](emulator.md), "Design decisions", decision 29).
 
 A checkpoint is the state of the machine at one instruction boundary. A
 processor that loads it continues the run from that point. The run needs

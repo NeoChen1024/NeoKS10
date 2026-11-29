@@ -1,18 +1,25 @@
 # Emulator design
 
+State (2026-11-30): `neoks10` boots ITS on `ks10-core-soft` and on
+`ks10-core-uop`, and builds ITS from source on `ks10-core-soft`. The
+processor `pl` and the host side of the CH11 and the IMP are not built.
+`ks10-core-soft` gets no new functions until the core in the PL runs ITS
+(decision 29).
+
 This document is the design of the emulator program in `emu/`. It covers
-step 1 of the plan in `architecture.md` (the software processor boots ITS
-on a host computer),
-step 2 (the same program on the PS of the board) and the parts of step 5
-that the program supplies (the devices for the core in the PL).
+step 1 of the plan in [`architecture.md`](architecture.md) (the software
+processor boots ITS on a host computer), step 2 (the same program on the
+PS of the board) and the parts of step 5 that the program supplies (the
+devices for the core in the PL).
 
-The document has three parts:
+The document has four parts:
 
-- The machine: what the program must emulate. Each statement has an
-  evidence mark (AGENTS.md).
-- The design: the decisions of this document.
-- Design decisions: the decisions with their dates, and the items that
-  are still open.
+- The machine: what the program must emulate.
+- The design of the program. The sections refer to the decisions by
+  number.
+- Design decisions: one numbered list, each item with its date and its
+  reason.
+- Open items: the design questions and the planned work.
 
 ## The machine
 
@@ -89,7 +96,8 @@ drawings (`memory.rs`, `MemStatus`) **[manual]**:
 ### Processor registers outside the Unibus
 
 `ksdefs.194` defines the instructions and the formats; the emulator follows
-the microcode where the two differ (AGENTS.md, source order):
+the microcode where the two differ ([`AGENTS.md`](../AGENTS.md),
+"Sources of truth"):
 
 - APR flags, PI system, `APRID` (`RDAPR`, `WRAPR`, `RDPI`, `WRPI`,
   `APRID`).
@@ -234,22 +242,6 @@ with the same `KS10_ITS_DISK`; the tapes come from the same directory):
 
 ## Design
 
-### Rules of AGENTS.md and how the design meets them
-
-| Rule | Design |
-|---|---|
-| A guest error is not a crash | All guest input goes through checked paths. A device error is a device status or a console message. The emulator has no `unwrap` on guest data |
-| Deterministic; all time input through one layer | Virtual time is the count of completed instructions. Each input from the host (console, DZ11 line, network, wall clock) goes through the host layer. The layer stamps it with the instruction count at which the guest sees it. `--record` writes the stamped inputs; `--replay` feeds them at the same counts |
-| One `Machine` owns all state | `Machine` holds the processor, the memory, the 8080 console state, the two adapters and their devices as fields. Devices get a context (memory, interrupt lines, time) for each call; they keep no references |
-| A word is its own type | A type `Word` (36 bits in a `u64`) in a crate `pdp10`, with the octal text and the field helpers |
-| `unsafe` only in `plio::mmio` and `ks10-capi` | The memory of step 5 is a `plio` mapping. `ks10-capi` is the C interface of the microcode-level model. All other code is safe |
-| Each dependency is a decision | `neoks10` uses `toml`, `serde`, `serde_json`, `reedline`, `crossterm` and `sha2`, and `ks10-machine` uses `serde` ([Design decisions](#design-decisions)). `ks10-csl` uses `x80-core` ([`console-interface.md`](console-interface.md), design decision 2026-11-28). `plio` uses `libc` for `mmap`, `munmap` and `pread` in `plio::mmio`; no decision records it yet |
-| Decoders and constants from `spec/` | `spec/instructions.toml`, `spec/devices.toml` and `spec/regmap.toml` generate the Rust constants |
-| C interface for co-simulation and the PL bridge | `ks10-capi` exports C functions of the microcode-level model: create a machine, run to the next instruction record, read and write memory ([`microcode-model.md`](microcode-model.md), "The C interface"). `ks10-core-soft` has no C interface |
-| Device I/O with `pread` and `pwrite` | A disk transfer reads or writes the image file directly into the guest memory, when the adapter map gives contiguous memory |
-| Disk image with 8 bytes for each word | The format of step 0 (above). Images of step 0 work without a conversion |
-| Tape image in the format of the ITS tools | The SIMH tape image format with core dump words (above) |
-
 ### Program structure
 
 The crates of `emu/`:
@@ -258,13 +250,57 @@ The crates of `emu/`:
 |---|---|
 | `pdp10` | `Word`, octal text, instruction decode generated from `spec/instructions.*`, the cases of `spec/impldef.toml` |
 | `ks10-machine` | The machine around the processor: the memory with the ECC of the KS10 memory controller, the stop conditions of the operator ("Debug stops"), the processor state of a checkpoint (`spec/state.toml`), the Unibus adapters and the devices, the device registers from `spec/devices.*`, the 8080 console words, the 8080 boot commands, the SAV loader, the size of the memory |
-| `ks10-core-soft` | `Machine`: the software processor (interpreter), paging, APR, PI, timers |
+| `ks10-core-soft` | `Machine`: the software processor (interpreter), paging, APR, PI, timers. It gets no new functions until the core in the PL runs ITS (decision 29) |
 | `ks10-core-uop` | The microcode-level model ([`microcode-model.md`](microcode-model.md)) |
 | `ks10-capi` | The C interface of the microcode-level model, a static library (`spec/capi.toml`) |
 | `ks10-csl` | For tests only: the CSL board with the DEC 8080 console program, on `ks10-core-uop` ([`console-interface.md`](console-interface.md)) |
 | `neoks10` (the binary `neoks10`) | Command line, configuration, operator console, control socket, scripts, image tools, the host layer (record and replay) |
 | `plio` | Access to the PL: the register map, the register window, the memory region |
 | `memprobe` | The program of the memory path test ([`mem-path-experiment.md`](mem-path-experiment.md), Part B) |
+
+The work rules for the Rust code are in [`AGENTS.md`](../AGENTS.md). The
+program has these properties:
+
+- All guest input goes through checked paths. A device error is a device
+  status or a console message. The emulator has no `unwrap` on guest
+  data.
+- Virtual time is the count of completed instructions ([Time](#time)).
+  Each input from the host (console, DZ11 line, network, wall clock)
+  goes through the host layer. The layer stamps it with the instruction
+  count at which the guest sees it. `--record` writes the stamped
+  inputs, and `--replay` feeds them at the same counts.
+- `Machine` holds the processor, the memory, the 8080 console state, the
+  two adapters and their devices as fields. Devices get a context
+  (memory, interrupt lines, time) for each call. They keep no
+  references.
+- The type `Word` of the crate `pdp10` holds 36 bits in a `u64`, with
+  the octal text and the field helpers.
+- The `unsafe` code is in `plio::mmio` (the memory region of step 5 and
+  the registers of the PL) and in `ks10-capi`. All other code is safe.
+- Generators write the decoders and the constants from `spec/`: the
+  instructions, the device registers, the register map, the cases of
+  `spec/impldef.toml`, the processor state, the ECC and the C interface.
+- `ks10-capi` exports C functions of the microcode-level model: create a
+  machine, run to the next instruction record, read and write memory
+  ([`microcode-model.md`](microcode-model.md), "The C interface").
+  `ks10-core-soft` has no C interface.
+- A disk transfer reads or writes the image file directly into the guest
+  memory with `pread` and `pwrite`, if the adapter map gives contiguous
+  memory.
+- The disk image keeps 8 bytes for each word, and the tape image is the
+  SIMH format with core dump words ("Image formats in step 0"). The
+  images of step 0 work without a conversion.
+
+The dependencies outside the workspace:
+
+| Crate | Used by | Decision |
+|---|---|---|
+| `toml`, `serde` | `neoks10` (the configuration file); `ks10-machine` (`serde`, the state of the processor and the devices in a checkpoint) | 2 |
+| `libc` | `plio` (`mmap`, `munmap` and `pread` in `plio::mmio`) | 5 |
+| `reedline`, `crossterm` | `neoks10` | 6 |
+| `serde_json` | `neoks10`; the tests of `ks10-machine` and `ks10-core-uop` | 10 |
+| `sha2` | `neoks10`; the tests of `ks10-core-uop` | 12 |
+| `x80-core` | `ks10-csl` | [`console-interface.md`](console-interface.md), design decision 2026-11-28 |
 
 Memory has two kinds, behind one interface:
 
@@ -286,8 +322,8 @@ Processor back ends (`run --cpu`, `[machine] cpu`):
 - `soft` is the interpreter, and the default.
 - `uop` is the microcode-level model (`emu/ks10-core-uop`), with the
   same devices (`emu/neoks10/src/cpu.rs`).
-- `pl` (step 5) runs the core in the PL through the register map, with
-  the same devices.
+- `pl` (planned, step 5) runs the core in the PL through the register
+  map, with the same devices.
 
 With `uop`, the operator commands of the processor are 8080 commands
 **[its]** (`cmds.m80`). `cpu halt` is HA (HACMD), `cpu continue` is CO
@@ -315,10 +351,8 @@ same CTY output and the same number of instructions, 137370648.
 [`time.md`](time.md) proposes a new time base in nanoseconds, and
 [`unified-core.md`](unified-core.md) one processor in software in place
 of two. Both are proposals with some points decided ("Points decided" in
-each). Design decision 2026-11-29 ([`unified-core.md`](unified-core.md),
-point 1): `ks10-core-soft` gets no new functions until the core in the
-PL runs ITS, and it keeps the instruction count as its time. This
-section gives the present design.
+each). `ks10-core-soft` keeps the instruction count as its time
+(decision 29). This section gives the present design.
 
 - The count of instructions is the device time of both processors.
   - In `ks10-core-soft`, the count goes up by 1 at each step
@@ -344,14 +378,11 @@ section gives the present design.
   millisecond), so a replay uses the rate of its run. The
   microcode-level model has the same setting (`Machine::per_ms` of
   `ks10-core-uop`).
-- Design decision 2026-11-29: the programs keep the rate in one unit,
-  instructions for each millisecond. The 1 ms clock, the MSEC count of
-  `RDTIME` and the time of the 8080 board count in milliseconds. A whole
-  number for each µs cannot give a rate below 1 instruction for each
-  µs. The command line keeps MIPS, because people think in MIPS.
-- Design decision 2026-11-28: the rate is a setting. Guest programs
-  measure their CPU time with the clock, and the ITS build expects a
-  fast machine. **[measured]** 2026-11-28: with `--pace fast` at 1 µs
+- The programs keep the rate in one unit, instructions for each
+  millisecond (decision 27). The command line keeps MIPS.
+- The rate is a setting (decision 20). Guest programs measure their CPU
+  time with the clock, and the ITS build expects a fast machine.
+  **[measured]** 2026-11-28: with `--pace fast` at 1 µs
   for each instruction, the compile times that the guest printed were
   about 30 times those of `--pace normal`, and the build stopped in
   MUDDLE. The cause is an **[estimate]**: a compiler job reached its
@@ -389,13 +420,15 @@ section gives the present design.
   `sim_activate_after`, `sim_rtcn_calb`). `normal` does the same.
 - The wall clock (for the date of ITS) is a host input of the host layer.
 
-**The idle loop.** If no job can run, ITS runs the null job **[its]**
-(its.1652, NULJOB). The null job puts `AOJA 0,17` into AC 17 and jumps
-there in user mode. The loop adds 1 to AC 0 and jumps to itself until an
+#### The idle loop
+
+If no job can run, ITS runs the null job **[its]** (its.1652, NULJOB).
+The null job puts `AOJA 0,17` into AC 17 and jumps there in user mode. The loop adds 1 to AC 0 and jumps to itself until an
 interrupt comes. The `DB` configuration of the `pdp10-ks` build does not
 set `KLH10P`, so its null job has no `IOWRI` to the KLH10 HOST device
 **[its]** (build/pdp10-ks/config.202, `DB` and the defaults).
 
+`neoks10` detects this loop, as SIMH does (decision 13).
 `Machine::step_idle` does one step. If that step was a pass of the loop,
 it also does the next passes at once, up to the first instruction count
 at which the timer, the 8080 or a device can do something. A pass only
@@ -419,8 +452,10 @@ TOPS-10 for an answer of the operator
 ([`microcode-model.md`](microcode-model.md), "Loops at once"). It needs
 no setting for the system that runs.
 
-**Device work between events.** The same instruction count bounds the
-work of the timer, the 8080 and the devices in each step. `Machine::step`
+#### Device work between events
+
+The same instruction count bounds the work of the timer, the 8080 and
+the devices in each step. `Machine::step`
 runs them only at that count (`next_event`), and keeps the interrupt
 requests of the devices from that run. Before it they do nothing, unless
 the processor or the host changes their state:
@@ -487,17 +522,18 @@ The program `neoks10` has subcommands.
 neoks10 run [CONFIG] [--control PATH | --no-control] [--record FILE]
             [--replay FILE] [--script FILE]
             [--pace normal|fast|realtime]
-            [--no-idle] [--cpu soft|uop|pl] [--mips N] [--stats]
-            [--checkpoint FILE] [--microcode FILE] [--trace FILE]
+            [--no-idle] [--cpu soft|uop] [--mips N] [--stats]
+            [--checkpoint FILE] [--microcode FILE]
 neoks10 console [--control PATH]
 neoks10 ctl [--control PATH] [--json] COMMAND...
 neoks10 help [--markdown]
 neoks10 image create rp06|tape FILE
-neoks10 image info FILE
-neoks10 image convert --from klh10 IN OUT
-neoks10 tape list FILE
-neoks10 trace diff A B
 ```
+
+Planned, not built: `run --cpu pl` (step 5), `run --trace FILE`,
+`image info FILE`, `image convert --from klh10 IN OUT`, `tape list FILE`
+and `trace diff A B`. `docs/console.md` lists the operator commands that
+exist.
 
 - `run` starts the machine. Its terminal is the console terminal (CTY) of
   the KS10 and the operator console. `CONFIG` names the configuration file.
@@ -512,8 +548,8 @@ neoks10 trace diff A B
   instruction, as `microcode load` does. It overrides `[machine]
   microcode`. With `--replay` it is an error: the record has the file
   and its SHA-256.
-- `--trace` writes one record for each completed instruction, in the
-  format that the co-simulation compares.
+- `--trace` (planned) writes one record for each completed instruction,
+  in the format that the co-simulation compares.
 - `--stats` writes one line to stderr at the end of the run: the
   instructions that the processor did one by one, the time of the
   machine thread, and the rate in MIPS. Idle passes that the run did at
@@ -527,17 +563,10 @@ neoks10 trace diff A B
   The flag `--create` of `disk attach` and `tape mount` does the same
   before the attach. The record keeps the flag and no SHA-256, so a
   replay on a fresh directory makes the image again.
-- `image convert` exists for KLH10 images; the step 0 images need no
-  conversion.
+- `image convert` (planned) is for KLH10 images. The step 0 images need
+  no conversion.
 - `run` ends with `quit`. With `--no-control` and no terminal on stdin,
   it also ends when the processor stops.
-
-The first version (2026-11-27) has `run`, `console`, `ctl` and `help`.
-`image create` came on 2026-11-28, `--cpu soft|uop` on 2026-11-29, and
-`--microcode` on 2026-11-29.
-`--trace`, `--cpu pl`, `image info`, `image convert` and the subcommands
-`tape` and `trace` come later.
-`docs/console.md` lists the commands that exist.
 
 ### Operator console
 
@@ -556,7 +585,7 @@ tells the operator to give `halt` first.
   guest goes on. CTY output waits in a buffer and appears when the prompt
   closes. An empty line or `cty` returns to CTY mode.
 
-The line editor is `reedline` (decision 5). Its terminal
+The line editor is `reedline` (decision 6). Its terminal
 layer `crossterm` also sets the raw mode of CTY mode, so `neoks10` has
 no `unsafe` code.
 
@@ -572,7 +601,8 @@ show devices  record mark TEXT     quit
 ```
 
 There are no SIMH names and no abbreviations; completion replaces them.
-Numbers for guest addresses and words are octal (AGENTS.md).
+Numbers for guest addresses and words are octal
+([`AGENTS.md`](../AGENTS.md), "Conventions").
 
 **One command table.** A table in Rust gives each command, the type of
 each argument, a one-line help text and the source of the completion. The
@@ -587,7 +617,7 @@ completion knows the candidates at the cursor:
 - The units that exist, for example the tape transports of the
   configuration, with the attached image.
 - File paths, filtered by the type of the argument (`.tape`, `.dsk`).
-- Enumerated values, for example `soft` and `pl`.
+- Enumerated values, for example `disk` and `tape` after `boot`.
 - Addresses: octal numbers, and the address spaces `exec:`, `user:` and
   `phys:`.
 
@@ -595,14 +625,16 @@ A hint after the cursor shows the rest of the most recent matching line
 of the history. An unknown word gives the nearest known word: `unknown
 noun "tpe"; did you mean "tape"?`.
 
-**The control socket.** `run` listens on a Unix domain socket, by default
-`neoks10.sock` in the directory of the configuration file
+#### The control socket
+
+`run` listens on a Unix domain socket, by default `neoks10.sock` in the
+directory of the configuration file
 (`--control PATH` changes it). The socket file has mode 0600. There is no
 TCP control port. The protocol has one command for each line, in the
 syntax above. Each reply is one line of JSON:
 `{"ok":true,"result":...,"text":"..."}` or `{"ok":false,"error":"..."}`.
 `result` is for programs, `text` is for a person. `serde_json` writes
-and reads the lines (decision 9). Some commands exist for
+and reads the lines (decision 10). Some commands exist for
 clients that do not own the terminal:
 
 | Command | Function |
@@ -628,8 +660,9 @@ connection. `ctl --json` prints the reply line as it comes.
 A Unix socket path has at most about 107 bytes. `neoks10` uses the path
 relative to the current directory if that is shorter.
 
-**Threads and determinism.** One thread owns `Machine` and runs the
-instructions. The terminal thread and the socket threads send commands
+#### Threads and determinism
+
+One thread owns `Machine` and runs the instructions. The terminal thread and the socket threads send commands
 to it through `std::sync::mpsc` channels and get the replies the same
 way. The machine thread does a command between two instructions. A
 command that changes the guest (a key, a tape mount) is an input of the
@@ -689,8 +722,8 @@ boot, and `microcode load` is an error.
 ### Debug stops
 
 The operator has three stop conditions, one of each
-(`ks10_machine::debug`). Design decision 2026-11-29: the processors in
-software have them now, with the commands below. A core in the PL gets
+(`ks10_machine::debug`). The processors in software have them, with the
+commands below (decision 25). A core in the PL gets
 the same function through its watch registers
 ([`memory-word.md`](memory-word.md), "Watch registers").
 
@@ -777,15 +810,15 @@ both have.
 3. the memory, each word as 8 bytes, least significant first (as in a
    disk image).
 
-The memory of 512 Ki words thus takes 4 MiB. Design decision 2026-11-29:
-no compression, so the file needs no new crate. The commit of the
+The memory of 512 Ki words thus takes 4 MiB. The file has no
+compression (decision 26). The commit of the
 emulator is not in the header, because the build has no such value. The
 format version and the SHA-256 of `spec/state.toml` identify the form.
 
 **Images.** `checkpoint save` copies each attached image to
 `FILE.disk0`, `FILE.tape2` and so on, and puts the SHA-256 of each copy
-into the header (design decision 2026-11-29: a copy at each save,
-decision 3 of [`checkpoint.md`](checkpoint.md)). The devices write the
+into the header (a copy at each save, decision 3 of
+[`checkpoint.md`](checkpoint.md)). The devices write the
 images directly, so the image on the host is that of the boundary. A
 save writes no file over: if FILE or a copy exists, the save stops
 before it writes.
@@ -870,7 +903,7 @@ guest:
 
 #### Input without loss
 
-Design decision 2026-11-28.
+Decision 21 gives the design of this section.
 
 - **The queue.** Host input to the CTY goes into a queue. The next
   character goes to the guest only when the guest took the previous one.
@@ -914,7 +947,7 @@ The ITS build drives the emulator with these operations
 start the machine, attach a tape image to a unit, make a new tape, boot
 from a tape unit, boot from the disk, and quit. `its/build/neoks10/`
 holds the part of the build for `neoks10`, as `build/neoks10/` of the ITS
-tree (AGENTS.md):
+tree ([`AGENTS.md`](../AGENTS.md), "Layout"):
 
 - `neoks10.toml` is the machine: the disk `out/neoks10/rp0.dsk`.
 - `build.tcl` has the procedures of `build/pdp10-ks/build.tcl`. The
@@ -930,8 +963,8 @@ tree (AGENTS.md):
 - The echo of a character shows that the guest read it, so the next
   character can follow. For the first character of a text there is no
   such signal: a program can be at work without output, or about to
-  discard the input. Design decision 2026-11-28: keep the length of the
-  wait of the original there, but in virtual time. The first character
+  discard the input. Decision 22 keeps the length of the wait of the
+  original there, but in virtual time. The first character
   goes with `cty send --quiet 3400000`: 3400000 instructions are 0.1 s
   of SIMH at 34 MIPS (`make mips`). With `--pace normal`,
   `NEOKS10_WAIT=host` keeps the 0.1 s of host time.
@@ -960,7 +993,8 @@ of `3rdparty/its` with `its/build/neoks10/`. The build runs with
 processor, the pace, the rate, the wait before a text and the typing. At `--mips 1`, the build stops in
 MUDDLE ([Time](#time)).
 
-`make its-build` is a test of the full system (AGENTS.md). It passes if
+`make its-build` is a test of the full system
+([`AGENTS.md`](../AGENTS.md), "Build and verification"). It passes if
 the build prints `MAIN BUILD SCRIPT DONE`. It is not a measurement of
 speed: `make mips` measures the speed. **[measured]** 2026-11-28, one
 run each:
@@ -1002,7 +1036,7 @@ connects to the same port again thus gets the same ITS terminal.
 - In `--pace normal`, a line sends about 1 character for each 1000
   instructions (`CHAR_TIME`), at the full speed of the guest: about
   20000 characters a second on the x86-64 host, not 960 as at 9600 baud
-  (see [To do](#to-do)). **[estimate]** Basis: the ITS boot with
+  (see [Open items](#open-items)). **[estimate]** Basis: the ITS boot with
   `--no-idle` did 138 million instructions in 6.1 s.
 - A connection sets the carrier of the line, and its end clears it.
   ITS does not read the modem status of the DZ11 **[its]** (its.1652
@@ -1067,9 +1101,9 @@ The defaults keep all network listeners on the loopback address. A
 listener on a LAN needs an explicit address.
 
 The keys of `[machine]` describe the machine, so they take effect at the
-start of the run only. Design decision 2026-11-29: the configuration
-file has no separate class of start-only keys. `run` reads the file
-once, before the first instruction, so each key of the file is a
+start of the run only. The configuration file has no separate class of
+start-only keys (decision 28). `run` reads the file once, before the
+first instruction, so each key of the file is a
 start-time setting. An operator command changes the running machine. A
 key that the command line also sets (`cpu`, `instructions_per_ms`) has
 the command line value. A replay takes the processor and the rate from
@@ -1083,8 +1117,9 @@ The DEC diagnostics, the tests and the differential runs are in
 ### Processor model
 
 The software processor in `emu/ks10-core-soft` follows the contract of
-[`conformance.md`](conformance.md): levels A and B. These parts are
-modelled as hardware state, not as microcode steps:
+[`conformance.md`](conformance.md): levels A and B. It gets no new
+functions until the core in the PL runs ITS (decision 29). These parts
+are modelled as hardware state, not as microcode steps:
 
 - The page table of the pager (512 entries, one for each DEC page). The
   microcode refills an entry from the ITS page tables and clears the age
@@ -1097,13 +1132,11 @@ modelled as hardware state, not as microcode steps:
 - The I/O instructions reach the I/O address space. With no devices, each
   reference is a page failure with "no IO register".
 
-Differences from the microcode. Design decision 2026-11-28:
-`emu/ks10-core-soft` does not copy the microcode-level model. Its sources
-are the manuals, the DEC diagnostics and the needs of ITS. The reason:
-this processor does not run the microcode, and the microcode can have
-behaviour that is not intended. Each difference from the model is a case
-of [`impldef.md`](impldef.md) or an item of level C of
-[`conformance.md`](conformance.md):
+`emu/ks10-core-soft` does not copy the microcode-level model (decision
+23). Each difference from the model is a case of
+[`impldef.md`](impldef.md) or an item of level C of
+[`conformance.md`](conformance.md). The cases have their sources and
+measurements in [`impldef.md`](impldef.md).
 
 - Level C: EXTEND runs to the end in one step. After a page failure
   inside it, the ACs go back to their values at the start. The microcode
@@ -1111,125 +1144,171 @@ of [`impldef.md`](impldef.md) or an item of level C of
   gives the same result, because the strings must not overlap (PRM 2.12).
 - Level C: the halt status block has 0 in the words of microcode
   temporaries ([`conformance.md`](conformance.md)).
-- The program flags follow the PRM where the microcode differs
-  (design decision 2026-11-28):
-  - An instruction only sets Trap 1 and Trap 2. The microcode loads both
-    at each flag word. Level B, case `trap-flags-clear`.
-  - DMOVN and DMOVNM set no carry flag for a low word not 0 (case
-    `dmovn-carry`, level B).
-  - DMUL sets no carry flag; (-2^70)^2 sets Overflow and Trap 1 (case
-    `dmul-carry`, level B).
-- The case `pfw-address-high`: bits 16 and 17 of the page fail word of a memory reference are 0. The
+- The program flags follow the PRM in three cases of level B (decision
+  24): [`trap-flags-clear`](impldef.md#trap-flags-clear),
+  [`dmovn-carry`](impldef.md#dmovn-carry) and
+  [`dmul-carry`](impldef.md#dmul-carry).
+- The case [`pfw-address-high`](impldef.md#pfw-address-high):
+  bits 16 and 17 of the page fail word of a memory reference are 0. The
   microcode keeps VMA 16 and 17 there **[microcode]** (`itspag.98`,
   `PFMAP`, `ADDRESS HIGH/MEMORY`). The hardware loads VMA 14 to 17 from
   DP 14 to 17 at each VMA load **[manual]** (M8621-0-DPM4 rev B, E183).
-  So the bits come from the left half of the word that gave the address,
-  for example the stack pointer of PUSH (`simple.42`, `PUSH1`:
-  `[ARX]_AC+1000001, LOAD VMA`). **[measured]** 2026-11-28, a boot of
-  ITS on `emu/ks10-core-uop` in step with this processor, past IN
-  OPERATION: the first
-  difference is at instruction 11 437 018. The page fail word in AC 16
-  is 410001,,000637 in the model and 410000,,000637 here. The last VMA
-  load before it was `PUSH1` (CRAM 2565), with VMA 777015,,000637.
-
-### Order of the work
-
-1. `spec/instructions.*` and its generator; the `pdp10` crate.
-2. The interpreter without paging, with tests against the reference
-   traces.
-3. ITS paging, APR, PI, timers, the 8080 console words, the halt status
-   block. Done in `emu/ks10-core-soft`, except the Unibus interrupts, which come
-   with the adapters.
-4. The adapters, the RH11 with the TM03: boot from tape (salvager,
-   DSKDMP). Done.
-5. The RH11 with the RP06: boot ITS from `rp0.dsk`. Done.
-6. `neoks10`: the configuration, the operator console, the control
-   socket, scripts, the host side of the DZ11 lines. Done. Then the
-   diagnostics, the ITS build.
-7. Step 6 of the plan in `architecture.md`: the CH11 and the IMP.
+  So the bits come from the left half of the word that gave the address.
+  An example is the stack pointer of PUSH **[microcode]** (`simple.42`,
+  `PUSH1`: `[ARX]_AC+1000001, LOAD VMA`).
+  **[measured]** 2026-11-28, a boot of ITS on `emu/ks10-core-uop` in
+  step with this processor, past IN OPERATION: the first difference is
+  at instruction 11 437 018. The page fail word in AC 16 is
+  410001,,000637 in the model and 410000,,000637 here. The last VMA load
+  before it was `PUSH1` (CRAM 2565), with VMA 777015,,000637.
 
 ## Design decisions
 
-Decided on 2026-11-26:
-
-1. The binary name is `neoks10`.
-2. The configuration file is TOML. The crates `toml` and `serde` read
-   it.
-3. The escape character is Ctrl-] (035), decided on 2026-11-28. Ctrl-\
-   (034) is the key of the console mode of the 8080 program **[its]**
-   (`hcore.m80`, `USER`). If the 8080 program is the console, Ctrl-\
-   goes to it. The high-level console has no console mode, so Ctrl-\
-   opens the operator prompt there too. A script of the ITS build for
-   `neoks10` sets `emulator_escape` to 035.
-4. The DZ11 listeners are on the loopback address only by default.
-
-Decided on 2026-11-27:
-
-5. The operator console uses the crate `reedline`. `neoks10`
+1. 2026-11-26: the binary name is `neoks10`. Reason: the program has
+   the name of the project.
+2. 2026-11-26: the configuration file is TOML, and the crates `toml` and
+   `serde` read it. Reason: TOML has comments and a table for each
+   device, and these two crates are the usual way to read it in Rust.
+3. 2026-11-28: the escape character is Ctrl-] (035). Ctrl-\ (034) is the
+   key of the console mode of the 8080 program **[its]** (`hcore.m80`,
+   `USER`). If the 8080 program is the console, Ctrl-\ goes to it. The
+   high-level console has no console mode, so Ctrl-\ opens the operator
+   prompt there too. A script of the ITS build for `neoks10` sets
+   `emulator_escape` to 035. Reason: the key of the console mode stays
+   free for the 8080 program.
+4. 2026-11-26: the DZ11 listeners are on the loopback address by
+   default. Reason: a listener on a LAN then needs an explicit address,
+   so it is always a choice of the user.
+5. 2026-11-26: `plio` uses the crate `libc` for `mmap`, `munmap` and
+   `pread` in `plio::mmio`. Reason: these calls of the host give the
+   access to the memory region and the registers of the PL, and `libc`
+   is the usual binding of them in Rust.
+6. 2026-11-27: the operator console uses the crate `reedline`. `neoks10`
    also uses its terminal layer `crossterm` directly, at the version that
-   `reedline` uses, so the build has no other crate. A test
+   `reedline` uses, so the build has no other crate. Reason: it gives
+   the completion and the history, and it works on the board. A test
    (2026-11-27) built a small program with `reedline` 0.53.0 for
    armv7-unknown-linux-musleabihf: 43 crates, no asynchronous runtime, a
    static binary of 1.4 MiB. In a pseudo terminal under `qemu-arm`, Tab
    completed `ta` to `tape`, as on the host **[measured]**.
-6. The machine runs while the operator console is open.
-7. The console has no SIMH command names.
-8. The control socket is in the first version.
-9. The control socket uses the crate `serde_json`. A well-known crate is
-   better than a new implementation, within reason.
-10. The interactive console can start a script (`script run FILE`).
-11. `crossterm` is a direct dependency (decision 5).
-12. The crate `sha2` checks the images of a replay. With
-   `default-features = false` it brings `digest`, `block-buffer`,
-   `crypto-common`, `hybrid-array`, `typenum` and `cpufeatures`.
-13. The emulator detects the idle loop of ITS, as SIMH does. See
-   [Time](#time).
-14. `--pace normal` is the mode for daily use and the default of a run
-   with a terminal, a control socket or DZ11 listeners. Its clock comes
-   from the wall clock, as in SIMH. Only the modes for tests must be
-   repeatable, and the record and replay layer must exist for them
-   (AGENTS.md).
-15. The DZ11 lines use Telnet, with one listener port for each line.
-16. The order of the sources (AGENTS.md, "Sources of truth"): the
-   microcode with the data path first, then the expected values of the
-   DEC diagnostics, the manuals, and the emulators.
-17. A microcode-level model of the KS10 (choice B of 2026-11-27): a
-   model of the data path runs the microcode that the ITS build assembles
-   (`KSHACK; MCR 262`, copied to `RAM RAM`). The first core in the PL has
-   the same goal.
-   The console in daily use is a high-level model of the 8080 console,
-   on the PS (design decision 2026-11-28). It does not run the 8080
-   program, and it has no time base of its own: its delays count the
-   instructions of the processor. A model of the 8080 that runs the real
-   program is for tests only, with the microcode-level model. It records
-   the effects that the high-level console must give
-   ([`console-interface.md`](console-interface.md)).
-18. KLH10 is a second reference emulator, next to SIMH.
-19. KS10FPGA is a reference for the data path, as the submodule
-   `3rdparty/KS10FPGA`.
+7. 2026-11-27: the machine runs while the operator console is open.
+   Reason: on a multi-user system, a tape change then does not stop the
+   other users ("Operator console").
+8. 2026-11-27: the console has no SIMH command names. Reason: the
+   completion of the typed arguments replaces the short names
+   ("Operator console").
+9. 2026-11-27: the control socket is in the first version. Reason:
+   scripts, the ITS build and a second terminal drive a running machine
+   through it.
+10. 2026-11-27: the control socket uses the crate `serde_json`. Reason: a
+    well-known crate is better than a new implementation of JSON.
+11. 2026-11-27: the interactive console can start a script (`script run
+    FILE`). Reason: the operator can run a script on a running system,
+    and a failed step stops only the script ("Scripts").
+12. 2026-11-27: the crate `sha2` checks the images of a replay. With
+    `default-features = false` it brings `digest`, `block-buffer`,
+    `crypto-common`, `hybrid-array`, `typenum` and `cpufeatures`.
+    Reason: a replay repeats the run only on images with the same
+    content.
+13. 2026-11-27: the emulator detects the idle loop of ITS, as SIMH does
+    ("The idle loop"). Reason: ITS is idle for most of its run, and the
+    passes at once give the same state as the steps.
+14. 2026-11-27: `--pace normal` is the mode for daily use and the default
+    of a run with a terminal, a control socket or DZ11 listeners. Its
+    clock comes from the wall clock, as in SIMH. Reason: in daily use,
+    the guest clock follows the wall clock, and the host sleeps while
+    ITS is idle ([Time](#time)).
+15. 2026-11-27: the DZ11 lines use Telnet, with one listener port for
+    each line. Reason: a user who connects to the same port again gets
+    the same ITS terminal ("DZ11 lines").
+16. 2026-11-27: a microcode-level model of the KS10: a model
+    of the data path runs the microcode that the ITS build assembles
+    (`KSHACK; MCR 262`, copied to `RAM RAM`). Reason: the first core in
+    the PL has the same goal, and the model is its reference at each
+    microcycle ([`microcode-model.md`](microcode-model.md)).
+17. 2026-11-27: KLH10 is a second reference emulator, next to SIMH.
+    Reason: a second emulator finds more cases in the differential runs
+    ([`verification.md`](verification.md)).
+18. 2026-11-27: KS10FPGA is a reference for the data path, as the
+    submodule `3rdparty/KS10FPGA`. Reason: it implements the data path
+    of the DEC schematics.
+19. 2026-11-28: the console in daily use is a high-level model of the
+    8080 console, on the PS. It does not run the 8080 program, and it
+    has no time base of its own: its delays count the instructions of
+    the processor. A model of the 8080 that runs the real program is for
+    tests only, with the microcode-level model. Reason: an operating
+    system is not likely to rely on the exact behaviour of the 8080
+    program ([`console-interface.md`](console-interface.md) gives the
+    decision and the effects).
+20. 2026-11-28: the rate of virtual time is a setting (`--mips`,
+    `[machine] instructions_per_ms`). Reason: guest programs measure
+    their CPU time with the clock, and at 1 µs for each instruction the
+    ITS build stops ([Time](#time)).
+21. 2026-11-28: host input to the CTY goes through a queue, and an
+    answer waits until the CTY output is quiet ("Input without loss").
+    Reason: the 8080 overwrites word 32, and the DEC diagnostic monitor
+    drops a character that comes while it prints.
+22. 2026-11-28: in the ITS build, the first character of a text waits as
+    long as in the original build, but in virtual time: 3400000
+    instructions ("The ITS build"). Reason: the guest gives no signal
+    for the first character, and shorter waits failed.
+23. 2026-11-28: `ks10-core-soft` does not copy the microcode-level model.
+    Its sources are the manuals, the DEC diagnostics and the needs of
+    ITS. Reason: this processor does not run the microcode, and the
+    microcode can have behaviour that is not intended.
+24. 2026-11-28: in the cases `trap-flags-clear`, `dmovn-carry` and
+    `dmul-carry` of level B, the program flags of `ks10-core-soft`
+    follow the PRM, not the microcode. Reason: level B lets each core
+    choose. The PRM **[manual]** (PRM 1982, p. 2-16 and p. 2-78), SIMH
+    and KLH10 **[emulator]** (sims 9556eca0, `kx10_cpu.c`; KLH10
+    6d733f2, `kn10ops.c` and `inmove.c`) agree there.
+    [`discrepancies.md`](discrepancies.md) gives the source of each case.
+25. 2026-11-29: the processors in software have the stop conditions of
+    the operator ("Debug stops"). A core in the PL gets the same
+    function through its watch registers. Reason: a stop at an address
+    or at a count shows the instruction of a fault in the guest, with
+    the same commands on each processor.
+26. 2026-11-29: the checkpoint file has no compression ("Checkpoints").
+    Reason: the file then needs no new crate.
+27. 2026-11-29: the programs keep the rate in one unit, instructions for
+    each millisecond. The command line keeps MIPS. Reason: the 1 ms
+    clock, the MSEC count of `RDTIME` and the time of the 8080 board
+    count in milliseconds. A whole number for each µs cannot give a
+    rate below 1 instruction for each µs. People think in MIPS, so the
+    command line keeps it.
+28. 2026-11-29: the configuration file has no separate class of
+    start-only keys ("Configuration file"). Reason: `run` reads the file
+    once, before the first instruction, so each key is a start-time
+    setting.
+29. 2026-11-29: `ks10-core-soft` gets no new functions until the core in
+    the PL runs ITS. It keeps the instruction count as its time. Reason:
+    each function of the machine is made twice today, in
+    `ks10-core-soft` and in the microcode-level model
+    ([`unified-core.md`](unified-core.md), "The problem"). The core in
+    the PL needs only the model as its reference.
 
-Open:
+## Open items
 
-20. The IMP interface for step 6. The choices include the emulator-only
-   `SSIMP` of the `DB` configuration, the ACC LH/DH of a real KS10
-   (`KSIMP`), and an interface of this project. The decision waits for
-   step 6.
-
-## To do
-
+- Step 6 of the plan ([`architecture.md`](architecture.md), "Plan"): the
+  host side of the CH11 and the IMP. The choice of the IMP interface is
+  open. The choices include the emulator-only `SSIMP` of the `DB`
+  configuration, the ACC LH/DH of a real KS10 (`KSIMP`), and an
+  interface of this project. The choice waits for step 6.
 - The timing of the devices in `--pace normal`. The seek and transfer
   times of the RH11/RP06, the tape motion of the TM03 and the character
   time of the DZ11 are in instructions. Because the guest works at full
   speed in `normal`, they are shorter in wall time than on a KS10. A
-  model in wall time can replace them in `normal`; the modes for tests
-  keep the times in instructions.
-
-- The model of the 8080 for tests, by the plan of
+  model in wall time can replace them in `normal`. The modes for tests
+  keep the times in instructions. [`time.md`](time.md) proposes device
+  times in nanoseconds.
+- The recorded effects of the 8080 model and their comparison with the
+  high-level console, by the plan of
   [`console-interface.md`](console-interface.md), "Comparison".
 - A continue after a halt. The microcode turns off the PI system at a
   halt (`inout.50`, WRTHSB: "TURN OFF PI SYSTEM"), and the 8080 CO does
   not turn it on (`cmds.m80`, `COCMD`) **[its]**. `emu/ks10-core-soft`
-  does not model a continue after a halt.
+  does not model a continue after a halt. By decision 29, this waits
+  until the core in the PL runs ITS.
 - The device errors of the second round of diagnostics
   ([`verification.md`](verification.md), "Second round: memory and device
   diagnostics"):

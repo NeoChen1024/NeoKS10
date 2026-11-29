@@ -21,8 +21,8 @@ run the microcode, as today.
 - `ks10-core-soft` has no microcycles, so it cannot count the time of
   [`time.md`](time.md). Its time base and that of the model would then
   differ.
-- `ks10-core-soft` differs from the microcode by design (the decision of
-  2026-11-28 in [`emulator.md`](emulator.md), "Processor model"). Each
+- `ks10-core-soft` differs from the microcode by design (decision 23 of
+  [`emulator.md`](emulator.md#design-decisions), 2026-11-28). Each
   difference is a case of [`impldef.md`](impldef.md). The core in the PL
   follows the microcode, so `ks10-core-soft` is not a reference for it.
 - The model alone is exact but slow: 20 to 22 s for the boot of ITS to
@@ -123,7 +123,8 @@ start: the fast path checks all conditions before it changes the state.
   results of the microcode. The cases of [`impldef.md`](impldef.md)
   where it follows the PRM in place of the microcode (for example
   `trap-flags-clear`, `dmovn-carry`, `dmul-carry`) change to follow the
-  microcode. This reverses the decision of 2026-11-28 for the fast path:
+  microcode. This reverses decision 24 of
+  [`emulator.md`](emulator.md#design-decisions) for the fast path:
   the one processor follows the microcode.
 - Its own page table, trap cycle, 1 ms clock and halt status block go
   away: the microcode does these.
@@ -152,6 +153,7 @@ Design decisions of 2026-11-29:
 1. The work waits until the core in the PL runs ITS
    ([`pl-core.md`](pl-core.md), "Plan"). The PL needs only the reference
    mode. Until then, `ks10-core-soft` gets no new functions, and it keeps
-   the instruction count as its time.
+   the instruction count as its time. The record of this decision is
+   decision 29 of [`emulator.md`](emulator.md), "Design decisions".
 2. With the one processor, the cases of [`impldef.md`](impldef.md) in
    which `ks10-core-soft` follows the PRM change to follow the microcode.

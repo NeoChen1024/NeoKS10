@@ -79,7 +79,7 @@ on). Two modes set how it advances:
 - `tick_ns` is a setting with the default 150 (the KS10). A smaller value
   makes a faster machine for the guest. This replaces `--mips`: the ITS
   build needs a machine that is faster than a KS10 ([`emulator.md`](emulator.md),
-  "Time", the decision of 2026-11-28). With `tick_ns` 15, the guest sees
+  decision 20). With `tick_ns` 15, the guest sees
   a machine about 10 times as fast as a KS10.
 
 ### Memory in device time
@@ -158,7 +158,7 @@ hidden while the real wait is shorter than the stop in device time.
 
 `ks10-core-soft` has no microcycles, so it cannot count device time as
 the model does. It keeps the instruction count as its time
-([`unified-core.md`](unified-core.md), "Points decided", point 1).
+([`emulator.md`](emulator.md), "Design decisions", decision 29).
 
 ## Open questions
 
