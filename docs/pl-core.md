@@ -1187,17 +1187,17 @@ testbench of the memory checks the time of each answer, its data and
 
 **Timing** **[measured]** 2026-11-30. Method: `make synth-ks10` with
 `KS10_SYNTH_CLOCKS` 3, 2 and 4, Vivado 2025.2.1, `xc7z020clg400-1`,
-routed; the builds with 3 clocks are of commit a6484cb with no changes,
-so `BUILD` identifies them; the others are of the same RTL before that
-commit. The slacks are those of `timing.rpt`; the core path is the worst path
+routed. The builds with 3 clocks are of commit b1fb54c with no changes,
+so `BUILD` (b1fb54c1) identifies them. The builds with 2 and 4 clocks
+are of the RTL before commit a6484cb. The slacks are those of `timing.rpt`; the core path is the worst path
 between two cells of the multicycle set STATE (`report_timing` on the
 routed design); the paths into the register block, the signature and the
 guest memory are in `paths_ps.rpt`.
 
 | CYCLE_CLOCKS, fill | Setup slack | Hold slack | Worst path | Core path (slack) | Into the PS side (slack) |
 |---|---|---|---|---|---|
-| 3, 0 | +0.689 ns | +0.036 ns | PL reset to a register of the run control, 8.77 ns | 28.38 ns (+1.04 ns) | +1.17 ns |
-| 3, a5a5a5a5a5 | +0.277 ns | +0.036 ns | Write beat of the register block to the read register, 9.74 ns | 28.47 ns (+0.86 ns) | +1.18 ns |
+| 3, 0 | +0.507 ns | +0.032 ns | Write beat to a RAM file write enable, 8.87 ns | 28.28 ns (+1.09 ns) | +1.16 ns |
+| 3, a5a5a5a5a5 | +0.262 ns | +0.036 ns | Write beat to a RAM file write enable, 9.19 ns | 29.04 ns (+0.30 ns) | +1.67 ns |
 | 4, 0 | +0.463 ns | +0.033 ns | Write beat to a RAM file write enable, 8.90 ns | 32.15 ns (+7.10 ns) | +1.68 ns |
 | 4, a5a5a5a5a5 | +0.176 ns | +0.036 ns | Write beat to a RAM file write enable, 9.20 ns | 32.85 ns (+6.55 ns) | +1.34 ns |
 | 2, 0 | −2.313 ns | +0.084 ns | Core path | 21.61 ns (−2.31 ns) | −0.62 ns |
@@ -1208,7 +1208,7 @@ guest memory are in `paths_ps.rpt`.
   and the SCAD 00 dispatch to the address of the control RAM: two sums.
 - The register of the long form: 6.2 ns from the sequencer to its clock
   enable (one clock), and 25.0 ns from it to the control RAM address
-  (3 clocks), in the build with 3 clocks and fill 0.
+  (3 clocks), in the build of commit a6484cb with 3 clocks and fill 0.
 - With 2 clocks, the paths into the signature and the trace also miss
   one clock by up to 0.62 ns.
 - `exceptions.rpt` has only the multicycle paths of decision 13 (STATE
@@ -1216,8 +1216,8 @@ guest memory are in `paths_ps.rpt`.
 - Before the changes of decisions 22, 26 and 27, the same system missed
   timing with 2, 3 and 4 clocks: the PS read of the RAM file at the write
   address was timed as one clock from the control RAM (−8.8 to −13 ns).
-- Resources (3 clocks, fill 0): 5496 LUTs (1636 of them distributed RAM),
-  10.3 % of the part.
+- Resources (3 clocks, fill 0): 5574 LUTs (1636 of them distributed RAM),
+  10.5 % of the part.
 
 **On the board.** Not run yet. The procedure:
 
