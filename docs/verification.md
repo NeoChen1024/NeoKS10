@@ -163,7 +163,8 @@ in the cases:
   shift count -256.
 - Unnormalized floating point operands. The operands of FAD, FSB, FMP,
   FIX, FSC and of the double forms are normalized, with exponents that
-  differ by 60 or less (`docs/unknowns.md`).
+  differ by 60 or less (`docs/unknowns.md`; for the exponents,
+  `docs/discrepancies.md`, "FAD with a large exponent difference").
 
 Paging, traps and interrupts are not compared. The diagnostics, the ITS
 boot and the unit tests check them.

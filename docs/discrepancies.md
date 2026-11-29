@@ -3,6 +3,43 @@
 Cases in which two sources disagree (AGENTS.md, "Sources of truth"). Each
 case gives both statements and the source that the project uses.
 
+- `spec/impldef.toml` names a section by its heading text, and
+  `spec/gen_impldef.py` checks that the heading exists.
+- If a section links a case of [`impldef.md`](impldef.md), that case
+  gives the choice of each core and the cases that each comparison masks.
+
+| Area | Section | Sources in conflict | Source used | Case |
+|---|---|---|---|---|
+| Instructions | APRID of the ITS microcode | microcode; SIMH | microcode | `aprid` |
+| Instructions | Program interrupt requests on levels that are off | PRM; microcode | microcode | `pi-request-off-level` |
+| Instructions | Bits 0 and 2 of the RDUBR word | KSDEFS; microcode | microcode | `rdubr-bits-0-2` |
+| Instructions | The AC of MOVSRJ at the end | PRM; microcode | microcode | `movsrj-ac` |
+| Instructions | FAD with a large exponent difference | PRM; microcode; SIMH | microcode | `fad-large-exponent-difference` |
+| Instructions | ASH and ASHC: a left shift of many places | microcode; SIMH | microcode | `ash-left-many` |
+| Instructions | Shift count -256 | microcode; SIMH | microcode | `shift-count-minus-256` |
+| Instructions | CIRC | microcode; SIMH | microcode | `circ` |
+| Instructions | FDV: the quotient | DSKCB; microcode; SIMH | DSKCB for P7700, microcode for the rest | `fdv-quotient` |
+| Instructions | IMUL: a negative product that does not fit | microcode; SIMH | microcode | `imul-negative-overflow` |
+| Instructions | IDIV of -2^35 by 1 or -1 | microcode and PRM; SIMH | microcode and PRM | `idiv-min-by-unit` |
+| Instructions | DIV of -2^70 by 0 | microcode; SIMH | microcode | `div-min-by-zero` |
+| Instructions | HLLE in KLH10 | microcode; KLH10 | microcode | `hlle-klh10` |
+| Instructions | DIV in KLH10: a high word equal to the divisor | microcode and PRM; KLH10 | microcode and PRM | `div-high-equals-divisor` |
+| Instructions | Trap 1 and Trap 2: each flag word loads them | microcode and DPE9; PRM; SIMH, KLH10, KS10FPGA | microcode and data path | `trap-flags-clear`, `ash-trap-last-step`, `dmul-trap-old-overflow` |
+| Instructions | DMOVN: the carry flags of the complement | microcode and the 2901; KS10FPGA, SIMH, KLH10 | microcode and data path | `dmovn-carry` |
+| Instructions | DMUL: the carry flags of QMULT | microcode and DPE9; SIMH, KLH10 | microcode | `dmul-carry` |
+| Data path | SCAD: seven or eight functions | technical manual; microcode | microcode | — |
+| Data path | Dispatch: the address bits of each group | microcode text; CRA1 | CRA1 | — |
+| Data path | The subroutine stack of the CRA: 15 or 16 places | technical manual; CRA3 | CRA3 | — |
+| Data path | The word in AC block 7 after bad data | microcode comment; microcode words and DPM1, DPM2 | microcode on the data path | — |
+| Memory | Memory status register: the write of POWER FAIL | KSDEFS and reference card; technical manual and MMC5 | KSDEFS | `memstat-power-fail-write` |
+| Memory | The correction code of data bit 29 | Table 5-5; Figure 5-29 | Figure 5-29 | — |
+| Devices | TM03: a space that stops at a tape mark | KLH10; SIMH and the 8080 source | 8080 source | `tm03-space-tape-mark` |
+| Devices | TM03: a read of a tape mark | KLH10; SIMH | KLH10 | `tm03-read-tape-mark` |
+| Console board | Register 210 bit 7 (MEM) and the NXM check | Table 5-9; KNS10.PNT and CSL3 | CSL3 and KNS10.PNT | — |
+| Console board | The clear of NEXM | KNS10.PNT; CSL3 | CSL3 | — |
+| Console board | The bits of register 210 for a memory write | Table 5-10; KNS10.PNT and `cmds.m80` | 8080 program | — |
+| External files | The RAM file of the DEC microcode V130 in KS10FPGA | V130 listing; V130 RAM file | listing | — |
+
 ## APRID of the ITS microcode
 
 - **[microcode]** `src/kshack/inout.50`, label `APRID`, with the values of
@@ -14,7 +51,8 @@ case gives both statements and the source that the project uses.
   of the diagnostic `DSKCA` gave `CPU#=4097, MCV=416, MCO=570` on 2026-11-26
   (docs/verification.md, section "Diagnostics").
 
-The project uses the microcode: `APRID` gives 020406,,003301.
+The project uses the microcode: `APRID` gives 020406,,003301 (case
+[`aprid`](impldef.md#aprid)).
 
 ## Program interrupt requests on levels that are off
 
@@ -27,7 +65,7 @@ The project uses the microcode: `APRID` gives 020406,,003301.
   ARE ON").
 
 The project uses the microcode: a program request counts on an active
-level only (`emu/ks10-core-soft/src/apr.rs`, `Pi::accept`).
+level only (case [`pi-request-off-level`](impldef.md#pi-request-off-level)).
 
 ## Bits 0 and 2 of the RDUBR word
 
@@ -39,7 +77,7 @@ level only (`emu/ks10-core-soft/src/apr.rs`, `Pi::accept`).
   until a WRUBR sets them. ITS always sets both bits, so both sources
   agree for ITS.
 
-The project uses the microcode (`emu/ks10-core-soft/src/pag.rs`, `wrubr`).
+The project uses the microcode (case [`rdubr-bits-0-2`](impldef.md#rdubr-bits-0-2)).
 
 ## The AC of MOVSRJ at the end
 
@@ -49,8 +87,8 @@ The project uses the microcode (`emu/ks10-core-soft/src/pag.rs`, `wrubr`).
   extra source bytes are skipped, AC+3 is 0, and the end stores AC+3 (0)
   with the flags into AC.
 
-The project uses the microcode: AC bits 9-35 are 0 at the end
-(`emu/ks10-core-soft/src/extend.rs`, `movs`).
+The project uses the microcode: AC bits 9-35 are 0 at the end (case
+[`movsrj-ac`](impldef.md#movsrj-ac)).
 
 ## FAD with a large exponent difference
 
@@ -63,35 +101,8 @@ The project uses the microcode: AC bits 9-35 are 0 at the end
 - **[emulator]** sims `pdp10-ks` 9556eca0 (`kx10_cpu.c`, FAD, for KL and
   KS): 0 for a difference of 65 or more.
 
-The project uses the microcode (`emu/ks10-core-soft/src/float.rs`, `fad`).
-
-## TM03: a space that stops at a tape mark
-
-- **[emulator]** KLH10 6d733f2, `dvtm03.c`, `tm_cmddon`: after Space
-  Forward or Space Reverse, FC has the count; there is no error bit.
-- **[emulator]** sims 9556eca0, `kx10_tu.c`, `FNC_SPACEF`: if the space
-  stops at a tape mark before FC counts to 0, the formatter sets the frame
-  count error (FCE).
-- **[its]** `src/kshack/cmds.m80`, `MBINT`: "we expect there to be a frame
-  count error from the space forward". `src/system/nmtape.30`, `MGSPCF`,
-  accepts FCE after a space.
-
-The project uses the 8080 source: a space that stops at a tape mark
-before the count ends sets FCE (`emu/ks10-machine/src/tm03.rs`).
-
-## TM03: a read of a tape mark
-
-- **[emulator]** KLH10 6d733f2, `dvtm03.c`, `tm_flsbuf`: the read ends
-  with FC 0 and TM; no error bit.
-- **[emulator]** sims 9556eca0, `kx10_tu.c`, `FNC_READ`: the read sets
-  FCE and the controller transfer error.
-- **[its]** `src/system/nmtape.30`, `MGRD1A`: "the TM03, which doesn't
-  give a FC error on READ". ITS checks TM on the normal path and on the
-  error path (`MGRERR`, `MGRER2`).
-
-The ITS source does not decide the case. The project uses KLH10, which
-agrees with the ITS comment: a read of a tape mark gives TM without an
-error.
+The project uses the microcode (case
+[`fad-large-exponent-difference`](impldef.md#fad-large-exponent-difference)).
 
 ## ASH and ASHC: a left shift of many places
 
@@ -105,9 +116,7 @@ error.
   ASH 13,160614 (140 places) of 717711,,575334 gives 515753,,340000 in
   SIMH. That word is the shift by 140 mod 64 = 12 places.
 
-The project uses the microcode. The run against SIMH does not compare
-ASH left shifts of more than 28 places, or ASHC left shifts of more than
-29 places (case `ash-left-many` of [`impldef.md`](impldef.md)).
+The project uses the microcode (case [`ash-left-many`](impldef.md#ash-left-many)).
 
 ## Shift count -256
 
@@ -118,9 +127,8 @@ ASH left shifts of more than 28 places, or ASHC left shifts of more than
   `SC = ((0377 ^ AB) + 1) & 0377` is 0 for this E, so nothing shifts. ROT
   and ROTC use 0400 for this case.
 
-The project uses the microcode (`emu/ks10-core-soft/src/shift.rs`,
-`count`). The run against SIMH does not compare this count (case
-`shift-count-minus-256` of [`impldef.md`](impldef.md)).
+The project uses the microcode (case
+[`shift-count-minus-256`](impldef.md#shift-count-minus-256)).
 
 ## CIRC
 
@@ -130,10 +138,11 @@ The project uses the microcode (`emu/ks10-core-soft/src/shift.rs`,
   is in a part of the file that the KS10 build does not compile. In
   `pdp10-ks`, opcode 247 changes nothing. **[measured]** 2026-11-27: CIRC
   3,3 with AC 3 = 1 left AC 3 and AC 4 unchanged.
+- **[emulator]** KLH10 6d733f2a has CIRC (`KLH10_I_CIRC` in the
+  configuration of the ITS tree). **[measured]** 2026-11-27: 318 CIRC
+  cases of the differential run agree with KLH10.
 
-The project uses the microcode. KLH10 6d733f2a has CIRC (`KLH10_I_CIRC`
-in the configuration of the ITS tree). **[measured]** 2026-11-27: 318
-CIRC cases of the differential run agree with KLH10.
+The project uses the microcode (case [`circ`](impldef.md#circ)).
 
 ## FDV: the quotient
 
@@ -162,8 +171,8 @@ CIRC cases of the differential run agree with KLH10.
   a dividend of 0 stores 0 in the AC, but SIMH leaves E unchanged.
 
 The project uses the diagnostic for P7700, and the microcode for the
-quotient of normalized operands and for the store. The run against SIMH
-does not compare FDV (case `fdv-quotient` of [`impldef.md`](impldef.md)).
+quotient of normalized operands and for the store (case
+[`fdv-quotient`](impldef.md#fdv-quotient)).
 
 ## IMUL: a negative product that does not fit
 
@@ -175,8 +184,8 @@ does not compare FDV (case `fdv-quotient` of [`impldef.md`](impldef.md)).
   not set Overflow. **[measured]** 2026-11-27: IMULB 5,2 of 17 by
   750330,,434634 (product -47466848220) sets no flag in SIMH.
 
-The project uses the microcode. The run against SIMH does not compare
-these products (case `imul-negative-overflow` of [`impldef.md`](impldef.md)).
+The project uses the microcode (case
+[`imul-negative-overflow`](impldef.md#imul-negative-overflow)).
 
 ## IDIV of -2^35 by 1 or -1
 
@@ -187,8 +196,8 @@ these products (case `imul-negative-overflow` of [`impldef.md`](impldef.md)).
 - **[emulator]** sims 9556eca0, `kx10_cpu.c`, IDIV (230): a dividend of
   -2^35 and a divisor of magnitude 1 set No Divide.
 
-The project uses the microcode and the PRM. The run against SIMH does
-not compare these cases (case `idiv-min-by-unit` of [`impldef.md`](impldef.md)).
+The project uses the microcode and the PRM (case
+[`idiv-min-by-unit`](impldef.md#idiv-min-by-unit)).
 
 ## DIV of -2^70 by 0
 
@@ -201,8 +210,7 @@ not compare these cases (case `idiv-min-by-unit` of [`impldef.md`](impldef.md)).
   14,2044 with AC 14 = 400000,,0, AC 15 = 0 and a divisor of 0 sets no
   flag and stores 400000,,1.
 
-The project uses the microcode. The run against SIMH does not compare
-this case (case `div-min-by-zero` of [`impldef.md`](impldef.md)).
+The project uses the microcode (case [`div-min-by-zero`](impldef.md#div-min-by-zero)).
 
 ## HLLE in KLH10
 
@@ -216,9 +224,7 @@ this case (case `div-min-by-zero` of [`impldef.md`](impldef.md)).
   `H10ONES` has the type `uint19`, so its complement has 32 bits and
   clears bits 32 to 35 of the 64-bit integer word.
 
-The project uses the microcode. The run against KLH10 does not compare
-HLLE, HLLEM and HLLES of a positive source with a bit of 1 to 3 set (case
-`hlle-klh10` of [`impldef.md`](impldef.md)).
+The project uses the microcode (case [`hlle-klh10`](impldef.md#hlle-klh10)).
 
 ## DIV in KLH10: a high word equal to the divisor
 
@@ -235,63 +241,15 @@ HLLE, HLLEM and HLLES of a positive source with a bit of 1 to 3 set (case
   400000,,0 and no flag. DIVM 3,2041 with AC 3,4 = 1 400000,,0 (2^35)
   and a divisor of -1 stores 400000,,0 and sets no flag.
 
-The project uses the microcode and the PRM. The run against KLH10 does
-not compare DIV when the high word of the magnitude of the dividend
-equals the magnitude of the divisor (case `div-high-equals-divisor` of
-[`impldef.md`](impldef.md)).
-
-## SCAD: seven or eight functions
-
-- **[manual]** EK-OKS10-TM-002, 5.5.4: the SCAD ALUs "are limited to the
-  seven functions listed in the table at the upper left [of DPM3] because
-  selection is made by only three bits".
-- **[microcode]** `src/kshack/ks10.47`, field `SCAD`: eight codes, 0 to 7
-  (`A*2`, `A.OR.B`, `A-B-1`, `A-B`, `A+B`, `A.AND.B`, `A-1`, `A`).
-
-The project uses the microcode: eight codes. The DPM3 table can show if
-two codes give the same function.
-
-## Dispatch: the address bits of each group
-
-- **[microcode]** `src/kshack/ks10.47`, "MICROCODE FIELDS -- DISPATCH":
-  DISP EN 40 and DISP EN 10 control the low 4 bits of the jump address,
-  DISP EN 20 controls "THE HI 7 BITS", and all 11 bits need two groups.
-- **[manual]** EK-OKS10-TM-002, 5.4.1, bits 57–62: the dispatch is ORed
-  with `J` bits 0–7 or 8–11 or both.
-- **[manual]** M8622-0-CRA1 rev A1: group 20 drives address bits 00–07
-  (E516, E517, E520, E521). For codes 2 and 3, bits 00 and 01 are 0.
-
-The project uses the schematic: group 20 drives bits 00–07. The
-microcode text counts 7 bits because bit 00 is outside the 4000 words of
-the control RAM.
-
-## The subroutine stack of the CRA: 15 or 16 places
-
-- **[manual]** EK-OKS10-TM-002, 5.4.5: the stack holds 15 levels.
-- **[manual]** M8622-0-CRA3 rev B (MP00540, PDF page 174), "CRAM
-  ADDRESS SUBROUTINE STACK": three 74S189 RAMs of 16 x 4 bits (E78,
-  E56, E149) hold the 12 address bits. A 74LS169 4-bit counter (E32)
-  addresses them through E16 and E17. So the stack has 16 places, and
-  the counter wraps from 15 to 0.
-
-Both are sources of rank 3. The drawing gives the chips of the data path
-(AGENTS.md, "Sources of truth"), so the project uses 16 places. The
-microcode-level model (`emu/ks10-core-uop/src/machine.rs`, the field
-`stack`) and the first core (`rtl/ks10/ks10_cra.sv`) have 16 places and
-a 4-bit counter that wraps. The two statements differ only if the
-microcode nests more than 15 calls. In the co-simulation of step R1 the
-stack holds at most 5 places ([`pl-core.md`](pl-core.md), "Step R1").
+The project uses the microcode and the PRM (case
+[`div-high-equals-divisor`](impldef.md#div-high-equals-divisor)).
 
 ## Trap 1 and Trap 2: each flag word loads them
 
-- **[manual]** Trap 1 and Trap 2 have no hold term (M8620-0-DPE9 rev
-  B). E60 loads Trap 2 from DBM 07 OR (DBM 15 AND DP 09), at each word
-  with `SPEC/FLAGS`. E85 and E78 load Trap 1 from the ASH overflow, the
-  overflow of `AD FLAGS`, SCAD 01 at `SPEC/EXPTST`, DP 10 at `LOAD FLAGS`
-  and DBM 08. E78 loads at each word with `SPEC/FLAGS`, `SPEC/ASHOV` or
-  `SPEC/EXPTST` (E47). Rev A1 gives the same terms with other chip
-  numbers (E209; the table "Program flags" in
-  [`microcode-model.md`](microcode-model.md)).
+The bullets follow the order of the sources: the microcode and the data
+path, the model that runs the microcode, the DEC diagnostics, the PRM,
+and the other implementations.
+
 - **[microcode]** The words with `SPEC/FLAGS` come from the macros of
   ks10, "MACROS -- PC FLAGS". The listing of the ITS build has 50 of them
   and 6 words with `SPEC/ASHOV` or `SPEC/EXPTST`. They are in these
@@ -306,6 +264,14 @@ stack holds at most 5 places ([`pl-core.md`](pl-core.md), "Step R1").
   - `LOAD FLAGS`: JRSTF, XJRSTF, the interrupt and the trap.
   - `ASH AROV` and `EXP TEST` load Trap 1 only: ASH, ASHC and the
     floating point instructions.
+- **[manual]** Trap 1 and Trap 2 have no hold term (M8620-0-DPE9 rev
+  B). E60 loads Trap 2 from DBM 07 OR (DBM 15 AND DP 09), at each word
+  with `SPEC/FLAGS`. E85 and E78 load Trap 1 from the ASH overflow, the
+  overflow of `AD FLAGS`, SCAD 01 at `SPEC/EXPTST`, DP 10 at `LOAD FLAGS`
+  and DBM 08. E78 loads at each word with `SPEC/FLAGS`, `SPEC/ASHOV` or
+  `SPEC/EXPTST` (E47). Rev A1 gives the same terms with other chip
+  numbers (E209; the table "Program flags" in
+  [`microcode-model.md`](microcode-model.md)).
 - Thus such a word clears each trap flag that it does not set. ADD without
   overflow clears Trap 1 and Trap 2. `SET PDL OV` sets Trap 2 and clears
   Trap 1. A step of ASH without overflow clears Trap 1, so Trap 1 is the
@@ -313,11 +279,10 @@ stack holds at most 5 places ([`pl-core.md`](pl-core.md), "Step R1").
   `ASHCL`). DMUL ends with `CLR FPD`, then sets Trap 1 if Overflow is set,
   also from an earlier instruction (simple, `DMTRAP`).
 - With traps on, the microcode takes the trap at the next instruction.
-  So the clear of a trap flag by a later word shows only with traps off
-  (case `trap-flags-clear` of [`impldef.md`](impldef.md)). The boot
-  loader of ITS runs with traps off. An ADD of the loader clears a Trap
-  1 of an earlier instruction **[measured]** (2026-11-27, a boot of ITS
-  on the model in step with `emu/ks10-core-soft`).
+  So the clear of a trap flag by a later word shows only with traps off.
+  The boot loader of ITS runs with traps off. An ADD of the loader clears
+  a Trap 1 of an earlier instruction **[measured]** (2026-11-27, a boot
+  of ITS on the model in step with `emu/ks10-core-soft`).
 - **[measured]** 2026-11-27, the microcode-level model
   (`emu/ks10-core-uop/tests/instructions.rs`, `flag_cases`). 36 cases
   start with the two trap flags set, and again with all flags of
@@ -326,25 +291,15 @@ stack holds at most 5 places ([`pl-core.md`](pl-core.md), "Step R1").
   OV 1 and TRAP 1 0: the first step overflows, the second does not.
   Random left shifts with ASH and ASHC agree with the rule. The byte
   instructions, DMUL, and FAD, FMP and DFAD (`EXP TEST`) also agree with
-  flags set.
-- **[emulator]** KS10FPGA 5090e7a1, `pcflags.v`: at each PC flags word,
-  Trap 1 is 0 unless the word sets it. At ASH TEST, both OV and TRAP 1
-  take the overflow of the step, with no hold. Its OV does not agree with
-  DPE9: E68 holds OV, so OV after ASH 1,2 of 200000,,000001 is 1, but
-  KS10FPGA gives 0. The model and `emu/ks10-core-soft` keep OV.
+  flags set. `the_flag_rules_of_the_microcode` (in the same file) checks
+  the rule on the model alone.
 - **[measured]** 2026-11-28, the microcode-level model with traps on
   (`WREBR` 020000, an `AOS` as the trap instruction in EPT + 421), a
   temporary test. ASH 1,2 of 200000,,000001 takes no trap and leaves
   Overflow set. ASH 1,1 of the same word takes the trap. DMUL of 0,,2 by
   0,,3 after `JRST 2,` with Overflow set takes the trap. So the last two
   rules show with traps on too: the microcode does not take a trap that
-  the PRM gives, and it takes a trap that the PRM does not give (cases
-  `ash-trap-last-step` and `dmul-trap-old-overflow`).
-- **[manual]** The PRM sets Overflow and Trap 1 if a left shift loses a
-  bit of significance (PRM 1982, p. 2-41, ASH). The overflow condition
-  sets Trap 1, not the state of the Overflow flag (p. 2-78). **[emulator]** sims 9556eca0,
-  `kx10_cpu.c`, ASH (240), and KLH10 6d733f2, `kn10ops.c`, `x_ashflg`, do
-  this.
+  the PRM gives, and it takes a trap that the PRM does not give.
 - No DEC KS10 diagnostic tests the case **[manual]** (a reading of the
   KLAD sources, 2026-11-27). DSKAJ tests AROV with ASH and ASHC by 1 place, and DSKEA
   the trap with ASH by 1 place: there, the only step is the last step.
@@ -356,23 +311,24 @@ stack holds at most 5 places ([`pl-core.md`](pl-core.md), "Step R1").
   **[measured]** (2026-11-27, a run of DSKDA on `emu/ks10-core-soft`). DSKCF clears the flags with
   `JFCL 17` before each of its two DMUL instructions (DSKCFM, `MSUBR`;
   DSKCFT, "DMUL - TEST E"), so it does not test an Overflow from before.
+- **[manual]** The PRM sets Overflow and Trap 1 if a left shift loses a
+  bit of significance (PRM 1982, p. 2-41, ASH). The overflow condition
+  sets Trap 1, not the state of the Overflow flag (p. 2-78).
+- **[emulator]** sims 9556eca0, `kx10_cpu.c`, ASH (240), and KLH10
+  6d733f2, `kn10ops.c`, `x_ashflg`, follow the PRM.
+- **[measured]** 2026-11-28, the differential runs of
+  `emu/ks10-core-soft` with no mask of Trap 1 for the ASH case: SIMH
+  differs in 3 cases and KLH10 in 6, all ASH and ASHC.
+- **[emulator]** KS10FPGA 5090e7a1, `pcflags.v`: at each PC flags word,
+  Trap 1 is 0 unless the word sets it. At ASH TEST, both OV and TRAP 1
+  take the overflow of the step, with no hold. Its OV does not agree with
+  DPE9: E68 holds OV, so OV after ASH 1,2 of 200000,,000001 is 1, but
+  KS10FPGA gives 0. The model and `emu/ks10-core-soft` keep OV.
 
-The microcode-level model uses the microcode and the schematics (rank
-1). `emu/ks10-core-soft` follows the PRM, as SIMH and KLH10 do, in the
-first rule only: an instruction only sets a trap flag (case
-`trap-flags-clear` of [`impldef.md`](impldef.md), level B). The other
-two rules do not meet the rule for level B of
-[`conformance.md`](conformance.md): the PRM defines them. So by the
-order of the sources, `emu/ks10-core-soft` follows the microcode there:
-Trap 1 is the overflow of the last step of ASH and ASHC, and DMUL sets
-Trap 1 if Overflow is set (design decision 2026-11-28). The runs against
-SIMH and KLH10 mask Trap 1 for the ASH case. **[measured]** 2026-11-28:
-without that mask, SIMH differs in 3 cases and KLH10 in 6, all ASH and
-ASHC. The
-single-instruction test of the model masks the cases by the table
-([`impldef.md`](impldef.md)), and `the_flag_rules_of_the_microcode`
-checks the rule on the model
-alone (`emu/ks10-core-uop/tests/instructions.rs`).
+The project uses the microcode and the data path (rank 1). The three
+rules are the cases [`trap-flags-clear`](impldef.md#trap-flags-clear)
+(level B), [`ash-trap-last-step`](impldef.md#ash-trap-last-step) and
+[`dmul-trap-old-overflow`](impldef.md#dmul-trap-old-overflow).
 
 ## DMOVN: the carry flags of the complement
 
@@ -402,10 +358,9 @@ alone (`emu/ks10-core-uop/tests/instructions.rs`).
   with the low words 0 and 400000,,0 (`DMVNF`, `DMVNMF`): the magnitude
   is 0, so the high word is negated.
 
-The microcode-level model uses the microcode and the data path (rank 1).
-`emu/ks10-core-soft` follows the PRM, SIMH and KLH10, and sets no flag
-here (design decision 2026-11-28, as in "Trap 1 and Trap 2: each flag
-word loads them").
+The project uses the microcode and the data path (rank 1). The case
+[`dmovn-carry`](impldef.md#dmovn-carry) is level B, so each core can choose
+([`emulator.md`](emulator.md), decision 24).
 
 ## DMUL: the carry flags of QMULT
 
@@ -440,40 +395,52 @@ word loads them").
   "DMUL - TEST E" expects Overflow for (-2^70)^2 (a reading of the KLAD sources,
   2026-11-28). No DEC diagnostic tests the carry flags of DMUL.
 
-The microcode-level model uses the microcode (rank 1).
-`emu/ks10-core-soft` follows the PRM, SIMH and KLH10: Overflow and Trap
-1 for (-2^70)^2, and no carry flag (design decision 2026-11-28, as in
-"Trap 1 and Trap 2: each flag word loads them").
+The project uses the microcode (rank 1). The case [`dmul-carry`](impldef.md#dmul-carry)
+is level B, so each core can choose ([`emulator.md`](emulator.md),
+decision 24).
 
-## Memory status register: the write of POWER FAIL
+## SCAD: seven or eight functions
 
-- **[its]** `src/system/ksdefs.194`, `%KEPWR`: "Memory backup power is
-  low [R/C]". A write of 1 clears the bit, as for `%KEHLD`.
-- **[manual]** KS10 reference card, memory status register, bit 12:
-  "CLEARED WHEN WRITTEN WITH A 1".
-- **[manual]** EK-OKS10-TM-002, figure 5-30, the write format: "POWER
-  FAIL (0 BIT CLEARS FLAG)". M8618-0-MMC5 rev B, E61, E51 and E58 agree:
-  STATUS LOAD EN with bit 12 at 0 clears POWER FAILED.
+- **[manual]** EK-OKS10-TM-002, 5.5.4: the SCAD ALUs "are limited to the
+  seven functions listed in the table at the upper left [of DPM3] because
+  selection is made by only three bits".
+- **[microcode]** `src/kshack/ks10.47`, field `SCAD`: eight codes, 0 to 7
+  (`A*2`, `A.OR.B`, `A-B-1`, `A-B`, `A+B`, `A.AND.B`, `A-1`, `A`).
 
-The project uses KSDEFS (rank 1): a write of 1 clears the bit
-(`emu/ks10-machine/src/memory.rs`, `MemStatus`). ITS writes the
-register only after a memory error: `%KEHLD` and `%KEREF`, with bit 12
-at 0 (`its.1652`, after `PARSCN`).
+The project uses the microcode: eight codes. Whether two codes give
+the same function is open ([`unknowns.md`](unknowns.md), "Data path
+connections").
 
-## The correction code of data bit 29
+## Dispatch: the address bits of each group
 
-- **[manual]** EK-OKS10-TM-002, Table 5-5 (page 5-67): check bit value
-  056 for data bit 29.
-- **[manual]** EK-OKS10-TM-002, Figure 5-29 (page 5-66): bit 29 has CP,
-  C40, C10, C4 and C2, thus 156. The rule of the figure gives the same:
-  each data bit has an odd number of check bits, and the text of page
-  5-67 says that a single error gives odd parity. 056 has 4 bits.
-- **[its]** `src/system/ksdefs.194`, after `%KEECC`: the codes 61 to 66
-  locate bits 1.6 to 1.1 (DEC bits 30 to 35), and the codes 51 to 56 bits
-  2.3 to 1.7 (DEC bits 24 to 29). It decodes the low 6 bits only, so it
-  agrees with both.
+- **[microcode]** `src/kshack/ks10.47`, "MICROCODE FIELDS -- DISPATCH":
+  DISP EN 40 and DISP EN 10 control the low 4 bits of the jump address,
+  DISP EN 20 controls "THE HI 7 BITS", and all 11 bits need two groups.
+- **[manual]** EK-OKS10-TM-002, 5.4.1, bits 57–62: the dispatch is ORed
+  with `J` bits 0–7 or 8–11 or both.
+- **[manual]** M8622-0-CRA1 rev A1: group 20 drives address bits 00–07
+  (E516, E517, E520, E521). For codes 2 and 3, bits 00 and 01 are 0.
 
-The project uses Figure 5-29: 156 (`spec/ecc.toml`).
+The project uses the schematic: group 20 drives bits 00–07. The
+microcode text counts 7 bits because bit 00 is outside the 4000 words of
+the control RAM.
+
+## The subroutine stack of the CRA: 15 or 16 places
+
+- **[manual]** EK-OKS10-TM-002, 5.4.5: the stack holds 15 levels.
+- **[manual]** M8622-0-CRA3 rev B (MP00540, PDF page 174), "CRAM
+  ADDRESS SUBROUTINE STACK": three 74S189 RAMs of 16 x 4 bits (E78,
+  E56, E149) hold the 12 address bits. A 74LS169 4-bit counter (E32)
+  addresses them through E16 and E17. So the stack has 16 places, and
+  the counter wraps from 15 to 0.
+
+Both are sources of rank 3. The drawing gives the chips of the data path
+(AGENTS.md, "Sources of truth"), so the project uses 16 places. The
+microcode-level model (`emu/ks10-core-uop/src/machine.rs`, the field
+`stack`) and the first core (`rtl/ks10/ks10_cra.sv`) have 16 places and
+a 4-bit counter that wraps. The two statements differ only if the
+microcode nests more than 15 calls. In the co-simulation of step R1 the
+stack holds at most 5 places ([`pl-core.md`](pl-core.md), "Step R1").
 
 ## The word in AC block 7 after bad data
 
@@ -495,6 +462,65 @@ The project uses the microcode on the data path (rank 1): AC block 7
 word 0 takes 0. `ks10-core-soft` stores 0 too
 (`emu/ks10-core-soft/src/machine.rs`, `read_word`). ITS reads the word in its
 scan of memory (`its.1652`, `PARSCN`, `UMOVE C,0` with `AC7CTX`).
+
+## Memory status register: the write of POWER FAIL
+
+- **[its]** `src/system/ksdefs.194`, `%KEPWR`: "Memory backup power is
+  low [R/C]". A write of 1 clears the bit, as for `%KEHLD`.
+- **[manual]** KS10 reference card, memory status register, bit 12:
+  "CLEARED WHEN WRITTEN WITH A 1".
+- **[manual]** EK-OKS10-TM-002, figure 5-30, the write format: "POWER
+  FAIL (0 BIT CLEARS FLAG)". M8618-0-MMC5 rev B, E61, E51 and E58 agree:
+  STATUS LOAD EN with bit 12 at 0 clears POWER FAILED.
+
+The project uses KSDEFS (rank 1): a write of 1 clears the bit (case
+[`memstat-power-fail-write`](impldef.md#memstat-power-fail-write); `emu/ks10-machine/src/memory.rs`,
+`MemStatus`). ITS writes the
+register only after a memory error: `%KEHLD` and `%KEREF`, with bit 12
+at 0 (`its.1652`, after `PARSCN`).
+
+## The correction code of data bit 29
+
+- **[manual]** EK-OKS10-TM-002, Table 5-5 (page 5-67): check bit value
+  056 for data bit 29.
+- **[manual]** EK-OKS10-TM-002, Figure 5-29 (page 5-66): bit 29 has CP,
+  C40, C10, C4 and C2, thus 156. The rule of the figure gives the same:
+  each data bit has an odd number of check bits, and the text of page
+  5-67 says that a single error gives odd parity. 056 has 4 bits.
+- **[its]** `src/system/ksdefs.194`, after `%KEECC`: the codes 61 to 66
+  locate bits 1.6 to 1.1 (DEC bits 30 to 35), and the codes 51 to 56 bits
+  2.3 to 1.7 (DEC bits 24 to 29). It decodes the low 6 bits only, so it
+  agrees with both.
+
+The project uses Figure 5-29: 156 (`spec/ecc.toml`).
+
+## TM03: a space that stops at a tape mark
+
+- **[emulator]** KLH10 6d733f2, `dvtm03.c`, `tm_cmddon`: after Space
+  Forward or Space Reverse, FC has the count; there is no error bit.
+- **[emulator]** sims 9556eca0, `kx10_tu.c`, `FNC_SPACEF`: if the space
+  stops at a tape mark before FC counts to 0, the formatter sets the frame
+  count error (FCE).
+- **[its]** `src/kshack/cmds.m80`, `MBINT`: "we expect there to be a frame
+  count error from the space forward". `src/system/nmtape.30`, `MGSPCF`,
+  accepts FCE after a space.
+
+The project uses the 8080 source: a space that stops at a tape mark
+before the count ends sets FCE (case [`tm03-space-tape-mark`](impldef.md#tm03-space-tape-mark)).
+
+## TM03: a read of a tape mark
+
+- **[emulator]** KLH10 6d733f2, `dvtm03.c`, `tm_flsbuf`: the read ends
+  with FC 0 and TM; no error bit.
+- **[emulator]** sims 9556eca0, `kx10_tu.c`, `FNC_READ`: the read sets
+  FCE and the controller transfer error.
+- **[its]** `src/system/nmtape.30`, `MGRD1A`: "the TM03, which doesn't
+  give a FC error on READ". ITS checks TM on the normal path and on the
+  error path (`MGRERR`, `MGRER2`).
+
+The ITS source does not decide the case. The project uses KLH10, which
+agrees with the ITS comment: a read of a tape mark gives TM without an
+error (case [`tm03-read-tape-mark`](impldef.md#tm03-read-tape-mark)).
 
 ## Register 210 bit 7 (MEM) and the NXM check
 

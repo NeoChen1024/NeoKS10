@@ -574,13 +574,29 @@ without traffic. Data:
 `docs/data/mem-path-m2c-order-100mhz.csv`.
 
 **The AFI cannot go back to 64-bit data.** In the first run on the board,
-the program wrote 0 to `32BitEn` after each 32-bit run. The next run with
-64-bit writes on HP0 stopped after three or four writes. Then the whole PS
-stopped. This happened twice in two attempts. A change of `32BitEn` without
-32-bit traffic had no effect. `docs/unknowns.md` has the details. The
-program now sets `32BitEn` only from 0 to 1. It refuses a 64-bit run on a
-channel with `32BitEn` 1. In a second run after a reset of the PS, all
-64-bit runs came first, and the PS did not stop.
+the program wrote 0 to `32BitEn` after each 32-bit run. The sequence:
+
+1. `32BitEn` of AFI_WRCHAN_CTRL of HP0 is 1, and the design writes with
+   32-bit beats. The writes complete.
+2. The PS writes 0 to `32BitEn` while no transaction is in progress.
+3. The design writes with 64-bit beats on HP0. After three or four
+   writes, one write gets no response.
+
+Then the whole PS stops: no network and no console output. JTAG reads
+give `AFI_WRDEBUG.OutWrCmds` = 1 for HP0: one write command is between
+the AFI and the DDR. Only a reset of the PS ends the state. The sequence
+stopped the PS twice in two attempts.
+
+64-bit reads after step 2 completed. A change of `32BitEn` from 0 to 1
+and back to 0 without 32-bit traffic had no effect: three 64-bit B9
+passes gave 0 mismatches after it. UG585 v1.7 does not say when
+`32BitEn` can change **[manual]**. The cause is not known
+([`unknowns.md`](unknowns.md), "The first core in the PL").
+
+The program now sets `32BitEn` only from 0 to 1 (`plio::afi`). It
+refuses a 64-bit run on a channel with `32BitEn` 1. In a second run
+after a reset of the PS, all 64-bit runs came first, and the PS did not
+stop.
 
 - A design must use one data width on an HP port from a reset of the PS.
 - A write that gets no response stops the whole PS, not only the design.

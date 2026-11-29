@@ -1083,6 +1083,9 @@ measurements in [`impldef.md`](impldef.md).
   model in wall time can replace them in `normal`. The modes for tests
   keep the times in instructions. [`time.md`](time.md) proposes device
   times in nanoseconds.
+- The time of the SHA-256 of a disk image on the board (`--record`,
+  `--replay`). On the x86-64 host, a 317 MB image takes about 0.25 s
+  ("Threads and determinism"); the Cortex-A9 has no SHA instructions.
 - The recorded effects of the 8080 model and their comparison with the
   high-level console, by the plan of
   [`console-interface.md`](console-interface.md), "Comparison".
