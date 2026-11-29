@@ -20,17 +20,13 @@ impl Ks10 for Machine {
         Ok(self
             .memory
             .get(address as usize)
-            .map_or(Reply::None, |&w: &W36| Reply::Data(w)))
+            .map_or(Reply::None, Reply::Data))
     }
 
     /// A write to the memory of the model, as the devices write it: the
     /// cache does not see it.
     fn memory_write(&mut self, address: u32, value: W36) -> Result<bool, &'static str> {
-        Ok(self
-            .memory
-            .get_mut(address as usize)
-            .map(|w| *w = value)
-            .is_some())
+        Ok(self.memory.set(address as usize, value))
     }
 
     fn time(&self) -> Option<u64> {
@@ -38,7 +34,7 @@ impl Ks10 for Machine {
     }
 
     fn peek(&self, address: u32) -> Option<W36> {
-        self.memory.get(address as usize).copied()
+        self.memory.get(address as usize)
     }
 
     fn io_read(&mut self, address: u32, byte: bool) -> Result<Reply, &'static str> {
@@ -143,7 +139,7 @@ mod tests {
     #[test]
     fn peek_gives_the_memory_word_without_a_cycle() {
         let mut m = Machine::its(W40::ZERO);
-        m.memory[0o32] = W36::wrap(0o541);
+        m.memory.set(0o32, W36::wrap(0o541));
         let cycles = m.cycles;
         assert_eq!(m.peek(0o32), Some(W36::wrap(0o541)));
         assert_eq!(m.peek(m.memory.len() as u32), None);

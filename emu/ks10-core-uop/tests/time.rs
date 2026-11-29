@@ -27,13 +27,14 @@ fn rdtime_counts_at_the_rate_of_the_model() {
     run_until(&mut m, 100_000, |m| m.upc == haltlp && m.csl.halt_loop).unwrap();
     m.per_ms = 30_000;
     let i = |op: u64, ac: u64, e: u64| W36::wrap(op << 27 | ac << 23 | e);
-    m.memory[0o1000] = i(code("AOJL"), 1, 0o1000);
+    m.memory.set(0o1000, i(code("AOJL"), 1, 0o1000));
     let rdtim = pdp10::instructions::AC_OPS
         .iter()
         .find(|o| o.name == "RDTIM")
         .expect("RDTIM");
-    m.memory[0o1001] = i(u64::from(rdtim.code), u64::from(rdtim.ac), 0o100);
-    m.memory[0o1002] = i(code("JRST"), 0, 0o1002);
+    m.memory
+        .set(0o1001, i(u64::from(rdtim.code), u64::from(rdtim.ac), 0o100));
+    m.memory.set(0o1002, i(code("JRST"), 0, 0o1002));
     m.ram_file[1] = W36::wrap((1 << 36) - 15_000);
     m.alu.reg[symbol("A", "PC")] = alu::d_input(W36::wrap(0o1000));
     m.millisecond();

@@ -401,7 +401,7 @@ mod tests {
     fn run(op: u64, a: u64, b: u64) -> (u64, Flags) {
         let mut m = Machine::new();
         m.ac[1] = W36::wrap(a);
-        m.mem[0o100] = W36::wrap(b);
+        m.mem.set(0o100, W36::wrap(b));
         let i = Inst::new(W36::wrap((op << 27) | (1 << 23) | 0o100));
         execute(&mut m, i, Half::wrap(0o100)).unwrap();
         (m.ac[1].get(), m.flags)
@@ -519,19 +519,19 @@ mod tests {
         // 1.0 + 1.0 in double precision.
         m.ac[1] = W36::wrap(ONE);
         m.ac[2] = W36::ZERO;
-        m.mem[0o100] = W36::wrap(ONE);
-        m.mem[0o101] = W36::ZERO;
+        m.mem.set(0o100, W36::wrap(ONE));
+        m.mem.set(0o101, W36::ZERO);
         let i = Inst::new(W36::wrap(0o110040_000100));
         execute(&mut m, i, Half::wrap(0o100)).unwrap();
         assert_eq!((m.ac[1].get(), m.ac[2].get()), (TWO, 0));
         // DFSB 2.0 - 2.0 = 0.
         let i = Inst::new(W36::wrap(0o111040_000100));
-        m.mem[0o100] = W36::wrap(TWO);
+        m.mem.set(0o100, W36::wrap(TWO));
         execute(&mut m, i, Half::wrap(0o100)).unwrap();
         assert_eq!((m.ac[1].get(), m.ac[2].get()), (0, 0));
         // DFDV 1.0 / 3.0: 0.0101... in 62 bits, rounded (the 63rd bit is 1).
         m.ac[1] = W36::wrap(ONE);
-        m.mem[0o100] = W36::wrap(0o202600_000000);
+        m.mem.set(0o100, W36::wrap(0o202600_000000));
         let i = Inst::new(W36::wrap(0o113040_000100));
         execute(&mut m, i, Half::wrap(0o100)).unwrap();
         assert_eq!(
@@ -541,7 +541,7 @@ mod tests {
         // DFMP -1.0 * 2.0 = -2.0.
         m.ac[1] = W36::wrap(M_ONE);
         m.ac[2] = W36::ZERO;
-        m.mem[0o100] = W36::wrap(TWO);
+        m.mem.set(0o100, W36::wrap(TWO));
         let i = Inst::new(W36::wrap(0o112040_000100));
         execute(&mut m, i, Half::wrap(0o100)).unwrap();
         assert_eq!((m.ac[1].get(), m.ac[2].get()), (0o575400_000000, 0));

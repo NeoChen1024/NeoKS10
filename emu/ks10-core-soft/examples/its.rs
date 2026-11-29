@@ -117,7 +117,7 @@ fn main() {
             break Stop::Limit;
         }
         if trace > 0 {
-            let w = m.mem.get(m.pc.get() as usize).copied().unwrap_or_default();
+            let w = m.mem.get(m.pc.get() as usize).unwrap_or_default();
             last.push_back((m.pc, w, m.flags.0));
             if last.len() > trace {
                 last.pop_front();

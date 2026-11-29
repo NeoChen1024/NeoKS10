@@ -38,6 +38,7 @@ pub mod diag;
 pub mod dz11;
 pub mod ecc;
 pub mod imp;
+pub mod memory;
 pub mod rh11;
 pub mod sav;
 #[rustfmt::skip]

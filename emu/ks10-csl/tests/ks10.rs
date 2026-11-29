@@ -77,7 +77,7 @@ fn without_a_disk_the_boot_fails_at_the_drive_check() {
     let Some(rom) = rom() else { return };
     let word = W36::wrap(0o123456_701234);
     let mut m = Machine::its(W40::ZERO);
-    m.memory[0] = word;
+    m.memory.set(0, word);
     let mut c = board(rom, m);
     // The null job waits for input after the prompt.
     assert_eq!(c.run(100_000_000).map_err(|s| s.to_string()), Ok(()));

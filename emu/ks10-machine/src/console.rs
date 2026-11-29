@@ -19,6 +19,7 @@
 //!   control byte 1 (400 + character) into word 32 (`8CTYIN`) and
 //!   interrupts the KS (TENCHR).
 
+use crate::memory::Memory;
 use std::collections::VecDeque;
 
 use pdp10::{Half, W36};
@@ -118,15 +119,15 @@ impl Console {
     /// The work of the 8080 at the instruction count `now`, on the memory
     /// of the processor: [`Console::poll`] and its writes. True if the
     /// 8080 interrupts the KS (APR flag "8080 interrupting the KS").
-    pub fn run(&mut self, now: u64, mem: &mut [W36]) -> bool {
+    pub fn run(&mut self, now: u64, mem: &mut Memory) -> bool {
         let Some(e) = self.poll(now, |a| mem[a as usize]) else {
             return false;
         };
         if let Some(a) = e.clear {
-            mem[a as usize] = W36::ZERO;
+            mem.set(a as usize, W36::ZERO);
         }
         if let Some(w) = e.input {
-            mem[CTYIN as usize] = w;
+            mem.set(CTYIN as usize, w);
         }
         e.interrupt
     }

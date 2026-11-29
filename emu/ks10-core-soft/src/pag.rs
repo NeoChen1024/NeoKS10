@@ -199,7 +199,7 @@ mod tests {
             ),
             (0o1234, 0, 7)
         );
-        m.mem[0o2001] = W36::wrap(0o5555);
+        m.mem.set(0o2001, W36::wrap(0o5555));
         op702(
             &mut m,
             Inst::new(W36::wrap(0o702740_002000)),

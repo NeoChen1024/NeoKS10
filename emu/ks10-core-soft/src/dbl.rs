@@ -245,7 +245,7 @@ mod tests {
             m.ac[1 + k] = W36::wrap(w);
         }
         for (k, &w) in mem.iter().enumerate() {
-            m.mem[0o100 + k] = W36::wrap(w);
+            m.mem.set(0o100 + k, W36::wrap(w));
         }
         m
     }

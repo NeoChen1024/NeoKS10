@@ -63,9 +63,9 @@ fn a_reference_to_nonexistent_memory_page_fails() {
             let mut m = machine(fill);
             m.master_reset();
             for &(a, w) in &program {
-                m.memory[a] = W36::wrap(w);
+                m.memory.set(a, W36::wrap(w));
             }
-            m.memory[0o1003] = W36::wrap(insn);
+            m.memory.set(0o1003, W36::wrap(insn));
             m.start_at(0o1000);
             assert_eq!(run_to_halt(&mut m, haltlp), Ok(true), "{at}");
             assert_eq!(m.memory[1].get() & 0o777777, 0o1101, "halt PC, {at}");

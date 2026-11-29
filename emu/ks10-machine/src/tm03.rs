@@ -36,6 +36,7 @@
 //! little-endian frame count, the frames, one pad byte if the count is
 //! odd, and the count again. A count of 0 is a tape mark.
 
+use crate::memory::Memory;
 use std::fs::File;
 use std::os::unix::fs::FileExt;
 
@@ -374,7 +375,7 @@ impl Tm03 {
         value: u16,
         mask: u16,
         uba: &Uba,
-        mem: &mut [W36],
+        mem: &mut Memory,
         now: u64,
         events: &mut Vec<(u64, Event)>,
     ) {
@@ -453,7 +454,7 @@ impl Tm03 {
         &mut self,
         cmd: u16,
         _uba: &Uba,
-        _mem: &mut [W36],
+        _mem: &mut Memory,
         now: u64,
         events: &mut Vec<(u64, Event)>,
     ) {
@@ -543,7 +544,7 @@ impl Tm03 {
         n: u8,
         serial: u32,
         uba: &Uba,
-        mem: &mut [W36],
+        mem: &mut Memory,
         now: u64,
         events: &mut Vec<(u64, Event)>,
     ) {
@@ -564,7 +565,7 @@ impl Tm03 {
     }
 
     /// The end of the formatter command with number `serial`.
-    pub fn finish(&mut self, serial: u32, uba: &Uba, mem: &mut [W36]) {
+    pub fn finish(&mut self, serial: u32, uba: &Uba, mem: &mut Memory) {
         use t::cs1_cmd as c;
         if self.serial != serial || !self.busy() {
             return;
@@ -680,7 +681,7 @@ impl Tm03 {
 
     /// Read Forward, Read Reverse and the Write Checks (they read and do
     /// not store, as the disk; the compare is not modelled).
-    fn read_record(&mut self, n: usize, f: u64, uba: &Uba, mem: &mut [W36]) {
+    fn read_record(&mut self, n: usize, f: u64, uba: &Uba, mem: &mut Memory) {
         use t::cs1_cmd as c;
         let fpw = self.frames_per_word().unwrap_or(5);
         let reverse = f == c::READR || f == c::WCHKR;
@@ -748,17 +749,20 @@ impl Tm03 {
                     dma_error = true;
                     break 'words;
                 };
-                let Some(m) = mem.get_mut(addr) else {
+                let Some(m) = mem.get(addr) else {
                     self.cs2 |= t::cs2::NEM as u16;
                     dma_error = true;
                     break 'words;
                 };
                 if store {
-                    *m = if right {
-                        W36::from_halves(m.lh(), half)
-                    } else {
-                        W36::from_halves(half, m.rh())
-                    };
+                    mem.set(
+                        addr,
+                        if right {
+                            W36::from_halves(m.lh(), half)
+                        } else {
+                            W36::from_halves(half, m.rh())
+                        },
+                    );
                 }
                 ba = (ba + inc) & 0o777777;
                 wc = wc.wrapping_add(1);
@@ -770,7 +774,7 @@ impl Tm03 {
     }
 
     /// Write Forward: -FC frames from memory as one record.
-    fn write_record(&mut self, n: usize, uba: &Uba, mem: &mut [W36]) {
+    fn write_record(&mut self, n: usize, uba: &Uba, mem: &mut Memory) {
         let fpw = self.frames_per_word().unwrap_or(5);
         let frames = 0x10000 - u32::from(self.fc);
         let frames = if self.fc == 0 { 0x10000 } else { frames } as usize;
@@ -881,7 +885,7 @@ mod tests {
     struct Rig {
         tm: Tm03,
         uba: Uba,
-        mem: Vec<W36>,
+        mem: Memory,
         ev: Vec<(u64, Event)>,
         path: std::path::PathBuf,
     }
@@ -905,7 +909,7 @@ mod tests {
             Rig {
                 tm,
                 uba: u,
-                mem: vec![W36::ZERO; 0o2000],
+                mem: Memory::new(0o2000),
                 ev: Vec::new(),
                 path,
             }
@@ -1014,7 +1018,7 @@ mod tests {
     #[test]
     fn write_record() {
         let mut r = Rig::new("write", &[], false);
-        r.mem[0o1000] = W36::wrap(0o123456_701234);
+        r.mem.set(0o1000, W36::wrap(0o123456_701234));
         r.wr(t::WC, (-2i16) as u16);
         r.wr(t::BA, 0o4000);
         r.wr(t::FC, (-5i16) as u16);

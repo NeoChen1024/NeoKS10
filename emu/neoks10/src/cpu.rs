@@ -115,8 +115,8 @@ impl Cpu {
     /// instruction boundary or in the halt loop.
     pub fn machine_state(&self) -> Result<(ProcState, &[W36], &Console, &Io), String> {
         match self {
-            Cpu::Soft(m) => Ok((m.processor_state(), &m.mem, &m.console, &m.io)),
-            Cpu::Uop(m) => Ok((m.processor_state()?, &m.memory, &m.cty, &m.io)),
+            Cpu::Soft(m) => Ok((m.processor_state(), m.mem.data(), &m.console, &m.io)),
+            Cpu::Uop(m) => Ok((m.processor_state()?, m.memory.data(), &m.cty, &m.io)),
         }
     }
 
@@ -142,7 +142,7 @@ impl Cpu {
                         m.memory.len()
                     ));
                 }
-                m.memory.copy_from_slice(mem);
+                m.memory.set_from(0, mem);
                 m.cty = console;
                 m.io = io;
                 m.set_processor_state(s, running)
@@ -339,14 +339,14 @@ impl Cpu {
     pub fn phys_read(&self, a: u32) -> Option<W36> {
         match self {
             Cpu::Soft(m) => m.phys_read(a).ok(),
-            Cpu::Uop(m) => m.memory.get(a as usize).copied(),
+            Cpu::Uop(m) => m.memory.get(a as usize),
         }
     }
 
     pub fn phys_write(&mut self, a: u32, w: W36) -> Result<(), String> {
         let ok = match self {
             Cpu::Soft(m) => m.phys_write(a, w).is_ok(),
-            Cpu::Uop(m) => m.memory.get_mut(a as usize).map(|v| *v = w).is_some(),
+            Cpu::Uop(m) => m.memory.set(a as usize, w),
         };
         ok.then_some(()).ok_or_else(|| format!("{a:o}: no memory"))
     }

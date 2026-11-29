@@ -7,6 +7,7 @@
 //! processors call the functions of [`Debug`] only if [`Debug::on`] is
 //! true, so that a run without stops does no work for them.
 
+use crate::memory::Memory;
 use pdp10::W36;
 
 /// The processor mode in which a breakpoint on the PC matches.
@@ -213,9 +214,9 @@ impl Debug {
     }
 
     /// The watched word, from the memory of a processor.
-    pub fn watched(&self, mem: &[W36]) -> W36 {
+    pub fn watched(&self, mem: &Memory) -> W36 {
         self.watch
-            .and_then(|w| mem.get(w.addr as usize).copied())
+            .and_then(|w| mem.get(w.addr as usize))
             .unwrap_or(W36::ZERO)
     }
 }

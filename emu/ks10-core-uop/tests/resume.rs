@@ -85,7 +85,7 @@ fn twin(a: &Machine, disk: &Path, k: usize) -> (Machine, PathBuf) {
     let mut b = machine(FILLS[1]);
     b.master_reset();
     assert!(b.csl.halt_loop, "the reset reaches the halt loop");
-    b.memory.copy_from_slice(&a.memory);
+    b.memory.set_from(0, a.memory.data());
     let io: Io = serde_json::from_str(&serde_json::to_string(&a.io).unwrap()).unwrap();
     b.io = io;
     if let Some(d) = &mut b.io.disk.drives[0] {
@@ -163,14 +163,20 @@ fn compare(a: &mut Machine, sa: &mut Script, b: &mut Machine, sb: &mut Script) -
         }
     }
     let (sa_, sb_) = (a.processor_state().unwrap(), b.processor_state().unwrap());
-    if sa_.hash(&a.memory) != sb_.hash(&b.memory) {
+    if sa_.hash(a.memory.data()) != sb_.hash(b.memory.data()) {
         let words = a
             .memory
+            .data()
             .iter()
-            .zip(&b.memory)
+            .zip(b.memory.data())
             .filter(|(x, y)| x != y)
             .count();
-        let first = a.memory.iter().zip(&b.memory).position(|(x, y)| x != y);
+        let first = a
+            .memory
+            .data()
+            .iter()
+            .zip(b.memory.data())
+            .position(|(x, y)| x != y);
         return Some(format!(
             "state hash at the end: processor states equal {}, {words} memory words differ, the first at {:?}",
             sa_ == sb_,

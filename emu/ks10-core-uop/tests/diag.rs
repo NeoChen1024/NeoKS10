@@ -120,7 +120,7 @@ fn one(d: &Path, name: &str, how: &How, rh: &str, iterations: u64) -> Result<Str
             // (`How::Dskcg`): the ITS form of the UBR of SUBSM at 7103, and
             // the run ends at the first PAGSET (35223), after tests 1 to 8.
             let mut m = started(d, &["subsm", &lower]);
-            m.memory[0o7103] = pdp10::W36::wrap(0o100000_000000);
+            m.memory.set(0o7103, pdp10::W36::wrap(0o100000_000000));
             let pc = symbol("A", "PC");
             let mut script = subsm_script("000100", rh);
             let end = run(&mut m, haltlp, 50_000_000, &mut script, |m| {

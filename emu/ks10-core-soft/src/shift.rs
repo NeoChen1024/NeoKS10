@@ -365,7 +365,7 @@ mod tests {
     fn blt_moves() {
         let mut m = Machine::new();
         for k in 0..4 {
-            m.mem[0o1000 + k] = W36::wrap(0o100 + k as u64);
+            m.mem.set(0o1000 + k, W36::wrap(0o100 + k as u64));
         }
         m.ac[1] = W36::from_halves(Half::wrap(0o1000), Half::wrap(0o2000));
         let i = Inst::new(W36::wrap(0o251040_002003));
@@ -388,7 +388,10 @@ mod tests {
     fn unibus_format() {
         let mut m = Machine::new();
         let b = [0o101u64, 0o102, 0o103, 0o104];
-        m.mem[0o1000] = W36::wrap((b[0] << 28) | (b[1] << 20) | (b[2] << 12) | (b[3] << 4));
+        m.mem.set(
+            0o1000,
+            W36::wrap((b[0] << 28) | (b[1] << 20) | (b[2] << 12) | (b[3] << 4)),
+        );
         m.ac[1] = W36::from_halves(Half::wrap(0o1000), Half::wrap(0o2000));
         bltub(
             &mut m,
@@ -416,7 +419,7 @@ mod tests {
         blt(&mut m, i, Half::wrap(1)).unwrap();
         assert_eq!(m.ac[1], W36::from_halves(Half::wrap(2), Half::wrap(2)));
         // Destination above E: one word moves.
-        m.mem[0o3000] = W36::wrap(7);
+        m.mem.set(0o3000, W36::wrap(7));
         m.ac[2] = W36::from_halves(Half::wrap(0o3000), Half::wrap(0o3010));
         let i = Inst::new(W36::wrap(0o251100_003005));
         blt(&mut m, i, Half::wrap(0o3005)).unwrap();

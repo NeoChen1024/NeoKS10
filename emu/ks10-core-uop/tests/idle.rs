@@ -112,6 +112,7 @@ fn state(m: &Machine) -> Vec<String> {
     );
     v.extend(
         m.memory
+            .data()
             .iter()
             .enumerate()
             .map(|(k, w)| format!("memory {k:o} {:o}", w.get())),

@@ -8,6 +8,7 @@
 use ks10_machine::INSTRUCTIONS_PER_MS;
 use ks10_machine::boot;
 use ks10_machine::console::Console as Cty;
+use ks10_machine::memory::Memory;
 use ks10_machine::state::ProcState;
 use ks10_machine::unibus::{Io, Reply, level_bit};
 use pdp10::instructions as ins;
@@ -303,7 +304,7 @@ pub struct Machine {
     /// The memory buffer (DPM8, DPM9 receive latches).
     pub mb: W36,
     /// Main memory, by physical address.
-    pub memory: Vec<W36>,
+    pub memory: Memory,
     pub pxct: Pxct,
     /// The DP word of the last `SPEC/APR EN` (DPMB E123, E132; DPEB E173).
     pub apr_enables: W36,
@@ -583,7 +584,7 @@ impl Machine {
             int_latched: p,
             one_ms_latched: p,
             mb: pw,
-            memory: vec![alu::word(fill); MEMORY_WORDS],
+            memory: Memory::from(vec![alu::word(fill); MEMORY_WORDS]),
             pxct: Pxct {
                 on: p,
                 bits: all(15),
@@ -1342,7 +1343,7 @@ impl Machine {
                     return Err(self.unmodelled("force check bits: the model has no check bits"));
                 }
             } else {
-                self.memory[address] = dp;
+                self.memory.set(address, dp);
                 self.writes += 1;
                 self.write_hash = record::hash_write(self.write_hash, address as u64, dp);
             }
@@ -2410,7 +2411,7 @@ impl Machine {
         c.halt_loop = false;
         self.bus_reset();
         self.dp_reset();
-        self.memory[0] = W36::ONES;
+        self.memory.set(0, W36::ONES);
         self.upc = 0;
         self.last_tick = self.now();
         if !self.run_until(CONSOLE_WAIT_CYCLES, |m| m.csl.halt_loop)? {
@@ -2751,7 +2752,7 @@ impl Machine {
 }
 
 impl boot::Processor for Machine {
-    fn bus(&mut self) -> (&mut [W36], &mut Io, u64) {
+    fn bus(&mut self) -> (&mut Memory, &mut Io, u64) {
         let now = self.now();
         (&mut self.memory, &mut self.io, now)
     }
@@ -2802,7 +2803,7 @@ mod tests {
         let mut m = Machine::new(cram, vec![0; DROM_WORDS], W40::ZERO);
         m.alu.reg[1] = alu::d_input(W36::wrap(0o100));
         m.alu.reg[3] = alu::d_input(W36::wrap(5));
-        m.memory[0o100] = W36::wrap(7);
+        m.memory.set(0o100, W36::wrap(7));
         m.step().unwrap();
         m.step().unwrap();
         m

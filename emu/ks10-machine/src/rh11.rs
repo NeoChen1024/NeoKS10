@@ -26,6 +26,7 @@
 //! docs/emulator.md, "Image formats"), sector after sector in the order
 //! (cylinder, track, sector).
 
+use crate::memory::Memory;
 use std::fs::File;
 use std::os::unix::fs::FileExt;
 
@@ -314,7 +315,7 @@ impl Rh11 {
         value: u16,
         mask: u16,
         uba: &Uba,
-        mem: &mut [W36],
+        mem: &mut Memory,
         now: u64,
         events: &mut Vec<(u64, Event)>,
     ) {
@@ -417,7 +418,7 @@ impl Rh11 {
         unit: usize,
         cmd: u16,
         _uba: &Uba,
-        _mem: &mut [W36],
+        _mem: &mut Memory,
         now: u64,
         events: &mut Vec<(u64, Event)>,
     ) {
@@ -490,7 +491,7 @@ impl Rh11 {
     }
 
     /// The end of the command of drive `unit` (event number `serial`).
-    pub fn finish(&mut self, unit: u8, serial: u32, uba: &Uba, mem: &mut [W36]) {
+    pub fn finish(&mut self, unit: u8, serial: u32, uba: &Uba, mem: &mut Memory) {
         use crate::devregs::rh11::cs1_cmd as c;
         let unit = unit as usize;
         let Some(d) = self.drives[unit].as_mut() else {
@@ -522,7 +523,7 @@ impl Rh11 {
 
     /// A data transfer: the 18-bit words of the sectors from DC and DA,
     /// through the adapter map, until WC reaches 0.
-    fn transfer(&mut self, unit: usize, write: bool, check: bool, uba: &Uba, mem: &mut [W36]) {
+    fn transfer(&mut self, unit: usize, write: bool, check: bool, uba: &Uba, mem: &mut Memory) {
         let Some(d) = self.drives[unit].as_mut() else {
             return;
         };
@@ -567,13 +568,13 @@ impl Rh11 {
                             error = true;
                             break 'outer;
                         };
-                        let Some(m) = mem.get_mut(addr) else {
+                        let Some(old) = mem.get(addr) else {
                             self.cs2 |= r::cs2::NEM as u16;
                             error = true;
                             break 'outer;
                         };
                         let w = &mut buf[h / 2];
-                        let src = if right { m.rh() } else { m.lh() };
+                        let src = if right { old.rh() } else { old.lh() };
                         if write {
                             *w = if h % 2 == 0 {
                                 pdp10::W36::from_halves(src, w.rh())
@@ -582,11 +583,14 @@ impl Rh11 {
                             };
                         } else if !check {
                             let half = if h % 2 == 0 { w.lh() } else { w.rh() };
-                            *m = if right {
-                                pdp10::W36::from_halves(m.lh(), half)
-                            } else {
-                                pdp10::W36::from_halves(half, m.rh())
-                            };
+                            mem.set(
+                                addr,
+                                if right {
+                                    pdp10::W36::from_halves(old.lh(), half)
+                                } else {
+                                    pdp10::W36::from_halves(half, old.rh())
+                                },
+                            );
                         }
                         ba = (ba + inc) & 0o777777;
                         wc = wc.wrapping_add(1);
@@ -627,14 +631,14 @@ mod tests {
     use super::*;
     use crate::devregs;
 
-    fn disk() -> (Rh11, Uba, Vec<W36>, Vec<(u64, Event)>) {
+    fn disk() -> (Rh11, Uba, Memory, Vec<(u64, Event)>) {
         let mut rh = Rh11::new(devregs::DISK);
         let f = File::open("/dev/null").unwrap();
         rh.attach(0, f, true);
-        (rh, Uba::default(), vec![W36::ZERO; 1024], Vec::new())
+        (rh, Uba::default(), Memory::new(1024), Vec::new())
     }
 
-    fn run(rh: &mut Rh11, uba: &Uba, mem: &mut [W36], ev: &mut Vec<(u64, Event)>) {
+    fn run(rh: &mut Rh11, uba: &Uba, mem: &mut Memory, ev: &mut Vec<(u64, Event)>) {
         for (_, e) in std::mem::take(ev) {
             if let Event::Disk(u, s) = e {
                 rh.finish(u, s, uba, mem);

@@ -17,7 +17,7 @@
 //!   Two 18-bit Unibus words fill one KS10 word: A mod 4 = 0 is the left
 //!   half (simple.42, UBABLT: "Unibus format").
 
-use pdp10::W36;
+use crate::memory::Memory;
 
 use crate::ch11::Ch11;
 use crate::devregs::{self, Instance, uba};
@@ -307,7 +307,7 @@ impl Io {
     /// that the address selects: the high byte for an odd address.
     pub fn write_cycle(
         &mut self,
-        mem: &mut [W36],
+        mem: &mut Memory,
         now: u64,
         a: u32,
         value: u64,
@@ -379,7 +379,7 @@ impl Io {
 
     /// A write of I/O address `addr`. `mask` selects the bits of a 16-bit
     /// Unibus register that change (a byte write changes one byte).
-    pub fn write(&mut self, mem: &mut [W36], now: u64, addr: u32, value: u64, mask: u16) -> bool {
+    pub fn write(&mut self, mem: &mut Memory, now: u64, addr: u32, value: u64, mask: u16) -> bool {
         let a = addr >> 18;
         let ub = addr & 0o777777;
         if a == 0 {
@@ -501,7 +501,7 @@ impl Io {
     }
 
     /// Run the events that are due at `now`.
-    pub fn run_events(&mut self, mem: &mut [W36], now: u64) {
+    pub fn run_events(&mut self, mem: &mut Memory, now: u64) {
         while let Some(k) = self.events.iter().position(|e| e.0 <= now) {
             let (_, ev) = self.events.swap_remove(k);
             match ev {
@@ -540,7 +540,7 @@ mod tests {
     #[test]
     fn memory_status_register() {
         let mut io = Io::default();
-        let mut mem = vec![W36::ZERO; 16];
+        let mut mem = Memory::new(16);
         let a = 0o100000;
         let read = |io: &mut Io| match io.read(a, 0) {
             Reply::Value(v) => format!("{v:o}"),
@@ -562,7 +562,7 @@ mod tests {
     #[test]
     fn paging_ram() {
         let mut io = Io::default();
-        let mut mem = vec![W36::ZERO; 16];
+        let mut mem = Memory::new(16);
         let a = (1 << 18) | 0o763005;
         assert!(io.write(
             &mut mem,
@@ -587,7 +587,7 @@ mod tests {
     #[test]
     fn status_register() {
         let mut io = Io::default();
-        let mut mem = vec![W36::ZERO; 16];
+        let mut mem = Memory::new(16);
         let a = (1 << 18) | uba::STA;
         io.uba[1].status = uba::sta::NXD;
         io.write(&mut mem, 0, a, uba::sta::NXD | 0o50, 0o177777);

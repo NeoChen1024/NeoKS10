@@ -13,6 +13,7 @@
 //! 1PROC-TRAP), then the instruction. A page failure delivers the page fail
 //! trap (itspag.98, PFTRAP).
 
+use ks10_machine::memory::Memory;
 use pdp10::instructions::{self as ins, Class};
 use pdp10::{Half, W36};
 
@@ -82,7 +83,7 @@ pub enum OneProc {
 
 /// One KS10: the processor state and the memory. Devices come later.
 pub struct Machine {
-    pub mem: Vec<W36>,
+    pub mem: Memory,
     /// The current AC block (fast memory, locations 0 to 17).
     pub ac: [W36; 16],
     pub pc: Half,
@@ -152,7 +153,7 @@ impl Default for Machine {
 
 /// The 8080 boot commands (`ks10_machine::boot`) on this processor.
 impl ks10_machine::boot::Processor for Machine {
-    fn bus(&mut self) -> (&mut [W36], &mut Io, u64) {
+    fn bus(&mut self) -> (&mut Memory, &mut Io, u64) {
         // The caller can change the state of the devices.
         self.wake();
         (&mut self.mem, &mut self.io, self.count)
@@ -223,7 +224,7 @@ const MAX_INDIRECT: u32 = 4096;
 impl Machine {
     pub fn new() -> Self {
         Machine {
-            mem: vec![W36::ZERO; MEMORY_WORDS],
+            mem: Memory::new(MEMORY_WORDS),
             ac: [W36::ZERO; 16],
             pc: Half::ZERO,
             flags: Flags::default(),
@@ -398,7 +399,7 @@ impl Machine {
             ));
         }
         self.set_processor_state(s)?;
-        self.mem.copy_from_slice(mem);
+        self.mem.set_from(0, mem);
         self.console = console;
         self.io = io;
         self.wake();
@@ -460,21 +461,15 @@ impl Machine {
 
     /// A physical read; a nonexistent address is a hard page failure.
     pub fn phys_read(&self, a: u32) -> Result<W36, Fault> {
-        self.mem
-            .get(a as usize)
-            .copied()
-            .ok_or(Fault::PageFail(W36::wrap(
-                pfw::NO_MEMORY | pfw::PHYSICAL | u64::from(a),
-            )))
+        self.mem.get(a as usize).ok_or(Fault::PageFail(W36::wrap(
+            pfw::NO_MEMORY | pfw::PHYSICAL | u64::from(a),
+        )))
     }
 
     pub fn phys_write(&mut self, a: u32, w: W36) -> Result<(), Fault> {
-        match self.mem.get_mut(a as usize) {
-            Some(x) => {
-                *x = w;
-                Ok(())
-            }
-            None => Err(Fault::PageFail(W36::wrap(
+        match self.mem.set(a as usize, w) {
+            true => Ok(()),
+            false => Err(Fault::PageFail(W36::wrap(
                 pfw::NO_MEMORY | pfw::PHYSICAL | u64::from(a),
             ))),
         }
@@ -523,7 +518,7 @@ impl Machine {
         if self.debug.on {
             self.debug.data_ref(p as u32, true);
         }
-        self.mem[p] = w;
+        self.mem.set(p, w);
         Ok(())
     }
 
@@ -548,9 +543,11 @@ impl Machine {
 
     /// Physical memory, for the console and the loader.
     pub fn deposit(&mut self, addr: u32, w: W36) -> Result<(), u32> {
-        let m = self.mem.get_mut(addr as usize).ok_or(addr)?;
-        *m = w;
-        Ok(())
+        if self.mem.set(addr as usize, w) {
+            Ok(())
+        } else {
+            Err(addr)
+        }
     }
 
     /// The effective address calculation of an instruction (PRM 1.6).
@@ -1153,15 +1150,17 @@ mod tests {
         let mut m = Machine::new();
         m.paging = true;
         m.dbr[3] = W36::wrap(0o100);
-        m.mem[0o100] = W36::from_halves(Half::wrap(0o600000), Half::ZERO);
+        m.mem
+            .set(0o100, W36::from_halves(Half::wrap(0o600000), Half::ZERO));
         m.dbr[0] = W36::wrap(0o200);
-        m.mem[0o200] = W36::from_halves(Half::wrap(0o600002), Half::ZERO);
+        m.mem
+            .set(0o200, W36::from_halves(Half::wrap(0o600002), Half::ZERO));
         m.pc = Half::wrap(0o1000);
         m
     }
 
     fn put(m: &mut Machine, a: u32, w: u64) {
-        m.mem[a as usize] = W36::wrap(w);
+        m.mem.set(a as usize, W36::wrap(w));
     }
 
     /// A processor state with a different value in each field, each in
@@ -1234,12 +1233,13 @@ mod tests {
         // The machine that loads ran before with another page table: the
         // load clears what its pager keeps (ITS page 0 at physical 4000).
         let mut b = paged();
-        b.mem[0o100] = W36::from_halves(Half::wrap(0o600002), Half::ZERO);
+        b.mem
+            .set(0o100, W36::from_halves(Half::wrap(0o600002), Half::ZERO));
         put(&mut b, 0o5000, 0o254000_001000); // JRST 1000
         for _ in 0..10 {
             b.step().unwrap();
         }
-        b.mem.copy_from_slice(&a.mem);
+        b.mem.set_from(0, a.mem.data());
         b.set_processor_state(&a.processor_state()).unwrap();
         for _ in 0..7000 {
             a.step().unwrap();
@@ -1247,7 +1247,7 @@ mod tests {
         }
         let (sa, sb) = (a.processor_state(), b.processor_state());
         assert_eq!(sa, sb);
-        assert_eq!(sa.hash(&a.mem), sb.hash(&b.mem));
+        assert_eq!(sa.hash(a.mem.data()), sb.hash(b.mem.data()));
         assert_eq!(sa.count, 12000);
         assert_eq!(a.mem[0o1500], W36::wrap(4000), "AOS ran 4000 times");
         assert_eq!(sa.ac[16 + 1], W36::wrap(3 * 4000), "AC 1 of block 1");
@@ -1546,8 +1546,9 @@ mod tests {
     fn user_high_uses_dbr2() {
         let mut m = paged();
         m.dbr[1] = W36::wrap(0o300);
-        m.mem[0o300] = W36::from_halves(Half::wrap(0o600003), Half::ZERO);
-        m.mem[(3 << 10) | 5] = W36::wrap(0o4242);
+        m.mem
+            .set(0o300, W36::from_halves(Half::wrap(0o600003), Half::ZERO));
+        m.mem.set((3 << 10) | 5, W36::wrap(0o4242));
         let w = m.vread(Half::wrap(0o400005), Ref::Prev);
         // Ref::Prev with PCU clear is an executive reference: no access.
         assert!(w.is_err());
@@ -1578,11 +1579,14 @@ mod tests {
     #[test]
     fn aread_write_test() {
         let mut m = paged();
-        m.mem[0o100] = W36::from_halves(Half::wrap(0o600000), Half::wrap(0o200001)); // page 1 read only
+        m.mem.set(
+            0o100,
+            W36::from_halves(Half::wrap(0o600000), Half::wrap(0o200001)),
+        ); // page 1 read only
         put(&mut m, 0o1000, 0o272040_002000); // ADDM 1,2000
         put(&mut m, 0o442, 0o1500);
         m.ac[1] = W36::wrap(0o377777_777777);
-        m.mem[0o2000] = W36::wrap(1);
+        m.mem.set(0o2000, W36::wrap(1));
         m.step().unwrap();
         assert_eq!(m.pc.get(), 0o1500);
         assert_eq!(m.mem[0o440].get(), pfw::WRITE | pfw::ACCESS_28 | 0o2000);
@@ -1714,7 +1718,10 @@ mod tests {
             || {
                 let mut m = Machine::new();
                 m.wall_clock = true;
-                m.mem[ks10_machine::console::CTYOT as usize] = W36::wrap(1 << 8 | 0o101);
+                m.mem.set(
+                    ks10_machine::console::CTYOT as usize,
+                    W36::wrap(1 << 8 | 0o101),
+                );
                 put(&mut m, 0o1000, 0o700200_012000); // WRAPR: set KS interrupting the 8080
                 put(&mut m, 0o1001, 0o254000_001001); // JRST 1001
                 m.pc = Half::wrap(0o1000);
@@ -1751,8 +1758,8 @@ mod tests {
                 a.step().unwrap();
             }
             assert_eq!(idle_state(&a), idle_state(&b));
-            a.mem[ctyin] = W36::ZERO;
-            b.mem[ctyin] = W36::ZERO;
+            a.mem.set(ctyin, W36::ZERO);
+            b.mem.set(ctyin, W36::ZERO);
             if b.count == 700 {
                 a.console.input.extend(b"abcdefghijklmnopqrstuvwxyz");
                 b.console.input.extend(b"abcdefghijklmnopqrstuvwxyz");
@@ -1762,7 +1769,10 @@ mod tests {
             if b.count >= bell {
                 bell = b.count + 5000;
                 for m in [&mut a, &mut b] {
-                    m.mem[ks10_machine::console::CTYOT as usize] = W36::wrap(1 << 8 | 0o101);
+                    m.mem.set(
+                        ks10_machine::console::CTYOT as usize,
+                        W36::wrap(1 << 8 | 0o101),
+                    );
                     m.console.doorbell(m.count);
                 }
             }

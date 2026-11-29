@@ -70,9 +70,9 @@ fn reference(c: &Case) -> Result<State, String> {
     for (k, &a) in c.ac.iter().enumerate() {
         m.ac[k] = W36::wrap(a);
     }
-    m.mem[CODE] = W36::wrap(c.inst);
-    m.mem[E] = W36::wrap(c.mem[0]);
-    m.mem[E + 1] = W36::wrap(c.mem[1]);
+    m.mem.set(CODE, W36::wrap(c.inst));
+    m.mem.set(E, W36::wrap(c.mem[0]));
+    m.mem.set(E + 1, W36::wrap(c.mem[1]));
     m.flags = ks10_core_soft::flags::Flags(c.flags);
     m.pc = Half::wrap(CODE as u64);
     m.step().map_err(|s| format!("{s:?}"))?;
@@ -100,9 +100,9 @@ fn model(fill: alu::W40, c: &Case) -> Result<State, String> {
     for (k, &a) in c.ac.iter().enumerate() {
         m.ram_file[k] = W36::wrap(a);
     }
-    m.memory[CODE] = W36::wrap(c.inst);
-    m.memory[E] = W36::wrap(c.mem[0]);
-    m.memory[E + 1] = W36::wrap(c.mem[1]);
+    m.memory.set(CODE, W36::wrap(c.inst));
+    m.memory.set(E, W36::wrap(c.mem[0]));
+    m.memory.set(E + 1, W36::wrap(c.mem[1]));
     // Design decision 2026-11-27: the test sets PC in the 2901 register.
     // The console starts a program with EXECUTE of a JRST (cmds.m80,
     // STCMD, EXINT), which reads the console register with an I/O cycle.

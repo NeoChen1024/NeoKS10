@@ -25,8 +25,7 @@ pub fn load(p: &mut impl Processor, d: &Path, name: &str) {
     let (mem, _, _) = p.bus();
     for (addr, ws) in &s.blocks {
         for (k, w) in ws.iter().enumerate() {
-            *mem.get_mut(addr.get() as usize + k)
-                .expect("address in memory") = *w;
+            assert!(mem.set(addr.get() as usize + k, *w), "address in memory");
         }
     }
 }

@@ -2812,7 +2812,7 @@ mod tests {
     fn the_end_of_a_hold_frees_the_line_at_the_next_step() {
         use ks10_machine::devregs::dz11 as d;
         let mut e = Engine::new(options(None, None)).unwrap();
-        e.m.soft().mem[0o1000] = W36::wrap(0o254000_001000); // JRST 1000
+        e.m.soft().mem.set(0o1000, W36::wrap(0o254000_001000)); // JRST 1000
         e.m.soft().pc = pdp10::Half::wrap(0o1000);
         let z = &mut e.m.soft().io.dz;
         z.csr = (d::csr::MSE | d::csr::TIE) as u16;

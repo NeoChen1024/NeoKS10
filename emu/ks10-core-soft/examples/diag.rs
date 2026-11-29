@@ -99,10 +99,7 @@ fn main() {
         script.tick(m.count, &mut m.console);
         if trace > 0 {
             let pc = m.pc;
-            last.push_back((
-                pc,
-                m.mem.get(pc.get() as usize).copied().unwrap_or(W36::ZERO),
-            ));
+            last.push_back((pc, m.mem.get(pc.get() as usize).unwrap_or(W36::ZERO)));
             if last.len() > trace {
                 last.pop_front();
             }

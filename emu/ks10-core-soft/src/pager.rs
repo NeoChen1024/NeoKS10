@@ -190,7 +190,8 @@ mod tests {
         m.dbr[3] = W36::wrap(0o10000);
         // Exec page 1 (addresses 2000-3777, the right half of word 0):
         // read/write (11), age bit 2.5, ITS page 123.
-        m.mem[0o10000] = W36::from_halves(Half::ZERO, Half::wrap(0o610123));
+        m.mem
+            .set(0o10000, W36::from_halves(Half::ZERO, Half::wrap(0o610123)));
         let before = m.mem[0o10000];
         assert_eq!(
             peek(&m, Half::wrap(0o2005), false),
@@ -214,7 +215,10 @@ mod tests {
         m.paging = true;
         m.dbr[3] = W36::wrap(0o1000); // DBR4: executive addresses below 400000
         // ITS pages 4 and 5 are in word 2 of the table.
-        m.mem[0o1002] = W36::from_halves(Half::wrap(0o620123), Half::wrap(0o210000));
+        m.mem.set(
+            0o1002,
+            W36::from_halves(Half::wrap(0o620123), Half::wrap(0o210000)),
+        );
         let p = translate(&mut m, Half::wrap(0o10005), false, true).unwrap();
         assert_eq!(p, (0o123 << 10) | 5);
         // The age bit (2.5) of the left half is cleared.

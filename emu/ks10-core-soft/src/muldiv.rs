@@ -128,7 +128,7 @@ mod tests {
         let mut m = Machine::new();
         m.ac[1] = W36::wrap(a);
         m.ac[2] = W36::wrap(a1);
-        m.mem[0o100] = W36::wrap(b);
+        m.mem.set(0o100, W36::wrap(b));
         let i = Inst::new(W36::wrap((op << 27) | (1 << 23) | 0o100));
         execute(&mut m, i, Half::wrap(0o100)).unwrap();
         (m.ac[1].get(), m.ac[2].get(), m.flags)

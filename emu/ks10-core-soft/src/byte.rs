@@ -166,7 +166,7 @@ mod tests {
     #[test]
     fn adjbp_cases() {
         let mut m = Machine::new();
-        m.mem[0o100] = W36::wrap(0o440700_001000);
+        m.mem.set(0o100, W36::wrap(0o440700_001000));
         let i = Inst::new(W36::wrap(0o133040_000100));
         for (adj, want) in [
             (1i64, 0o350700_001000u64),

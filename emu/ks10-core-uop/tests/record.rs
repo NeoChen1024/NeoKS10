@@ -58,7 +58,7 @@ fn one_record_for_each_instruction() {
             0o254_200_001_003, // HALT 1003
         ];
         for (k, w) in program.iter().enumerate() {
-            m.memory[0o1000 + k] = W36::wrap(*w);
+            m.memory.set(0o1000 + k, W36::wrap(*w));
         }
         m.start_at(0o1000);
         let r = records(&mut m);

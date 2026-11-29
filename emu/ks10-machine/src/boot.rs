@@ -26,6 +26,7 @@
 //! preset, the address, word count -2000 (512 words), Unibus address
 //! 4000, read.
 
+use crate::memory::Memory;
 use pdp10::W36;
 
 use crate::devregs::{self, rh11 as r, tm03 as t, uba};
@@ -36,7 +37,7 @@ use crate::unibus::{Io, Reply};
 /// processor at an address **[its]** (cmds.m80: MRCMD, BTINT, LBINT).
 pub trait Processor {
     /// The memory, the I/O bus and the time of the bus, at once.
-    fn bus(&mut self) -> (&mut [W36], &mut Io, u64);
+    fn bus(&mut self) -> (&mut Memory, &mut Io, u64);
     /// The master reset (MRCMD): the processor and the devices.
     fn master_reset(&mut self);
     /// The program starts at `addr` when the processor runs.
@@ -198,9 +199,11 @@ pub fn boot_disk(m: &mut impl Processor, unit: u16) -> Result<(), BootError> {
     read_pointer(m, unit, 0o1103)?;
     read_pointer(m, unit, 0o1004)?;
     let d = devregs::DISK;
-    m.bus().0[0o36] = W36::wrap(u64::from((d.adapter << 18) | d.base));
-    m.bus().0[0o37] = W36::wrap(u64::from(unit));
-    m.bus().0[0o40] = W36::ZERO;
+    m.bus()
+        .0
+        .set(0o36, W36::wrap(u64::from((d.adapter << 18) | d.base)));
+    m.bus().0.set(0o37, W36::wrap(u64::from(unit)));
+    m.bus().0.set(0o40, W36::ZERO);
     m.start_at(0o1000);
     Ok(())
 }
@@ -294,9 +297,11 @@ pub fn boot_tape(m: &mut impl Processor, slave: u16) -> Result<(), BootError> {
         return Err(BootError::Tape { cs1, fs, er });
     }
     let d = devregs::TAPE;
-    m.bus().0[0o36] = W36::wrap(u64::from((d.adapter << 18) | d.base));
-    m.bus().0[0o37] = W36::ZERO;
-    m.bus().0[0o40] = W36::wrap(u64::from(den_slv(slave)));
+    m.bus()
+        .0
+        .set(0o36, W36::wrap(u64::from((d.adapter << 18) | d.base)));
+    m.bus().0.set(0o37, W36::ZERO);
+    m.bus().0.set(0o40, W36::wrap(u64::from(den_slv(slave))));
     m.start_at(0o1000);
     Ok(())
 }

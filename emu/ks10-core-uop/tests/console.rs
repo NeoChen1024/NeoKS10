@@ -34,8 +34,8 @@ fn start_runs_the_program_at_the_address() {
         m.master_reset();
         assert_eq!(m.pending_stop, None);
         // MOVEI 1,123 at 1000 and HALT 1002 (JRST 4,1002) at 1001.
-        m.memory[0o1000] = W36::wrap(0o201_040_000_123);
-        m.memory[0o1001] = W36::wrap(0o254_200_001_002);
+        m.memory.set(0o1000, W36::wrap(0o201_040_000_123));
+        m.memory.set(0o1001, W36::wrap(0o254_200_001_002));
         m.start_at(0o1000);
         assert_eq!(m.pending_stop, None);
         assert!(m.csl.run && !m.csl.execute);
@@ -97,7 +97,7 @@ fn io_instructions() {
         let mut m = machine(fill);
         m.master_reset();
         for (k, w) in program.iter().enumerate() {
-            m.memory[0o1000 + k] = W36::wrap(*w);
+            m.memory.set(0o1000 + k, W36::wrap(*w));
         }
         m.start_at(0o1000);
         let r = run_to_halt(&mut m, haltlp);
@@ -138,7 +138,7 @@ fn memory_status_register() {
         let mut m = machine(fill);
         m.master_reset();
         for &(a, w) in &program {
-            m.memory[a] = W36::wrap(w);
+            m.memory.set(a, W36::wrap(w));
         }
         m.start_at(0o1000);
         assert_eq!(
@@ -171,9 +171,9 @@ fn wrubr_invalidates_the_page_table_and_the_cache_directory() {
         m.master_reset();
         // WRUBR 1010 with 0 in 1010 (no AC blocks, no base address), then
         // HALT.
-        m.memory[0o1000] = W36::wrap(0o701_140_001_010);
-        m.memory[0o1001] = W36::wrap(0o254_200_001_002);
-        m.memory[0o1010] = W36::ZERO;
+        m.memory.set(0o1000, W36::wrap(0o701_140_001_010));
+        m.memory.set(0o1001, W36::wrap(0o254_200_001_002));
+        m.memory.set(0o1010, W36::ZERO);
         m.start_at(0o1000);
         assert_eq!(
             run_to_halt(&mut m, haltlp),
@@ -235,7 +235,7 @@ fn an_apr_interrupt() {
         let mut m = machine(fill);
         m.master_reset();
         for &(a, w) in &program {
-            m.memory[a] = W36::wrap(w);
+            m.memory.set(a, W36::wrap(w));
         }
         m.start_at(0o1000);
         assert_eq!(

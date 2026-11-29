@@ -142,13 +142,9 @@ pub unsafe extern "C" fn ks10_uop_master_reset(m: *mut Ks10Uop) -> c_int {
 pub unsafe extern "C" fn ks10_uop_deposit(m: *mut Ks10Uop, address: u32, word: u64) -> c_int {
     // SAFETY: the contract of this function.
     unsafe {
-        with_mut(m, |u| {
-            let (Some(w), Some(cell)) = (W36::new(word), u.m.memory.get_mut(address as usize))
-            else {
-                return KS10_BAD_ARG;
-            };
-            *cell = w;
-            KS10_OK
+        with_mut(m, |u| match W36::new(word) {
+            Some(w) if u.m.memory.set(address as usize, w) => KS10_OK,
+            _ => KS10_BAD_ARG,
         })
     }
 }

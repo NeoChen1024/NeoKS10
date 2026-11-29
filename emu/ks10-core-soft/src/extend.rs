@@ -523,12 +523,12 @@ mod tests {
             for j in 0..5 {
                 w = (w << 7) | u64::from(*ch.get(j).unwrap_or(&0));
             }
-            m.mem[a + k] = W36::wrap(w << 1);
+            m.mem.set(a + k, W36::wrap(w << 1));
         }
     }
 
     fn run(m: &mut Machine, e0w: u64) -> Next {
-        m.mem[0o200] = W36::wrap(e0w);
+        m.mem.set(0o200, W36::wrap(e0w));
         let i = Inst::new(W36::wrap(0o123100_000200)); // EXTEND 2,200
         execute(m, i, Half::wrap(0o200)).unwrap()
     }
@@ -539,7 +539,7 @@ mod tests {
     fn movslj() {
         let mut m = Machine::new();
         put_text(&mut m, 0o1000, b"ABC");
-        m.mem[0o201] = W36::wrap(0o40); // fill: space
+        m.mem.set(0o201, W36::wrap(0o40)); // fill: space
         m.ac[2] = W36::wrap(3);
         m.ac[3] = ptr7(0o1000);
         m.ac[5] = W36::wrap(5);
@@ -573,7 +573,7 @@ mod tests {
         assert!(matches!(run(&mut m, 0o001000_000000), Next::Skip));
         assert_eq!((m.ac[2].get(), m.ac[5].get()), (0, 0));
         // E0 with AC not 0: a UUO.
-        m.mem[0o200] = W36::wrap(0o001040_000000);
+        m.mem.set(0o200, W36::wrap(0o001040_000000));
         let i = Inst::new(W36::wrap(0o123100_000200));
         assert!(matches!(
             execute(&mut m, i, Half::wrap(0o200)),
@@ -617,8 +617,8 @@ mod tests {
     #[test]
     fn cmps_unsigned() {
         let mut m = Machine::new();
-        m.mem[0o1000] = W36::wrap(0o400000_000000);
-        m.mem[0o2000] = W36::wrap(1);
+        m.mem.set(0o1000, W36::wrap(0o400000_000000));
+        m.mem.set(0o2000, W36::wrap(1));
         m.ac[2] = W36::wrap(1);
         m.ac[3] = W36::wrap(0o004400_000777); // POINT 36,777: the next byte is 1000
         m.ac[5] = W36::wrap(1);
@@ -632,8 +632,10 @@ mod tests {
     fn cvtbdt_last_digit() {
         let mut m = Machine::new();
         for d in 0..10u64 {
-            m.mem[0o3000 + d as usize] =
-                W36::from_halves(Half::wrap(0o100 + d), Half::wrap(0o60 + d));
+            m.mem.set(
+                0o3000 + d as usize,
+                W36::from_halves(Half::wrap(0o100 + d), Half::wrap(0o60 + d)),
+            );
         }
         // -12 as a double word.
         m.ac[2] = W36::wrap(0o777777_777777);
