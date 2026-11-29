@@ -14,8 +14,8 @@ at each microcycle in the single-instruction programs, also after a load
 of the control RAM, and with random microwords ("Step R1", "Step R1b").
 The system of step R1c puts the core behind the register block of the PS,
 with a guest memory in block RAM; its Verilator model passes the check
-program `ks10-pl`, and a bitstream is built ("Step R1c"). The run on the
-board is not done yet. The sections "Decisions" and "Interface to
+program `ks10-pl`, and so does the bitstream on the board ("Step R1c").
+The sections "Decisions" and "Interface to
 `neoks10`" give the plan of the other steps. The section "Plan" gives
 their order.
 
@@ -1219,7 +1219,33 @@ guest memory are in `paths_ps.rpt`.
 - Resources (3 clocks, fill 0): 5574 LUTs (1636 of them distributed RAM),
   10.5 % of the part.
 
-**On the board.** Not run yet. The procedure:
+**On the board** **[measured]** 2026-11-30: the PYNQ-Z2, the bitstreams
+of `make synth-ks10` with 3 clocks (fill 0 from b403f66 with no changes,
+`BUILD` b403f668, setup slack +0.605 ns; fill a5a5a5a5a5 with the same
+RTL, `BUILD` 528707fc), `ks10-pl` of `make cross`, the procedure below
+without `--build`. Each session gave exit status 0, and its standard
+output was equal to the text of `make cosim-sys`:
+
+| Session | Result on the board |
+|---|---|
+| fill 0, `cases` (after `info` and `rom`) | 830 equal, 0 differ, 0 not run: each microcycle of the step pass, and the signature and the state of the fast pass |
+| fill 0, `cases --mem-wait 5` | 830 equal |
+| fill 0, `cases --load-cram` | 830 equal |
+| fill 0, `--quick --scope-case IORDI` | 104 equal, the scope case as expected |
+| fill 0, `--quick --scope-case WRHSB` | 104 equal, the scope case as expected |
+| fill a5a5a5a5a5, `cases` | 830 equal |
+
+- In the fast pass, the 55 827 microcycles of the 415 cases took
+  237 831 clocks: 4.26 clocks for each microcycle, with the idle clock,
+  the long form and the memory answers.
+- The first run, with the bitstream of b1fb54c, read 0 from each word of
+  the control RAM (`ks10-pl rom`). The block RAM of the control RAM had
+  no initial contents: Vivado kept the initializer 0 of the declaration
+  and not the file of `$readmemh`, while Verilator took the file. Commit
+  b403f66 removes the initializer, and `build.tcl` now stops a build
+  whose control RAM has no 1 bit.
+
+The procedure:
 
 1. Build the bitstreams from a commit with no changes: `make synth`. Its
    first 8 hexadecimal digits are `BUILD` (B below). Then run
