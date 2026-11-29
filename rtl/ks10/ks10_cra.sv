@@ -91,7 +91,11 @@ module ks10_cra
     output logic [11:0]  upc,
     output logic [3:0]   sp
 );
-  (* ram_style = "block" *) logic [CRAM_WIDTH-1:0] cram[CRAM_WORDS] = '{default: '0};
+  // No initializer in the declaration: with one, Vivado 2025.2.1 gave the
+  // block RAM all 0 bits although $readmemh read the file [measured]
+  // 2026-11-30 (INIT_xx of the routed design of b1fb54c; the board read 0
+  // from the control RAM). build.tcl checks the contents after synthesis.
+  (* ram_style = "block" *) logic [CRAM_WIDTH-1:0] cram[CRAM_WORDS];
   logic [11:0] stack[16] = '{default: 12'd0};
 
   // At power on upc, sp and the stack are 0 for each fill, and the
@@ -103,6 +107,7 @@ module ks10_cra
   /* verilator lint_off MULTIDRIVEN */
   initial begin
     if (CRAM_FILE != "") $readmemh(CRAM_FILE, cram);
+    else for (int k = 0; k < CRAM_WORDS; k++) cram[k] = '0;
     mir = cram[0];
   end
   /* verilator lint_on MULTIDRIVEN */

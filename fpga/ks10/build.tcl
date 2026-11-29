@@ -12,6 +12,22 @@ synth_design -top ks10_top -part $part -generic CYCLE_CLOCKS=$cycle_clocks \
     -generic "FILL=40'h$fill" -generic "BUILD=32'h$build" \
     -generic "CRAM_FILE=\"$cram\"" -generic "DROM_FILE=\"$drom\""
 report_utilization -file synth_utilization.rpt
+
+# The block RAM of the control RAM must hold the contents of $cram
+# (decision 9). A design of all 0 bits passed the simulation, because
+# Verilator and Vivado read the initial contents in different ways
+# (rtl/ks10/ks10_cra.sv). Stop if no INIT bit of these cells is 1.
+set cram_cells [get_cells -hierarchical -filter {REF_NAME =~ RAMB* && NAME =~ sys/core/i_cra/cram_reg*}]
+if {[llength $cram_cells] == 0} { error "no block RAM of the control RAM" }
+set cram_set 0
+foreach c $cram_cells {
+    foreach p [list_property $c -regexp {^INIT_[0-9A-F]+$}] {
+        if {![regexp {^[0-9]+'h0+$} [get_property $p $c]]} { set cram_set 1; break }
+    }
+    if {$cram_set} break
+}
+if {!$cram_set} { error "the block RAM of the control RAM has no initial contents" }
+
 read_xdc $xdc
 
 # The timing exceptions of docs/pl-core.md, step R1c. STATE is the state of
