@@ -440,7 +440,8 @@ microcode-level model (`emu/ks10-core-uop/src/machine.rs`, the field
 `stack`) and the first core (`rtl/ks10/ks10_cra.sv`) have 16 places and
 a 4-bit counter that wraps. The two statements differ only if the
 microcode nests more than 15 calls. In the co-simulation of step R1 the
-stack holds at most 5 places ([`pl-core.md`](pl-core.md), "Step R1").
+stack holds at most 5 places
+([`pl-core-results.md`](pl-core-results.md), "Step R1").
 
 ## The word in AC block 7 after bad data
 

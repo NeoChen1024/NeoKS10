@@ -1549,7 +1549,7 @@ NICOND (code 5), and halts with the halt code 2 (`HALT/CSL`) in location
 
 The test compares the ACs, PC, the program flags and the words at 2000
 and 2001 with `emu/ks10-core-soft`. Each case runs with both fills. The
-cases are the lists of `all_cases` in `tests/common/cases.rs`. The
+cases are the lists of `all_cases` in `emu/ks10-core-uop/src/cases.rs`. The
 counts are those of 2026-11-30:
 
 - 52 cases (`cases`). Moves to and from memory and ACs, ADD and SUB with

@@ -1,6 +1,5 @@
 //! `memprobe gp0`: the time of a register access on M_AXI_GP0 and of the
-//! interrupt of the PL through UIO (docs/pl-core.md, "Stop cost";
-//! docs/unknowns.md).
+//! interrupt of the PL through UIO (docs/pl-core.md, "Stop cost").
 //!
 //! The clock is FCLK_COUNT, a free-running counter of FCLK_CLK0 in the
 //! design. One cycle is 10 ns at 100 MHz.

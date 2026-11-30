@@ -13,9 +13,6 @@ one of these kinds:
   define it, and no source decides what the KS10 does. Its case in
   `spec/impldef.toml` takes this item as its source and has the state
   open ([`conformance.md`](conformance.md)).
-- **Design open:** a question of the first core in the PL that a
-  measurement must answer. Only the section "The first core in the PL"
-  has these items.
 
 ## KS10 processor and devices
 
@@ -176,7 +173,7 @@ microcode does not have.
 - **Answer not found.** Two results of the model in words where DP
   depends on D and the DBus takes DP. The ITS microcode has no such word;
   random microwords reach both, and the core of step R1b follows the
-  model ([`pl-core.md`](pl-core.md), "Step R1b"):
+  model ([`pl-core-results.md`](pl-core-results.md), "Step R1b"):
   - DBM inputs 1 (DP 35) and 2 (DP 09–17) take a bit of DP if it is the
     same for D = 0 and for D of all ones (`Machine::dp_bit`,
     `Machine::dbm_exp`, `Alu::early`). For a sum or a difference, a bit
@@ -228,42 +225,3 @@ then, the model takes each value as a parameter, or stops.
     (`char_states` in `emu/ks10-csl/src/board.rs`). The place of a bell
     in the CTY output of ITS changes with it
     ([`csl-model.md`](csl-model.md), "Results").
-
-## The first core in the PL
-
-[`pl-core.md`](pl-core.md) depends on these values:
-
-- **Design open.** Whether the whole core meets timing with a
-  microcycle of 2 clocks of 100 MHz. The path alone has a slack of
-  0.18 ns at 2 clocks **[measured]** (2026-11-29, step R1a, the routed
-  path in Vivado); the core uses 3 clocks until step R4
-  ([`pl-core.md`](pl-core.md), decision 13, and "Timing experiment" in
-  "Microcycle"). Since step R1c, the long form of decision 26 keeps the
-  copy of the 2901 function with D = 0 out of the paths of the D input.
-  The system of step R1c meets timing with 3 clocks and misses 2 clocks
-  by 2.02 to 2.31 ns **[measured]**; its board build uses 3 clocks
-  ([`pl-core.md`](pl-core.md), decisions 25 and 26, "Step R1c").
-- **Design open.** The read of the control RAM in the clock of a write of
-  the PS to the same word: Verilator does not model it. The design does
-  not use the value ([`pl-core.md`](pl-core.md), decision 22); the run
-  on the board covers it.
-- **Design open.** The share of the microcycles of the long form in the
-  ITS boot ([`pl-core.md`](pl-core.md), decision 26). Each takes
-  CYCLE_CLOCKS more clocks. In the single-instruction cases of the
-  co-simulation, the share is 0.32 % **[measured]** 2026-11-30; the boot
-  is not measured.
-- **Answer not found.** The miss rate of the PL cache for the workloads
-  other than the ITS boot (Part A of
-  [`mem-path-experiment.md`](mem-path-experiment.md); the boot is A1).
-  The pipelined core needs it more than the first core.
-- **Answer not found.** The speed of the co-simulation in Verilator, for
-  the ITS boot of 904 million microcycles.
-- **Design open.** How the PS reads and loads the copies of the
-  processor state in the hardware of the core (APR, PI, the AC blocks,
-  the microcode address) for a checkpoint: registers, or the microcode
-  through the console ([`pl-core.md`](pl-core.md), "Registers").
-- **Answer not found.** Why the PS stops if a design writes with 64-bit
-  beats on an HP port after 32-bit writes and a change of `32BitEn` from
-  1 to 0 ([`mem-path-experiment.md`](mem-path-experiment.md), "M2c:
-  32-bit beats (B7)"). Thus a design uses one data width on a port from
-  a reset of the PS.

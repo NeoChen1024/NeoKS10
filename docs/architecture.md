@@ -198,6 +198,7 @@ decisions.
 | Document | Contents |
 |---|---|
 | [`csl-registers.md`](csl-registers.md) | The registers and the wiring of the CSL board, from MP00540 |
+| [`pl-core-results.md`](pl-core-results.md) | The results of the steps of the first core in the PL: co-simulation, mutants, timing, the run on the board |
 | [`verification.md`](verification.md) | How each part is tested: the reference implementations, the tests, the differential runs, the DEC diagnostics, and the current result of each |
 | [`mem-path-experiment.md`](mem-path-experiment.md) | The plan and the results of the PS/PL memory path experiment. The data files are in `docs/data/` |
 

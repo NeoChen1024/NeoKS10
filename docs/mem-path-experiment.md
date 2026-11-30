@@ -75,6 +75,10 @@ The cache model is a small program. Keep it in `tb/` with a test of its own.
 It is `tb/cachesim/cachesim.cpp`; `make mem-trace KS10_ITS_DISK=<rp0.dsk>`
 records the trace of the ITS boot and runs the model.
 
+A1 records the ITS boot. The other workloads are not recorded yet, so
+their miss rates are not known. The pipelined core needs these miss
+rates more than the first core does.
+
 ## Part B: the supply of the path
 
 ### Test design
@@ -657,8 +661,7 @@ stopped the PS twice in two attempts.
 64-bit reads after step 2 completed. A change of `32BitEn` from 0 to 1
 and back to 0 without 32-bit traffic had no effect: three 64-bit B9
 passes gave 0 mismatches after it. UG585 v1.7 does not say when
-`32BitEn` can change **[manual]**. The cause is not known
-([`unknowns.md`](unknowns.md), "The first core in the PL").
+`32BitEn` can change **[manual]**. The cause is not known.
 
 The program now sets `32BitEn` only from 0 to 1 (`plio::afi`). It
 refuses a 64-bit run on a channel with `32BitEn` 1. In a second run
