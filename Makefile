@@ -503,8 +503,9 @@ mips:
 # of the ITS build, which are in the directory of KS10_ITS_DISK (the
 # tapes of the SIMH build: minsys, minsrc, salv, dskdmp, sources). The
 # result is out/neoks10/rp0.dsk and output.tape there, the log is
-# build.log. ITS_BUILD_CPU, ITS_BUILD_PACE and ITS_BUILD_MIPS are the
-# --cpu, --pace and --mips of neoks10, ITS_BUILD_WAIT the wait before each text (instructions of
+# build.log. ITS_BUILD_CPU and ITS_BUILD_PACE are the --cpu and --pace of
+# neoks10. ITS_BUILD_MIPS is the --mips of --cpu soft, ITS_BUILD_UCYCLE_NS
+# the --ucycle-ns of --cpu uop. ITS_BUILD_WAIT is the wait before each text (instructions of
 # quiet output, or host for 0.1 s of host time). ITS_BUILD_TYPIST=no types
 # with the delays of build/build.tcl instead of the rules of neoks10.
 ITS_BUILD_DIR = $(abspath $(BUILD_DIR))/its-build
@@ -514,6 +515,7 @@ ITS_BUILD_PACE ?= fast
 ITS_BUILD_TYPIST ?= yes
 ITS_BUILD_WAIT ?= 3400000
 ITS_BUILD_MIPS ?= 30
+ITS_BUILD_UCYCLE_NS ?= 40
 its-build:
 	@test -n "$(KS10_ITS_DISK)" || { echo "its-build: KS10_ITS_DISK must name rp0.dsk of the ITS build" >&2; exit 2; }
 	cd emu && $(NICE) $(CARGO) build --locked --release -p neoks10
@@ -524,7 +526,7 @@ its-build:
 	    cp "$(dir $(KS10_ITS_DISK))$$t.tape" $(ITS_BUILD_DIR)/out/neoks10/ || exit 1; \
 	done
 	cd $(ITS_BUILD_DIR) && EMULATOR=neoks10 NEOKS10=$(NEOKS10) NEOKS10_CPU=$(ITS_BUILD_CPU) NEOKS10_PACE=$(ITS_BUILD_PACE) \
-	    NEOKS10_TYPIST=$(ITS_BUILD_TYPIST) NEOKS10_WAIT=$(ITS_BUILD_WAIT) NEOKS10_MIPS=$(ITS_BUILD_MIPS) \
+	    NEOKS10_TYPIST=$(ITS_BUILD_TYPIST) NEOKS10_WAIT=$(ITS_BUILD_WAIT) NEOKS10_MIPS=$(ITS_BUILD_MIPS) NEOKS10_UCYCLE_NS=$(ITS_BUILD_UCYCLE_NS) \
 	    $(NICE) expect -f build/neoks10/build.tcl > build.log 2>&1 \
 	    || { tail -n 30 build.log; echo "its-build: failed, see $(ITS_BUILD_DIR)/build.log" >&2; exit 1; }
 	grep -q "MAIN BUILD SCRIPT DONE" $(ITS_BUILD_DIR)/build.log

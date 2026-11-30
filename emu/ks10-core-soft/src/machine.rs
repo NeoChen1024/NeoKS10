@@ -357,6 +357,10 @@ impl Machine {
             ucycle_r: 0,
             ucycle_d: 0,
             tick_due: false,
+            // The state of the microcode-level model: none.
+            uop_state: false,
+            uop_page_table: vec![0; 512],
+            uop_one_ms_copy: false,
         }
     }
 
@@ -1301,6 +1305,9 @@ mod tests {
             ucycle_r: 0,
             ucycle_d: 0,
             tick_due: false,
+            uop_state: false,
+            uop_page_table: vec![0; 512],
+            uop_one_ms_copy: false,
         }
     }
 

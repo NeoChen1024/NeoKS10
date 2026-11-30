@@ -15,14 +15,15 @@ use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::mpsc::channel;
 
-use config::{BootDevice, Config};
+use config::{BootDevice, Config, MachineCfg};
 use engine::{Engine, Input, Kind, Options, Out, Pace, Request};
+use ks10_machine::time::Increment;
 
 const USAGE: &str = "\
 usage: neoks10 run [CONFIG] [--control PATH | --no-control] [--record FILE]
                    [--replay FILE] [--script FILE] [--pace normal|fast|realtime]
-                   [--no-idle] [--cpu soft|uop] [--mips N] [--stats]
-                   [--checkpoint FILE] [--microcode FILE]
+                   [--no-idle] [--cpu soft|uop] [--mips N] [--ucycle-ns T]
+                   [--stats] [--checkpoint FILE] [--microcode FILE]
        neoks10 console [--control PATH]
        neoks10 ctl [--control PATH] [--json] COMMAND...
        neoks10 help [--markdown]
@@ -39,19 +40,24 @@ uses `normal`; with --record it needs --pace fast or realtime. A run with
 (or the current directory). `console` and `ctl` use NEOKS10_CONTROL, or
 neoks10.sock in the current directory, if --control is not given.
 `--cpu` selects the processor: `soft`, the software processor (default),
-or `uop`, the microcode-level model. `--mips N` gives the guest N
+or `uop`, the microcode-level model. `--mips N` is the rate of `soft`: N
 instructions for each µs of virtual time (default 1, at most 3 decimals,
-up to 1000): it sets the rate of the clock in `fast` and `realtime`, and of
-the idle passes in `normal`. Both override `[machine]` of CONFIG. A replay
-takes both from its record.
+up to 1000). It sets the rate of the clock in `fast` and `realtime`, and
+of the idle passes in `normal`. `--ucycle-ns T` is the time of `uop`: each
+microcycle is T ns of virtual time, a whole number or a fraction N/D
+(default 40; for example 250 or 10/3). In `normal`, `uop` takes the clock
+from the wall clock. These options override `[machine]` of CONFIG. A
+replay takes them from its record.
 `--microcode FILE` loads the control RAM of `--cpu uop` from a RAM file, a
 MICRO listing or a MICRO load file (.ULD) before the first instruction, as `microcode load` does;
 it overrides `[machine] microcode` of CONFIG. Without it, the control RAM
 has the ITS microcode. `boot disk` and `boot tape` load the microcode of
 the disk or the tape, unless they have --keep-microcode.
 `--checkpoint FILE` starts the run from a checkpoint (`checkpoint save`):
-it takes the images, the rate and the state from it, so CONFIG and the
-options must not give images, a boot or a rate. A writable image runs on
+it takes the images, the time setting and the state from it, so CONFIG and
+the options must not give images, a boot, a rate or a ucycle_ns. A
+checkpoint of the other processor keeps the default time setting of the
+processor that loads it. A writable image runs on
 a working copy FILE.diskN.run, made again at each load.
 `image create` makes a new empty image; the file must not exist.";
 
@@ -95,6 +101,8 @@ struct RunArgs {
     cpu: Option<cpu::Kind>,
     /// `--mips`, as instructions for each millisecond of virtual time.
     per_ms: Option<u64>,
+    /// `--ucycle-ns`.
+    ucycle: Option<Increment>,
     control: Option<PathBuf>,
     no_control: bool,
     script: Option<PathBuf>,
@@ -112,6 +120,7 @@ fn run_args(args: &[String]) -> Result<RunArgs, String> {
         idle: true,
         cpu: None,
         per_ms: None,
+        ucycle: None,
         control: None,
         no_control: false,
         script: None,
@@ -139,6 +148,10 @@ fn run_args(args: &[String]) -> Result<RunArgs, String> {
             }
             "--no-idle" => r.idle = false,
             "--mips" => r.per_ms = Some(per_ms(it.next().map_or("", String::as_str))?),
+            "--ucycle-ns" => {
+                let t = it.next().map_or("", String::as_str);
+                r.ucycle = Some(Increment::parse(t).map_err(|e| format!("--ucycle-ns {e}"))?);
+            }
             "--cpu" => r.cpu = Some(cpu::Kind::parse(it.next().map_or("", String::as_str))?),
             "--stats" => r.stats = true,
             "--control" => r.control = Some(value("--control")?),
@@ -163,6 +176,9 @@ fn run_args(args: &[String]) -> Result<RunArgs, String> {
     }
     if r.per_ms.is_some() && r.replay.is_some() {
         return Err("--mips with --replay is not possible: the record has the rate".into());
+    }
+    if r.ucycle.is_some() && r.replay.is_some() {
+        return Err("--ucycle-ns with --replay is not possible: the record has it".into());
     }
     if r.cpu.is_some() && r.replay.is_some() {
         return Err("--cpu with --replay is not possible: the record has the processor".into());
@@ -200,6 +216,37 @@ fn per_ms(s: &str) -> Result<u64, String> {
     Ok(n)
 }
 
+/// The time setting of the processor `kind`: the rate of the software
+/// processor (`--mips`, `[machine] instructions_per_ms`), or `ucycle_ns`
+/// of the model (`--ucycle-ns`, `[machine] ucycle_ns`; docs/time.md). The
+/// setting of the other processor is an error. A run of the model always
+/// has its `ucycle_ns`, the default if none is given: its record starts
+/// with it.
+fn time_input(
+    kind: cpu::Kind,
+    per_ms: Option<u64>,
+    ucycle: Option<Increment>,
+    cfg: &MachineCfg,
+) -> Result<Option<Input>, String> {
+    match kind {
+        cpu::Kind::Soft => {
+            if ucycle.is_some() || cfg.ucycle_ns.is_some() {
+                return Err("--ucycle-ns and [machine] ucycle_ns are for --cpu uop; the software processor takes --mips or [machine] instructions_per_ms".into());
+            }
+            Ok(per_ms
+                .or(cfg.instructions_per_ms)
+                .map(|per_ms| Input::Rate { per_ms }))
+        }
+        cpu::Kind::Uop => {
+            if per_ms.is_some() || cfg.instructions_per_ms.is_some() {
+                return Err("--mips and [machine] instructions_per_ms are for --cpu soft; the model takes --ucycle-ns or [machine] ucycle_ns".into());
+            }
+            let inc = ucycle.or(cfg.ucycle()?).unwrap_or_default();
+            Ok(Some(Input::UcycleNs(inc)))
+        }
+    }
+}
+
 fn run(args: &[String]) -> Result<i32, String> {
     let a = run_args(args)?;
     let cfg = match &a.config {
@@ -234,24 +281,28 @@ fn run(args: &[String]) -> Result<i32, String> {
         record: a.record,
         replay: a.replay,
     })?;
-    // The processor, the rate and the configuration are inputs too: a
-    // replay has them in its record.
+    // The processor, its time setting and the configuration are inputs
+    // too: a replay has them in its record.
     if !e.replaying() {
         let kind = a.cpu.or(cfg.machine.cpu).unwrap_or_default();
         e.input(Input::Cpu(kind))?;
-        if let Some(p) = &a.checkpoint {
-            if a.per_ms.or(cfg.machine.instructions_per_ms).is_some()
+        let time = time_input(kind, a.per_ms, a.ucycle, &cfg.machine)?;
+        if a.checkpoint.is_some()
+            && (a.per_ms.or(cfg.machine.instructions_per_ms).is_some()
+                || a.ucycle.is_some()
+                || cfg.machine.ucycle_ns.is_some()
                 || !cfg.disk.is_empty()
                 || !cfg.tape.is_empty()
-                || cfg.boot.is_some()
-            {
-                return Err("--checkpoint takes the images, the boot and the rate from the checkpoint; the configuration and the options must not give them".into());
-            }
+                || cfg.boot.is_some())
+        {
+            return Err("--checkpoint takes the images, the boot and the time setting from the checkpoint; the configuration and the options must not give them".into());
+        }
+        if let Some(t) = time {
+            e.input(t)?;
+        }
+        if let Some(p) = &a.checkpoint {
             let path = std::path::absolute(p).map_err(|x| x.to_string())?;
             e.input(Input::Load { path, sha256: None })?;
-        }
-        if let Some(n) = a.per_ms.or(cfg.machine.instructions_per_ms) {
-            e.input(Input::Rate { per_ms: n })?;
         }
         let microcode = a
             .microcode
@@ -420,6 +471,62 @@ mod tests {
         ] {
             assert!(per_ms(bad).is_err(), "{bad:?}");
         }
+    }
+
+    // The time setting belongs to its processor: --mips to the software
+    // processor, --ucycle-ns to the model, and the model always has one
+    // (docs/time.md, "Units of the constants").
+    #[test]
+    fn each_processor_takes_its_own_time_setting() {
+        use cpu::Kind::{Soft, Uop};
+        let none = MachineCfg::default();
+        let inc = |s: &str| Increment::parse(s).unwrap();
+        assert_eq!(time_input(Soft, None, None, &none), Ok(None));
+        assert_eq!(
+            time_input(Soft, Some(300), None, &none),
+            Ok(Some(Input::Rate { per_ms: 300 }))
+        );
+        assert_eq!(
+            time_input(Uop, None, None, &none),
+            Ok(Some(Input::UcycleNs(Increment::default())))
+        );
+        assert_eq!(
+            time_input(Uop, None, Some(inc("10/3")), &none),
+            Ok(Some(Input::UcycleNs(inc("10/3"))))
+        );
+        assert!(time_input(Uop, Some(300), None, &none).is_err());
+        assert!(time_input(Soft, None, Some(inc("40")), &none).is_err());
+        let cfg = |t: &str| Config::parse(t).unwrap().machine;
+        let u250 = cfg("[machine]\nucycle_ns = 250\n");
+        assert_eq!(
+            time_input(Uop, None, None, &u250),
+            Ok(Some(Input::UcycleNs(inc("250"))))
+        );
+        assert_eq!(
+            time_input(Uop, None, Some(inc("10/3")), &u250),
+            Ok(Some(Input::UcycleNs(inc("10/3")))),
+            "the option overrides the file"
+        );
+        assert!(time_input(Soft, None, None, &u250).is_err());
+        let rate = cfg("[machine]\ninstructions_per_ms = 3000\n");
+        assert!(time_input(Uop, None, None, &rate).is_err());
+        assert_eq!(
+            time_input(Soft, None, None, &rate),
+            Ok(Some(Input::Rate { per_ms: 3000 }))
+        );
+        let args = |a: &[&str]| run_args(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(
+            args(&["--ucycle-ns", "10/3"]).map(|r| r.ucycle),
+            Ok(Some(inc("10/3")))
+        );
+        for bad in [
+            &["--ucycle-ns"][..],
+            &["--ucycle-ns", "0"],
+            &["--ucycle-ns", "1/70000"],
+        ] {
+            assert!(args(bad).is_err(), "{bad:?}");
+        }
+        assert!(args(&["--ucycle-ns", "40", "--replay", "x.rec"]).is_err());
     }
 
     #[test]

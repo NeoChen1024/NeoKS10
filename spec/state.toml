@@ -5,9 +5,9 @@
 #
 # The list has the state that each processor of this project has at an
 # instruction boundary, with the meaning that the ITS microcode gives it.
-# It has no state of one implementation: not the page table of the pager,
-# not a register of the data path that the microcode does not keep
-# between instructions (docs/checkpoint.md, "Contents").
+# At the end, the fields with `implementation` are the state of one
+# processor: the page table and a latch of the microcode-level model
+# (docs/checkpoint.md, "Contents").
 #
 # field:
 #   name    lower case, digits and "_"
@@ -18,6 +18,8 @@
 #   count   the number of values (default 1)
 #   doc     the meaning
 #   source  where the ITS microcode keeps it, with an evidence mark
+#   implementation  "ks10-core-uop" for state of the microcode-level model
+#           only; the other processors give 0 and ignore it on a load
 #
 # The state hash: FNV-1a 64 (the offset basis and prime of
 # `algorithm`) over the bytes of each value in the order of this file,
@@ -232,3 +234,32 @@ name = "tick_due"
 kind = "flag"
 doc = "A tick of the 1 ms clock that the processor has not taken yet: the 1 ms flag is set at the boundary. Always 0 from ks10-core-soft, which takes a tick at the boundary."
 source = "[manual] M8621-0-DPMC rev D, E1 (the 1 ms flag); [microcode] itspag.98, PF-INT"
+
+# The state of one implementation: the microcode-level model. A field
+# with `implementation` is not processor state of the KS10 architecture.
+# The model gives it, so that a run from a checkpoint of the model repeats
+# the run that saved it (docs/checkpoint.md, decision 4). Each other
+# processor gives the value 0 and ignores the field on a load.
+
+[[field]]
+name = "uop_state"
+kind = "flag"
+implementation = "ks10-core-uop"
+doc = "The fields of ks10-core-uop below have values: the checkpoint comes from the microcode-level model. If 0, the model clears its page table on a load and takes the copy of the 1 ms flag from tick_due."
+source = "[estimate] the checkpoint of the microcode-level model (docs/checkpoint.md, decision 4)"
+
+[[field]]
+name = "uop_page_table"
+kind = "bits"
+width = 16
+count = 512
+implementation = "ks10-core-uop"
+doc = "The page table of the pager by VMA 18 to 26: bits 0 to 10 the physical page (DP 25 to 35), bit 11 USER, bit 12 cacheable (DP 22), bit 13 writeable (DP 21), bit 14 valid (DP 18). Bit 15 is 1 if the entry was written since power-on: the model has no value for an entry that nothing wrote."
+source = "[manual] M8621-0-DPM6 rev C (the page table RAM), M8621-0-DPMA E119, E134 (PAGE WRITE); [microcode] itspag, PAGE-REFILL"
+
+[[field]]
+name = "uop_one_ms_copy"
+kind = "flag"
+implementation = "ks10-core-uop"
+doc = "The copy of the 1 ms flag (DPMC E3) before the first word of the loaded model. If the model stopped with the fetch of its NICOND word in progress, the loaded model runs START first: then the field is the 1 ms flag that DPM6 E16 latched for that fetch, and tick_due is the copy."
+source = "[manual] M8621-0-DPMC rev D, E1, E3; M8621-0-DPM6 rev C, E16"

@@ -7,7 +7,8 @@
 # copy of build/ of the ITS tree with this directory as build/neoks10/,
 # and out/neoks10/ has the tapes of the ITS build. NEOKS10 names the
 # program, NEOKS10_CPU its --cpu, NEOKS10_PACE its --pace,
-# NEOKS10_MIPS its --mips,
+# NEOKS10_MIPS its --mips for --cpu soft, NEOKS10_UCYCLE_NS its --ucycle-ns
+# for --cpu uop,
 # NEOKS10_WAIT the wait before a text (see `type` below), and
 # NEOKS10_TYPIST=no selects the typing of build/build.tcl.
 #
@@ -35,6 +36,12 @@ set mips 30
 if [info exists env(NEOKS10_MIPS)] {
     set mips $env(NEOKS10_MIPS)
 }
+# The time of a microcycle of the model in ns (docs/time.md): 40 is the
+# default of neoks10.
+set ucycle_ns 40
+if [info exists env(NEOKS10_UCYCLE_NS)] {
+    set ucycle_ns $env(NEOKS10_UCYCLE_NS)
+}
 # The wait of `type` before the first character of a text: a number of
 # instructions of quiet CTY output, or "host" for the 0.1 s of host time
 # of build/build.tcl (for --pace normal). 3400000 instructions are 0.1 s
@@ -60,13 +67,18 @@ proc ctl args {
 # Start the machine and wait for its control socket. The first start
 # makes the disk image of build/neoks10/neoks10.toml.
 proc start_neoks10 {} {
-    global neoks10 control cpu pace mips out
+    global neoks10 control cpu pace mips ucycle_ns out
     file delete $control
     if {![file exists "$out/rp0.dsk"]} {
         exec $neoks10 image create rp06 "$out/rp0.dsk"
     }
+    if {$cpu eq "uop"} {
+        set time [list --ucycle-ns $ucycle_ns]
+    } else {
+        set time [list --mips $mips]
+    }
     uplevel #0 [list spawn $neoks10 run build/neoks10/neoks10.toml \
-                    --control $control --cpu $cpu --pace $pace --mips $mips]
+                    --control $control --cpu $cpu --pace $pace {*}$time]
     setup_timeout
     for {set k 0} {$k < 100} {incr k} {
         if {![catch {ctl show devices}]} {

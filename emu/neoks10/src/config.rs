@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use ks10_machine::time::Increment;
 use serde::Deserialize;
 
 #[derive(Debug, Default, Deserialize)]
@@ -58,9 +59,15 @@ pub struct MachineCfg {
     /// The processor: "soft" or "uop" (`run --cpu`).
     #[serde(default)]
     pub cpu: Option<crate::cpu::Kind>,
-    /// Instructions for each millisecond of virtual time (`run --mips`).
+    /// The rate of the software processor: instructions for each
+    /// millisecond of virtual time (`run --mips`).
     #[serde(default)]
     pub instructions_per_ms: Option<u64>,
+    /// The time of one microcycle of the model in device time, in ns: a
+    /// whole number (`40`) or a fraction as text (`"10/3"`) (`run
+    /// --ucycle-ns`; docs/time.md).
+    #[serde(default)]
+    pub ucycle_ns: Option<UcycleCfg>,
     /// A RAM file or a MICRO listing for the control RAM of `cpu = "uop"`
     /// (`run --microcode`).
     #[serde(default)]
@@ -68,6 +75,27 @@ pub struct MachineCfg {
     /// The passes of idle loops at once (`run --no-idle` sets false).
     #[serde(default)]
     pub idle: Option<bool>,
+}
+
+/// `[machine] ucycle_ns`: a number or a text.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum UcycleCfg {
+    Ns(u64),
+    Text(String),
+}
+
+impl MachineCfg {
+    /// `ucycle_ns` as the increment of the time base.
+    pub fn ucycle(&self) -> Result<Option<Increment>, String> {
+        let inc = match &self.ucycle_ns {
+            None => return Ok(None),
+            Some(UcycleCfg::Ns(n)) => Increment::parse(&n.to_string()),
+            Some(UcycleCfg::Text(t)) => Increment::parse(t),
+        };
+        inc.map(Some)
+            .map_err(|e| format!("machine.ucycle_ns = {e}"))
+    }
 }
 
 fn default_memory() -> usize {
@@ -80,6 +108,7 @@ impl Default for MachineCfg {
             memory_kwords: default_memory(),
             cpu: None,
             instructions_per_ms: None,
+            ucycle_ns: None,
             microcode: None,
             idle: None,
         }
@@ -157,6 +186,7 @@ impl Config {
                 }
             }
         }
+        self.machine.ucycle()?;
         if let Some(b) = self.boot
             && b.unit > 7
         {
@@ -226,6 +256,27 @@ mod tests {
         // The time of an instruction is the time base of the processors,
         // not a setting (docs/emulator.md, "Time").
         assert!(Config::parse("[machine]\ntime_per_instruction_ns = 2000\n").is_err());
+    }
+
+    // `ucycle_ns` of the model: a whole number of ns or a fraction as text
+    // (docs/time.md, "Device time and the wall clock").
+    #[test]
+    fn ucycle_ns() {
+        let u = |t: &str| {
+            Config::parse(t)
+                .and_then(|c| c.machine.ucycle())
+                .map(|i| i.map(|i| i.ns_parts()))
+        };
+        assert_eq!(u(""), Ok(None));
+        assert_eq!(u("[machine]\nucycle_ns = 250\n"), Ok(Some((250, 0, 1))));
+        assert_eq!(u("[machine]\nucycle_ns = \"10/3\"\n"), Ok(Some((3, 1, 3))));
+        assert_eq!(u("[machine]\nucycle_ns = \"40\"\n"), Ok(Some((40, 0, 1))));
+        for bad in ["0", "\"10/0\"", "1000000", "-1", "2.5", "\"x\""] {
+            assert!(
+                Config::parse(&format!("[machine]\nucycle_ns = {bad}\n")).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

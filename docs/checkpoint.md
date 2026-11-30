@@ -2,8 +2,10 @@
 
 This document is the design of the checkpoints.
 
-State (2026-11-29): `ks10-core-soft` and `ks10-core-uop` save and load
-checkpoints, and each loads the checkpoints of the other
+State (2026-12-01): `ks10-core-soft` and `ks10-core-uop` save and load
+checkpoints, and each loads the checkpoints of the other. A run of the
+model from a checkpoint of the model repeats the run that saved it
+(decision 4)
 ([`emulator.md`](emulator.md), "Checkpoints", gives the file format).
 Recipes, test items, the runs of segments, and the load into a core in
 the simulation or on the board are not built. `ks10-core-soft` gets no
@@ -30,6 +32,21 @@ no boot and no work before the point.
 3. 2026-11-29: a save makes a full copy of each disk and tape image.
    Reason: the copy is simple, and a load needs no other file. A base
    image with a file of changes needs less space, and is later work.
+4. 2026-12-01: a checkpoint of `ks10-core-uop` also has the page table
+   and the copy of the 1 ms flag (DPMC E3). They are the state of that
+   implementation in `spec/state.toml`. `ks10-core-soft` gives 0 for
+   them and ignores them on a load. A model that loads a checkpoint of
+   `ks10-core-soft` clears its page table, as before. Reasons:
+   - In device time each microcycle adds to the time
+     ([`time.md`](time.md)). Without the page table, the refills after a
+     load take microcycles, and the ticks come at other instructions.
+   - Without the copy, the loaded model can take a due tick one
+     instruction earlier: its `START` word latches the 1 ms flag for the
+     fetch (DPM6 E16), and the saved model has the latch of an earlier
+     word.
+   - A run from a checkpoint must repeat the run that saved it, so that
+     the comparison of two models and the search for a fault work from
+     any checkpoint ("Uses").
 
 ## Uses
 
@@ -74,12 +91,13 @@ again.
 ## Contents
 
 A checkpoint has the state that each processor of this project has. It
-has no state of one implementation.
+also has the state of the microcode-level model that a run needs to
+repeat the run that saved it (decision 4).
 
 | Part | Contents |
 |---|---|
 | Header | The format version, the SHA-256 of `spec/state.toml`, the processor that made it, the state hash. Later: the recipe |
-| Processor | The accumulators of each block, PC, the flags, the paging registers, the PI and APR state, the timers, the one-proceed state |
+| Processor | The accumulators of each block, PC, the flags, the paging registers, the PI and APR state, the timers, the one-proceed state. From the model also its page table and the copy of the 1 ms flag |
 | Memory | Each word as 36 bits of data. A word whose check bits are not those of its data also has its correction code ([`memory-word.md`](memory-word.md)) |
 | Devices | The state of each device model and of the console, and the list of events that are due |
 | Media | A copy of each disk and tape image at the point, with its SHA-256 |
@@ -90,10 +108,11 @@ recipes, which do not exist yet.
 
 Not in a checkpoint:
 
-- The cache of the memory bridge and the page table of the pager. A
-  processor that loads a checkpoint clears them. The run fills them
-  again. No processor of this project has the cache of the KS10
-  ([`pl-core.md`](pl-core.md), decision 29).
+- The cache of the memory bridge. No processor of this project has the
+  cache of the KS10 ([`pl-core.md`](pl-core.md), decision 29).
+- The pager of `ks10-core-soft`. It clears its pager at each load. The
+  model clears its page table at the load of a checkpoint of
+  `ks10-core-soft`. The run fills them again.
 - The internal state of the microcode (level C of
   [`conformance.md`](conformance.md)).
 - The state of the front panel and of the watch registers.
@@ -137,7 +156,7 @@ A test item or a benchmark item is:
 | Processor | How |
 |---|---|
 | `ks10-core-soft` | It sets its state from the checkpoint (built) |
-| `ks10-core-uop` | It sets the machine state, and puts the microcode at the NICOND dispatch, before the fetch of the next instruction (built; [`microcode-model.md`](microcode-model.md), "Start at an instruction boundary") |
+| `ks10-core-uop` | It sets the machine state, with the page table and the copy of the 1 ms flag of a checkpoint of the model, and puts the microcode at the NICOND dispatch, before the fetch of the next instruction (built; [`microcode-model.md`](microcode-model.md), "Start at an instruction boundary") |
 | A core in the simulation | Through the C interface of the model and the same state list |
 | A core on the board | Through the register block of the core ([`pl-core.md`](pl-core.md), "Registers"). The PS writes the memory directly |
 

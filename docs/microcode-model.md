@@ -786,8 +786,11 @@ fetch. It starts as after a `NEXT INST` word without a fetch:
 2. The load sets the fields of the state. The hardware copies follow
    them: the APR enables are `WORK[APR]` (inout, `WRAPR`), the PI
    hardware is the value of `LOADPI`, and the AC blocks come from UBR.
-3. The page table gets no valid entry, as after `CLRPT` and the sweep
-   of the microcode.
+3. A state of the model has the page table and the copy of the 1 ms
+   flag (DPMC E3): the load sets them ([`checkpoint.md`](checkpoint.md),
+   decision 4). A state of `ks10-core-soft` has neither: the page table
+   then gets no valid entry, as after `CLRPT` and the sweep of the
+   microcode.
 4. The microcode continues at `NICOND` with the dispatch of NICOND 09 to
    11 (simple, `NICOND`). A trap that is due thus comes before the next
    instruction. In the usual case the dispatch goes to `START`, which
@@ -800,28 +803,30 @@ The state has the time base: `time_ns`, the MSEC counter, their
 remainders and `ucycle_ns`. The load starts at `START`, without a fetch.
 If the saved model is at `XCTGO` with the fetch in progress (the
 dispatch `NICOND-FETCH`), the loader runs the word `START` more. The
-model then saves the time base of one event before, and the copy of the
-1 ms flag as the due tick. The `START` word of the loader runs that
-event, and the loader reaches `XCTGO` with the state of the saved model.
+model then saves the time base of one event before, the copy of the
+1 ms flag as the due tick, and the 1 ms flag that DPM6 E16 latched for
+the fetch as the copy. The `START` word of the loader runs that event,
+latches the same flag for its fetch, and reaches `XCTGO` with the state
+of the saved model.
 
-**[measured]** 2026-11-29 (`emu/ks10-core-uop/tests/resume.rs`, `make
+**[measured]** 2026-12-01 (`emu/ks10-core-uop/tests/resume.rs`, `make
 microcode`): machine A boots ITS, logs in and lists `SYS;`. At 11
-instruction counts, from the boot loader to the listing, a machine B starts from the
-state of A. Three of these boundaries have a 1 ms tick due. B has the
-other fill of the power-up state, and random values in the 2901
-registers HR, AR, ARX, BR, BRX, T0, T1 and Q, in SC, FE, MB and in the
-microcode stack. A and B then run 300 000 instructions each. In each
-case the PC, the flags and the ACs of each instruction, the time base
-and the CTY output agree, and so do the processor state and the memory
-at the end. Thus no register outside `spec/state.toml` has an effect on
-the run at these points.
+instruction counts, from the boot loader to the listing, a machine B
+starts from the state of A. Three of these boundaries have a 1 ms tick
+due. B has the other fill of the power-up state, and random values in
+the 2901 registers HR, AR, ARX, BR, BRX, T0, T1 and Q, in SC, FE, MB and
+in the microcode stack. A and B then run 300 000 instructions each. In
+each case the PC, the flags, the ACs and the memory writes of each
+instruction, the time base and the CTY output agree, and so do the
+processor state and the memory at the end. Thus no register outside
+`spec/state.toml` has an effect on the run at these points.
 
-The memory writes of the two machines differ after the start. B has no
-page table entries, and each refill of the ITS microcode writes the page
-table word back with its age bit cleared (itspag, `PAGE-REFILL`). The
-memory at the end is the same. A possible reason is that ITS clears a
-hardware entry when it sets the age bit of its word, so a valid entry
-always has a clear age bit **[estimate]**.
+A model that ignores the page table and the copy of the 1 ms flag of the
+state fails at each of the 11 points **[measured]** 2026-12-01 (a changed
+copy of the model): the time base or the state at the end differs. A
+model that takes the page table but not the copy fails at the point with
+a tick due after 3 300 793 instructions: after the first instruction,
+its time base is 32 microcycles ahead of A.
 
 ### The C interface
 
@@ -900,7 +905,8 @@ the make targets that run them.
 - `resume.rs`: the start at an instruction boundary ("Start at an
   instruction boundary"). With the disk, the expected values are the
   run of machine A, which does not stop. The tests without the disk
-  check that a state that the test sets comes back the same, and that a
+  check that a state that the test sets comes back the same, that a
+  state without the part of the model clears the page table, and that a
   trap that is due comes first (TRAP 1 at `NICOND`+3, TRAP 1 and 2 at
   `NICOND`+1), as the dispatch of NICOND 09 to 11 gives (simple,
   `NICOND`).

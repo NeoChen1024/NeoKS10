@@ -145,6 +145,55 @@ impl Increment {
         let n = u128::from(ns) * u128::from(self.d) / self.ns_units();
         u64::try_from(n).unwrap_or(u64::MAX)
     }
+
+    /// The time of `n` events in whole nanoseconds, rounded down.
+    pub fn ns_of(&self, n: u64) -> u64 {
+        let ns = u128::from(n) * self.ns_units() / u128::from(self.d);
+        u64::try_from(ns).unwrap_or(u64::MAX)
+    }
+
+    /// A setting as text: a whole number of nanoseconds (`40`), or a
+    /// fraction N/D of nanoseconds (`10/3`). The fraction is reduced; its
+    /// denominator must then be at most 65 535.
+    pub fn parse(s: &str) -> Result<Increment, String> {
+        let bad = || {
+            format!(
+                "\"{s}\": a whole number of ns or a fraction N/D of ns, \
+                 1/{MAX_DENOMINATOR} to {MAX_EVENT_NS} ns"
+            )
+        };
+        let number = |t: &str| {
+            if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(bad());
+            }
+            t.parse::<u64>().map_err(|_| bad())
+        };
+        let (n, d) = match s.trim().split_once('/') {
+            Some((n, d)) => (number(n.trim())?, number(d.trim())?),
+            None => (number(s.trim())?, 1),
+        };
+        if d == 0 {
+            return Err(bad());
+        }
+        let (mut a, mut b) = (n, d);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        let g = a.max(1);
+        let (n, d) = (n / g, d / g);
+        Increment::new(n / d, n % d, d).map_err(|e| format!("{}: {e}", bad()))
+    }
+}
+
+/// The setting as [`Increment::parse`] reads it: `40` or `10/3`.
+impl std::fmt::Display for Increment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.r == 0 {
+            write!(f, "{}", self.q)
+        } else {
+            write!(f, "{}/{}", self.ns_units(), self.d)
+        }
+    }
 }
 
 /// The two counters and their increment.
@@ -612,5 +661,45 @@ mod tests {
         assert!(t.set(5, 5, 4096, 0).is_err());
         assert!(t.set(5, 5, 4095, 60_000).is_err());
         t.set(5, 5, 4095, 59_999).unwrap();
+    }
+
+    // The setting of `ucycle_ns` as text (docs/time.md, "Device time and
+    // the wall clock"): a whole number or a reduced fraction of ns, and
+    // back.
+    #[test]
+    fn a_setting_is_read_and_written_as_text() {
+        let p = |s: &str| Increment::parse(s).map(|i| i.ns_parts());
+        assert_eq!(p("40"), Ok((40, 0, 1)));
+        assert_eq!(p("250"), Ok((250, 0, 1)));
+        assert_eq!(p("10/3"), Ok((3, 1, 3)));
+        assert_eq!(p(" 20/6 "), Ok((3, 1, 3)));
+        assert_eq!(p("80/2"), Ok((40, 0, 1)));
+        assert_eq!(p("1/65535"), Ok((0, 1, 65_535)));
+        assert_eq!(p("2/131070"), Ok((0, 1, 65_535)));
+        assert_eq!(p("999024"), Ok((999_024, 0, 1)));
+        for bad in [
+            "",
+            "0",
+            "0/5",
+            "10/0",
+            "1/65536",
+            "999025",
+            "-1",
+            "1.5",
+            "3+1/3",
+            "x",
+            "/3",
+            "3/",
+            "99999999999999999999",
+        ] {
+            assert!(Increment::parse(bad).is_err(), "{bad:?}");
+        }
+        for s in ["40", "250", "10/3", "1/65535", "999024"] {
+            assert_eq!(Increment::parse(s).unwrap().to_string(), s);
+        }
+        // The time of n events, rounded down.
+        assert_eq!(inc(3, 1, 3).ns_of(3), 10);
+        assert_eq!(inc(3, 1, 3).ns_of(4), 13);
+        assert_eq!(inc(40, 0, 1).ns_of(250_000), 10_000_000);
     }
 }

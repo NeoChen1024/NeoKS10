@@ -184,7 +184,10 @@ So the devices need time from the board while the clock is stopped
   (EK-OKS10-TM-002 5.8.1), and 1 000 000 ns of device time: the events
   of `ucycle_ns` that fit in it (`Machine::idle`).
 - The typist counts the quiet time of the KS10 (`Ks10::time`) in
-  instructions and in the events of the stopped clock.
+  instructions, the unit of `QUIET`. While the clock is stopped, each
+  1000 ns of device time counts as one instruction, the unit of the
+  device delays of `ks10-core-soft` ([`time.md`](time.md), "The
+  software processor"). This count does not depend on `ucycle_ns`.
 
 ### The typist
 

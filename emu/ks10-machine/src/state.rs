@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 /// The SHA-256 of spec/state.toml: a checkpoint names the list of
 /// the state that it has.
-pub const SOURCE_SHA256: &str = "330980a47ea859b5365845b94fc0484abfb9076ae198a48180712849621e9bc4";
+pub const SOURCE_SHA256: &str = "d344f79da6a9999fe1bd6920203709aa25c4c33fafea95fc9eea2bf6c66ac614";
 
 /// The offset basis of the state hash (FNV-1a 64).
 pub const HASH_OFFSET: u64 = 0xcbf29ce484222325;
@@ -50,6 +50,17 @@ pub const FIELDS: &[(&str, usize)] = &[
     ("ucycle_r", 1),
     ("ucycle_d", 1),
     ("tick_due", 1),
+    ("uop_state", 1),
+    ("uop_page_table", 512),
+    ("uop_one_ms_copy", 1),
+];
+
+/// The fields of one implementation and its name, in the order of
+/// spec/state.toml. The other processors give 0 and ignore them.
+pub const IMPLEMENTATION: &[(&str, &str)] = &[
+    ("uop_state", "ks10-core-uop"),
+    ("uop_page_table", "ks10-core-uop"),
+    ("uop_one_ms_copy", "ks10-core-uop"),
 ];
 
 /// The processor state at an instruction boundary.
@@ -132,6 +143,12 @@ pub struct ProcState {
     pub ucycle_d: u64,
     /// A tick of the 1 ms clock that the processor has not taken yet: the 1 ms flag is set at the boundary. Always 0 from ks10-core-soft, which takes a tick at the boundary.
     pub tick_due: bool,
+    /// The fields of ks10-core-uop below have values: the checkpoint comes from the microcode-level model. If 0, the model clears its page table on a load and takes the copy of the 1 ms flag from tick_due.
+    pub uop_state: bool,
+    /// The page table of the pager by VMA 18 to 26: bits 0 to 10 the physical page (DP 25 to 35), bit 11 USER, bit 12 cacheable (DP 22), bit 13 writeable (DP 21), bit 14 valid (DP 18). Bit 15 is 1 if the entry was written since power-on: the model has no value for an entry that nothing wrote.
+    pub uop_page_table: Vec<u16>,
+    /// The copy of the 1 ms flag (DPMC E3) before the first word of the loaded model. If the model stopped with the fetch of its NICOND word in progress, the loaded model runs START first: then the field is the 1 ms flag that DPM6 E16 latched for that fetch, and tick_due is the copy.
+    pub uop_one_ms_copy: bool,
 }
 
 impl Default for ProcState {
@@ -169,6 +186,9 @@ impl Default for ProcState {
             ucycle_r: 0,
             ucycle_d: 0,
             tick_due: false,
+            uop_state: false,
+            uop_page_table: vec![0; 512],
+            uop_one_ms_copy: false,
         }
     }
 }
@@ -177,7 +197,7 @@ impl ProcState {
     /// Each value as a number, in the order of spec/state.toml.
     pub fn values(&self) -> Vec<u64> {
         let mut v = Vec::new();
-        v.extend(self.ac.iter().map(|x| (*x).get()));
+        v.extend(self.ac.iter().map(|&x| x.get()));
         v.push(self.pc.get());
         v.push(self.flags.get());
         v.push(u64::from(self.oneproc));
@@ -191,10 +211,10 @@ impl ProcState {
         v.push(u64::from(self.paging));
         v.push(self.ebr.get());
         v.push(self.ubr.get());
-        v.extend(self.dbr.iter().map(|x| (*x).get()));
+        v.extend(self.dbr.iter().map(|&x| x.get()));
         v.push(self.hsb.get());
         v.push(self.pcst.get());
-        v.extend(self.time.iter().map(|x| (*x).get()));
+        v.extend(self.time.iter().map(|&x| x.get()));
         v.push(self.period.get());
         v.push(self.ttg.get());
         v.push(self.quantum.get());
@@ -209,7 +229,21 @@ impl ProcState {
         v.push(self.ucycle_r);
         v.push(self.ucycle_d);
         v.push(u64::from(self.tick_due));
+        v.push(u64::from(self.uop_state));
+        v.extend(self.uop_page_table.iter().map(|&x| u64::from(x)));
+        v.push(u64::from(self.uop_one_ms_copy));
         v
+    }
+
+    /// This state without the fields of one implementation: they
+    /// have the value 0.
+    pub fn without_implementation(&self) -> ProcState {
+        ProcState {
+            uop_state: false,
+            uop_page_table: vec![0; 512],
+            uop_one_ms_copy: false,
+            ..self.clone()
+        }
     }
 
     /// The state hash of this state and of the memory `mem`.
@@ -257,6 +291,12 @@ impl ProcState {
         }
         if [self.msec].iter().any(|&x| u64::from(x) > 4095) {
             return Err("msec: a value above 4095".into());
+        }
+        if self.uop_page_table.len() != 512 {
+            return Err("uop_page_table: 512 values expected".into());
+        }
+        if self.uop_page_table.iter().any(|&x| u64::from(x) > 65535) {
+            return Err("uop_page_table: a value above 65535".into());
         }
         Ok(())
     }

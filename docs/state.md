@@ -6,40 +6,47 @@ The state that each processor of this project has at an instruction
 boundary ([`checkpoint.md`](checkpoint.md)). `spec/state.toml` is the
 only list of it.
 
-| Field | Kind | Values | Meaning | Source |
-|---|---|---|---|---|
-| `ac` | word | 128 | The accumulators of the 8 AC blocks: AC k of block b is value 16 b + k. | [microcode] ks10.47, the RAM file locations 0 to 177 (the AC blocks) |
-| `pc` | half | 1 | The PC of the next instruction. | [microcode] ks10.47, the 2901 register PC (A/PC=1) |
-| `flags` | half | 1 | The left half of a PC word: the program flags in bits 0 to 12. | [microcode] ks10.47, DBUS/PC FLAGS ("PC FLAGS IN LEFT HALF"), SPEC/FLAGS; [manual] M8620-0-DPE9 rev A1, E209, E210, E305 (the flag register) |
-| `oneproc` | bits (2) | 1 | The one-proceed state: 0 off, 1 armed by JRSTF (the next instruction runs), 2 running (trap before the next instruction). | [microcode] ks10.47, FLG.1PROC and FLG.2PROC: bits 8 and 10 of the 2901 register FLG (A/FLG=13); simple.42 uses them |
-| `apr_enables` | bits (8) | 1 | The enables of the APR flags (RDAPR bits 6 to 13). | [microcode] inout.50, WRAPR: WORK[APR] (location 230) |
-| `apr_flags` | bits (8) | 1 | The APR flags (RDAPR bits 24 to 31). | [microcode] inout.50, WRAPR, RDAPR: the APR flags of the hardware |
-| `apr_level` | bits (3) | 1 | The PI level of the APR interrupt (RDAPR bits 33 to 35). | [microcode] inout.50, WRAPR: WORK[APR] (location 230) |
-| `pi_on` | flag | 1 | The PI system is on (RDPI bit 28). | [microcode] inout.50, WRPI, RDPI: the 2901 register PI (A/PI=14) |
-| `pi_active` | bits (7) | 1 | The active PI levels (RDPI bits 29 to 35; bit 7 - n is level n). | [microcode] inout.50, WRPI, RDPI: the 2901 register PI (A/PI=14) |
-| `pi_requested` | bits (7) | 1 | The program requests of WRPI (RDPI bits 11 to 17; bit 7 - n is level n). | [microcode] inout.50, WRPI, RDPI: the 2901 register PI (A/PI=14) |
-| `pi_in_progress` | bits (7) | 1 | The PI levels in progress (RDPI bits 21 to 27; bit 7 - n is level n). | [microcode] inout.50, WRPI, RDPI: the 2901 register PI (A/PI=14) |
-| `paging` | flag | 1 | The pager and the traps are enabled. | [microcode] ks10.47, WORK[APR] (location 230) bits 2.5 and 2.4; inout.50, WREBR |
-| `ebr` | word | 1 | The EBR as the microcode keeps it (the WREBR operand shifted left 9 places). | [microcode] ks10.47, the 2901 register EBR (A/EBR=10); inout.50, WREBR |
-| `ubr` | word | 1 | The UBR: the current AC block in bits 6 to 8, the previous block in bits 9 to 11, the UPT address in bits 16 to 35. | [microcode] ks10.47, the 2901 register UBR (A/UBR=11); inout.50, WRUBR |
-| `dbr` | word | 4 | The ITS page table pointers DBR1 to DBR4. | [microcode] ks10.47, WORK[DBR1] to WORK[DBR4] (locations 215 to 220); inout.50, LDBRn |
-| `hsb` | word | 1 | The address of the halt status block. | [microcode] ks10.47, WORK[HSBADR] (location 227); inout.50, WRHSB |
-| `pcst` | word | 1 | The AOBJN pointer of the PC sample table. | [microcode] ks10.47, WORK[PCST] (location 233) |
-| `time` | word | 2 | The time base without the hardware part: the high and the low 36 bits. | [microcode] ks10.47, WORK[TIME0] and WORK[TIME1] (locations 300 and 301) |
-| `period` | word | 1 | The interval of the interval timer. | [microcode] ks10.47, WORK[PERIOD] (location 302) |
-| `ttg` | word | 1 | The time to go to the next interval interrupt. | [microcode] ks10.47, WORK[TTG] (location 303) |
-| `quantum` | word | 1 | The ITS quantum counter. | [microcode] ks10.47, WORK[QUAN] (location 304) |
-| `count` | count | 1 | The instructions done. The stamps of the inputs of a record and the waits of a script count them. | [estimate] the count of the emulators (docs/time.md, "Records and checkpoints"), not a microcode value |
-| `last_tick` | count | 1 | The instruction count of the last tick of the 1 ms clock. ks10-core-soft ticks again per_ms instructions after it. 0 from the microcode-level model, which ticks at the carry of the MSEC counter. | [estimate] the time base of ks10-core-soft (docs/time.md, "The software processor") |
-| `per_ms` | count | 1 | The rate of ks10-core-soft: instructions in one millisecond of its time base. 0 from the microcode-level model, which has no rate. | [estimate] the rate of ks10-core-soft (docs/time.md, "The software processor") |
-| `time_ns` | count | 1 | The device time in ns: time_ns of the microcode-level model; 1000 ns for each instruction of ks10-core-soft. The device times of the console and the devices in a checkpoint are in this time. | [estimate] the time base of the emulators (docs/time.md, "Two counters, one event") |
-| `time_rem` | count | 1 | The remainder of time_ns, in units of 1/ucycle_d ns. 0 from ks10-core-soft. | [estimate] the time base of the emulators (docs/time.md, "Two counters, one event") |
-| `msec` | bits (12) | 1 | The MSEC counter: 12 bits of 4.1 MHz. RDTIME reads its bits 24 to 33. ks10-core-soft gives the part of its millisecond since the last tick, rounded down. | [manual] M8621-0-DPMC rev D, E181, E189, E180; [its] ksdefs.194, RDTIM |
-| `msec_rem` | count | 1 | The remainder of the MSEC counter, in units of 1/(10000 ucycle_d) counts. 0 from ks10-core-soft. | [estimate] the time base of the emulators (docs/time.md, "Two counters, one event") |
-| `ucycle_q` | count | 1 | ucycle_ns of the microcode-level model is ucycle_q + ucycle_r/ucycle_d ns: the increment of time_ns at each microcycle. All three are 0 from ks10-core-soft, which has no microcycles. | [estimate] the setting of device time (docs/time.md, "Device time and the wall clock") |
-| `ucycle_r` | count | 1 | The numerator of the fraction of ucycle_ns. | [estimate] the setting of device time (docs/time.md, "Device time and the wall clock") |
-| `ucycle_d` | count | 1 | The denominator of the fraction of ucycle_ns, 1 to 65535. | [estimate] the setting of device time (docs/time.md, "Device time and the wall clock") |
-| `tick_due` | flag | 1 | A tick of the 1 ms clock that the processor has not taken yet: the 1 ms flag is set at the boundary. Always 0 from ks10-core-soft, which takes a tick at the boundary. | [manual] M8621-0-DPMC rev D, E1 (the 1 ms flag); [microcode] itspag.98, PF-INT |
+The fields with an implementation in the last column are the state
+of that processor only. The other processors give 0 and ignore them
+on a load.
+
+| Field | Kind | Values | Meaning | Source | Implementation |
+|---|---|---|---|---|---|
+| `ac` | word | 128 | The accumulators of the 8 AC blocks: AC k of block b is value 16 b + k. | [microcode] ks10.47, the RAM file locations 0 to 177 (the AC blocks) | all |
+| `pc` | half | 1 | The PC of the next instruction. | [microcode] ks10.47, the 2901 register PC (A/PC=1) | all |
+| `flags` | half | 1 | The left half of a PC word: the program flags in bits 0 to 12. | [microcode] ks10.47, DBUS/PC FLAGS ("PC FLAGS IN LEFT HALF"), SPEC/FLAGS; [manual] M8620-0-DPE9 rev A1, E209, E210, E305 (the flag register) | all |
+| `oneproc` | bits (2) | 1 | The one-proceed state: 0 off, 1 armed by JRSTF (the next instruction runs), 2 running (trap before the next instruction). | [microcode] ks10.47, FLG.1PROC and FLG.2PROC: bits 8 and 10 of the 2901 register FLG (A/FLG=13); simple.42 uses them | all |
+| `apr_enables` | bits (8) | 1 | The enables of the APR flags (RDAPR bits 6 to 13). | [microcode] inout.50, WRAPR: WORK[APR] (location 230) | all |
+| `apr_flags` | bits (8) | 1 | The APR flags (RDAPR bits 24 to 31). | [microcode] inout.50, WRAPR, RDAPR: the APR flags of the hardware | all |
+| `apr_level` | bits (3) | 1 | The PI level of the APR interrupt (RDAPR bits 33 to 35). | [microcode] inout.50, WRAPR: WORK[APR] (location 230) | all |
+| `pi_on` | flag | 1 | The PI system is on (RDPI bit 28). | [microcode] inout.50, WRPI, RDPI: the 2901 register PI (A/PI=14) | all |
+| `pi_active` | bits (7) | 1 | The active PI levels (RDPI bits 29 to 35; bit 7 - n is level n). | [microcode] inout.50, WRPI, RDPI: the 2901 register PI (A/PI=14) | all |
+| `pi_requested` | bits (7) | 1 | The program requests of WRPI (RDPI bits 11 to 17; bit 7 - n is level n). | [microcode] inout.50, WRPI, RDPI: the 2901 register PI (A/PI=14) | all |
+| `pi_in_progress` | bits (7) | 1 | The PI levels in progress (RDPI bits 21 to 27; bit 7 - n is level n). | [microcode] inout.50, WRPI, RDPI: the 2901 register PI (A/PI=14) | all |
+| `paging` | flag | 1 | The pager and the traps are enabled. | [microcode] ks10.47, WORK[APR] (location 230) bits 2.5 and 2.4; inout.50, WREBR | all |
+| `ebr` | word | 1 | The EBR as the microcode keeps it (the WREBR operand shifted left 9 places). | [microcode] ks10.47, the 2901 register EBR (A/EBR=10); inout.50, WREBR | all |
+| `ubr` | word | 1 | The UBR: the current AC block in bits 6 to 8, the previous block in bits 9 to 11, the UPT address in bits 16 to 35. | [microcode] ks10.47, the 2901 register UBR (A/UBR=11); inout.50, WRUBR | all |
+| `dbr` | word | 4 | The ITS page table pointers DBR1 to DBR4. | [microcode] ks10.47, WORK[DBR1] to WORK[DBR4] (locations 215 to 220); inout.50, LDBRn | all |
+| `hsb` | word | 1 | The address of the halt status block. | [microcode] ks10.47, WORK[HSBADR] (location 227); inout.50, WRHSB | all |
+| `pcst` | word | 1 | The AOBJN pointer of the PC sample table. | [microcode] ks10.47, WORK[PCST] (location 233) | all |
+| `time` | word | 2 | The time base without the hardware part: the high and the low 36 bits. | [microcode] ks10.47, WORK[TIME0] and WORK[TIME1] (locations 300 and 301) | all |
+| `period` | word | 1 | The interval of the interval timer. | [microcode] ks10.47, WORK[PERIOD] (location 302) | all |
+| `ttg` | word | 1 | The time to go to the next interval interrupt. | [microcode] ks10.47, WORK[TTG] (location 303) | all |
+| `quantum` | word | 1 | The ITS quantum counter. | [microcode] ks10.47, WORK[QUAN] (location 304) | all |
+| `count` | count | 1 | The instructions done. The stamps of the inputs of a record and the waits of a script count them. | [estimate] the count of the emulators (docs/time.md, "Records and checkpoints"), not a microcode value | all |
+| `last_tick` | count | 1 | The instruction count of the last tick of the 1 ms clock. ks10-core-soft ticks again per_ms instructions after it. 0 from the microcode-level model, which ticks at the carry of the MSEC counter. | [estimate] the time base of ks10-core-soft (docs/time.md, "The software processor") | all |
+| `per_ms` | count | 1 | The rate of ks10-core-soft: instructions in one millisecond of its time base. 0 from the microcode-level model, which has no rate. | [estimate] the rate of ks10-core-soft (docs/time.md, "The software processor") | all |
+| `time_ns` | count | 1 | The device time in ns: time_ns of the microcode-level model; 1000 ns for each instruction of ks10-core-soft. The device times of the console and the devices in a checkpoint are in this time. | [estimate] the time base of the emulators (docs/time.md, "Two counters, one event") | all |
+| `time_rem` | count | 1 | The remainder of time_ns, in units of 1/ucycle_d ns. 0 from ks10-core-soft. | [estimate] the time base of the emulators (docs/time.md, "Two counters, one event") | all |
+| `msec` | bits (12) | 1 | The MSEC counter: 12 bits of 4.1 MHz. RDTIME reads its bits 24 to 33. ks10-core-soft gives the part of its millisecond since the last tick, rounded down. | [manual] M8621-0-DPMC rev D, E181, E189, E180; [its] ksdefs.194, RDTIM | all |
+| `msec_rem` | count | 1 | The remainder of the MSEC counter, in units of 1/(10000 ucycle_d) counts. 0 from ks10-core-soft. | [estimate] the time base of the emulators (docs/time.md, "Two counters, one event") | all |
+| `ucycle_q` | count | 1 | ucycle_ns of the microcode-level model is ucycle_q + ucycle_r/ucycle_d ns: the increment of time_ns at each microcycle. All three are 0 from ks10-core-soft, which has no microcycles. | [estimate] the setting of device time (docs/time.md, "Device time and the wall clock") | all |
+| `ucycle_r` | count | 1 | The numerator of the fraction of ucycle_ns. | [estimate] the setting of device time (docs/time.md, "Device time and the wall clock") | all |
+| `ucycle_d` | count | 1 | The denominator of the fraction of ucycle_ns, 1 to 65535. | [estimate] the setting of device time (docs/time.md, "Device time and the wall clock") | all |
+| `tick_due` | flag | 1 | A tick of the 1 ms clock that the processor has not taken yet: the 1 ms flag is set at the boundary. Always 0 from ks10-core-soft, which takes a tick at the boundary. | [manual] M8621-0-DPMC rev D, E1 (the 1 ms flag); [microcode] itspag.98, PF-INT | all |
+| `uop_state` | flag | 1 | The fields of ks10-core-uop below have values: the checkpoint comes from the microcode-level model. If 0, the model clears its page table on a load and takes the copy of the 1 ms flag from tick_due. | [estimate] the checkpoint of the microcode-level model (docs/checkpoint.md, decision 4) | `ks10-core-uop` |
+| `uop_page_table` | bits (16) | 512 | The page table of the pager by VMA 18 to 26: bits 0 to 10 the physical page (DP 25 to 35), bit 11 USER, bit 12 cacheable (DP 22), bit 13 writeable (DP 21), bit 14 valid (DP 18). Bit 15 is 1 if the entry was written since power-on: the model has no value for an entry that nothing wrote. | [manual] M8621-0-DPM6 rev C (the page table RAM), M8621-0-DPMA E119, E134 (PAGE WRITE); [microcode] itspag, PAGE-REFILL | `ks10-core-uop` |
+| `uop_one_ms_copy` | flag | 1 | The copy of the 1 ms flag (DPMC E3) before the first word of the loaded model. If the model stopped with the fetch of its NICOND word in progress, the loaded model runs START first: then the field is the 1 ms flag that DPM6 E16 latched for that fetch, and tick_due is the copy. | [manual] M8621-0-DPMC rev D, E1, E3; M8621-0-DPM6 rev C, E16 | `ks10-core-uop` |
 
 ## State hash
 

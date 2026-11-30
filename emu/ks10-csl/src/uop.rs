@@ -6,6 +6,10 @@ use pdp10::W36;
 
 use crate::ks10::{Inputs, Ks10, Reply};
 
+/// The device time of one instruction of the typist while the KS10 clock
+/// is stopped, in ns.
+const STOPPED_NS: u64 = 1000;
+
 impl Ks10 for Machine {
     /// The 8080 program of the board serves the CTY, not the CTY service
     /// of the model.
@@ -34,10 +38,13 @@ impl Ks10 for Machine {
         Ok(self.memory.write(address as usize, value))
     }
 
-    /// The instructions and the events of the time base while the clock
-    /// was stopped: the unit of `QUIET`, which counts instructions.
+    /// The time of the typist in the unit of `QUIET`, which counts
+    /// instructions (docs/time.md, "Records and checkpoints"): the
+    /// instructions, and the device time while the clock was stopped at
+    /// 1000 ns for each instruction, the unit of the device delays of the
+    /// software processor. It does not depend on `ucycle_ns`.
     fn time(&self) -> Option<u64> {
-        Some(self.instructions + self.idle)
+        Some(self.instructions + self.time.inc.ns_of(self.idle) / STOPPED_NS)
     }
 
     fn peek(&self, address: u32) -> Option<W36> {
@@ -154,11 +161,16 @@ mod tests {
         assert_eq!(m.cycles, cycles);
     }
 
+    // 16384 states of the 8080 are 10 ms: 10 000 instructions of 1000 ns
+    // for the typist, at each ucycle_ns.
     #[test]
     fn the_time_of_the_typist_counts_the_stopped_time() {
-        let mut m = Machine::its(W40::ZERO);
-        m.idle_to(16384);
-        assert_eq!(m.time(), Some(250_000));
+        for t in ["40", "250", "10/3"] {
+            let mut m = Machine::its(W40::ZERO);
+            m.set_ucycle_ns(ks10_machine::time::Increment::parse(t).unwrap());
+            m.idle_to(16384);
+            assert_eq!(m.time(), Some(10_000), "{t}");
+        }
     }
 
     #[test]

@@ -10,17 +10,12 @@
 //! does not have, and the processor state of A
 //! (`Machine::set_processor_state`). Then both run `SPAN` instructions
 //! with the same CTY input. The record of each instruction (PC, flags,
-//! ACs) and the CTY output must agree, and the state hash at the end (the
-//! processor state with the time base, and the memory). The time base
-//! can differ for one instruction after a fork with a due 1 ms tick: the
-//! `START` word of B latches the copy of the 1 ms flag for the fetch (DPM6
-//! E16), and A completes the fetch of its NICOND word with the latch of an
-//! earlier word. B can thus take the tick in the page fail of the first
-//! fetch, and A in that of the second (itspag, `PF-INT`). The checkpoint
-//! does not have the page table, so B starts with a clear table. Its
-//! refills take microcycles, and each microcycle is device time
-//! (docs/time.md), so A clears its table before the NICOND word of the
-//! fork, which starts the fetch of the next instruction.
+//! ACs, memory writes), the time base and the CTY output must agree, and the state hash
+//! at the end (the processor state with the page table, and the memory).
+//! The state of the model has the page table and the copy of the 1 ms
+//! flag (docs/checkpoint.md, decision 4): without them, the refills of B
+//! take other microcycles of device time (docs/time.md), and B can take
+//! a due tick one instruction earlier than A.
 //!
 //! The test needs `KS10_ITS_DISK` (`make microcode` sets it).
 
@@ -30,14 +25,10 @@ use std::path::{Path, PathBuf};
 
 use common::{FILLS, machine};
 use ks10_core_uop::alu::W40;
-use ks10_core_uop::fields::u;
 use ks10_core_uop::machine::Machine;
 use ks10_machine::boot::{self, Processor};
 use ks10_machine::console::Script;
 use ks10_machine::unibus::Io;
-
-/// `SPEC/NICOND` (ks10, `SPEC`: `NICOND=15`).
-const SPEC_NICOND: u32 = 0o15;
 
 /// The instruction counts of the forks: the boot loader, the salvager, the
 /// start of ITS, the system job, the login and the listing (the counts
@@ -151,6 +142,8 @@ fn compare(a: &mut Machine, sa: &mut Script, b: &mut Machine, sb: &mut Script) -
                 "instructions {} and {}",
                 a.instructions, b.instructions
             ))
+        } else if a.time != b.time {
+            Some(format!("time base {:?} and {:?}", a.time, b.time))
         } else if ra.pc != rb.pc {
             Some(format!(
                 "PC {} and {}",
@@ -165,6 +158,8 @@ fn compare(a: &mut Machine, sa: &mut Script, b: &mut Machine, sb: &mut Script) -
             ))
         } else if ra.ac != rb.ac {
             Some("ACs".into())
+        } else if (ra.writes, ra.write_hash) != (rb.writes, rb.write_hash) {
+            Some("memory writes".into())
         } else if a.cty.output != b.cty.output {
             Some("CTY output".into())
         } else {
@@ -221,8 +216,6 @@ fn the_model_starts_at_an_instruction_boundary() {
     let mut results = Vec::new();
     let mut forks = FORKS.iter().copied().enumerate().peekable();
     let mut last = u64::MAX;
-    // A cleared its page table before the NICOND word of this boundary.
-    let mut fresh = false;
     while a.instructions < LIMIT {
         let Some(&(k, (at, tick))) = forks.peek() else {
             break;
@@ -231,9 +224,8 @@ fn the_model_starts_at_an_instruction_boundary() {
             last = a.instructions;
             script.tick(a.instructions, &mut a.cty);
         }
-        if fresh && a.processor_state().is_ok() && (!tick || a.one_ms) {
+        if a.instructions >= at && a.processor_state().is_ok() && (!tick || a.one_ms) {
             forks.next();
-            fresh = false;
             let start = a.instructions;
             // The record of the last instruction before the fork.
             a.record = None;
@@ -250,21 +242,9 @@ fn the_model_starts_at_an_instruction_boundary() {
             let _ = std::fs::remove_file(&copy);
             continue;
         }
-        // From the count of the fork, A runs microcycle by microcycle. B
-        // starts with a clear page table (`set_processor_state`) and the
-        // fetch of `START`, and its refills take microcycles of device
-        // time (docs/time.md). So A clears its table before each NICOND
-        // word, which starts the next fetch (simple, `NICOND`): the two
-        // runs then have the same refills. A fork that waits for a tick
-        // goes on to the next boundary.
+        // A fork that waits for a tick runs instruction by instruction.
         if a.instructions >= at {
-            let nicond = a.cram()[usize::from(a.upc)].get(u::SPEC) == SPEC_NICOND;
-            if nicond {
-                a.clear_page_table();
-            }
-            let n = a.instructions;
             a.step().expect("a step of A");
-            fresh = nicond && a.instructions == n + 1;
             continue;
         }
         let limit = script.due(&a.cty).unwrap_or(u64::MAX).min(at);
@@ -321,6 +301,18 @@ fn odd_state() -> ks10_machine::state::ProcState {
         ucycle_r: 2,
         ucycle_d: 3,
         tick_due: true,
+        uop_state: true,
+        // Entries that nothing wrote, cleared entries, and entries with
+        // each bit.
+        uop_page_table: (0..512u16)
+            .map(|i| match i % 4 {
+                0 => 0,
+                1 => 0o100000,
+                _ => 0o100000 | (i * 0o161) & 0o77777,
+            })
+            .collect(),
+        // Not the copy that the tick gives without the state of the model.
+        uop_one_ms_copy: false,
     }
 }
 
@@ -340,9 +332,9 @@ fn the_processor_state_of_the_model_comes_back() {
     m.set_processor_state(&s, true).unwrap();
     assert_eq!((m.cur_block, m.prev_block), (2, 4));
     assert!(m.one_ms, "the tick is due");
-    // The counter is not below one increment (820/30 000 counts): the tick
-    // did not come in the NICOND word, and the copy took it.
-    assert!(m.one_ms_sync);
+    assert!(!m.one_ms_sync, "the copy of the state");
+    assert_eq!(m.page_table[0], None);
+    assert_eq!(m.page_table[1], Some(Default::default()));
     assert_eq!(m.processor_state().unwrap(), s);
     // LOADPI (inout): .NOT. (PI.RH AND PI.LH ,, PI.RH) with PI =
     // 2 ,, 40 * 400 + 200 + 101.
@@ -356,6 +348,23 @@ fn the_processor_state_of_the_model_comes_back() {
         machine(FILLS[0]).set_processor_state(&s, true).is_err(),
         "not in the halt loop"
     );
+}
+
+// A state without the state of the model (from ks10-core-soft) clears the
+// page table, and the copy of the 1 ms flag follows a due tick: the
+// counter is not below one increment (820/30 000 counts), so the tick
+// did not come in the NICOND word, and the copy took it.
+#[test]
+fn a_state_without_the_model_part_clears_the_page_table() {
+    let s = odd_state().without_implementation();
+    let mut m = reset_machine();
+    m.set_processor_state(&s, true).unwrap();
+    assert!(m.one_ms && m.one_ms_sync);
+    assert!(m.page_table.iter().all(|e| *e == Some(Default::default())));
+    let back = m.processor_state().unwrap();
+    assert!(back.uop_state && back.uop_one_ms_copy);
+    assert!(back.uop_page_table.iter().all(|&v| v == 0o100000));
+    assert_eq!(back.without_implementation(), s);
 }
 
 // The microcode continues at the NICOND dispatch (simple, NICOND): a trap

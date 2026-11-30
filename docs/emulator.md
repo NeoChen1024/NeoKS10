@@ -133,9 +133,8 @@ same CTY output and the same number of instructions, 520597475.
 ### Time
 
 [`time.md`](time.md) gives the time base in nanoseconds (step R2b of
-[`pl-core.md`](pl-core.md)). The microcode-level model and
-`ks10-machine` have it; the settings of `neoks10` and `ks10-csl` follow
-in the same step. [`unified-core.md`](unified-core.md) proposes one
+[`pl-core.md`](pl-core.md)). The microcode-level model, `ks10-machine`,
+`neoks10` and `ks10-csl` have it. [`unified-core.md`](unified-core.md) proposes one
 processor in software in place of two, with some points decided.
 `ks10-core-soft` keeps the instruction count as its time (decision 29).
 
@@ -153,20 +152,29 @@ processor in software in place of two, with some points decided.
   - Thus the two counts can differ at an interrupt, a trap and a page
     fail. Each pass of a loop that `step_idle` does at once counts as one
     instruction in both.
-- By default, virtual time advances by 1 µs for each instruction
-  (`ks10_machine::INSTRUCTIONS_PER_MS`). This is a round default rate,
-  not a property of the KS10. The instruction times of the KS10 have no
-  source yet ([`unknowns.md`](unknowns.md)).
-- `run --mips N` sets N instructions for each µs, with at most 3
-  decimals (0.001 to 1000). `[machine] instructions_per_ms` sets the
-  same rate in the configuration file. The rate sets the length of a
-  millisecond for `RDTIME`, for the interval timer and for `--pace`. It
-  is an input of the record (`rate`, in instructions for each
-  millisecond), so a replay uses the rate of its run. For the
-  microcode-level model, `neoks10` converts the rate to a `ucycle_ns` of
-  40 000 / rate ns, until it takes `ucycle_ns` (step R2b).
-- The programs keep the rate in one unit, instructions for each
-  millisecond (decision 27). The command line keeps MIPS.
+- Each processor has its own time setting. Each setting is an input of
+  the record, so a replay uses the setting of its run.
+  - `ks10-core-soft`: by default, virtual time advances by 1 µs for each
+    instruction (`ks10_machine::INSTRUCTIONS_PER_MS`). This is a round
+    default rate, not a property of the KS10. The instruction times of
+    the KS10 have no source yet ([`unknowns.md`](unknowns.md)). `run
+    --mips N` sets N instructions for each µs, with at most 3 decimals
+    (0.001 to 1000). `[machine] instructions_per_ms` sets the same rate
+    in the configuration file. The rate sets the length of a millisecond
+    for `RDTIME`, for the interval timer and for `--pace`. The record
+    has it as the input `rate`, in instructions for each millisecond.
+  - The microcode-level model: each microcycle adds `ucycle_ns` to
+    `time_ns` ([`time.md`](time.md)). `run --ucycle-ns T` and
+    `[machine] ucycle_ns` set it: a whole number of ns or a fraction
+    N/D, for example `40`, `250` or `10/3`. The default is 40 ns. The
+    record of the model has the input `ucycle_ns` after the processor;
+    a replay refuses a record of the model without it.
+  - The setting of the other processor is an error: `--mips` and
+    `instructions_per_ms` with `--cpu uop`, `--ucycle-ns` and `ucycle_ns`
+    with `--cpu soft`.
+- The programs keep the rate of `ks10-core-soft` in one unit,
+  instructions for each millisecond (decision 27). The command line
+  keeps MIPS.
 - The rate is a setting (decision 20). Guest programs measure their CPU
   time with the clock, and the ITS build expects a fast machine.
   **[measured]** 2026-11-28: with `--pace fast` at 1 µs
@@ -184,8 +192,11 @@ processor in software in place of two, with some points decided.
   the socket comes in at once.
 - `normal` is the mode for daily use. The ticks of the 1 ms clock
   (`Machine::tick`) come from the wall clock, as in SIMH. The guest works
-  at full speed; while ITS is idle, the host sleeps to the next tick, and
-  the idle passes count at the rate of `--mips`. The run depends on the host and
+  at full speed; while ITS is idle, the host sleeps to the next tick. On
+  `ks10-core-soft`, the idle passes count at the rate of `--mips`. On the
+  model, the time base takes the events of the host time
+  ([`time.md`](time.md), "Device time and the wall clock"), and the idle
+  passes take no time. The run depends on the host and
   cannot be repeated, so `normal` refuses `--record` and `--replay`.
 - If the host stops (a sleep of the host, a stop of the process), the
   ticks of the lost time come back. They come one interval of the timer
@@ -197,7 +208,7 @@ processor in software in place of two, with some points decided.
 |---|---|---|---|---|
 | `normal` | To the next tick, while ITS is idle | The wall clock | Low while ITS is idle | No |
 | `fast` | None | Far ahead of the wall clock, most of all while ITS is idle | One core | Yes |
-| `realtime` | Until the wall clock reaches the virtual time | At wall speed; work is limited to the rate of `--mips` | Low | Yes |
+| `realtime` | Until the wall clock reaches the virtual time | At wall speed; work is limited to the rate of `--mips`, or to one microcycle in each `ucycle_ns` on the model | Low | Yes |
 
 - `run` with a terminal, a control socket or `[dz11]` uses `normal`, if
   it has no `--script` and no `--replay`. Such a run with `--record` needs
@@ -310,8 +321,8 @@ The program `neoks10` has subcommands.
 neoks10 run [CONFIG] [--control PATH | --no-control] [--record FILE]
             [--replay FILE] [--script FILE]
             [--pace normal|fast|realtime]
-            [--no-idle] [--cpu soft|uop] [--mips N] [--stats]
-            [--checkpoint FILE] [--microcode FILE]
+            [--no-idle] [--cpu soft|uop] [--mips N] [--ucycle-ns T]
+            [--stats] [--checkpoint FILE] [--microcode FILE]
 neoks10 console [--control PATH]
 neoks10 ctl [--control PATH] [--json] COMMAND...
 neoks10 help [--markdown]
@@ -329,9 +340,11 @@ exist.
   control socket of a running `run`.
 - `ctl` sends one command to the control socket and prints the reply. It
   is for scripts and other programs.
-- `--cpu` selects the processor, and `--mips` the rate of virtual time
-  (see [Time](#time)). They override `[machine]` of the configuration
-  file. With `--replay`, both are errors: the record has them.
+- `--cpu` selects the processor. `--mips` is the rate of virtual time of
+  `ks10-core-soft`, and `--ucycle-ns` the time of a microcycle of the
+  model (see [Time](#time)). They override `[machine]` of the
+  configuration file. With `--replay`, they are errors: the record has
+  them.
 - `--microcode` loads the control RAM of `--cpu uop` before the first
   instruction, as `microcode load` does. It overrides `[machine]
   microcode`. With `--replay` it is an error: the record has the file
@@ -620,20 +633,33 @@ before it writes.
   working copy `FILE.disk0.run`, made again at each load. Thus a run
   never changes the checkpoint, and each load starts from the same
   state.
-- The page table of the pager is cleared. The run fills it again.
+- A checkpoint of the model has its page table and the copy of the 1 ms
+  flag. The model takes them, so its run repeats the run that saved the
+  checkpoint (decision 4 of [`checkpoint.md`](checkpoint.md)). In other
+  cases the page table of the pager is cleared, and the run fills it
+  again.
 - The CTY output of the checkpoint goes to the terminal or to stdout
   first, as for a terminal that comes late.
 - `run --stats` counts the instructions from the point of the checkpoint.
 
-`run --checkpoint` takes the images, the boot and the rate from the
-checkpoint. If the configuration or the options give one of them, `run`
-stops with an error. The DZ11 lines and the control socket of the
+`run --checkpoint` takes the images, the boot and the time setting from
+the checkpoint. If the configuration or the options give one of them,
+`run` stops with an error. A checkpoint of the other processor has no
+time setting for the processor that loads it ([`time.md`](time.md),
+"Records and checkpoints"):
+
+- The model keeps its default `ucycle_ns`. It takes `time_ns` of the
+  checkpoint (1000 ns for each instruction of `ks10-core-soft`) and its
+  MSEC counter, which `ks10-core-soft` rounds down to a count of
+  4.1 MHz.
+- `ks10-core-soft` keeps its default rate. It takes the instruction of
+  its last tick from the MSEC counter, rounded to an instruction. The DZ11 lines and the control socket of the
 configuration work as in other runs. The connections of the host are not
 in a checkpoint: after the load, no DZ11 line has a connection, and the
 state of each line in the guest is that of the checkpoint.
 
 **Record and replay.** The load is the first input of a record after
-the processor (`--cpu`), with the path of FILE relative to the record and its
+the processor (`--cpu`) and, for the model, its `ucycle_ns`, with the path of FILE relative to the record and its
 SHA-256. A replay loads FILE again. If FILE differs or the load fails,
 the replay stops with exit status 1. `checkpoint save` is not an input:
 it is possible in a replay, so a replay can make checkpoints of a
@@ -646,33 +672,26 @@ stops"), the record, a script, and the connections of the host.
 `tests/its-boot/checkpoint.sh`) boots ITS on each processor and saves a
 checkpoint when ITS is up. Each checkpoint loads into each processor,
 the run does the same steps, and a replay repeats that run. Each run
-must list `SYS;`. If the processor is the same, the run must give the
-CTY output of the first run. If both processors are
-`ks10-core-soft`, the state hash and the disk image at the end must
-also be those of the first run.
+must list `SYS;`. If the processor is the same, the CTY output, the
+state hash and the disk image at the end must be those of the first
+run.
 
-- The two processors have different device times
-  ([`time.md`](time.md), "The software processor"). ITS prints a value
-  of time after the login ("Fair share"). From a checkpoint of
-  `ks10-core-soft`, the model printed 78 % where the first run printed
-  77 % **[measured]** 2026-11-30 (`make its-checkpoint`, pair
-  `soft-uop`).
-- A load clears the page table of the model
-  ([`checkpoint.md`](checkpoint.md)). The refills after the load add
-  microcycles of device time, so the ticks come at other instructions
-  than in the first run, and the state at the end differs **[measured]**
-  2026-11-30 (`make its-checkpoint`, pair `uop-uop`).
+The two processors have different device times ([`time.md`](time.md),
+"The software processor"). ITS prints a value of time after the login
+("Fair share"). The first runs printed 90 % on `ks10-core-soft` and
+77 % on the model. The pair `soft-uop` printed 78 %, and the pair
+`uop-soft` 88 % **[measured]** 2026-12-01 (`make its-checkpoint`).
 
-**[measured]** 2026-11-30, `make its-checkpoint`: the four pairs list
-`SYS;`, and the pairs of one processor give the CTY output of the first
-runs. The runs end at these instructions:
+**[measured]** 2026-12-01, `make its-checkpoint`: the four pairs list
+`SYS;`, and the pairs of one processor give the CTY output, the state
+hash and the disk of the first runs. The runs end at these instructions:
 
 | Run | Last instruction |
 |---|---|
 | First run, `ks10-core-soft` | 137369699 |
 | First run, model | 520597475 |
 | `soft-soft` | 137369699 |
-| `uop-uop` | 520597467 |
+| `uop-uop` | 520597475 |
 | `soft-uop` | 141536649 |
 | `uop-soft` | 519216086 |
 
@@ -805,7 +824,9 @@ directory of `KS10_ITS_DISK`. The work directory has a copy of `build/`
 of `3rdparty/its` with `its/build/neoks10/`. The build runs with
 `--cpu soft --pace fast --mips 30`. `ITS_BUILD_CPU`, `ITS_BUILD_PACE`,
 `ITS_BUILD_MIPS`, `ITS_BUILD_WAIT` and `ITS_BUILD_TYPIST` change the
-processor, the pace, the rate, the wait before a text and the typing. At `--mips 1`, the build stops in
+processor, the pace, the rate, the wait before a text and the typing.
+With `ITS_BUILD_CPU=uop`, `ITS_BUILD_UCYCLE_NS` (default 40) gives
+`--ucycle-ns` in place of `--mips`. At `--mips 1`, the build stops in
 MUDDLE ([Time](#time)).
 
 `make its-build` is a test of the full system
@@ -887,7 +908,8 @@ in TOML:
 [machine]
 memory_kwords = 512
 cpu = "soft"
-instructions_per_ms = 1000
+instructions_per_ms = 1000 # cpu = "soft" only
+# ucycle_ns = "10/3"       # cpu = "uop" only; a number or "N/D"
 # microcode = "ks10.ram"   # cpu = "uop" only
 # idle = false             # as run --no-idle
 
@@ -920,9 +942,9 @@ start of the run only. The configuration file has no separate class of
 start-only keys (decision 28). `run` reads the file once, before the
 first instruction, so each key of the file is a
 start-time setting. An operator command changes the running machine. A
-key that the command line also sets (`cpu`, `instructions_per_ms`) has
-the command line value. A replay takes the processor and the rate from
-its record, not from the file.
+key that the command line also sets (`cpu`, `instructions_per_ms`,
+`ucycle_ns`) has the command line value. A replay takes the processor
+and its time setting from its record, not from the file.
 
 ### Processor model
 
@@ -1053,7 +1075,9 @@ measurements in [`impldef.md`](impldef.md).
 20. 2026-11-28: the rate of virtual time is a setting (`--mips`,
     `[machine] instructions_per_ms`). Reason: guest programs measure
     their CPU time with the clock, and at 1 µs for each instruction the
-    ITS build stops ([Time](#time)).
+    ITS build stops ([Time](#time)). Since 2026-11-30 it is the setting
+    of `ks10-core-soft`; the model takes `ucycle_ns`
+    ([`time.md`](time.md), "Points decided", 1).
 21. 2026-11-28: host input to the CTY goes through a queue, and an
     answer waits until the CTY output is quiet ("Input without loss").
     Reason: the 8080 overwrites word 32, and the DEC diagnostic monitor

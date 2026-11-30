@@ -27,6 +27,7 @@ use crate::cpu::{self, Cpu};
 use crate::dz;
 use crate::script::Script;
 use ks10_machine::debug::{Break, Mode, Watch};
+use ks10_machine::time::Increment;
 
 /// The instructions between two looks at the requests.
 const BATCH: u64 = 10_000;
@@ -123,15 +124,21 @@ pub enum Input {
     /// The processor of the run (`[machine] cpu`, `run --cpu`), before
     /// the first instruction and the other inputs.
     Cpu(cpu::Kind),
-    /// Instructions for each millisecond of virtual time
-    /// (`[machine] instructions_per_ms`, `run --mips`), before the first
-    /// instruction.
+    /// The rate of the software processor: instructions for each
+    /// millisecond of virtual time (`[machine] instructions_per_ms`,
+    /// `run --mips`), before the first instruction.
     Rate {
         per_ms: u64,
     },
-    /// Load a checkpoint (`run --checkpoint`), after `Input::Cpu` and
-    /// before the other inputs. It sets the rate, the images and the
-    /// state of the run (docs/emulator.md, "Checkpoints").
+    /// The time of one microcycle of the model in device time
+    /// (`[machine] ucycle_ns`, `run --ucycle-ns`; docs/time.md), before
+    /// the first instruction. A record of the model has it after
+    /// `Input::Cpu`, before the other inputs.
+    UcycleNs(Increment),
+    /// Load a checkpoint (`run --checkpoint`), after `Input::Cpu` and the
+    /// time setting, before the other inputs. It sets the images and the
+    /// state of the run, with the time setting of a checkpoint of the
+    /// same processor (docs/emulator.md, "Checkpoints").
     Load {
         path: PathBuf,
         /// The SHA-256 of the checkpoint file; a record has it.
@@ -293,6 +300,28 @@ pub enum Pace {
 /// (1000 MIPS).
 pub const MAX_PER_MS: u64 = 1_000_000;
 
+/// The error of an input of a record of the model before its time.
+const MODEL_TIME_FIRST: &str =
+    "a record of the model (--cpu uop) has ucycle_ns after the processor, before the other inputs";
+
+/// A record of the model has `Input::UcycleNs` after `Input::Cpu`, before
+/// the other inputs (docs/time.md, "Records and checkpoints"). A record of
+/// the model without it is older than the time base: its run cannot be
+/// repeated. The processor is the first input; a later one is refused in
+/// the run and in the replay.
+fn check_model_time(replay: &VecDeque<Stamped>) -> Result<(), String> {
+    let mut it = replay.iter().map(|s| &s.input);
+    if it.next() == Some(&Input::Cpu(cpu::Kind::Uop))
+        && !matches!(it.next(), Some(Input::UcycleNs(_)))
+    {
+        return Err(format!(
+            "{MODEL_TIME_FIRST}; this record has none, so it is not a record of this \
+             neoks10: make it again"
+        ));
+    }
+    Ok(())
+}
+
 pub struct Options {
     pub pace: Pace,
     /// Do the passes of the idle loop at once (`Machine::step_idle`).
@@ -314,8 +343,8 @@ pub struct Engine {
     sent: usize,
     expects: Vec<Expect>,
     images: [[Option<(PathBuf, bool)>; 8]; 2],
-    /// The wall clock and instruction count of the last start, for
-    /// `--pace realtime`.
+    /// The wall clock and the virtual time in ns (`Cpu::virtual_ns`) of
+    /// the last start, for `--pace realtime` and `normal`.
     base: (Instant, u64),
     /// `--pace normal`: the ticks done since `base`.
     ticks: u64,
@@ -332,6 +361,12 @@ pub struct Engine {
     skipped: u64,
     /// An input other than `Input::Cpu` came: the processor stays.
     configured: bool,
+    /// An input other than the processor and its time setting came: a
+    /// checkpoint cannot load.
+    started: bool,
+    /// The record has `Input::Cpu` of the model as its last input: the
+    /// next input must be `Input::UcycleNs`.
+    ucycle_due: bool,
     /// Where the control RAM came from (`microcode show`).
     microcode: String,
     /// The instruction count at the start of the run: that of the
@@ -381,6 +416,7 @@ impl Engine {
                 }
                 replay.push_back(s);
             }
+            check_model_time(&replay).map_err(|e| format!("{}: {e}", p.display()))?;
         }
         Ok(Engine {
             m,
@@ -402,6 +438,8 @@ impl Engine {
             answers: VecDeque::new(),
             skipped: 0,
             configured: false,
+            started: false,
+            ucycle_due: false,
             microcode: BUILT_IN.into(),
             first_count: 0,
             quit: false,
@@ -453,6 +491,10 @@ impl Engine {
     /// paths relative to its own directory, so that it has no directory
     /// of the host and works at another place.
     pub fn input(&mut self, i: Input) -> Result<String, String> {
+        if self.record.is_some() && self.ucycle_due && !matches!(i, Input::UcycleNs(_)) {
+            return Err(MODEL_TIME_FIRST.into());
+        }
+        let model = i == Input::Cpu(cpu::Kind::Uop);
         if let Some(w) = &mut self.record {
             let mut input = i.clone();
             let target = match &mut input {
@@ -487,7 +529,11 @@ impl Engine {
                 .and_then(|()| w.flush())
                 .map_err(|e| format!("record: {e}"))?;
         }
-        self.apply(i)
+        let r = self.apply(i)?;
+        if self.record.is_some() {
+            self.ucycle_due = model;
+        }
+        Ok(r)
     }
 
     fn open(path: &Path, read_only: bool) -> Result<File, String> {
@@ -501,8 +547,9 @@ impl Engine {
     fn apply(&mut self, i: Input) -> Result<String, String> {
         // An input can change the state of the devices or of the 8080.
         self.m.wake();
-        let first = !self.configured;
+        let first = !self.started;
         self.configured |= !matches!(i, Input::Cpu(_));
+        self.started |= !matches!(i, Input::Cpu(_) | Input::Rate { .. } | Input::UcycleNs(_));
         // An input that starts or stops the processor ends a stop of the
         // operator: `cpu continue` after it is the 8080 CO again.
         if matches!(
@@ -670,12 +717,22 @@ impl Engine {
                         "rate {per_ms}: 1 to {MAX_PER_MS} instructions for each ms"
                     ));
                 }
-                self.m.set_per_ms(per_ms);
+                self.m.set_rate(per_ms)?;
                 Ok(format!("{per_ms} instructions for each ms"))
+            }
+            Input::UcycleNs(inc) => {
+                if self.m.count() != 0 {
+                    return Err("ucycle_ns is set before the first instruction".into());
+                }
+                self.m.set_ucycle_ns(inc)?;
+                Ok(format!("{inc} ns for each microcycle"))
             }
             Input::Load { path, .. } => {
                 if !first {
-                    return Err("a checkpoint is loaded before the other inputs".into());
+                    return Err(
+                        "a checkpoint is loaded before the other inputs, after the processor and its time"
+                            .into(),
+                    );
                 }
                 self.load(&path)
             }
@@ -879,7 +936,7 @@ impl Engine {
     fn start_running(&mut self) {
         self.running = true;
         self.stopped = None;
-        self.base = (Instant::now(), self.m.count());
+        self.base = (Instant::now(), self.m.virtual_ns());
         self.ticks = 0;
     }
 
@@ -1659,8 +1716,16 @@ impl Engine {
     /// the host (a sleep of the host, a long stop of the thread), the
     /// ticks thus come back one interval at a time, and the guest gets
     /// each interval interrupt.
+    /// The model takes the events of the host time into its time base
+    /// itself (docs/time.md, "Device time and the wall clock"); here it
+    /// only takes them now.
     fn wall_ticks(&mut self) {
         let ms = self.base.0.elapsed().as_millis() as u64;
+        if self.m.rate().is_none() {
+            self.m.tick();
+            self.ticks = self.ticks.max(ms);
+            return;
+        }
         while self.ticks < ms {
             self.ticks += 1;
             if self.m.tick() {
@@ -1769,14 +1834,18 @@ impl Engine {
                 // within one batch, and the idle passes count at the
                 // rate of the time base.
                 // If the ticks are behind the wall clock, a batch is 1 ms
-                // of instructions.
+                // of instructions. The model takes the host time at each
+                // instruction boundary, and its batch has BATCH
+                // instructions.
                 self.wall_ticks();
-                let mut left = self.next_tick().saturating_duration_since(Instant::now());
-                if left.is_zero() {
-                    left = Duration::from_millis(1);
+                if let Some(per_ms) = self.m.rate() {
+                    let mut left = self.next_tick().saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        left = Duration::from_millis(1);
+                    }
+                    let n = instructions_in(left, per_ms);
+                    end = end.min(self.m.count() + n.max(1));
                 }
-                let n = instructions_in(left, self.m.per_ms());
-                end = end.min(self.m.count() + n.max(1));
             }
             let skipped = self.skipped;
             let watch = self.script.as_ref().is_some_and(|r| r.wait.is_some());
@@ -1797,16 +1866,25 @@ impl Engine {
             }
             self.distribute();
             self.check_expects();
-            let per_ms = self.m.per_ms();
-            let ns = |n: u64| virtual_time(n, per_ms);
             let due = match self.opts.pace {
                 Pace::Fast => continue,
-                Pace::Realtime => self.base.0 + ns(self.m.count() - self.base.1),
+                Pace::Realtime => {
+                    let ns = self.m.virtual_ns().saturating_sub(self.base.1);
+                    self.base.0 + Duration::from_nanos(ns)
+                }
                 Pace::Normal => {
                     if self.skipped == skipped || !self.m.idle() {
                         continue;
                     }
-                    (Instant::now() + ns(self.skipped - skipped)).min(self.next_tick())
+                    // The software processor counts the idle passes at its
+                    // rate; on the model they take no time, and the host
+                    // sleeps to the next tick.
+                    match self.m.rate() {
+                        Some(per_ms) => (Instant::now()
+                            + virtual_time(self.skipped - skipped, per_ms))
+                        .min(self.next_tick()),
+                        None => self.next_tick(),
+                    }
                 }
             };
             // Wait for the wall clock. Requests come in during the wait.
@@ -2138,15 +2216,15 @@ mod tests {
 
     /// A run of the program of `record_and_replay` with a read-only tape
     /// on unit 0 and a writable tape on unit 1, saved in `dir/a.ckpt`
-    /// after 3000 instructions and two keys, on the processor `kind`, at
-    /// the rate `per_ms` if given. Returns the engine.
-    fn saved_run_on(dir: &Path, kind: cpu::Kind, per_ms: Option<u64>) -> Engine {
+    /// after 3000 instructions and two keys, on the processor `kind`, with
+    /// the time setting `time` if given. Returns the engine.
+    fn saved_run_on(dir: &Path, kind: cpu::Kind, time: Option<Input>) -> Engine {
         std::fs::write(dir.join("ro.tape"), [1u8, 2, 3, 4]).unwrap();
         std::fs::write(dir.join("rw.tape"), [5u8; 16]).unwrap();
         let mut a = Engine::new(options(None, None)).unwrap();
         a.input(Input::Cpu(kind)).unwrap();
-        if let Some(per_ms) = per_ms {
-            a.input(Input::Rate { per_ms }).unwrap();
+        if let Some(t) = time {
+            a.input(t).unwrap();
         }
         for (unit, name, read_only) in [(0, "ro.tape", true), (1, "rw.tape", false)] {
             a.input(Input::Attach {
@@ -2198,8 +2276,30 @@ mod tests {
 
     /// A new engine with the processor `kind` that loads `file`.
     fn loaded_on(file: &Path, kind: cpu::Kind, record: Option<PathBuf>) -> Result<Engine, String> {
+        loaded_with(file, kind, None, record)
+    }
+
+    /// A new engine with the processor `kind` and the time setting `time`
+    /// that loads `file`. A record of the model gets the default
+    /// `ucycle_ns`.
+    fn loaded_with(
+        file: &Path,
+        kind: cpu::Kind,
+        time: Option<Input>,
+        record: Option<PathBuf>,
+    ) -> Result<Engine, String> {
+        let record_model = record.is_some() && kind == cpu::Kind::Uop;
         let mut b = Engine::new(options(record, None)).unwrap();
         b.input(Input::Cpu(kind))?;
+        match time {
+            Some(t) => {
+                b.input(t)?;
+            }
+            None if record_model => {
+                b.input(Input::UcycleNs(Increment::default()))?;
+            }
+            None => {}
+        }
         b.input(Input::Load {
             path: file.to_path_buf(),
             sha256: None,
@@ -2351,23 +2451,33 @@ mod tests {
     // `Input::Continue` as the halted processor does. The two processors
     // take a 1 ms tick at different instructions (docs/microcode-model.md,
     // "Time and the boot of ITS"), so a run from the other processor has
-    // the highest rate: no tick comes in it. Their device times differ by
+    // the highest rate, or a ucycle_ns of 1/25 ns: no tick comes in it.
+    // A checkpoint of the other processor keeps the time setting of the
+    // processor that loads it, so it gets the same. Their device times differ by
     // design: the model counts microcycles, the software processor 1000
     // ns for each instruction (docs/time.md, "The software processor").
     // From the other processor, the state and its hash are thus compared
-    // without the counters of the time base.
+    // without the counters of the time base, and without the state of the
+    // model, which the software processor does not have.
     #[test]
     fn checkpoints_load_into_each_processor() {
         use cpu::Kind::{Soft, Uop};
         for (from, to) in [(Soft, Soft), (Soft, Uop), (Uop, Soft), (Uop, Uop)] {
             let what = format!("{} to {}", from.name(), to.name());
             let dir = test_dir(&format!("ckpt-{}-{}", from.name(), to.name()));
-            let rate = (from != to).then_some(MAX_PER_MS);
-            // The state, without the time base if the processors differ:
-            // the counters, the rate and the ucycle_ns.
+            let fast = |k: cpu::Kind| {
+                (from != to).then(|| match k {
+                    Soft => Input::Rate { per_ms: MAX_PER_MS },
+                    Uop => Input::UcycleNs(Increment::parse("1/25").unwrap()),
+                })
+            };
+            // The state, without the time base and the state of the model
+            // if the processors differ: the counters, the rate, the
+            // ucycle_ns, the page table and the copy of the 1 ms flag.
             let state = |e: &Engine| {
                 let (mut p, mem, _, _) = e.m.machine_state().unwrap();
                 if from != to {
+                    p = p.without_implementation();
                     (p.time_ns, p.time_rem, p.msec, p.msec_rem) = (0, 0, 0, 0);
                     (p.last_tick, p.per_ms) = (0, 0);
                     (p.ucycle_q, p.ucycle_r, p.ucycle_d) = (0, 0, 0);
@@ -2375,8 +2485,8 @@ mod tests {
                 let h = p.hash(mem.data());
                 (p, h)
             };
-            let mut a = saved_run_on(&dir, from, rate);
-            let mut b = loaded_on(&dir.join("a.ckpt"), to, None).unwrap();
+            let mut a = saved_run_on(&dir, from, fast(from));
+            let mut b = loaded_with(&dir.join("a.ckpt"), to, fast(to), None).unwrap();
             assert_eq!(b.m.kind(), to);
             assert_eq!(state(&a), state(&b), "{what}: at the load");
             if from == to {
@@ -2400,7 +2510,7 @@ mod tests {
             let h = dir.join("h.ckpt");
             let r = cmd(&mut a, &format!("checkpoint save {}", h.display()));
             assert!(r.ok, "{what}: {}", r.text);
-            let mut c = loaded_on(&h, to, None).unwrap();
+            let mut c = loaded_with(&h, to, fast(to), None).unwrap();
             assert!(!c.running, "{what}: halted");
             if to == Uop {
                 assert!(c.m.uop_ref().csl.halt_loop, "{what}: in the halt loop");
@@ -2721,17 +2831,17 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    // The processor and the rate are the first inputs of the record, and
-    // a replay takes them from it. The rate is refused after the first
-    // instruction and outside 1 to MAX_PER_MS; the processor is refused
-    // after another input.
+    // The processor and its time setting are the first inputs of the
+    // record, and a replay takes them from it. The rate of the software
+    // processor is refused after the first instruction and outside 1 to
+    // MAX_PER_MS; the processor is refused after another input. Each
+    // processor refuses the setting of the other.
     #[test]
     fn the_processor_and_the_rate_are_in_the_record() {
-        let dir = std::env::temp_dir().join(format!("neoks10-rate-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = test_dir("rate");
         let rec = dir.join("run.rec");
         let mut a = Engine::new(options(Some(rec.clone()), None)).unwrap();
-        a.input(Input::Cpu(cpu::Kind::Uop)).unwrap();
+        a.input(Input::Cpu(cpu::Kind::Soft)).unwrap();
         assert!(a.input(Input::Rate { per_ms: 0 }).is_err());
         assert!(
             a.input(Input::Rate {
@@ -2739,21 +2849,172 @@ mod tests {
             })
             .is_err()
         );
+        assert!(a.input(Input::UcycleNs(Increment::default())).is_err());
         a.input(Input::Rate { per_ms: 300 }).unwrap();
-        assert!(a.input(Input::Cpu(cpu::Kind::Soft)).is_err());
-        assert_eq!((a.m.kind(), a.m.per_ms()), (cpu::Kind::Uop, 300));
+        assert!(a.input(Input::Cpu(cpu::Kind::Uop)).is_err());
+        assert_eq!((a.m.kind(), a.m.rate()), (cpu::Kind::Soft, Some(300)));
         a.input(Input::Quit).unwrap();
         drop(a);
         let mut b = Engine::new(options(None, Some(rec.clone()))).unwrap();
         let (tx, rx) = std::sync::mpsc::channel::<Request>();
         drop(tx);
         b.serve(&rx);
-        assert_eq!((b.exit, b.m.kind(), b.m.per_ms()), (0, cpu::Kind::Uop, 300));
-        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            (b.exit, b.m.kind(), b.m.rate()),
+            (0, cpu::Kind::Soft, Some(300))
+        );
         let mut c = Engine::new(options(None, None)).unwrap();
         c.m.step().unwrap();
         assert!(c.input(Input::Rate { per_ms: 2000 }).is_err());
-        assert_eq!(c.m.per_ms(), ks10_machine::INSTRUCTIONS_PER_MS);
+        assert_eq!(c.m.rate(), Some(ks10_machine::INSTRUCTIONS_PER_MS));
+        // The model.
+        let mut d = Engine::new(options(None, None)).unwrap();
+        d.input(Input::Cpu(cpu::Kind::Uop)).unwrap();
+        assert!(d.input(Input::Rate { per_ms: 300 }).is_err());
+        let inc = Increment::parse("250").unwrap();
+        d.input(Input::UcycleNs(inc)).unwrap();
+        assert!(d.input(Input::Cpu(cpu::Kind::Soft)).is_err());
+        assert_eq!((d.m.ucycle_ns(), d.m.rate()), (Some(inc), None));
+        d.m.step().unwrap();
+        assert!(d.input(Input::UcycleNs(Increment::default())).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // A record of the model has ucycle_ns after the processor
+    // (docs/time.md, "Records and checkpoints"). A record of the model
+    // without it is refused with a message: it is older than the time
+    // base, and its run cannot be repeated. While a run records, the
+    // input after the model must be ucycle_ns. A record of the software
+    // processor needs none.
+    #[test]
+    fn a_record_of_the_model_without_ucycle_ns_is_refused() {
+        let dir = test_dir("no-ucycle");
+        let old = dir.join("old.rec");
+        std::fs::write(
+            &old,
+            "{\"count\":0,\"input\":{\"cpu\":\"uop\"}}\n{\"count\":0,\"input\":\"quit\"}\n",
+        )
+        .unwrap();
+        match Engine::new(options(None, Some(old))) {
+            Ok(_) => panic!("a record of the model without ucycle_ns was taken"),
+            Err(e) => assert!(e.contains("ucycle_ns") && e.contains("old.rec"), "{e}"),
+        }
+        let soft = dir.join("soft.rec");
+        std::fs::write(
+            &soft,
+            "{\"count\":0,\"input\":{\"cpu\":\"soft\"}}\n{\"count\":0,\"input\":\"quit\"}\n",
+        )
+        .unwrap();
+        assert!(Engine::new(options(None, Some(soft))).is_ok());
+        let new = dir.join("new.rec");
+        let mut a = Engine::new(options(Some(new.clone()), None)).unwrap();
+        a.input(Input::Cpu(cpu::Kind::Uop)).unwrap();
+        assert!(a.input(Input::Quit).is_err());
+        a.input(Input::UcycleNs(Increment::default())).unwrap();
+        a.input(Input::Quit).unwrap();
+        drop(a);
+        assert!(Engine::new(options(None, Some(new))).is_ok());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // A run of the model at 250 ns and at 10/3 ns for each microcycle,
+    // with keys of the CTY and 1 ms ticks, and its replay: the replay
+    // takes the ucycle_ns of the record and ends with the same
+    // instruction count, time base and state.
+    #[test]
+    fn a_record_of_the_model_replays_at_its_ucycle_ns() {
+        for t in ["250", "10/3"] {
+            let dir = test_dir(&format!("ucycle-{}", t.replace('/', "-")));
+            let rec = dir.join("run.rec");
+            let inc = Increment::parse(t).unwrap();
+            let mut a = Engine::new(options(Some(rec.clone()), None)).unwrap();
+            a.input(Input::Cpu(cpu::Kind::Uop)).unwrap();
+            a.input(Input::UcycleNs(inc)).unwrap();
+            a.input(Input::Deposit {
+                space: Space::Phys,
+                addr: 0o1000,
+                word: 0o254000_001000,
+            })
+            .unwrap();
+            a.input(Input::Start {
+                space: Space::Phys,
+                addr: 0o1000,
+            })
+            .unwrap();
+            let time1 = |e: &Engine| e.m.machine_state().unwrap().0.time[1].get();
+            let ticks_before = time1(&a);
+            for _ in 0..3 {
+                for _ in 0..4000 {
+                    a.m.step().unwrap();
+                }
+                a.input(Input::Cty(b"x".to_vec())).unwrap();
+            }
+            for _ in 0..4000 {
+                a.m.step().unwrap();
+            }
+            a.input(Input::Halt).unwrap();
+            let (p, _, _, _) = a.m.machine_state().unwrap();
+            if t == "250" {
+                assert!(time1(&a) > ticks_before, "{t}: no tick");
+            }
+            assert_ne!(a.m.phys_read(0o32), Some(W36::ZERO), "{t}: a key");
+            let hash = state_hash(&a);
+            drop(a);
+            let text = std::fs::read_to_string(&rec).unwrap();
+            let second = text.lines().nth(1).unwrap_or_default();
+            assert!(second.contains("ucycle_ns"), "{t}: {text}");
+            let mut b = Engine::new(options(None, Some(rec))).unwrap();
+            let (tx, rx) = std::sync::mpsc::channel::<Request>();
+            drop(tx);
+            b.serve(&rx);
+            let (q, _, _, _) = b.m.machine_state().unwrap();
+            assert_eq!(b.m.ucycle_ns(), Some(inc), "{t}");
+            assert_eq!(
+                (q.count, q.time_ns, q.time_rem, q.msec, q.msec_rem),
+                (p.count, p.time_ns, p.time_rem, p.msec, p.msec_rem),
+                "{t}"
+            );
+            assert_eq!((q.ucycle_q, q.ucycle_r, q.ucycle_d), inc.ns_parts(), "{t}");
+            assert_eq!(state_hash(&b), hash, "{t}");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    // A checkpoint of the software processor at a rate that does not
+    // divide 1 000 000 ns (7000 instructions for each ms, 142 6/7 ns
+    // each) loads on the model with a rounded time (docs/time.md,
+    // "Records and checkpoints"): `time_ns` is the device time of the
+    // software processor, 1000 ns for each instruction; the MSEC counter
+    // is the part of the millisecond since its last tick, rounded down to
+    // a count of 4.1 MHz; the remainders are 0; the model keeps its
+    // ucycle_ns. Its next tick comes when that counter carries.
+    #[test]
+    fn a_soft_checkpoint_at_any_rate_loads_on_the_model_with_a_rounded_time() {
+        use cpu::Kind::{Soft, Uop};
+        let dir = test_dir("ckpt-7000");
+        let a = saved_run_on(&dir, Soft, Some(Input::Rate { per_ms: 7000 }));
+        assert_eq!(a.m.count(), 3000);
+        let inc = Increment::parse("250").unwrap();
+        let mut b =
+            loaded_with(&dir.join("a.ckpt"), Uop, Some(Input::UcycleNs(inc)), None).unwrap();
+        let (p, _, _, _) = b.m.machine_state().unwrap();
+        // 3000 instructions after the last tick at 0: 3000 × 4096 / 7000 =
+        // 1755.4 counts.
+        assert_eq!(
+            (p.count, p.time_ns, p.time_rem, p.msec, p.msec_rem),
+            (3000, 3_000_000, 0, 1755, 0)
+        );
+        assert_eq!(b.m.ucycle_ns(), Some(inc));
+        // 4096 − 1755 = 2341 counts to the tick, 1.025 counts for each event
+        // of 250 ns: the tick is in event 2284 (2341 / 1.025 = 2283.9).
+        assert_eq!(b.m.uop_ref().time.events_to_tick(), 2284);
+        let time1 = |e: &Engine| e.m.machine_state().unwrap().0.time[1].get();
+        let before = time1(&b);
+        while b.m.uop_ref().time.ns() < 3_000_000 + 2284 * 250 + 20_000 {
+            b.m.step().unwrap();
+        }
+        assert_eq!(time1(&b), before + 0o10000, "one tick");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     // The model through the engine **[its]**: HALT (simple.42, HALT) puts
@@ -2814,6 +3075,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut a = Engine::new(options(Some(dir.join("run.rec")), None)).unwrap();
         a.input(Input::Cpu(cpu::Kind::Uop)).unwrap();
+        a.input(Input::UcycleNs(Increment::default())).unwrap();
         let built_in = cmd(&mut a, "microcode show");
         assert!(
             built_in.ok && built_in.result["its"] == true,
@@ -3044,6 +3306,29 @@ mod tests {
         let mut o = options(None, None);
         o.pace = Pace::Normal;
         assert!(Engine::new(o).unwrap().m.soft().wall_clock);
+    }
+
+    // In `normal` the model takes the events of the host time into its
+    // time base (docs/time.md, "Device time and the wall clock"): no
+    // microcycle runs, and the virtual time follows the host.
+    #[test]
+    fn the_model_takes_the_host_time_in_normal() {
+        let mut o = options(None, None);
+        o.pace = Pace::Normal;
+        let mut e = Engine::new(o).unwrap();
+        e.input(Input::Cpu(cpu::Kind::Uop)).unwrap();
+        e.input(Input::UcycleNs(Increment::parse("250").unwrap()))
+            .unwrap();
+        assert!(e.m.uop_ref().wall_clock);
+        e.wall_ticks();
+        let (ns, cycles) = (e.m.virtual_ns(), e.m.uop_ref().cycles);
+        std::thread::sleep(Duration::from_millis(3));
+        e.wall_ticks();
+        let later = e.m.virtual_ns();
+        assert!(later >= ns + 3_000_000 - 250, "{ns} {later}");
+        assert_eq!((later - ns) % 250, 0, "whole events of 250 ns");
+        assert_eq!(e.m.uop_ref().cycles, cycles);
+        assert_eq!(later, e.m.uop_ref().time.ns());
     }
 
     // After 5 s without ticks (a sleep of the host), the ticks come back

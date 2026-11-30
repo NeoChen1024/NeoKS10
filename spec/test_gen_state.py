@@ -54,6 +54,25 @@ class TestLoad(unittest.TestCase):
         with self.assertRaises(gs.StateError):
             load(SMALL.replace('"[microcode] y"', '"ks10.47"'))
 
+    def test_fields_of_an_implementation_come_last(self):
+        imp = SMALL + """
+[[field]]
+name = "latch"
+kind = "flag"
+implementation = "ks10-core-uop"
+doc = "a latch"
+source = "[manual] z"
+"""
+        d = load(imp)
+        self.assertEqual(d["field"][-1]["implementation"], "ks10-core-uop")
+        rs = gs.render_rs(d, "ab" * 32)
+        self.assertIn('("latch", "ks10-core-uop"),', rs)
+        self.assertIn("            latch: false,", rs)
+        with self.assertRaises(gs.StateError):
+            load(imp.replace("ks10-core-uop", "ks10-core-soft"))
+        with self.assertRaises(gs.StateError):
+            load(imp + SMALL[SMALL.index("[[field]]"):].replace('"ac"', '"ac2"'))
+
     def test_refuses_another_hash(self):
         with self.assertRaises(gs.StateError):
             load(SMALL.replace("fnv-1a-64", "crc32"))

@@ -177,6 +177,35 @@ pub struct PageEntry {
     pub page: u16,
 }
 
+/// Bit 15 of an entry of `uop_page_table` (spec/state.toml): the entry
+/// was written since power-on.
+const PAGE_WRITTEN: u16 = 1 << 15;
+
+/// An entry of the page table as a value of `uop_page_table` of the
+/// processor state (spec/state.toml): bits 0–10 the page, bit 11 USER,
+/// bit 12 cacheable, bit 13 writeable, bit 14 valid, bit 15 written.
+fn page_value(e: Option<PageEntry>) -> u16 {
+    e.map_or(0, |e| {
+        PAGE_WRITTEN
+            | u16::from(e.valid) << 14
+            | u16::from(e.writeable) << 13
+            | u16::from(e.cacheable) << 12
+            | u16::from(e.user) << 11
+            | (e.page & 0o3777)
+    })
+}
+
+/// An entry of the page table from its value ([`page_value`]).
+fn page_of_value(v: u16) -> Option<PageEntry> {
+    (v & PAGE_WRITTEN != 0).then_some(PageEntry {
+        valid: v & 1 << 14 != 0,
+        writeable: v & 1 << 13 != 0,
+        cacheable: v & 1 << 12 != 0,
+        user: v & 1 << 11 != 0,
+        page: v & 0o3777,
+    })
+}
+
 /// The console board: its inputs to the processor and the HALT LOOP flag
 /// (M8616-0-CSL4 rev C). The 8080 sets RUN, CONTINUE and EXECUTE through
 /// register 212, TRAP EN through register 205 and 1 MSEC EN and CACHE EN
@@ -2251,17 +2280,21 @@ impl Machine {
     /// model has no rate and no instruction count of a tick (`per_ms` and
     /// `last_tick` 0). In the halt loop the state is that of the halt: the
     /// 2901 register PC holds the address at which CONT fetches (inout,
-    /// CONT).
+    /// CONT). The state of the model (`uop_state`) has the page table and
+    /// the copy of the 1 ms flag (DPMC E3), so that a model that loads it
+    /// repeats the run of this model (docs/checkpoint.md, decision 4).
     ///
     /// A model that loads the state starts at the NICOND dispatch without
     /// a fetch: at `START`, which starts the fetch and goes to `XCTGO`
     /// (simple, `START`). If this model is at `XCTGO` with the fetch in
     /// progress (the dispatch `NICOND-FETCH`), the loader thus runs one
-    /// word more. The time base of the state is then that of one event
-    /// before, and the due tick is the copy of the 1 ms flag (DPMC E3),
-    /// which the `NICOND` word took before a tick at its end: the loader
-    /// runs that event in its `START` word, and reaches `XCTGO` with the
-    /// state of this model.
+    /// word more. The state is then that before the `NICOND` word took
+    /// the fetch: the time base is that of one event before, the due tick
+    /// is the copy of the 1 ms flag (DPMC E3), which the `NICOND` word
+    /// took before a tick at its end, and the copy is the 1 ms flag that
+    /// DPM6 E16 latched for the fetch. The loader runs that event in its
+    /// `START` word, latches the same flag for its fetch, and reaches
+    /// `XCTGO` with the state of this model.
     pub fn processor_state(&self) -> Result<ProcState, String> {
         if !self.its_microcode() {
             return Err(NOT_ITS.into());
@@ -2272,10 +2305,10 @@ impl Machine {
         let apr = self.work("APR");
         let (flg, pi) = (self.reg36("FLG"), self.reg36("PI"));
         let mut t = self.time;
-        let mut tick_due = self.one_ms;
+        let (mut tick_due, mut one_ms_copy) = (self.one_ms, self.one_ms_sync);
         let nicond_fetch = crate::ucode::tag("NICOND").map(|n| n | 0o17);
         if self.at_boundary && Some(self.upc) == nicond_fetch && t.back() {
-            tick_due = self.one_ms_sync;
+            (tick_due, one_ms_copy) = (self.one_ms_sync, self.one_ms_latched);
         }
         let (ucycle_q, ucycle_r, ucycle_d) = t.inc.ns_parts();
         let half = |w: W36| Half::wrap(w.field(18, 35));
@@ -2319,14 +2352,15 @@ impl Machine {
             ucycle_r,
             ucycle_d,
             tick_due,
+            uop_state: true,
+            uop_page_table: self.page_table.iter().map(|e| page_value(*e)).collect(),
+            uop_one_ms_copy: one_ms_copy,
         })
     }
 
     /// Clear the page table as the microcode clears it: CLRPT writes DP 0
-    /// into each entry (inout, CLRPT). A checkpoint does not have the page
-    /// table (docs/checkpoint.md), so a load clears it. The refills after
-    /// it take microcycles, and so device time (docs/time.md): a run that
-    /// must repeat a loaded run clears its table at the same boundary.
+    /// into each entry (inout, CLRPT). A checkpoint of the software
+    /// processor does not have the page table, so its load clears it.
     pub fn clear_page_table(&mut self) {
         self.page_table
             .iter_mut()
@@ -2336,18 +2370,20 @@ impl Machine {
     /// Set the processor state of a checkpoint, and start the processor
     /// at the instruction boundary. The model must have reached the halt
     /// loop after a reset (`console_reset`): the microcode then has its
-    /// constants in the 2901 and in the RAM file. The page table is
-    /// cleared. The microcode continues as after a
+    /// constants in the 2901 and in the RAM file. The page table and the
+    /// copy of the 1 ms flag come from the state of the model
+    /// (`uop_state`); a state without it (from `ks10-core-soft`) clears
+    /// the page table. The microcode continues as after a
     /// `NEXT INST` word without a fetch: at `NICOND` with the dispatch of
     /// NICOND 09–11, so that a trap or a halt that is due comes first
     /// (simple, `NICOND`); the normal case is `START`, which fetches the
-    /// instruction at PC. A 1 ms tick that is due sets the 1 ms flag; its
-    /// copy is set too, unless the tick came in the `NICOND` word, the last
-    /// event of the time base (`TimeBase::ticked_last`). The time base
-    /// takes `time_ns`, the MSEC counter and `ucycle_ns` of the state; a
-    /// state without `ucycle_ns` (`ucycle_d` 0: from `ks10-core-soft`)
-    /// keeps the `ucycle_ns` of the model, with the remainders 0. The page
-    /// table has no valid entry. If `running` is false, the microcode
+    /// instruction at PC. A 1 ms tick that is due sets the 1 ms flag.
+    /// Without the state of the model, its copy is set too, unless the
+    /// tick came in the `NICOND` word, the last event of the time base
+    /// (`TimeBase::ticked_last`). The time base takes `time_ns`, the MSEC
+    /// counter and `ucycle_ns` of the state; a state without `ucycle_ns`
+    /// (`ucycle_d` 0: from `ks10-core-soft`) keeps the `ucycle_ns` of the
+    /// model, with the remainders 0. If `running` is false, the microcode
     /// stays in the halt loop: the console command CO then continues at
     /// PC (inout, CONT).
     pub fn set_processor_state(&mut self, s: &ProcState, running: bool) -> Result<(), String> {
@@ -2425,13 +2461,21 @@ impl Machine {
         // LOAD AC BLOCKS from UBR (DPE5 E308).
         self.cur_block = s.ubr.field(6, 8) as u8;
         self.prev_block = s.ubr.field(9, 11) as u8;
-        self.clear_page_table();
         (self.instructions, self.idle) = (s.count, 0);
         self.time = time;
-        // A due tick: DPMC E1 is set. Its copy E3 took E1 at the clock of
-        // the NICOND word, before a tick at the end of that word.
+        // A due tick: DPMC E1 is set. Without the state of the model, its
+        // copy E3 took E1 at the clock of the NICOND word, before a tick at
+        // the end of that word.
         self.one_ms = s.tick_due;
-        self.one_ms_sync = s.tick_due && !self.time.ticked_last();
+        if s.uop_state {
+            for (e, v) in self.page_table.iter_mut().zip(&s.uop_page_table) {
+                *e = page_of_value(*v);
+            }
+            self.one_ms_sync = s.uop_one_ms_copy;
+        } else {
+            self.clear_page_table();
+            self.one_ms_sync = s.tick_due && !self.time.ticked_last();
+        }
         self.record = None;
         self.record_due = false;
         if !running {

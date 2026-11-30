@@ -4,10 +4,11 @@ State (2026-11-30): decided. The section "Points decided" lists the
 design decisions of 2026-11-30. Step R2b builds the design in the
 microcode-level model, `ks10-machine`, `neoks10`, `ks10-csl` and the core
 in the PL ([`pl-core.md`](pl-core.md), "Plan", and decision 36). The
-model, `ks10-machine`, its C interface and the checkpoint have it
-(2026-11-30). For the settings of `neoks10` and for the core in the PL,
-the present design is in [`emulator.md`](emulator.md), "Time", and in
-decision 7 of [`pl-core.md`](pl-core.md), until step R2b ends.
+model, `ks10-machine`, its C interface, the checkpoint, `neoks10` and
+`ks10-csl` have it (2026-12-01; the settings are in
+[`emulator.md`](emulator.md), "Time"). For the core in the PL, the
+present design is in decision 7 of [`pl-core.md`](pl-core.md), until
+step R2b ends.
 
 This document gives one time base for the whole machine: a 64-bit count
 of nanoseconds, and the MSEC counter of the KS10 with its 1 ms tick. The
@@ -15,20 +16,23 @@ processor, the 8080 console and the devices read them.
 
 ## The problem
 
-- Today the virtual time is the instruction count, at a rate
-  (`INSTRUCTIONS_PER_MS`, `--mips`). The devices run and the 1 ms clock
-  ticks only at instruction boundaries.
+The design replaces a time base in instructions. It had these problems:
+
+- The virtual time was the instruction count, at a rate
+  (`INSTRUCTIONS_PER_MS`, `--mips`). The devices ran and the 1 ms clock
+  ticked only at instruction boundaries.
 - The DEC diagnostic DSKDA expects a tick of the 1 ms clock inside one
-  BLT of 2001 (octal) words. The model gives none, so DSKDA needs the
+  BLT of 2001 (octal) words. The model gave none, so DSKDA needed the
   switch INHBLT **[measured]** (2026-11-29, `emu/ks10-core-uop`
   `tests/diag.rs`; [`verification.md`](verification.md), "DEC
   diagnostics on the DEC microcode").
-- The delays of the devices are counts of instructions
-  ([`emulator.md`](emulator.md), "Time"). A device time in nanoseconds
-  is the unit of the manuals: line speeds, seek and transfer times.
-- The models tick once in each millisecond of their time base. The KS10
-  ticks once in each 999.024 µs (below), so the time of the guest runs
+- The delays of the devices were counts of instructions. A device time
+  in nanoseconds is the unit of the manuals: line speeds, seek and
+  transfer times.
+- The models ticked once in each millisecond of their time base. The KS10
+  ticks once in each 999.024 µs (below), so the time of the guest ran
   0.0976 % slow against that time base: about 84 s in each day.
+  `ks10-core-soft` keeps this tick ("The software processor").
 
 ## Facts of the KS10
 
@@ -179,6 +183,9 @@ microcycles at `PFTICK` on V117, V123 and V130).
   `ks10-core-soft`. The checkpoint format gets a new number. A
   checkpoint of `ks10-core-soft` at a rate that does not divide
   1 000 000 ns loads on the model with a rounded time.
+- A checkpoint of the model also has its page table and the copy of the
+  1 ms flag, so that a run from it repeats the run that saved it
+  ([`checkpoint.md`](checkpoint.md), decision 4).
 
 ### The software processor
 
@@ -194,19 +201,6 @@ base, 0.0976 % slow against the KS10.
 1. Whether a device event inside a long instruction is necessary. The
    KS10 does a DMA at any time; the model does it at boundaries. No test
    needs it now.
-2. Whether a run from a checkpoint of the model must repeat the run that
-   saved it. In device time it does not **[measured]** 2026-11-30:
-   - A load clears the page table ([`checkpoint.md`](checkpoint.md)),
-     and the refills take microcycles (`make its-checkpoint`, pair
-     `uop-uop`; `emu/ks10-core-uop/tests/resume.rs`).
-   - With a 1 ms tick due, the `START` word of the load latches the
-     copy of the 1 ms flag for its fetch (DPM6 E16). The saved model
-     completes the fetch of its `NICOND` word with the latch of an
-     earlier word. The loaded model can thus take the tick one
-     instruction earlier (`resume.rs`, fork 2).
-   A checkpoint with the page table and that latch would repeat it. So
-   would a save that sets them in the saving run as a load does, but
-   then a save changes the run.
 
 ## Points decided
 

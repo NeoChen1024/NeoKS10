@@ -7,7 +7,7 @@ use ks10_machine::console::Console;
 use ks10_machine::debug::{Debug, Hit};
 use ks10_machine::memory::{ControllerState, Memory};
 use ks10_machine::state::ProcState;
-use ks10_machine::time::{Increment, MAX_DENOMINATOR};
+use ks10_machine::time::Increment;
 use ks10_machine::unibus::Io;
 use pdp10::{Half, W36};
 use serde::{Deserialize, Serialize};
@@ -36,36 +36,6 @@ impl Kind {
             Kind::Uop => "uop",
         }
     }
-}
-
-/// The rate of `--mips` and `[machine] instructions_per_ms` for the model,
-/// as its `ucycle_ns`: 40 ns (the default) at the default rate, scaled by
-/// the rate, 40 000 / `per_ms` ns. A temporary conversion of step R2b,
-/// until `neoks10` takes `ucycle_ns` (docs/time.md, "Units of the
-/// constants"). The fraction has a denominator of at most 65 535.
-pub fn ucycle_of_rate(per_ms: u64) -> Increment {
-    let per_ms = per_ms.max(1);
-    let gcd = |mut a: u64, mut b: u64| {
-        while b != 0 {
-            (a, b) = (b, a % b);
-        }
-        a
-    };
-    let g = gcd(40_000, per_ms);
-    let (mut n, mut d) = (40_000 / g, per_ms / g);
-    if d > MAX_DENOMINATOR {
-        n = ((40_000 * u128::from(MAX_DENOMINATOR) + u128::from(per_ms) / 2) / u128::from(per_ms))
-            .max(1) as u64;
-        d = MAX_DENOMINATOR;
-    }
-    Increment::new(n / d, n % d, d).unwrap_or_default()
-}
-
-/// The rate of a `ucycle_ns` ([`ucycle_of_rate`] backwards), rounded.
-pub fn rate_of_ucycle(inc: &Increment) -> u64 {
-    let (q, r, d) = inc.ns_parts();
-    let units = u128::from(q) * u128::from(d) + u128::from(r);
-    ((40_000 * u128::from(d) + units / 2) / units).max(1) as u64
 }
 
 /// The most microcycles of one instruction of the model in `step`. The
@@ -171,10 +141,13 @@ impl Cpu {
     /// Set the state of a checkpoint; the images are not in it. A new model
     /// is in the halt loop after the reset of `Cpu::new`, with the
     /// constants of the microcode; it stays there if the processor did
-    /// not run (`running`). A state of the other processor takes the
-    /// temporary conversion of the rate ([`ucycle_of_rate`]): the software
-    /// processor takes the rate of `ucycle_ns`, and its last tick from the
-    /// MSEC counter, rounded; the model takes the `ucycle_ns` of the rate.
+    /// not run (`running`). A state of the other processor keeps the
+    /// time setting of this one (docs/time.md, "Records and
+    /// checkpoints"): the software processor keeps its rate and takes its
+    /// last tick from the MSEC counter, rounded to an instruction; the
+    /// model keeps its `ucycle_ns` and takes `time_ns` and the MSEC
+    /// counter of the state, which the software processor rounds to a
+    /// count of 4.1 MHz.
     pub fn set_machine_state(
         &mut self,
         s: &ProcState,
@@ -188,8 +161,7 @@ impl Cpu {
             Cpu::Soft(m) => {
                 let mut s = s.clone();
                 if s.per_ms == 0 {
-                    let inc = Increment::new(s.ucycle_q, s.ucycle_r, s.ucycle_d)?;
-                    s.per_ms = rate_of_ucycle(&inc);
+                    s.per_ms = m.timer.per_ms;
                     // The part of the millisecond since the tick: the MSEC
                     // counter in instructions of the rate.
                     let since = (u64::from(s.msec) * s.per_ms) >> 12;
@@ -199,9 +171,6 @@ impl Cpu {
                 m.mem.set_controller_state(controller)
             }
             Cpu::Uop(m) => {
-                if s.ucycle_d == 0 {
-                    m.set_ucycle_ns(ucycle_of_rate(s.per_ms));
-                }
                 if mem.len() != m.memory.len() {
                     return Err(format!(
                         "{} words of memory; this machine has {}",
@@ -243,22 +212,61 @@ impl Cpu {
         }
     }
 
-    /// Instructions in one millisecond: the rate of the software
-    /// processor; for the model, the rate of its `ucycle_ns`
-    /// ([`rate_of_ucycle`]).
-    pub fn per_ms(&self) -> u64 {
+    /// The rate of the software processor: instructions in one
+    /// millisecond (`--mips`). The model has none.
+    pub fn rate(&self) -> Option<u64> {
         match self {
-            Cpu::Soft(m) => m.timer.per_ms,
-            Cpu::Uop(m) => rate_of_ucycle(&m.time.inc),
+            Cpu::Soft(m) => Some(m.timer.per_ms),
+            Cpu::Uop(_) => None,
         }
     }
 
-    /// Set the rate; the model takes the `ucycle_ns` of the rate
-    /// ([`ucycle_of_rate`]).
-    pub fn set_per_ms(&mut self, n: u64) {
+    /// Set the rate of the software processor.
+    pub fn set_rate(&mut self, n: u64) -> Result<(), String> {
         match self {
-            Cpu::Soft(m) => m.timer.per_ms = n,
-            Cpu::Uop(m) => m.set_ucycle_ns(ucycle_of_rate(n)),
+            Cpu::Soft(m) => {
+                m.timer.per_ms = n;
+                Ok(())
+            }
+            Cpu::Uop(_) => Err(
+                "the rate (--mips) is for --cpu soft; the model takes ucycle_ns (--ucycle-ns)"
+                    .into(),
+            ),
+        }
+    }
+
+    /// The time of one microcycle of the model in device time
+    /// (docs/time.md). The software processor has none.
+    pub fn ucycle_ns(&self) -> Option<Increment> {
+        match self {
+            Cpu::Soft(_) => None,
+            Cpu::Uop(m) => Some(m.time.inc),
+        }
+    }
+
+    /// Set `ucycle_ns` of the model.
+    pub fn set_ucycle_ns(&mut self, inc: Increment) -> Result<(), String> {
+        match self {
+            Cpu::Soft(_) => Err(
+                "ucycle_ns (--ucycle-ns) is for --cpu uop; the software processor takes a rate (--mips)"
+                    .into(),
+            ),
+            Cpu::Uop(m) => {
+                m.set_ucycle_ns(inc);
+                Ok(())
+            }
+        }
+    }
+
+    /// The virtual time in ns, for `--pace realtime`: for the software
+    /// processor its instructions at its rate; for the model `time_ns`.
+    pub fn virtual_ns(&self) -> u64 {
+        match self {
+            Cpu::Soft(m) => {
+                let ns = u128::from(m.count) * 1_000_000 / u128::from(m.timer.per_ms.max(1));
+                u64::try_from(ns).unwrap_or(u64::MAX)
+            }
+            Cpu::Uop(m) => m.time.ns(),
         }
     }
 
@@ -526,12 +534,18 @@ impl Cpu {
                 (text, fields)
             }
             Cpu::Uop(m) => {
+                let ucycle = self.ucycle_ns().unwrap_or_default();
                 let text = format!(
-                    "microcycles {}  micro PC {:04o}  halt loop {}{ac_text}",
-                    m.cycles, m.upc, m.csl.halt_loop,
+                    "microcycles {}  micro PC {:04o}  halt loop {}\ntime {} ns  ucycle_ns {ucycle}{ac_text}",
+                    m.cycles,
+                    m.upc,
+                    m.csl.halt_loop,
+                    m.time.ns(),
                 );
                 let fields = vec![
                     ("microcycles", json!(m.cycles)),
+                    ("time_ns", json!(m.time.ns())),
+                    ("ucycle_ns", json!(ucycle.to_string())),
                     ("upc", json!(format!("{:04o}", m.upc))),
                     ("halt_loop", json!(m.csl.halt_loop)),
                     ("ac", json!(acs)),
