@@ -470,6 +470,9 @@ pub struct Machine {
     write_hash: u64,
     /// The I/O cycles on the bus, read and write (`step_idle`).
     io_cycles: u64,
+    /// The microcycles that read DBM input 2, the MSEC counter
+    /// (`step_idle`).
+    time_reads: u64,
     /// The PC and the user flag at the last instruction boundaries, in a
     /// ring; `pc_count` is the number of boundaries.
     pc_ring: [u32; PC_RING],
@@ -774,6 +777,7 @@ impl Machine {
             writes: 0,
             write_hash: record::HASH_START,
             io_cycles: 0,
+            time_reads: 0,
             pc_ring: [0; PC_RING],
             pc_count: 0,
             loop_retry: (0, LOOP_RETRY_MIN),
@@ -1043,18 +1047,29 @@ impl Machine {
     /// The passes of `cycles` microcycles each that can go at once: their
     /// microcycles end before the microcycle of the next 1 ms tick, and
     /// before the device time reaches the deadline `deadline` (ns), so
-    /// that no tick and no device event comes in them. With the wall
-    /// clock, the passes take no time.
-    fn passes_before_events(&self, cycles: u64, deadline: u64) -> u64 {
+    /// that no tick and no device event comes in them. If a pass reads
+    /// DBM input 2 (`reads_time`), they also end before the next change
+    /// of the bits that it reads, so that each pass reads the value of the
+    /// pass before them. With the wall clock, the passes take no time.
+    fn passes_before_events(&self, cycles: u64, deadline: u64, reads_time: bool) -> u64 {
         if self.wall_clock {
             return u64::MAX;
         }
-        let events = self
+        let mut events = self
             .time
             .events_to_tick()
-            .min(self.time.events_to(deadline))
-            .saturating_sub(1);
-        events / cycles.max(1)
+            .min(self.time.events_to(deadline));
+        if reads_time {
+            events = events.min(self.time.events_to_dbm_change());
+        }
+        events.saturating_sub(1) / cycles.max(1)
+    }
+
+    /// A pass of `cycles` microcycles from the time base `start` read the
+    /// same DBM input 2 in each microcycle, or did not read it: the
+    /// passes after it can repeat it ([`Machine::passes_before_events`]).
+    fn one_time_value(&self, reads_time: bool, start: &TimeBase, cycles: u64) -> bool {
+        !reads_time || self.wall_clock || cycles < start.events_to_dbm_change()
     }
 
     /// The state that a pass of the idle loop must leave as it is
@@ -1113,7 +1128,8 @@ impl Machine {
     /// count, the microcycles, the ticks and the time base; it must write
     /// no memory and print nothing. Each later pass does the same with
     /// the next value of the AC, and adds the microcycles of the pass to
-    /// the time base. Passes that would set a flag (the AC at
+    /// the time base. If the pass reads DBM input 2, the passes at once
+    /// also end before its value changes. Passes that would set a flag (the AC at
     /// 377777,,777777 or 777777,,777777) are done one by one. `step` does
     /// no passes at once; it stays the model for the RTL.
     ///
@@ -1137,6 +1153,7 @@ impl Machine {
         let pages = self.page_table.clone();
         let (start, start_time) = (self.instructions, self.now());
         let (cycles, ticks) = (self.cycles, self.ticks);
+        let (time_reads, time) = (self.time_reads, self.time);
         let x = W36::wrap(self.ram_file[a].get() + 1);
         // The pass, one microcycle at a time, up to the end of the
         // instruction. A pass of the loop takes 6 microcycles.
@@ -1160,14 +1177,15 @@ impl Machine {
             && (0..RAM_FILE_WORDS).all(|k| k == a || self.ram_file[k] == ram_before[k])
             && self.page_table == pages
             && deadline > start_time;
-        if !same {
+        let pass_cycles = self.cycles - cycles;
+        let reads_time = self.time_reads != time_reads;
+        if !same || !self.one_time_value(reads_time, &time, pass_cycles) {
             return Ok(0);
         }
         let deadline = deadline.min(self.device_deadline());
-        let pass_cycles = self.cycles - cycles;
         let to_flag = |top: u64| top.wrapping_sub(x.get()) & W36::MASK;
         let n = self
-            .passes_before_events(pass_cycles, deadline)
+            .passes_before_events(pass_cycles, deadline, reads_time)
             .min(limit.saturating_sub(self.instructions))
             .min(to_flag(W36::SIGN - 1))
             .min(to_flag(W36::MASK));
@@ -1466,6 +1484,10 @@ impl Machine {
         let ram_write = fmwrite || ramfile_write;
         let dbus_needed = uses_d || ram_write || ir_load || xr_load;
         let dbus = if dbus_needed {
+            // DBus input 3 with DBM input 2 reads the MSEC counter.
+            if get(mw, u::DBUS) == 3 && !force_ramfile && get(mw, u::DBM) == 2 {
+                self.time_reads += 1;
+            }
             Some(self.dbus(mw, dp_early, force_ramfile)?)
         } else {
             None
@@ -2791,7 +2813,9 @@ impl Machine {
     /// same as pass B, up to the microcycle of the next 1 ms tick and the
     /// device deadline: the model adds their instructions, microcycles,
     /// ticks and time, and the record is that of the end of pass B with
-    /// the new counts.
+    /// the new counts. If pass B reads the MSEC counter (DBM input 2, as
+    /// `RDTIME` does), the bits that it reads must not change in pass B,
+    /// and the passes at once end before they change.
     fn loop_passes(&mut self, p: usize, limit: u64) -> Result<u64, Stop> {
         let p = p as u64;
         // Passes A and B run as `step` does: they must end before `limit`.
@@ -2822,6 +2846,7 @@ impl Machine {
         let words: Vec<_> = written.iter().map(|&w| self.memory.stored(w)).collect();
         let (start, io) = (self.instructions, self.io_cycles);
         let (cycles, ticks) = (self.cycles, self.ticks);
+        let (time_reads, time) = (self.time_reads, self.time);
         let Some(b) = self.traced_instructions(p)? else {
             return self.loop_failed();
         };
@@ -2841,13 +2866,14 @@ impl Machine {
                 .all(|(&w, s)| self.memory.stored(w) == *s)
             && self.device_deadline() == deadline
             && deadline > self.now();
-        if !same {
+        let pass_cycles = self.cycles - cycles;
+        let reads_time = self.time_reads != time_reads;
+        if !same || !self.one_time_value(reads_time, &time, pass_cycles) {
             return self.loop_failed();
         }
         self.loop_retry.1 = LOOP_RETRY_MIN;
-        let pass_cycles = self.cycles - cycles;
         let k = self
-            .passes_before_events(pass_cycles, deadline)
+            .passes_before_events(pass_cycles, deadline, reads_time)
             .min(limit.saturating_sub(1 + self.instructions) / p);
         if k == 0 {
             return Ok(0);

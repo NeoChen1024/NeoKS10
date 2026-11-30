@@ -331,6 +331,17 @@ impl TimeBase {
         u64::try_from(left.div_ceil(self.inc.msec_units())).unwrap_or(u64::MAX)
     }
 
+    /// The number of events up to and with the next change of
+    /// [`TimeBase::dbm_count`]: the MSEC counter reaches the next multiple
+    /// of 4 counts in event k of the next ones, k ≥ 1. A tick is such a
+    /// change, also if an event of almost 4096 counts gives the same value.
+    pub fn events_to_dbm_change(&self) -> u64 {
+        let m = u128::from(self.inc.m);
+        let now = u128::from(self.msec) * m + u128::from(self.msec_rem);
+        let next = (u128::from(self.msec / 4) + 1) * 4 * m;
+        u64::try_from((next - now).div_ceil(self.inc.msec_units())).unwrap_or(u64::MAX)
+    }
+
     /// The number of events after which `time_ns` is at least `t`: 0 if
     /// it is already.
     pub fn events_to(&self, t: u64) -> u64 {
@@ -623,6 +634,16 @@ mod tests {
             for k in 1..=ett {
                 let tick = s.event();
                 assert_eq!(tick, k == ett, "{i:?} {k} {ett}");
+            }
+            let etc = t.events_to_dbm_change();
+            assert!(etc <= ett, "{i:?} {etc} {ett}");
+            let mut s = t;
+            for k in 1..=etc {
+                // An event of almost 4096 counts can carry and come back
+                // to the same 4 counts: then the change is the tick.
+                let tick = s.event();
+                let changed = s.dbm_count() != t.dbm_count() || tick;
+                assert_eq!(changed, k == etc, "{i:?} {k} {etc}");
             }
             let mut s = t;
             assert_eq!(etd == 0, s.ns() >= target);

@@ -232,7 +232,7 @@ source = "[estimate] the setting of device time (docs/time.md, \"Device time and
 [[field]]
 name = "tick_due"
 kind = "flag"
-doc = "A tick of the 1 ms clock that the processor has not taken yet: the 1 ms flag is set at the boundary. Always 0 from ks10-core-soft, which takes a tick at the boundary."
+doc = "A tick of the 1 ms clock that the processor has not taken yet: the 1 ms flag is set at the boundary. 0 from ks10-core-soft, which takes a tick at the boundary, unless it loaded a tick that is due and has run no instruction since. ks10-core-soft takes a due tick before the next instruction."
 source = "[manual] M8621-0-DPMC rev D, E1 (the 1 ms flag); [microcode] itspag.98, PF-INT"
 
 # The state of one implementation: the microcode-level model. A field

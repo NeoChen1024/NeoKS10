@@ -701,6 +701,11 @@ state as it is, the passes at once give the state of `step`.
   device time of the first device deadline (the CTY, a device), and
   before the instruction limit of the caller. The record is that of the
   end of pass B, with the new counts.
+- A pass that reads DBM input 2 (the MSEC counter, as `RDTIME` does)
+  reads bits that change each 4 counts of 4.1 MHz (975.6 ns). Passes A
+  and B can read the same value, and a later pass a new one. So if pass
+  B reads DBM input 2, its value must not change in pass B. The passes
+  at once then also end before its next change.
 - Passes A and B are normal steps. If the limit of the caller would come
   in them, the model does a normal step and no try. A tick or a device
   event in them changes the state, and the try fails. After a failed
@@ -714,6 +719,10 @@ The result is the run of `step` alone, at each instruction count:
   `POPJ` that writes the same word in each pass, go at once; two loops
   that count go one by one. Each run equals the run of `step` in the
   counts, the ACs, the record and the memory **[measured]** 2026-11-29.
+  A wait for a change of `RDTIME` at 40, 10/3 and 1/25 ns for each
+  microcycle also equals the run of `step` **[measured]** 2026-12-01.
+  Without the limit at the change of DBM input 2, the run at 10/3 ns
+  differs.
 - `tests/tops10_tape.rs`: the TOPS-10 7.04 monitor to the question
   after "Why reload:", at 2000 ns for each microcycle, 8 million
   instructions: 1537073 at once, 4.59 s against 4.99 s **[measured]**

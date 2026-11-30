@@ -356,7 +356,7 @@ impl Machine {
             ucycle_q: 0,
             ucycle_r: 0,
             ucycle_d: 0,
-            tick_due: false,
+            tick_due: t.due,
             // The state of the microcode-level model: none.
             uop_state: false,
             uop_page_table: vec![0; 512],
@@ -406,14 +406,10 @@ impl Machine {
         let t = &mut self.timer;
         (t.time0, t.time1) = (s.time[0], s.time[1]);
         (t.period, t.ttg, t.quan) = (s.period, s.ttg, s.quantum);
-        t.per_ms = s.per_ms;
+        (t.last_tick, t.per_ms) = (s.last_tick, s.per_ms);
         // A tick that the other processor has not taken comes at the next
-        // instruction.
-        t.last_tick = if s.tick_due {
-            s.count.saturating_sub(s.per_ms)
-        } else {
-            s.last_tick
-        };
+        // instruction (`timer::run`).
+        t.due = s.tick_due;
         self.count = s.count;
         self.pager.clear_all();
         self.wake();
@@ -1367,6 +1363,42 @@ mod tests {
         assert_eq!(sa.count, 12000);
         assert_eq!(a.mem[0o1500], W36::wrap(4000), "AOS ran 4000 times");
         assert_eq!(sa.ac[16 + 1], W36::wrap(3 * 4000), "AC 1 of block 1");
+    }
+
+    // A tick that the other processor has not taken (tick_due) comes at
+    // the next instruction, also before per_ms instructions: the
+    // microcode-level model can stop with the 1 ms flag set early in a run.
+    // The next tick keeps the phase of last_tick.
+    #[test]
+    fn a_due_tick_comes_at_the_next_instruction() {
+        // TOCK adds 2^12 units to the time base.
+        const UNITS: u64 = 1 << 12;
+        for (count, last_tick) in [(500, 0), (5000, 4600)] {
+            let mut m = Machine::new();
+            put(&mut m, 0o1000, 0o254000_001000); // JRST 1000
+            let mut s = m.processor_state();
+            (s.pc, s.count, s.last_tick, s.per_ms) = (Half::wrap(0o1000), count, last_tick, 1000);
+            s.tick_due = true;
+            m.set_processor_state(&s).unwrap();
+            m.step().unwrap();
+            assert_eq!(m.timer.time1.get(), UNITS, "the due tick at {count}");
+            while m.count < last_tick + 1000 {
+                m.step().unwrap();
+            }
+            assert_eq!(
+                m.timer.time1.get(),
+                UNITS,
+                "no other tick before {}",
+                last_tick + 1000
+            );
+            m.step().unwrap();
+            assert_eq!(
+                m.timer.time1.get(),
+                2 * UNITS,
+                "the tick at {}",
+                last_tick + 1000
+            );
+        }
     }
 
     // itspag.98, PFTRAP: page fail word at EPT+440, the PC word at 441,

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 /// The SHA-256 of spec/state.toml: a checkpoint names the list of
 /// the state that it has.
-pub const SOURCE_SHA256: &str = "d344f79da6a9999fe1bd6920203709aa25c4c33fafea95fc9eea2bf6c66ac614";
+pub const SOURCE_SHA256: &str = "1c6fc684efab38ed1a16db532d4e6b302bc76d1d0c418fc8e38b4064bf117a4a";
 
 /// The offset basis of the state hash (FNV-1a 64).
 pub const HASH_OFFSET: u64 = 0xcbf29ce484222325;
@@ -141,7 +141,7 @@ pub struct ProcState {
     pub ucycle_r: u64,
     /// The denominator of the fraction of ucycle_ns, 1 to 65535.
     pub ucycle_d: u64,
-    /// A tick of the 1 ms clock that the processor has not taken yet: the 1 ms flag is set at the boundary. Always 0 from ks10-core-soft, which takes a tick at the boundary.
+    /// A tick of the 1 ms clock that the processor has not taken yet: the 1 ms flag is set at the boundary. 0 from ks10-core-soft, which takes a tick at the boundary, unless it loaded a tick that is due and has run no instruction since. ks10-core-soft takes a due tick before the next instruction.
     pub tick_due: bool,
     /// The fields of ks10-core-uop below have values: the checkpoint comes from the microcode-level model. If 0, the model clears its page table on a load and takes the copy of the 1 ms flag from tick_due.
     pub uop_state: bool,

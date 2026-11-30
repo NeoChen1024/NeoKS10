@@ -653,8 +653,12 @@ time setting for the processor that loads it ([`time.md`](time.md),
   MSEC counter, which `ks10-core-soft` rounds down to a count of
   4.1 MHz.
 - `ks10-core-soft` keeps its default rate. It takes the instruction of
-  its last tick from the MSEC counter, rounded to an instruction. The DZ11 lines and the control socket of the
-configuration work as in other runs. The connections of the host are not
+  its last tick from the MSEC counter, rounded to an instruction. If the
+  model had a tick that is due (the 1 ms flag), `ks10-core-soft` takes
+  that tick before its first instruction.
+
+The DZ11 lines and the control socket of the configuration work as in
+other runs. The connections of the host are not
 in a checkpoint: after the load, no DZ11 line has a connection, and the
 state of each line in the guest is that of the checkpoint.
 

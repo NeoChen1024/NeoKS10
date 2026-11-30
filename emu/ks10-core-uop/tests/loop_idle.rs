@@ -7,7 +7,7 @@
 mod common;
 
 use common::{FILLS, machine};
-use ks10_core_uop::machine::Machine;
+use ks10_core_uop::machine::{Increment, Machine};
 use ks10_machine::boot::Processor;
 use pdp10::W36;
 use pdp10::instructions::OPS;
@@ -18,8 +18,9 @@ fn op(name: &str) -> u64 {
 
 /// A model with `program` (address, word) loaded and started at the
 /// first address, and AC 17 set to `p` by a MOVEI before it.
-fn started(program: &[(u32, u64)]) -> Machine {
+fn started(program: &[(u32, u64)], ucycle_ns: &str) -> Machine {
     let mut m = machine(FILLS[0]);
+    m.set_ucycle_ns(Increment::parse(ucycle_ns).unwrap());
     m.master_reset();
     // 777: MOVEI 17,3000 (the stack pointer), then the program at 1000.
     m.memory
@@ -72,15 +73,20 @@ fn run(m: &mut Machine, n: u64, idle: bool) -> u64 {
 }
 
 fn compare(program: &[(u32, u64)], n: u64) -> u64 {
-    let mut a = started(program);
-    let mut b = started(program);
+    compare_at(program, n, "40")
+}
+
+/// `compare` with `ucycle_ns` ns for each microcycle.
+fn compare_at(program: &[(u32, u64)], n: u64, ucycle_ns: &str) -> u64 {
+    let mut a = started(program, ucycle_ns);
+    let mut b = started(program, ucycle_ns);
     let at_once = run(&mut a, n, true);
     run(&mut b, n, false);
     let (sa, sb) = (state(&a), state(&b));
     assert_eq!(
         (sa.0, sa.1, &sa.2, sa.4),
         (sb.0, sb.1, &sb.2, sb.4),
-        "counts, ACs and record after {n} instructions"
+        "counts, ACs and record after {n} instructions at {ucycle_ns} ns"
     );
     assert!(sa.3 == sb.3, "memory after {n} instructions");
     at_once
@@ -134,4 +140,27 @@ fn a_loop_that_counts_goes_one_by_one() {
         ),
         0
     );
+}
+
+// A wait for a change of RDTIME: the loop reads DBM input 2, bits 24-33 of
+// the MSEC counter, which change each 4 counts of 4.1 MHz (975.6 ns). At a
+// small ucycle_ns, passes A and B read the same value, but a later pass
+// reads a new one and leaves the loop. The passes at once must end before
+// that change. 1000: RDTIME 2000; MOVE 3,2001; then 1002: RDTIME 2000;
+// MOVE 1,2001; CAMN 1,3; JRST 1002; 1006: AOJA 5,1006.
+#[test]
+fn a_wait_for_rdtime_leaves_at_the_change_of_the_count() {
+    let rdtime = 0o702u64 << 27 | 4 << 23;
+    let program = [
+        (0o1000u32, rdtime | 0o2000),
+        (0o1001, op("MOVE") | 3 << 23 | 0o2001),
+        (0o1002, rdtime | 0o2000),
+        (0o1003, op("MOVE") | 1 << 23 | 0o2001),
+        (0o1004, op("CAMN") | 1 << 23 | 3),
+        (0o1005, op("JRST") | 0o1002),
+        (0o1006, op("AOJA") | 5 << 23 | 0o1006),
+    ];
+    for t in ["40", "10/3", "1/25"] {
+        compare_at(&program, 200_000, t);
+    }
 }

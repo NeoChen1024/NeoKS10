@@ -41,6 +41,10 @@ pub struct Timer {
     /// Completed instructions in one millisecond of virtual time. A
     /// reset keeps it.
     pub per_ms: u64,
+    /// A tick that is due before the next instruction: the 1 ms flag of a
+    /// checkpoint of the microcode-level model (`tick_due` of
+    /// spec/state.toml).
+    pub due: bool,
 }
 
 impl Default for Timer {
@@ -53,6 +57,7 @@ impl Default for Timer {
             quan: W36::ZERO,
             last_tick: 0,
             per_ms: INSTRUCTIONS_PER_MS,
+            due: false,
         }
     }
 }
@@ -79,9 +84,13 @@ impl Timer {
     }
 }
 
-/// Do the ticks that are due before the next instruction. With the wall
-/// clock, the host does the ticks ([`Machine::tick`]).
+/// Do the ticks that are due before the next instruction: first a tick of
+/// a checkpoint ([`Timer::due`]). With the wall clock, the host does the
+/// other ticks ([`Machine::tick`]).
 pub fn run(m: &mut Machine) {
+    if std::mem::take(&mut m.timer.due) {
+        tock(m);
+    }
     if m.wall_clock {
         return;
     }
