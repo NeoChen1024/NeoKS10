@@ -10,10 +10,12 @@ plan. Read both first.
 
 ## Status
 
-The project is at the design stage. The layout and the commands in this file
-are a plan. When you create a directory or a command, use the name that is
-given here. If a different name is necessary, change this file in the same
-commit.
+The emulator, the microcode-level model and the first steps of the core in
+the PL exist. `docs/architecture.md`, "Plan", gives the state of each step.
+For the parts that do not exist yet, the layout and the commands in this
+file are a plan. When you create a directory or a command, use the name
+that is given here. If a different name is necessary, change this file in
+the same commit.
 
 ## Sources of truth
 
@@ -61,16 +63,12 @@ source.
      implementations differ, with the choice of each core
      (`docs/conformance.md` gives the levels A, B and C).
    - `ks10-core-uop` is the reference of the core with the KS10 data
-     path in `rtl/`: the two are compared at each microcycle, exactly.
-   - `ks10-core-soft` is the reference of the pipelined core: the two are
-     compared at each instruction, by the contract of
-     `docs/conformance.md`. It does not copy the internal state of the
-     microcode.
-   - `ks10-core-uop` and `ks10-core-soft` are compared at each
-     instruction. Each difference is a case of level B in
-     `spec/impldef.toml`, an item of level C, or an error of one of the
-     two. The masks of each comparison come from `spec/impldef.toml`
-     through a generator (`pdp10::impldef`). Do not write a mask by hand.
+     path in `rtl/`. `ks10-core-soft` is the reference of the pipelined
+     core. `docs/conformance.md`, "Comparisons", defines each comparison.
+   - `ks10-core-soft` gets no new functions until the core in the PL runs
+     ITS (`docs/emulator.md`, "Design decisions", decision 29).
+   - The masks of each comparison come from `spec/impldef.toml` through a
+     generator (`pdp10::impldef`). Do not write a mask by hand.
 
 The data of the board is in <https://github.com/NeoChen1024/PYNQ-Z2>. The
 submodule `3rdparty/PYNQ-Z2` pins the commit that this repository uses. Do not
@@ -110,7 +108,7 @@ Each statement about the machine in `docs/` or in a code comment has a mark.
 | `3rdparty/` | Git submodules: `its` is the PDP-10/its fork with the build changes, `PYNQ-Z2` is the board data, `KS10FPGA` is the FPGA KS10 that is a reference for the data path (shallow) |
 | `its/` | The files that PDP-10/its needs under `build/<emulator>/` |
 | `tests/` | Guest programs, saved random seeds, expected traces |
-| `docs/` | Design notes, `unknowns.md`, `discrepancies.md`, `regmap.md` (generated) |
+| `docs/` | The design documents, the proposals, the references, the records and the lists. `architecture.md`, "Documents", is the index. Among them: `verification.md` (the tests and their results), `machine.md` (`ks10-machine`), `csl-model.md` (`ks10-csl`), `pl-core-results.md` (the results of the steps of the core in the PL), `unknowns.md`, `discrepancies.md`, and the generated `regmap.md` |
 | `references/` | Third-party manuals from `third-party.lock`, made by `make references`. Git ignores it |
 | `third-party.lock` | Source URL and SHA-256 of each external file |
 

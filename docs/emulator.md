@@ -13,6 +13,8 @@ PS of the board) and the parts of step 5 that the program supplies (the
 devices for the core in the PL).
 [`machine.md`](machine.md) gives the machine that the program emulates:
 the configuration, the devices, the 8080 console and the image formats.
+[`verification.md`](verification.md) gives the tests, the differential
+runs and the DEC diagnostics.
 
 The document has three parts:
 
@@ -890,11 +892,6 @@ start-time setting. An operator command changes the running machine. A
 key that the command line also sets (`cpu`, `instructions_per_ms`) has
 the command line value. A replay takes the processor and the rate from
 its record, not from the file.
-
-### Diagnostics
-
-The DEC diagnostics, the tests and the differential runs are in
-[`verification.md`](verification.md).
 
 ### Processor model
 

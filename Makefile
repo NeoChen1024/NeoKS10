@@ -561,7 +561,7 @@ microcode-test: $(if $(KS10_ITS_DISK),$(MICROCODE_LISTING))
 	cd emu && KS10_ITS_DISK="$(abspath $(KS10_ITS_DISK))" \
 	    $(NICE) $(CARGO) test --locked -p ks10-core-uop --test ram_file --test its_boot --test resume -- --nocapture
 
-# The DEC KS10 processor diagnostics (docs/emulator.md, "Diagnostics").
+# The DEC KS10 processor diagnostics (docs/verification.md, "Diagnostics").
 # The tape comes from `make references`. t10backup of tapeutils (the
 # submodule tools/tapeutils of 3rdparty/its, pinned there) extracts the
 # files into the build output. The test emu/ks10-core-soft/tests/diag.rs runs the
@@ -618,7 +618,7 @@ diag-uop: $(DIAG_STAMP) $(UCODE_V123_STAMP) $(TOPS10_TAPE)
 	    --test diag --test tops10_tape --test dsxla -- --nocapture
 
 # The DEC 8080 console program for the model of the CSL board
-# (emu/ks10-csl, docs/console-interface.md, "Comparison"): the ROM images
+# (emu/ks10-csl, docs/csl-model.md, "The program"): the ROM images
 # of version 5.2 and the tape with its listing and sources, both from
 # `make references`. The zipfile module of Python unpacks the images;
 # t10backup (built for the diagnostics) extracts the tape. The files are

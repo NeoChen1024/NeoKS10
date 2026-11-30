@@ -123,7 +123,8 @@ for its restart.
   2026-11-29 freeze `ks10-core-soft` until the PL core runs ITS.
 - `ks10-core-uop` and `ks10-core-soft` are compared at each instruction.
   Each difference between them is a case of level B in
-  [`impldef.md`](impldef.md), or an item of level C.
+  [`impldef.md`](impldef.md), an item of level C, or an error of one of
+  the two.
 - The masks of each comparison come from `spec/impldef.toml` through a
   generator (`pdp10::impldef`). A mask written by hand is not permitted
   ([`verification.md`](verification.md), "Masks of the differential
