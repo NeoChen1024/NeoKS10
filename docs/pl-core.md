@@ -762,14 +762,20 @@ scan scripts are not in the repository.
       outside an inserted byte are not in this class: the words of the
       macro `[]_FE` take them (decision 30), in ITS (0121, 3320) and in
       each DEC microcode (two words);
-    - a word reads an E603 line after a word that does not drive it
-      (decision 30);
     - `RAMADR` 7 or `SPEC/FLAGS` with a DBM other than 7 (decision 31);
     - `RAMADR` 1 with an ACALU other than 62;
     - a DISP that selects DIAG ADR (decision 37);
     - SPEC 35, 55 or 75 (decision 32).
-    Step R2a builds each class except the E603 class ("Open items"). The
-    check gives no warning for ITS 262, V117, V123 and V130
+    The check has no class for a word that reads an E603 line after a
+    word that does not drive it (revised 2026-11-30). The predecessors of
+    a word depend on the IR, on DP and on the stack, and the fields do not
+    give them. A scan of the paths warned on each supported microcode:
+    ITS 1052 and 3111, V117 0473 and 3214, V123 and V130 0473
+    **[measured]** 2026-11-30. These paths do not occur. For example,
+    `B DISP` at ITS 1614 takes the B field of every word of the dispatch
+    ROM, and reaches `RETURN [4]` at 2133 without its `CALL`. Decision 30
+    defines the value of an undriven line, so the core and the model
+    agree without the warning. The check gives no warning for ITS 262, V117, V123 and V130
     **[measured]** 2026-11-30 (the tests of `cram.rs` and `tests/diag.rs`).
     No program calls the check at a load yet.
 
@@ -1316,15 +1322,6 @@ same sessions against the files `sys-c3_fa5a5a5a5a5-*.txt`.
   dispatch and the skip, with a late selection ("Timing experiment").
 - A formal proof of the stack of the CRA ("Verification"). The core has
   none yet.
-- The E603 class of the PS check (decision 40) is not built. A scan of
-  the paths through the control RAM warned on each supported microcode:
-  ITS 1052 and 3111, V117 0473 and 3214, V123 and V130 0473
-  **[measured]** 2026-11-30. These paths do not occur. For example,
-  `B DISP` at ITS 1614 takes the B field of every word of the dispatch
-  ROM. It reaches `RETURN [4]` at 2133 without its `CALL`. A correct
-  check needs the IR of each path, and the fields do not give it. The
-  class stays in decision 40 until a check without these warnings exists,
-  or until the decision drops it.
 - Whether the long form (decision 26) stays. Step R4 decides it with
   `make synth-ks10`. Without it, 16 words in each control RAM put SCAD
   of 10 bits in series with the sum of 40 bits **[measured]** 2026-11-30
