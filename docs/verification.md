@@ -301,10 +301,15 @@ that date, `make diag` ran the programs on the software processor only):
 
 - `DSKEA` and `DSKEC` test the paging of the DEC microcode, which the ITS
   microcode does not have.
-- `DSKEB` tests the cache. Its AC block test passes. Its cache tests
-  tell a hit from a miss with `RDTIME`. The design has no cache of the
-  KS10 ([`pl-core.md`](pl-core.md), decision 29), so these tests do not
-  apply.
+- `DSKEB` tests the cache. Its AC block test passes. The tests
+  `PHYCHK`, `CACCHK`, `HOALIT`, `UECHEK` and `EUCHEK` tell a hit from a
+  miss with `RDTIME` against a threshold (DSKEBM.MAC). The design has no
+  cache of the KS10 ([`pl-core.md`](pl-core.md), decision 29), so these
+  tests do not apply. Until step R2, the model has the cache, but its
+  time base counts instructions, so a page takes the same time with and
+  without hits ([DEC diagnostics on the model](#dec-diagnostics-on-the-model)).
+  `LOALIT` checks only the data and the write-through, without
+  `RDTIME` (DSKEBM.MAC, `LOALIT`).
 - `DSKCG` test 9 (page fail recovery) sets up a DEC page table
   **[manual]** (DSKCGM.MAC, PAGSET).
 - `SUBSM` clears UBR with `DATAO PAG,[LLDUSB,,400000]` **[manual]**
@@ -341,12 +346,14 @@ PENDING: it is neither a pass nor a failure.
   also counts the JRST with which the console starts the program.
 - Not run: DSKEA and DSKEC, for the reasons of `emu/ks10-core-soft`. On
   the DEC microcode they pass ("DEC diagnostics on the DEC microcode").
-- Not run: DSKEB ("Which programs apply"). Its cache tests tell a hit
-  from a miss by time: RDTIME before and after a page of JFCLs, against
-  a threshold in ticks of the 4 MHz clock (DSKEBM.MAC, `PHYCHK`,
-  `CACCHK`). **[measured]** 2026-11-28: under SUBSM with the switches
-  000100, the model fails the first cache test, "PHYSICAL EXEC CACHE
-  CHECK, CACHE HITS WHEN MISSES EXPECTED".
+- Not run: DSKEB ("Which programs apply"). Five of its cache tests
+  tell a hit from a miss by time: RDTIME before and after a page of
+  JFCLs, against a threshold in ticks of the 4 MHz clock (DSKEBM.MAC,
+  `PHYCHK`, `CACCHK`). The time base of the model counts instructions,
+  so a page takes the same time with and without hits. **[measured]**
+  2026-11-28: under SUBSM with the switches 000100, the model fails the
+  first cache test, "PHYSICAL EXEC CACHE CHECK, CACHE HITS WHEN MISSES
+  EXPECTED".
 
 ### DEC diagnostics on the DEC microcode
 
@@ -458,8 +465,9 @@ from the files of `ks_diag_gs.tap.bz2`:
   loads `SUBSM`, then each program of the list in order, from DSKAA to
   DSKEA, with no error message, in 17494651 instructions in total.
   DSKEB fails its first cache test, "CACHE HITS WHEN MISSES EXPECTED",
-  for the reason of "Which programs apply" in
-  [Diagnostics](#diagnostics), and `SMMAG` halts.
+  for the reason of the run of 2026-11-28 in
+  [DEC diagnostics on the model](#dec-diagnostics-on-the-model): the
+  time base counts instructions. `SMMAG` halts.
 - A test of the test: without the check of the user bit of a page table
   entry (`page_fails`), the microcode did no instruction for 10 million
   microcycles in DSKEA, and the test failed. The test stops a run after
