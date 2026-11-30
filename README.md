@@ -38,9 +38,10 @@ contract of [`docs/conformance.md`](docs/conformance.md).
   board ([`docs/mem-path-experiment.md`](docs/mem-path-experiment.md)).
 - The first core in the FPGA has the data path, the microsequencer and a
   control RAM that the ARM side loads. It agrees with the model at each
-  microcycle in simulation. On the board, it runs the single-instruction
-  programs and agrees with the model at each microcycle; it has no paging
-  and no I/O yet ([`docs/pl-core.md`](docs/pl-core.md)).
+  microcycle in simulation. It has no paging and no I/O yet
+  ([`docs/pl-core.md`](docs/pl-core.md)). The core of step R1c also ran
+  the single-instruction programs on the board and agreed with the model
+  at each microcycle. The current core has not run on the board yet.
 
 The parts, the plan and the state of each step are in
 [`docs/architecture.md`](docs/architecture.md).

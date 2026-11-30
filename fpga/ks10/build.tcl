@@ -50,7 +50,7 @@ read_xdc $xdc
 # LUTRAM cell, and has no exception: the read ports of the PS take their
 # addresses from registers of the register block (decision 22).
 set state [get_cells -hierarchical -filter {IS_SEQUENTIAL && NAME =~ sys/core/* && NAME !~ sys/core/i_seq/*}]
-set seq_end [get_cells -hierarchical -filter {IS_SEQUENTIAL && (NAME =~ sys/core/i_seq/cycles_reg* || NAME =~ sys/core/i_seq/ticks_reg* || NAME =~ sys/core/i_seq/instructions_reg* || NAME =~ sys/core/i_seq/nicond_q_reg*)}]
+set seq_end [get_cells -hierarchical -filter {IS_SEQUENTIAL && (NAME =~ sys/core/i_seq/cycles_reg* || NAME =~ sys/core/i_seq/instructions_reg* || NAME =~ sys/core/i_seq/nicond_q_reg*)}]
 set mem_wd [get_cells -hierarchical -filter {IS_SEQUENTIAL && NAME =~ sys/mem/wd_q_reg*}]
 
 set f [open state_cells.txt w]

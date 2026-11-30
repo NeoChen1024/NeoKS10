@@ -103,13 +103,14 @@ mod tests {
     }
 
     // The packing puts each field at its place: upc at bit 0, sp after its
-    // 12 bits, q after sp, and the last field e603 takes only bit 0.
+    // 12 bits, q after sp, and the last field e603 takes bits 0 to 4. Its
+    // bits 9 to 12, which are always 1, do not enter the signature.
     #[test]
     fn pack_places() {
         let u = UCycle {
             upc: 0o7777,
             sp: 0o5,
-            e603: 0b1_1110_0000_0001,
+            e603: 0b1_1110_0001_0101,
             ..UCycle::default()
         };
         let p = pack(&u);
@@ -119,7 +120,10 @@ mod tests {
         let mut want = [0u8; SIG_BYTES];
         want[0] = 0xFF;
         want[1] = 0x5F;
-        want[at as usize / 8] |= 1 << (at % 8);
+        for b in [0, 2, 4] {
+            let at = at + b;
+            want[at as usize / 8] |= 1 << (at % 8);
+        }
         assert_eq!(p, want);
         // A step changes the signature.
         assert_ne!(next(0, &u), 0);

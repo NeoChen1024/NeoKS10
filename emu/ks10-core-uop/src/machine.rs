@@ -3504,12 +3504,52 @@ mod tests {
         }
     }
 
+    // A word in which DP depends on D and the DBus takes SCAD of DP, and
+    // which loads SC and FE (decision 30): ADD of D and A, DBUS/DBM,
+    // DBM/BYTES, SCAD/A, SCADA/BYTE5, LOADSC, LOADFE. The DBus takes SCAD
+    // of Y with D = 0; SC and FE take SCAD of the DP of the word, Y with
+    // D equal to the DBus.
+    #[test]
+    fn sc_and_fe_take_scad_of_the_dp_of_a_word_that_depends_on_d() {
+        let w = plain(1)
+            .with(u::AD, 0o05)
+            .with(u::RSRC, 5)
+            .with(u::DEST, 1)
+            .with(u::A, 1)
+            .with(u::B, 2)
+            .with(u::DBUS, 3)
+            .with(u::DBM, 1)
+            .with(u::SCAD, 7)
+            .with(u::SCADA, 7)
+            .with(u::LOADSC, 1)
+            .with(u::LOADFE, 1);
+        for fill in [W40::ZERO, W40::ONES] {
+            let mut m = machine_of(&[w], fill);
+            // A has DP 34 set. # 05 is 0 and SC is 0, so SCAD bits 00, 08
+            // and 09 are 0.
+            m.alu.reg[1] = alu::d_input(W36::wrap(0o2));
+            m.sc = 0;
+            m.step().unwrap();
+            // Y with D = 0 is A. SCADA BYTE5 puts DP 28-34 in SCAD 01-07:
+            // SCAD is 004. DBM BYTES repeats SCAD 01-07 in each 7-bit
+            // byte, with DP 35 (0) in bit 35: the DBus has bits 06, 13, 20,
+            // 27 and 34 set, 004020 100402.
+            let dbus = 0o004020_100402;
+            // DP of the word is D + A: 004020 100404. Its bits 28-34 are
+            // 0000010, so SCAD is 010.
+            assert_eq!(m.log.dp, W36::wrap(dbus + 2));
+            assert_eq!(m.alu.reg[2], alu::d_input(W36::wrap(dbus + 2)));
+            assert_eq!((m.sc, m.fe), (0o010, 0o010));
+        }
+    }
+
     // The word of the macro []_FE (ks10.47:1637: AD/D, DEST/AD*.5,
     // DBUS/DBM, DBM/DP, SCAD/A+B, SCADA/S#, S#/0, SCADB/FE, BYTE/BYTE5) in
     // the ITS microcode. DP is D, so DP and the DBus form a loop outside
     // byte 5. DP before the clock is Y with D = 0, which is 0 there
     // (decision 30): the DBus is FE 01-07 in bits 28-34 and 0 in the
-    // other bits, and B takes half of it.
+    // other bits, and B takes half of it. The value of the step R1 model
+    // was the same: the test checks that it did not change.
     #[test]
     fn the_byte_insertion_of_fe_leaves_the_other_bits_zero() {
         let at = crate::ucode::CRAM

@@ -511,6 +511,13 @@ of the long form (`dp_q`, `scad_q`) to ones. The D input takes the
 register only in a word of the long form, and the register loads in
 that word before the read.
 
+`ks10_sig` and `ks10_sys` have no row. Their changed lines (the E603
+bits 1 to 4 in the trace entry and the signature, the port of E603)
+have no operator to mutate: `tb/mutate.py` finds 0 candidates with
+`--match e603` **[measured]** 2026-11-30. The E603 compare of the
+lockstep of `ks10-pl` checks bits 0 to 4 (its unit test changes each
+bit), and `make cosim-sys` compares the trace entries.
+
 **Timing** **[measured]** 2026-11-30. Method: `make synth-ks10` with
 `KS10_SYNTH_CLOCKS` 3, Vivado 2025.2.1, `xc7z020clg400-1`, routed, the
 RTL of commit 14153bf. The builds ran before the commit, so `BUILD` is
@@ -528,6 +535,13 @@ RTL of commit 14153bf. The builds ran before the commit, so `BUILD` is
 - No path of the 20 worst is a multicycle path of the core. The timing
   exceptions are only those of decision 13.
 - The builds with 2 clocks did not run in this step.
+- A second run after the review fixes, with the same RTL and `BUILD`
+  267c9f3f: setup slack +1.096 ns (fill 0) and +0.631 ns (fill
+  `a5a5a5a5a5`), hold slack +0.036 ns and +0.034 ns, 5490 and 5338
+  LUTs (1636 as memory), 1398 and 1399 registers, 28.5 block RAM tiles.
+  The worst paths start at the same registers. The set of the sequencer
+  counts has 129 cells in both builds, as before the removal of the
+  filter term of the old tick counter from `fpga/ks10/build.tcl`.
 
 **Workload and Part A again** **[measured]** 2026-11-30. On the model
 without the cache of the KS10, the ITS boot has 1.43 and 1.39 main
@@ -538,5 +552,31 @@ microcycle after the start. `make mem-trace` gives 26 891 139 reads, and
 0.56 % misses for the PL cache of decision 11, about the same number of
 misses as with the cache of the KS10 ([`mem-path-experiment.md`](mem-path-experiment.md),
 A1). The estimate of "Speed" stays.
+
+**The fixes after the review** **[measured]** 2026-11-30, on the head
+of the step:
+
+- The class "DP depends on D" of `cram::warnings` takes SCADB only for
+  SCAD 1 to 5. SCAD 0 (A*2), 6 (A-1) and 7 (A) do not read SCADB
+  (`Machine::scad`). Before the fix, a word with SCAD 7, SCADA # and
+  SCADB SHIFT gave a false warning; the extended unit test failed on
+  it. The check still gives no warning for ITS 262, V117, V123 and V130.
+- A new unit test of the model has a word in which DP depends on D,
+  the DBus takes SCAD of DP (DBM 1), and SC and FE load. It fails on
+  the model of step R1, which stops with "SCAD needs DP, which depends
+  on the DBus". A mutant that loads SC from SCAD of Y with D = 0 fails
+  it too.
+- The unit test of the signature now sets E603 bits 2 and 4. It fails
+  if the width of the field in the signature goes back to 1 bit.
+- The commit of the core did not run `make microcode`, `make diag`,
+  `make its-boot` or `make csl`. On the head of the step, `make -j
+  verify` with the disk passes: 408 Rust tests in `make check`, 0
+  failed, no SKIPPED;
+  SIMH 1935 and KLH10 2001 cases with 0 differences; the ITS boot and
+  its replays; `IN OPERATION` after 11 022 654 instructions on the
+  model; DSXLA under SMMAG with 17 494 651 instructions. `make csl` with
+  the disk passes, with no SKIPPED. `make cosim` passes again: the
+  directed cases 16 of 16 in each of the 8 builds, the random words
+  with 0 differences, and `make cosim-sys-quick`.
 
 Not done in this step: a run on the board, the builds with 2 clocks.

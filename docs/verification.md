@@ -358,8 +358,8 @@ PENDING: it is neither a pass nor a failure.
   base counts instructions. **[measured]** 2026-11-28, with the cache in
   the model: under SUBSM with the switches 000100, the model fails the
   first cache test, "PHYSICAL EXEC CACHE CHECK, CACHE HITS WHEN MISSES
-  EXPECTED". Without the cache, `SMMAG` stops at the same message
-  **[measured]** 2026-11-30 (`tests/dsxla.rs`).
+  EXPECTED". This run on the ITS microcode has not run again since the
+  model lost its cache (step R2a).
 
 ### DEC diagnostics on the DEC microcode
 
@@ -479,10 +479,10 @@ from the files of `ks_diag_gs.tap.bz2`:
   the tape, with the switch "halt on error" (`SMMAG.TXT`, 3.3). `SMMAG`
   loads `SUBSM`, then each program of the list in order, from DSKAA to
   DSKEA, with no error message, in 17494651 instructions in total.
-  DSKEB fails its first cache test, "CACHE HITS WHEN MISSES EXPECTED",
-  as in [DEC diagnostics on the model](#dec-diagnostics-on-the-model):
-  the model has no cache, and the time base counts instructions. `SMMAG`
-  halts.
+  DSKEB fails its first cache test, "CACHE HITS WHEN MISSES EXPECTED":
+  the time base counts instructions. `SMMAG` halts. **[measured]**
+  2026-11-30, the model without the cache of step R2a: the same
+  instruction count, and the same stop of DSKEB (`tests/dsxla.rs`).
 - A test of the test: without the check of the user bit of a page table
   entry (`page_fails`), the microcode did no instruction for 10 million
   microcycles in DSKEA, and the test failed. The test stops a run after

@@ -6,9 +6,8 @@
 # The list has the state that each processor of this project has at an
 # instruction boundary, with the meaning that the ITS microcode gives it.
 # It has no state of one implementation: not the page table of the pager,
-# not the cache directory, not a register of the data path that the
-# microcode does not keep between instructions (docs/checkpoint.md,
-# "Contents").
+# not a register of the data path that the microcode does not keep
+# between instructions (docs/checkpoint.md, "Contents").
 #
 # field:
 #   name    lower case, digits and "_"

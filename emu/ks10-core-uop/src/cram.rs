@@ -513,7 +513,8 @@ fn dp_of_d(w: Microword) -> (bool, bool) {
 }
 
 /// The halves of DP that SCAD takes through SCADA and SCADB (M8621-0-DPM3
-/// rev B; `Machine::scad`).
+/// rev B; `Machine::scad`). SCAD 0 (A*2), 6 (A-1) and 7 (A) do not take
+/// SCADB.
 fn scad_dp(w: Microword) -> (bool, bool) {
     let a = match w.get(u::SCADA) {
         // PTR44: DP 06. BYTE1, BYTE2: DP 00–13. BYTE3: DP 14–20.
@@ -523,11 +524,12 @@ fn scad_dp(w: Microword) -> (bool, bool) {
         6 | 7 => (false, true),
         _ => (false, false),
     };
-    let b = match w.get(u::SCADB) {
+    let b = match (w.get(u::SCAD), w.get(u::SCADB)) {
+        (0 | 6 | 7, _) => (false, false),
         // EXP: DP 00–08. SIZE: DP 06–11.
-        1 | 3 => (true, false),
+        (_, 1 | 3) => (true, false),
         // SHIFT: DP 18, 28–35.
-        2 => (false, true),
+        (_, 2) => (false, true),
         _ => (false, false),
     };
     (a.0 || b.0, a.1 || b.1)
@@ -679,8 +681,21 @@ mod tests {
         // in the class, SCAD of DP is (SCADB SHIFT: DP 18, 28-35).
         let byte = add.with(u::DBUS, 3).with(u::DBM, 3).with(u::SPEC, 5);
         assert_eq!(class(byte), []);
-        assert_eq!(class(byte.with(u::SCADB, 2)), [C::DpOfD]);
+        assert_eq!(class(byte.with(u::SCADB, 2).with(u::SCAD, 4)), [C::DpOfD]);
         assert_eq!(class(byte.with(u::SPEC, 0)), [C::DpOfD]);
+        // SCAD 0 (A*2), 6 (A-1) and 7 (A) do not take SCADB: with SCADA #
+        // (1), SCAD of DBM 0 does not depend on DP.
+        let scad = add.with(u::DBUS, 3).with(u::DBM, 0).with(u::SCADA, 1);
+        assert_eq!(class(scad.with(u::SCADB, 2).with(u::SCAD, 4)), [C::DpOfD]);
+        for f in [0, 6, 7] {
+            for b in [1, 2, 3] {
+                assert_eq!(
+                    class(scad.with(u::SCADB, b).with(u::SCAD, f)),
+                    [],
+                    "SCAD {f} SCADB {b}"
+                );
+            }
+        }
         // RAMADR 7 and SPEC/FLAGS with a DBM other than 7 (decision 31).
         assert_eq!(class(base.with(u::RAMADR, 7).with(u::DBM, 7)), []);
         assert_eq!(
