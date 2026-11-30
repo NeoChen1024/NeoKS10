@@ -65,11 +65,13 @@ This project reads it as a reference only
   times with `--stats`: the boot of `make its-boot`, a login, and the
   assembly of STINK with MIDAS. The number of instructions is the same
   in each run, so the rates compare.
-  **[measured]** 2026-11-29, x86-64 host, commit f550099 with
-  `MIPS_CPU`: the soft core did 23384751 instructions at 27.65 to
-  27.93 MIPS, and the model did 23748816 instructions at 0.88 to 0.95
-  MIPS, in three runs each. The two processors do not run in step, so
-  their counts differ.
+  **[measured]** 2026-12-01, x86-64 host, the tree of commit 9b98f04
+  (step R2b): the soft core did 23384751 instructions at 25.90 to
+  26.42 MIPS, and the model, at 40 ns for each microcycle, did 23975785
+  instructions at 1.21 to 1.22 MIPS, in three runs each. The two
+  processors do not run in step, so their counts differ.
+  [`pl-core-results.md`](pl-core-results.md), "Step R2b", gives the
+  rates before that step.
 
   A comparison with SIMH `pdp10-ks` **[measured]** 2026-11-28, x86-64
   host: SIMH at the commit of `oracle/sims.pin`, `neoks10` after commit
@@ -402,9 +404,12 @@ time base of [`time.md`](time.md) at 40 ns for each microcycle:
 
 All 23 programs pass on the three microcodes. V117 and V123 give the
 same count for each program, within 6 instructions: a 1 ms tick in an
-instruction depends on its microcycles. The counts of the programs that
-print grew by about 5.4 million against the time base in instructions
-("DEC diagnostics on the model"). Tests of the test, 2026-11-29:
+instruction depends on its microcycles. Against the time base in
+instructions, the counts of DSKAI to DSKAM and DSKCA to DSKCG grew by
+5.4 to 5.6 million, and those of DSKBA, DSKEA and DSKEC by 1.5 to 1.7
+million. DSKAH counts one instruction less. A probable cause is the
+CTY output delay, as on the ITS microcode **[estimate]** ("DEC
+diagnostics on the model"). Tests of the test, 2026-11-29:
 
 - Without the page fail of a write test to a page that is not writable
   (`Machine::page_fails`, DPM6 E41), DSKEC printed an error message on
@@ -435,9 +440,9 @@ DSKDA, the processor and memory reliability test, is not in SMCPU.CMD.
   enables its interrupt, and expects the next tick in a BLT of 2001
   (octal) words (`DSKDAM.MAC`, `BLTTST`).
 - With the time base of [`time.md`](time.md), the tick comes in the
-  microcycle of the carry. With all switches 0, DSKDA fails at 159 ns or
-  less for each microcycle and passes at 160 ns or more
-  **[measured]** 2026-11-30 ([`time.md`](time.md), "DSKDA"). The run
+  microcycle of the carry. With all switches 0, DSKDA fails at 40, 150,
+  155 and 159 ns for each microcycle, and passes at 160 to 170 ns and at
+  250 ns **[measured]** 2026-11-30 ([`time.md`](time.md), "DSKDA"). The run
   at 250 ns (`END PASS 1.` after 124576503 instructions) is the
   regression test of the time base in microcycles,
   `dskda_all_switches_0_at_250_ns`. A changed copy of the model that
@@ -461,7 +466,7 @@ unit 0 and an empty scratch tape on transport 0 **[measured]**
 
 | Program | Function (its title) | State |
 |---|---|---|
-| DSKDA | CPU and memory reliability | Passes with `INHBLT` at 40 ns, and with all switches 0 at 160 ns or more ([DEC diagnostics on the DEC microcode](#dec-diagnostics-on-the-dec-microcode)); `tests/diag.rs` |
+| DSKDA | CPU and memory reliability | Passes with `INHBLT` at 40 ns, and with all switches 0 at 160 to 170 ns and at 250 ns ([DEC diagnostics on the DEC microcode](#dec-diagnostics-on-the-dec-microcode)); `tests/diag.rs` |
 | DSMMB | BLT and floating 1-0 memory exerciser | `END PASS 1.` after 76311075 instructions (2026-11-30, 40 ns), no error; `tests/diag.rs` |
 | DSMMC | Fast AC diagnostic | `END PASS 1.` after 10425949 instructions (2026-11-30, 40 ns), no error; `tests/diag.rs` |
 | DSMMA | 1024K memory diagnostic | No pass and no output after 300 million instructions: a loop in AC 6 to 13 writes memory with a step of 4000 |
@@ -505,10 +510,13 @@ from the files of `ks_diag_gs.tap.bz2`:
   the tape, with the switch "halt on error" (`SMMAG.TXT`, 3.3). `SMMAG`
   loads `SUBSM`, then each program of the list in order, from DSKAA to
   DSKEA, with no error message, in 17494651 instructions in total.
-  DSKEB fails its first cache test, "CACHE HITS WHEN MISSES EXPECTED":
-  the time base counts instructions. `SMMAG` halts. **[measured]**
-  2026-11-30, the model without the cache of step R2a: the same
-  instruction count, and the same stop of DSKEB (`tests/dsxla.rs`).
+  DSKEB fails its first cache test, "CACHE HITS WHEN MISSES EXPECTED".
+  `SMMAG` halts. **[measured]** 2026-11-30, the model without the cache
+  of step R2a: the same instruction count, and the same stop of DSKEB
+  (`tests/dsxla.rs`).
+- **[measured]** 2026-11-30, the time base of step R2b at 40 ns for
+  each microcycle: the same programs pass, and DSKEB stops in the same
+  way, after 21251827 instructions in total (`tests/dsxla.rs`).
 - A test of the test: without the check of the user bit of a page table
   entry (`page_fails`), the microcode did no instruction for 10 million
   microcycles in DSKEA, and the test failed. The test stops a run after

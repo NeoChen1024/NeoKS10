@@ -1,14 +1,15 @@
 # Global time
 
-State (2026-11-30): decided. The section "Points decided" lists the
-design decisions of 2026-11-30. Step R2b builds the design in the
-microcode-level model, `ks10-machine`, `neoks10`, `ks10-csl` and the core
-in the PL ([`pl-core.md`](pl-core.md), "Plan", and decision 36). The
-model, `ks10-machine`, its C interface, the checkpoint, `neoks10` and
-`ks10-csl` have it (2026-12-01; the settings are in
-[`emulator.md`](emulator.md), "Time"). For the core in the PL, the
-present design is in decision 7 of [`pl-core.md`](pl-core.md), until
-step R2b ends.
+State (2026-12-01): built in step R2b. The microcode-level model,
+`ks10-machine`, its C interface, the checkpoint, `neoks10` and
+`ks10-csl` have the time base. The core in the PL has its counters and
+agrees with the model at each microcycle in the co-simulation
+([`pl-core.md`](pl-core.md), decision 36;
+[`pl-core-results.md`](pl-core-results.md), "Step R2b"). The registers
+of the PS for the time base come in step R2f. Until then, the system of
+the core runs in device time at 40 ns. [`emulator.md`](emulator.md),
+"Time", gives the settings. The section "Points decided" lists the
+design decisions of 2026-11-30.
 
 This document gives one time base for the whole machine: a 64-bit count
 of nanoseconds, and the MSEC counter of the KS10 with its 1 ms tick. The
@@ -16,7 +17,8 @@ processor, the 8080 console and the devices read them.
 
 ## The problem
 
-The design replaces a time base in instructions. It had these problems:
+Before step R2b, the time base of the models was the instruction count.
+It had these problems:
 
 - The virtual time was the instruction count, at a rate
   (`INSTRUCTIONS_PER_MS`, `--mips`). The devices ran and the 1 ms clock
@@ -96,7 +98,7 @@ Examples:
   that ran. The model and the core in the PL count the same
   microcycles with the same integer arithmetic, so they get the same
   values at each microcycle. A record of a run on the PL thus replays on
-  the model, as today.
+  the model.
 - `ucycle_ns` is a setting: a fraction Q + R/D of nanoseconds with D of
   at most 65 535, from 1/65 535 ns to 999 024 ns. The default is 40. In
   the fast pass of the 415 single-instruction cases on the board, the
@@ -109,7 +111,8 @@ Examples:
 - In the PL, the clocks of a microcycle (`CYCLE_CLOCKS`, decision 13 of
   [`pl-core.md`](pl-core.md)) and `ucycle_ns` do not depend on each
   other. In device time, `--pace realtime` holds the core at this time
-  with `DEADLINE`. In wall clock, the guest sees the speed of the core.
+  with `DEADLINE` (step R2e). In wall clock, the guest sees the speed of
+  the core.
 
 ### Who reads the counters
 
@@ -119,35 +122,58 @@ Examples:
   ([`data-path.md`](data-path.md), "1 ms timer"). A tick in a word with
   `SPEC/CLRCLK` thus stays pending. The tick does not wait for an
   instruction boundary, so a tick can come inside a BLT.
-- **DBM input 2** reads bits 24–33 of the MSEC counter.
+- **DBM input 2** reads bits 24–33 of the MSEC counter. In the core it
+  reads a copy of these bits that loads at the end of each microcycle.
+  In device time the copy equals the counter. In wall clock it does not
+  change inside a microcycle, so the paths from it keep the clocks of a
+  microcycle ([`pl-core.md`](pl-core.md), decisions 13 and 36).
 - **The devices and the 8080** keep their place in the program: they run
   at the instruction boundary (`SPEC/NICOND`). Each device event has a
   time in nanoseconds, and runs at the first boundary at or after that
   time. So a DMA or an interrupt of a device does not come inside an
-  instruction, as today.
+  instruction.
 - **The deadline** of the PL (`DEADLINE`) is in nanoseconds of
   `time_ns`.
 
 ### DSKDA
 
-With ticks inside instructions, DSKDA gets its tick inside the BLT only
-if the BLT takes longer than a tick. The BLT takes 6166 microcycles. With
-the tick of 999.024 µs of the model, DSKDA with all switches 0 on V117
-failed at 40, 150, 155 and 159 ns for each microcycle ("INTERRUPT DID
-NOT OCCUR DURING BLT"), and passed at 160, 161, 162, 163, 165, 170 and
-250 ns **[measured]** (2026-11-30, `emu/ks10-core-uop/tests/diag.rs`,
-`dskda_limit_of_ucycle_ns`). The default of 40 ns is below the limit,
-so the runs with the default keep INHBLT, and a run of DSKDA with all
-switches 0 at 250 ns is a regression test (`dskda_all_switches_0_at_250_ns`).
-It is a test of the time base in microcycles. The model with the time
-base in instructions fails it. A changed copy of the model that counts
-microcycles but holds each tick until the `NICOND` word passes it
-**[measured]** 2026-11-30 (`END PASS 1.` after 124 287 341
-instructions). The tick inside an instruction thus has its own tests:
-the unit tests `the_carry_of_the_msec_counter_is_the_tick` and
-`a_tick_in_a_clrclk_word_stays_pending` of `ks10-core-uop`, and the
-tests of the tick in the record of the C interface, fail with that copy
-**[measured]** 2026-11-30.
+DSKDA waits for a tick of the 1 ms clock, enables its interrupt, and
+expects the next tick inside a BLT of 2001 (octal) words
+([`verification.md`](verification.md), "DEC diagnostics on the DEC
+microcode"). The BLT takes 6166 microcycles. The next tick comes inside
+the BLT only if the BLT ends more than 999 024 ns after the first tick.
+So the test passes only above a limit of `ucycle_ns`.
+
+**[measured]** 2026-11-30, DSKDA on V117 with all switches 0, one run
+for each value (`emu/ks10-core-uop/tests/diag.rs`,
+`dskda_limit_of_ucycle_ns`):
+
+| `ucycle_ns` | Result |
+|---|---|
+| 40, 150, 155 and 159 ns | Fails: "INTERRUPT DID NOT OCCUR DURING BLT" |
+| 160, 161, 162, 163, 165 and 170 ns | Passes: `END PASS 1.` after 122 407 366 to 122 622 078 instructions |
+| 250 ns | Passes: `END PASS 1.` after 124 576 503 instructions |
+
+- The limit is between 159 ns and 160 ns. If the BLT alone had to last
+  one tick, the limit would be 999 024 ns / 6166 = 162.0 ns. The
+  measured limit is lower, so the instructions between the first tick
+  and the BLT also count **[estimate]** (basis: the two numbers).
+- The default of 40 ns is below the limit. So the default runs of DSKDA
+  keep the switch INHBLT, and the run at 250 ns is a regression test
+  (`dskda_all_switches_0_at_250_ns`). The model with the time base in
+  instructions fails it **[measured]** 2026-11-30.
+- That run is a test of the time base in microcycles, not of the tick
+  inside an instruction. A changed copy of the model that counts
+  microcycles but holds each tick until the `NICOND` word also passes
+  it (`END PASS 1.` after 124 287 341 instructions) **[measured]**
+  2026-11-30. Why that copy passes is not examined.
+- The tick inside an instruction has its own tests, and they fail with
+  that copy **[measured]** 2026-11-30: the unit tests
+  `the_carry_of_the_msec_counter_is_the_tick` and
+  `a_tick_in_a_clrclk_word_stays_pending` of `ks10-core-uop`, and the
+  tests of the tick in the record of the C interface. In the core, the
+  directed cases of `tb_ks10` test it
+  ([`pl-core-results.md`](pl-core-results.md), "Step R2b").
 
 DSKEC also meets the new tick: at 40 ns it reaches the path of the tick
 in a page fail (`SKIP/-1 MS`, `PFTICK`, `CLRCLK`, `TOCK`) **[measured]**
@@ -156,19 +182,25 @@ microcycles at `PFTICK` on V117, V123 and V130).
 
 ### Units of the constants
 
-- `INSTRUCTIONS_PER_MS`, `--mips`, `[machine] instructions_per_ms` and
-  the field `rate` of the record: replaced by `ucycle_ns` for the
-  microcode-level model and the core in the PL. `ks10-core-soft` keeps
-  `--mips` and `instructions_per_ms` as its rate ("The software
-  processor").
+- The microcode-level model takes `ucycle_ns` (`run --ucycle-ns`,
+  `[machine] ucycle_ns`, the input `ucycle_ns` of the record).
+  `ks10-core-soft` keeps its rate: `INSTRUCTIONS_PER_MS`, `--mips`,
+  `[machine] instructions_per_ms` and the input `rate` of the record
+  ("The software processor").
 - The delays of `ks10-machine` are in nanoseconds: the output and input
   gaps of the CTY (`OUTPUT_DELAY`, `INPUT_GAP`), the timing of the RH11,
   the TM03, the DZ11, the CH11 and the IMP. Their values are the
-  estimates of today, at 1000 ns for each instruction.
-- `Machine::now`, `last_tick`, `per_ms` and `Io::deadline` of the model.
-- In the PL: `TIME`, `DEADLINE`, `TICK_MODE`, the MSEC counter and the
-  increments of the register block (`spec/regmap.toml`). `PER_MS`,
-  `LAST_TICK` and `UCYCLE_NS` of the plan go away.
+  estimates of the time base in instructions, at 1000 ns for each
+  instruction ([`unknowns.md`](unknowns.md)).
+- `Machine::now` of the model and the deadlines of the devices are
+  nanoseconds of `time_ns`. The model has no rate and no register of the
+  last tick.
+- The core in the PL has the counters in `ks10_time.sv`, with the
+  increments Q, R, D, A, B and M as inputs, and `TICK_MODE` 1 (device
+  time), 2 (wall clock), and 0 or 3 (off) ([`pl-core.md`](pl-core.md),
+  decision 36). Step R2f adds `TIME`, `TICK_MODE`, the MSEC counter and
+  the increments to the register block (`spec/regmap.toml`), and step
+  R2e adds `DEADLINE`.
 
 ### Records and checkpoints
 

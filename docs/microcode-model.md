@@ -1,10 +1,12 @@
 # Microcode-level model
 
-State (2026-11-30): built. On the ITS microcode, the model boots ITS to
+State (2026-12-01): built. On the ITS microcode, the model boots ITS to
 a login. On the DEC microcode, it boots TOPS-10 7.04 to "Why reload:".
 It runs the DEC diagnostics on both ([`verification.md`](verification.md),
 "Diagnostics"). Since step R2a, the model and the first core have no
-cache of the KS10 ([`pl-core.md`](pl-core.md), decision 29).
+cache of the KS10 ([`pl-core.md`](pl-core.md), decision 29). Since step
+R2b, the model counts device time in microcycles, and the 1 ms tick is
+the carry of the MSEC counter ("The time base"; [`time.md`](time.md)).
 
 `emu/ks10-core-uop` is a model of the KS10 at the level of the microcode. A
 model of the data path runs the microcode that the ITS build assembles.
@@ -273,8 +275,10 @@ model **[measured]** (2026-11-29):
   `SYSTEM.EXE` from the save set of the tape. In BOOT, a controller
   switch selects the tape (BOOT.MAC of the TOPS-10 tools of 1988,
   `CMDSWU`); `MTA0:` names a disk structure.
-- The monitor prints `KS10 07-Oct-88` and `Why reload:` after 687836
-  instructions in total. `neoks10` gives the same count.
+- The monitor prints `KS10 07-Oct-88` and `Why reload:` after 982175
+  instructions in total, at 40 ns for each microcycle **[measured]**
+  2026-11-30. With the time base in instructions, the count was 687836,
+  and `neoks10` gave the same count (2026-11-29).
 - The monitor sends each character with even parity in bit 7. A test
   compares the CTY text without bit 7, as `expect` of `neoks10` does.
 - In `neoks10`, the monitor went on: the date and the time, then
@@ -704,18 +708,28 @@ state as it is, the passes at once give the state of `step`.
   up to 2^20.
 - Not with the CSL model, the trace, or a stop of the operator.
 
-The result is the run of `step` alone, at each instruction count
-**[measured]** 2026-11-29:
+The result is the run of `step` alone, at each instruction count:
 
 - `tests/loop_idle.rs`: a wait loop, and a loop with `PUSHJ` and
   `POPJ` that writes the same word in each pass, go at once; two loops
   that count go one by one. Each run equals the run of `step` in the
-  counts, the ACs, the record and the memory.
+  counts, the ACs, the record and the memory **[measured]** 2026-11-29.
 - `tests/tops10_tape.rs`: the TOPS-10 7.04 monitor to the question
-  after "Why reload:", at 100 instructions for each ms, 8 million
-  instructions: 4773916 at once, 3.53 s against 7.16 s. The counts,
-  the registers, the record, all memory and the CTY output agree with
-  the run of `step`.
+  after "Why reload:", at 2000 ns for each microcycle, 8 million
+  instructions: 1537073 at once, 4.59 s against 4.99 s **[measured]**
+  2026-12-01. The counts, the registers, the record, all memory, the
+  time base and the CTY output agree with the run of `step`.
+- The passes at once of the ITS idle loop stop at each 1 ms tick
+  (each 999 024 ns) and at each poll of the DZ11 (each 1 000 000 ns).
+  With the time base in instructions, the two came at the same
+  instruction. In the workload of `make mips`, the passes at once
+  stopped 244 187 times, against 121 271 times with the time base in
+  instructions **[measured]** 2026-11-30 (a program outside the
+  repository that runs the workload with `step_idle` and counts)
+  ([`pl-core-results.md`](pl-core-results.md), "Step R2b").
+
+**[measured]** 2026-11-29, with the time base in instructions:
+
 - `neoks10` with the default rate: the wait of the monitor for an
   answer to "Why reload:" (61938173 instructions) took 60.95 s without
   this function and 3.39 s with it; 58731846 instructions went at once.
@@ -849,6 +863,12 @@ differs does not compile.
   memory). `ks10_uop_take_record` gives the instruction record of the
   last step, and `ks10_uop_device_writes` the words of the device
   writes. The model keeps the log in `Machine::log` (`CycleLog`).
+- `ks10_uop_set_ucycle_ns` sets `ucycle_ns` as Q + R/D ns, and
+  `ks10_uop_set_time` sets `time_ns`, the MSEC counter and their
+  remainders. Each refuses a value outside the range of
+  [`time.md`](time.md) with `KS10_BAD_ARG`. The microcycle record has
+  the four counters after the microcycle and the bit `tick`: the MSEC
+  counter carried at the end of the microcycle.
 - A stop of the model gives `KS10_STOP`, and `ks10_uop_stop_text` gives
   its reason. A NULL pointer gives `KS10_NULL`. A panic does not cross
   the interface: it gives `KS10_PANIC`.
@@ -945,9 +965,18 @@ the make targets that run them.
   corrected and sets APR flag 29; a write makes the word correct; the
   force check bits apply to the writes of the program. Expected values:
   the microcode, KSDEFS and the manual ([`memory-word.md`](memory-word.md)).
-- `time.rs`: RDTIME at 30000 instructions for each millisecond, a rate
-  other than the default. Expected value: after half a millisecond, the
-  MSEC counter is 2048, half of the 2^12 units ("Device time").
+- `time.rs`: RDTIME with the MSEC counter at 1237 (octal) and the
+  shortest `ucycle_ns` (1/65 535 ns), so that the counter does not
+  change in the run. Expected value: the low word 1234, because DBM
+  input 2 does not take the two low bits of the counter
+  ([`data-path.md`](data-path.md), "DBus and DBM"; inout, `RDTIME`).
+- Unit tests of the time base in `ks10-machine` (`time.rs`): the
+  examples of [`time.md`](time.md), the limits of a setting, the same
+  time in both increments for random settings, no drift against exact
+  fractions over 3 million events, a tick each 999 024 ns at 40 ns,
+  `RDTIME` that never goes back, and n events at once against n single
+  events. Expected values: fractions that the tests compute with 128-bit
+  integers.
 - `trace.rs`: the trace of the main memory cycles
   ([`mem-path-experiment.md`](mem-path-experiment.md), "Part A"). A
   program reads a word, writes a word and loops, and the 8080 writes
@@ -960,7 +989,12 @@ the make targets that run them.
   words (a write, a cycle with READ and WRITE, and RPW CYCLE); the page
   fail dispatch gives the codes of `PFD`, and the byte dispatch the codes
   of `LDB1`; a read with CACHE EN goes to main memory; a device read of
-  corrected data is in the log. Unit tests in `alu.rs` compare the
+  corrected data is in the log. The tick sets E1 at the end of the
+  microcycle in which the MSEC counter carries
+  (`the_carry_of_the_msec_counter_is_the_tick`), a tick in a
+  `SPEC/CLRCLK` word stays pending
+  (`a_tick_in_a_clrclk_word_stays_pending`), and `idle` runs the clock
+  and the devices but no instruction. Unit tests in `alu.rs` compare the
   carry chain with the chain slice by slice.
 
 ### Single instructions

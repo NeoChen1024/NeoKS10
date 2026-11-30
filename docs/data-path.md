@@ -321,8 +321,12 @@ The inputs in detail **[manual]** (MP00540):
   24–33, and bits 34–35 are 0 (DPM2 E165, E188). The MSEC counter (DPMC
   E181, E189, E180) counts 4.1 MHz in 12 bits and wraps about each
   millisecond, as the 2^12 units of `TOCK`. Its two low bits do not reach
-  DBM, so RDTIME reads them as 0. The model counts it on the time base
-  of the devices ([`microcode-model.md`](microcode-model.md), "Device time").
+  DBM, so RDTIME reads them as 0. The model and the core count it as
+  the MSEC counter of the time base, and its carry is the 1 ms tick
+  ([`time.md`](time.md); [`microcode-model.md`](microcode-model.md),
+  "Device time"). In the core, DBM reads a copy of bits 24–33 that
+  loads at the end of each microcycle ([`pl-core.md`](pl-core.md),
+  decision 36).
 - **DBM input 5** (VMA; M8621-0-DPM1 and DPM2 rev B). The left half has
   00 VMA USER, 02 FETCH, 03 MEM READ, 04 MEM WR-TEST, 05 MEM WRITE, 07
   CACHE INH, 08 PHYSICAL, 09 PREVIOUS, 10 VMA I/O, 11 WRU, 12 VECTOR, 13
@@ -660,3 +664,10 @@ From M8620-0-DPEB rev B **[manual]**:
 From M8621-0-DPMC rev D **[manual]**. At each 1 ms step of the counter,
 E1 takes CSL4 1 MSEC EN. `SPEC/CLRCLK` clears E1 after the clock,
 through E3 R2. E3 R3 copies E1 at each clock and gives DPMC 1 MSEC.
+
+The model and the core take the carry out of the 12 bits of the MSEC
+counter as the 1 ms step. E1 takes 1 MSEC EN at the end of the
+microcycle of the carry, after the copy E3 ← E1 and after `CLR 1 MSEC`
+([`pl-core.md`](pl-core.md), decision 36). The timer clocks E1, not the
+DPE/M clock, so the step also sets E1 in a page fail and in a `MULTI
+SHIFT` word with FE SIGN 0, in which E3 holds (decision 32).

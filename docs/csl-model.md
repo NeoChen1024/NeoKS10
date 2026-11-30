@@ -265,7 +265,10 @@ checks.
     load (`dskdmp`, `READ`) **[its]**.
   - The 8080 program passes the input to the disk program. ITS prints
     `IN OPERATION` after 101910387 states (62.2 s) and 12000354
-    instructions.
+    instructions, with the time base in instructions. With the time base
+    of [`time.md`](time.md) at 40 ns for each microcycle, it prints
+    `IN OPERATION` after 118762261 states (72.5 s) and 16492419
+    instructions **[measured]** 2026-12-01.
   - The text equals the text of the high-level console, except for the
     place of the bell before `IN OPERATION`. ITS sends ^G without a
     cursor motion (`ts3tty`, `TYOBEL`) **[its]**. The place changes with

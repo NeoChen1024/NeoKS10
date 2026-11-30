@@ -580,3 +580,250 @@ of the step:
   with 0 differences, and `make cosim-sys-quick`.
 
 Not done in this step: a run on the board, the builds with 2 clocks.
+
+## Step R2b
+
+Step R2b builds the time base of decision 36 ([`time.md`](time.md)) in
+the model, the emulator and the core. Three commits:
+
+- f6aeeef, the model and `ks10-machine`. `ks10_machine::time` is the
+  one implementation of `time_ns` and the MSEC counter with their
+  remainders. Each microcycle of the model is one event of `ucycle_ns`
+  (default 40 ns). The carry of the MSEC counter sets E1 at the end of
+  the microcycle, after the copy and `CLR 1 MSEC`. DBM input 2 reads
+  the counter. The model loses its rate and its register of the last
+  tick. The idle passes and the loops at once stop before the
+  microcycle of a tick or of a device event. The device delays are in
+  nanoseconds. `ks10-core-soft` counts 1000 ns for each instruction and
+  keeps its rate and its ticks. The C interface gets
+  `ks10_uop_set_ucycle_ns`, `ks10_uop_set_time` and the counters and the
+  tick in `ks10_ucycle`, and loses `ks10_uop_millisecond`. The
+  checkpoint has the time base (format 3).
+- 9b98f04, `neoks10`, `ks10-csl` and the checkpoints of the model.
+  `run --ucycle-ns` and `[machine] ucycle_ns` set the model, and each
+  processor refuses the setting of the other. A record of the model has
+  the input `ucycle_ns`; a replay refuses a record without it. The
+  checkpoint of the model has its page table and the copy of the 1 ms
+  flag ([`checkpoint.md`](checkpoint.md), decision 4). `ks10-csl`
+  counts the stopped time of the typist at 1000 ns for each
+  instruction.
+- bad95ba, the core. `ks10_time.sv` has the counters, outside the set
+  STATE of decision 13. `ks10_apr` sets E1 at the tick outside the
+  DPE/M clock enable, and DBM input 2 reads a copy of the counter that
+  loads at the end of each microcycle. `ks10_sys` runs the core in
+  device time at 40 ns from its parameters, until the registers of step
+  R2f. `tb_ks10` compares the counters and the tick after each
+  microcycle, and gives each random run a random `ucycle_ns` and random
+  counters. It has new directed cases and the check `--wall`.
+
+**The model and the emulator** **[measured]** 2026-11-30, commit
+f6aeeef:
+
+- `make gen`: no change. `make check`: pass, no SKIPPED. `make -j
+  verify` with the disk: `make microcode`, `make diag` and `make
+  its-boot` with `make its-checkpoint` pass; its job of `make check`
+  failed on the format only, and passed after the format.
+- The 24 instruction counts of `make diag-soft` are those before the
+  step. The CTY output of the ITS boot on `ks10-core-soft` and of its
+  replay are the same bytes as before the step. So the runs of
+  `ks10-core-soft` do not change.
+- `make cosim` failed, as expected before the core changed: with the
+  fill `a5a5a5a5a5`, at microcycle 643 (upc 0005), latches model
+  1705000054, core 1705000050 (the copy of the 1 ms flag).
+- DSKDA with all switches 0 at 250 ns passes (`END PASS 1.` after
+  124 576 503 instructions). The model before the step fails it with
+  "INTERRUPT DID NOT OCCUR DURING BLT". [`time.md`](time.md), "DSKDA",
+  gives the limit of `ucycle_ns` and the copy of the model that holds
+  the tick until the `NICOND` word.
+- DSKEC at 40 ns reaches `PFTICK` in 3, 3 and 2 microcycles on V117,
+  V123 and V130 (`dskec_takes_the_tick_in_a_page_fail`).
+
+**Neoks10 and the checkpoints** **[measured]** 2026-12-01, commit
+9b98f04:
+
+- `make gen` writes `state.rs` and `state.md` from the new
+  `spec/state.toml`. `make check`: pass, no SKIPPED, SIMH and KLH10
+  with 0 differences. `make -j verify` with the disk: pass. `make csl`
+  with the disk: pass, 50 tests, no SKIPPED.
+- `tests/resume.rs`: the 11 forks give the same run, with the time base
+  and the memory writes compared after each instruction. A copy of the
+  model that ignores the part of the model in the state fails all 11
+  forks. A copy that takes the page table but not the copy of the
+  1 ms flag fails the fork with a tick due after 3 300 793 instructions
+  ([`microcode-model.md`](microcode-model.md), "Start at an instruction
+  boundary").
+- `make its-checkpoint`: `soft-soft` and `uop-uop` give the CTY output,
+  the state hash and the disk of the first run; `soft-uop` and
+  `uop-soft` list `SYS;` ([`emulator.md`](emulator.md), "Checkpoints").
+- A record of the model without `ucycle_ns` is refused. The test of
+  this fails on a copy without the check.
+- The 24 counts of `make diag-soft`, and the CTY output of the soft ITS
+  boot and of its replay, are again those before the step.
+
+**The core** **[measured]** 2026-12-01, commit bad95ba:
+
+- `make gen`: no change. `make check`: pass, no SKIPPED, 435 Rust
+  tests, SIMH 1935 and KLH10 2001 cases with 0 differences.
+- `make cosim` (`CYCLE_CLOCKS` 1 to 4, both fills): pass. The
+  single-instruction cases: 416 equal in each build and seed (1 to 3),
+  with and without the load of the control RAM, 322 899 microcycles in
+  each run, 415 of them with a tick: in all 48 runs 15 499 152
+  microcycles and 19 920 ticks. IORDI and WRHSB end with their scope
+  bit. The directed cases: 22 of 22 in each build, 1057 microcycles, 56
+  with a tick. `make cosim-sys-quick`: pass. The selftest of
+  `tb_ks10_sys`: 287 checks in each build.
+- `tb_ks10 --wall`, 10 runs in each build: 0 failures. The builds
+  compared 37 440 936 clocks with 7 743 424 carries, and E1 was set in
+  99 246 microcycles. With 3 clocks and the fill 0: 4 695 117 clocks,
+  971 031 carries, 13 013 microcycles.
+- Random microwords: 800 runs in each of the 8 builds and 2 sets (seeds
+  1 to 800 with an empty control RAM, 801 to 1600 with the ITS
+  microcode), 12 800 runs, half with TRAP EN and 1 MSEC EN, none
+  differs. 30 954 976 microcycles agree, 7 643 168 of them with a tick.
+- `make cosim-sys`: pass, 30 sessions, each equal, none NOT RUN.
+- `make formal`: not run; `ks10_regs` did not change.
+
+The ends of the random runs, all 16 builds of `make cosim` together:
+
+| End of the run | Runs |
+|---|---|
+| The limit of 5000 microcycles | 5988 |
+| Stop: a page table entry that nothing wrote | 2164 |
+| Scope bit 3, the doorbell | 1028 |
+| Scope bit 1, I/O | 764 |
+| The model has I/O or device events | 736 |
+| Scope bit 2, a nonexistent address | 540 |
+| Stop: a virtual I/O cycle with PAGE EN | 368 |
+| Stop: an I/O read that no controller answers | 364 |
+| Scope bit 0, paging | 272 |
+| Stop: a page fail in a word with SPEC/NICOND | 272 |
+| Stop: a WRU or vector cycle with no PI level in progress | 108 |
+| Scope bit 4, PF DISP with paging | 100 |
+| Stop: a page fail dispatch with an entry that nothing wrote | 88 |
+| Stop: an I/O read of controller n other than the console and memory status registers | 8 |
+
+No run ends at the 1 ms clock of the device time, the end of step R2a.
+In the runs of seeds 1 to 800 with the seed file, `CYCLE_CLOCKS` 3 and
+the fill 0, 588 512 microcycles have a tick: 27 488 in a `SPEC/CLRCLK`
+word, 57 638 in a word with a page fail, and 18 254 in a `MULTI SHIFT`
+word with FE SIGN 0 (`tb_ks10 --coverage`). With 1 clock and the fill
+`a5a5a5a5a5`: 386 025, 15 674, 89 124 and 9291.
+
+**The tests find the old forms** **[measured]** 2026-12-01 (commit
+bad95ba, `tb_ks10 --directed`, 3 clocks, the fill 0). The old core cannot run in the new testbench: it
+has no ports of the time base. A copy of the new core stands for it:
+it has no tick from the time base, and its DBM input 2 reads 0. That is
+the behaviour of the old core in these cases, which have no `NICOND`
+word.
+
+| Directed case | Old core | Other copies that fail it |
+|---|---|---|
+| A tick in a `SPEC/CLRCLK` word stays pending | Fails | `CLR 1 MSEC` after the tick; the tick before the copy |
+| A tick in a word with a page fail | Fails | The tick held by the DPE/M clock enable; the tick before the copy |
+| A tick in a `MULTI SHIFT` word with FE SIGN 0 | Fails | The tick held by the DPE/M clock enable |
+| DBM input 2 across a tick (250 ns, from 07740) | Fails | DBM after the event; `>` in place of `>=` on the MSEC remainder; a write of the PS that does not load the copy of DBM; `CLR 1 MSEC` after the tick; the tick before the copy |
+| `ucycle_ns` 999 024 ns | Fails | `CLR 1 MSEC` after the tick; the tick before the copy |
+| `ucycle_ns` 10/3 ns, both remainders at their carries, `TIME` 7 ns before its wrap | Fails | `>` in place of `>=` on either remainder; `CLR 1 MSEC` after the tick; the tick before the copy |
+| `MULTI SHIFT` with FE SIGN 0 holds the copy (the case of step R2a) | Fails | The tick before the copy |
+
+**Mutants** **[measured]** 2026-12-01:
+
+- `make mutate MODULE=ks10_time`: 29 mutants, 26 killed (18 by the
+  cases, 8 only by the directed cases, `--wall` or the random words),
+  3 survive. Two survivors set a bit above the width of a difference
+  that is cut to 16 or 30 bits. The third sets the power-on value of
+  the pending tick; outside wall clock the first clock clears it, and
+  no microcycle comes before that clock.
+- `ks10_apr` and `ks10_core`: `tb/mutate.py` has no operator for the
+  new lines. The copies of the table above, and a copy without the load
+  of the copy of DBM at a write of the PS, are each killed by
+  `--directed`. A copy without the command `TICK` of the PS is killed by
+  a session of `ks10-pl` (`tb_ks10_sys`, 2 clocks, fill `a5a5a5a5a5`,
+  case MOVE, the latches differ).
+- `ks10_sys`: `make mutate` with `--match` on the new lines: 1 of 1
+  killed. Copies with B + 1, with `TICK_MODE` off and with `TICK_MODE`
+  wall clock survived the sessions of `ks10-pl`. The selftest of
+  `tb_ks10_sys` now kills them: two runs of 60 000 microcycles with DBM
+  input 2, compared with the arithmetic of 40 ns across a carry.
+
+**Timing** **[measured]** 2026-12-01. Method: `make synth-ks10` with
+`KS10_SYNTH_CLOCKS` 3, Vivado 2025.2.1, `xc7z020clg400-1`, routed. The
+builds ran before the commit, so `BUILD` is 9b98f04a and does not
+identify them. The files of `rtl/ks10/` and `fpga/ks10/` did not change
+after the builds started, so the builds are of the RTL of commit
+bad95ba.
+
+| CYCLE_CLOCKS, fill | Setup slack | Hold slack | Worst path | LUTs (as memory) | Registers | Block RAM tiles |
+|---|---|---|---|---|---|---|
+| 3, 0 | +0.513 ns | +0.033 ns | `i_time/msec_rem_reg[0]` to `i_apr/one_ms_reg`, one clock, 9.302 ns, 19 levels (13 CARRY4) | 5749 (1636) | 1625 | 28.5 |
+| 3, a5a5a5a5a5 | +0.383 ns | +0.036 ns | `regs/wa_q` to `regs/rmux`; the worst path of the time base is `inc_b` to `one_ms`, +0.699 ns | 5599 (1636) | 1626 | 28.5 |
+
+- Step R2a (the second run): +1.096 ns and +0.631 ns, 5490 and 5338
+  LUTs, 1398 and 1399 registers. With the fill 0, the time base costs
+  0.58 ns of slack, 259 LUTs and 227 registers.
+- `ks10_time` has 265 LUTs and 123 flip-flops. Most of the other new
+  registers are the increments in `ks10_sys`.
+- `DONT_TOUCH` keeps the increments, `TICK_MODE` and `TIME`. Without
+  it, Vivado makes the adders constant, removes the path of the wall
+  clock, and removes `TIME`, which nothing reads yet. With it, the
+  build is near the design of step R2f.
+- `paths_ps.rpt`: +1.756 ns and +1.754 ns. The new report
+  `paths_time.rpt` has the paths from the time base and the increments;
+  the path of `TIME` is `inc_r` to `ns_q`, +1.880 ns.
+- `exceptions.rpt` has only the sets of decision 13, and the set STATE
+  excludes `sys/core/i_time/*`. No path of the 20 worst is a multicycle
+  path. So all adders of the time base meet 100 MHz in one clock.
+- A form of the MSEC sum with a carry select gave the same slacks and
+  LUTs. The commit keeps the simple form.
+- `fpga/ks10/build.tcl` reads the set STATE again before
+  `paths_ps.rpt`. The first build stopped in `report_timing`, because
+  the list of cells was old after `phys_opt`.
+
+**Speed** (`make mips`, three runs each, x86-64 host):
+
+| Processor, tree | Instructions | Idle passes at once | Rate |
+|---|---|---|---|
+| `ks10-core-soft`, before the step (2026-11-30) | 23 384 751 | 118 375 613 | 24.85 to 25.20 MIPS |
+| `ks10-core-soft`, 9b98f04 (2026-12-01) | 23 384 751 | 118 375 613 | 25.90 to 26.42 MIPS |
+| The model, before the step (2026-11-30) | 23 715 098 | 118 045 268 | 1.31 to 1.32 MIPS (17.96 to 18.14 s) |
+| The model, f6aeeef (2026-11-30) | 23 975 785 | 502 143 016 | 1.16 MIPS (20.61 to 20.67 s) |
+| The model, 9b98f04 (2026-12-01) | 23 975 785 | 502 143 016 | 1.21 to 1.22 MIPS (19.71 to 19.75 s) |
+
+**[measured]** on the dates of the table. The counts of
+`ks10-core-soft` do not change; its rates differ by about 4 % between
+the two days with the same counts. On the model, a microcycle costs
+about 4 % more: 75 ns against 72 ns, over 12 million instructions of
+the boot with the same microcycles **[measured]** 2026-11-30 (a program
+outside the repository). The passes at once of the idle loop also stop
+twice as often ([`microcode-model.md`](microcode-model.md), "Loops at
+once"). The cause of the gain from f6aeeef to 9b98f04 is not examined.
+
+**Counts that changed** **[measured]**, at 40 ns for each microcycle.
+At that time, an instruction of the model is about 246 ns of device
+time, against 1000 ns before the step. ITS and the diagnostics wait for
+times, so they run more instructions, most of them in wait loops:
+
+| Run | Before the step | Step R2b |
+|---|---|---|
+| ITS boot of the model to `FREE BLOCKS` (`its_boot`) | 137 370 648 instructions, 903 022 444 microcycles | 520 597 343 instructions, 3 203 042 453 microcycles (2026-11-30) |
+| `IN OPERATION` in that boot | 11 022 654 | 15 886 585 (2026-11-30) |
+| `make mips MIPS_CPU=uop` | 23 715 098 | 23 975 785 (2026-11-30) |
+| DSKDA with `INHBLT` | 121 372 078 | 122 497 972 (2026-11-30) |
+| DSXLA under `SMMAG` to DSKEB | 17 494 651 | 21 251 827 (2026-11-30) |
+| TOPS-10 7.04 to `Why reload:` | 687 836 | 982 175 (2026-11-30) |
+| `make csl`: `IN OPERATION` through the 8080 program | 101 910 387 states, 12 000 354 instructions | 118 762 261 states, 16 492 419 instructions (2026-12-01) |
+| ITS boot of `neoks10 --cpu uop` and its replay | 137 370 648 | 520 597 475 (2026-11-30) |
+
+- The DEC diagnostics: [`verification.md`](verification.md), "DEC
+  diagnostics on the model" and "DEC diagnostics on the DEC microcode".
+  All programs still pass. The CTY output delay of 1 ms is now about
+  3800 instructions of the model, against 1000, and the programs wait
+  for each character **[estimate]**.
+- The ITS boot of the model prints "Fair share = 90%", against 77 %
+  before the step and on `ks10-core-soft`.
+- The limits of the ITS boot tests are 10^9 instructions, and the forks
+  of `tests/resume.rs` are at the new counts. `tests/mips/mips.script`
+  waits for `DELRNM` with `--steps 1000000000`.
+
+Not done in this step: the registers of the time base in the register
+map (step R2f), a run on the board, the builds with 2 clocks.

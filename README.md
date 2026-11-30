@@ -37,7 +37,8 @@ contract of [`docs/conformance.md`](docs/conformance.md).
 - The memory path between the FPGA and the ARM memory is measured on the
   board ([`docs/mem-path-experiment.md`](docs/mem-path-experiment.md)).
 - The first core in the FPGA has the data path, the microsequencer and a
-  control RAM that the ARM side loads. It agrees with the model at each
+  control RAM that the ARM side loads, and the time base of
+  [`docs/time.md`](docs/time.md). It agrees with the model at each
   microcycle in simulation. It has no paging and no I/O yet
   ([`docs/pl-core.md`](docs/pl-core.md)). The core of step R1c also ran
   the single-instruction programs on the board and agreed with the model

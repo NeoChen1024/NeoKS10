@@ -1,6 +1,6 @@
 # The machine around the processor
 
-State (2026-11-30): `emu/ks10-machine` has each device of the
+State (2026-12-01): `emu/ks10-machine` has each device of the
 configuration `DB`. The CH11 has transmit, receive and loop back. The
 IMP has its registers only. The host side of the CH11 and the IMP is not
 built. The DEC diagnostics DSDZA, DSUBA and DSRPA find errors in the
@@ -180,11 +180,20 @@ each difference.
 
 ## Device model
 
+- Device time is in nanoseconds ([`time.md`](time.md)). Each device
+  event has a time, and runs at the first instruction boundary at or
+  after it. The delays of the devices and of the CTY are nanoseconds:
+  the estimates of [`unknowns.md`](unknowns.md), with the values that
+  they had in instructions at 1000 ns each. The microcode-level model
+  gives its `time_ns`. `ks10-core-soft` gives 1000 ns for each
+  instruction, so its runs keep their timing. `ks10_machine::time` is
+  the time base of the model and of its C interface: `time_ns`, the
+  MSEC counter and their remainders.
 - The adapters: the paging RAM, the status register with the PI levels
   of the two request groups, Unibus init, and DMA through the map.
 - RH11 and RP06: the registers, the commands of `rh11.defs48`, attention
   and the interrupt with IE, DMA of 18-bit words. A command ends after a
-  fixed delay in virtual time; a data transfer moves its data at that end.
+  fixed delay of device time; a data transfer moves its data at that end.
 - RH11 and TM03 with up to 8 TU45 transports: the registers of
   `tm03s.defs5`, the commands that `nmtape.30` and the 8080 use, rewind
   with PIP, space with the frame count, read and write in the core dump

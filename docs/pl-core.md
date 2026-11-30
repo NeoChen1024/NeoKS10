@@ -7,17 +7,19 @@ reference is the microcode-level model
 `emu/ks10-core-uop` ([`microcode-model.md`](microcode-model.md)): the two
 are compared at each microcycle, exactly.
 
-State (2026-11-30): steps R1, R1b, R1c and R2a are done. The core in
-`rtl/ks10/` has the data path and the microsequencer, without paging and
-I/O. The PS can load its control RAM. It agrees with the model at each
-microcycle in the single-instruction programs, also after a load of the
-control RAM, and with random microwords. The system of step R1c puts the
-core behind the register block of the PS, with a guest memory in block
-RAM. Its Verilator model and its bitstream on the board pass the check
-program `ks10-pl`. Step R2a removes the cache of the KS10 from the model
-and the core, and builds decisions 30, 31, 32, 38 and 40 and a part of
-decision 37. Its core passes the co-simulation and meets timing with 3
-clocks; it has not run on the board.
+State (2026-12-01): steps R1, R1b, R1c, R2a and R2b are done. The core
+in `rtl/ks10/` has the data path, the microsequencer and the time base,
+without paging and I/O. The PS can load its control RAM. It agrees with
+the model at each microcycle in the single-instruction programs, also
+after a load of the control RAM, and with random microwords. The system
+of step R1c puts the core behind the register block of the PS, with a
+guest memory in block RAM. Its Verilator model and its bitstream on the
+board pass the check program `ks10-pl`. Step R2a removes the cache of
+the KS10 from the model and the core, and builds decisions 30, 31, 32,
+38 and 40 and a part of decision 37. Step R2b builds the time base of
+decision 36 in the model, the emulator and the core. The cores of steps
+R2a and R2b pass the co-simulation and meet timing with 3 clocks; they
+have not run on the board.
 [`pl-core-results.md`](pl-core-results.md) has the results of each step.
 The sections "Decisions" and "Interface to `neoks10`" give the plan of
 the other steps. The section "Plan" gives their order. Decisions 30 to 40
@@ -33,11 +35,11 @@ the other steps. The section "Plan" gives their order. Decisions 30 to 40
 | R1b | The control RAM with the port of the PS (decision 9). The core follows the model for each microword that the model runs (decision 12): no shortcut from the values of the ITS microcode. A C interface function makes the model with a given control RAM. A co-simulation of random microwords, and of the ITS microcode loaded through the port. Done ([`pl-core-results.md`](pl-core-results.md), "Step R1b") | Co-simulation: the single-instruction programs after a load of the control RAM, and random microwords |
 | R1c | The R1 core on the board: the register block (version 2), a guest memory in block RAM, the signature and the trace, the program `ks10-pl` (decisions 20 to 27). Done ([`pl-core-results.md`](pl-core-results.md), "Step R1c") | The Verilator model of the system with `ks10-pl`, a formal proof of the register block, mutants, the timing report; then the same sessions on the board |
 | R2a | The changes of decision 28 inside the scope of R1: no cache of the KS10 in the model (decision 29), decisions 30, 31, 32, 38 and 40, and DIAG ADR of decision 37. Done ([`pl-core-results.md`](pl-core-results.md), "Step R2a") | `make verify`; `make cosim` with TRAP EN and 1 MSEC EN in part of the random runs, and without the bias of the random words away from D sources; directed cases; mutants; `make mips MIPS_CPU=uop` before and after; the counts of "Workload" and `make mem-trace` again |
-| R2b | The time base of decision 36 in the model, `ks10-machine`, `neoks10`, `ks10-csl` and the core | `make verify`, with the counts of `make diag-soft` and the CTY output of the soft ITS boot unchanged; DSKDA with all switches 0 at 250 ns fails before and passes after; DSKEC at 40 ns on V117, V123 and V130; `make its-checkpoint`; random `ucycle_ns` and directed ticks in the co-simulation |
+| R2b | The time base of decision 36 in the model, `ks10-machine`, `neoks10`, `ks10-csl` and the core. Done ([`pl-core-results.md`](pl-core-results.md), "Step R2b") | `make verify`, with the counts of `make diag-soft` and the CTY output of the soft ITS boot unchanged; DSKDA with all switches 0 at 250 ns fails before and passes after; DSKEC at 40 ns on V117, V123 and V130; `make its-checkpoint`; random `ucycle_ns` and directed ticks in the co-simulation |
 | R2c | Paging and memory control: the page table of decision 33, the page fail, NXM against `MEM_WORDS`, `PAGE_TABLE`, the master reset of decision 37, a guest memory of 64 Ki words | Paging cases on ITS and on V117 (`--load-cram`); directed words; random words with paging; DSKAA to DSKAH in co-simulation; the paging cases of `ks10-pl` on the board |
 | R2d | The I/O cycles of decision 34 and the I/O mailbox; the memory status register on the PS (decision 39) | The I/O instructions on adapter registers, the console register, the memory status register and an address with no device; WRU and vector cycles; `make its-boot`; `make its-build` once; I/O sessions on the board |
 | R2e | The deadline, `BUS_REQ`, INT 10, the doorbell, `CTY_WATCH`; a lockstep mode of `ks10-pl`; `make cosim-long` | In co-simulation: SMCPU on ITS and on the DEC microcode, DSKDA, the ITS boot to IN OPERATION; lockstep diagnostic sessions on the board |
-| R2f | The registers of steps R2b to R2e in version 3 of the register map, the formal proof of `ks10_regs`, mutants of the new modules, `make synth` with 3 clocks (2 clocks for the record) | Timing report; the sessions on the board |
+| R2f | The registers of steps R2b to R2e in a new version of the register map, the formal proof of `ks10_regs`, mutants of the new modules, `make synth` with 3 clocks (2 clocks for the record) | Timing report; the sessions on the board |
 | R3 | The memory bridge with an AXI model of random latency | Co-simulation, formal proof of the order |
 | R4 | The register block of the whole core, the top level, `make synth` at 100 MHz with 3 and 2 clocks (decisions 13 and 25) | Timing report, resource counts |
 | R5 | `neoks10 run --cpu pl` with `plio` | ITS boot on the board, replay on `uop` |
@@ -89,9 +91,9 @@ code. Facts from [`microcode-model.md`](microcode-model.md) and
   cycle and I/O LATCH ([`microcode-model.md`](microcode-model.md), "I/O
   cycles"). Some of these times are estimates; decision 34 removes them.
 - The devices run at the `SPEC/NICOND` word, before the instruction count
-  increases (`Machine::instruction_boundary`). The device time is the
-  instruction count plus the time with the clock stopped; decision 36
-  replaces it.
+  increases (`Machine::instruction_boundary`). Each microcycle adds
+  `ucycle_ns` to the device time, and the 1 ms tick is the carry of the
+  MSEC counter (decision 36; [`time.md`](time.md)).
 
 ### Workload
 
@@ -131,6 +133,13 @@ and 2 212 069 709 ticks come to the listing, against 903 021 802 and
 before `IN OPERATION` and is from a change between the two commits:
 the parent commit of step R2a gives the same 903 022 444 microcycles
 **[measured]** 2026-11-30 (the test `its_boot`).
+
+These counts are of the time base in instructions. With the time base
+of step R2b at 40 ns, the same boot takes 520 597 343 instructions and
+3 203 042 453 microcycles to the listing, because ITS waits for times
+in its idle loop **[measured]** 2026-11-30 (the test `its_boot`;
+[`pl-core-results.md`](pl-core-results.md), "Step R2b"). The counts of
+the active instructions above are not measured again.
 
 Results for the design:
 
@@ -221,10 +230,11 @@ Design decisions of 2026-11-29.
    word and one bit, "sets I/O LATCH", and no times (decision 34,
    revised 2026-11-30).
 7. **The device time is in the PL.** The core counts the device time and
-   runs the 1 ms clock from it, with the counters of decision 36. It
-   stops at a device time that the PS gives (the deadline). In daily
-   use, the same counters advance at each clock of the PL (the wall
-   clock).
+   runs the 1 ms clock from it, with the counters of decision 36 (built
+   in step R2b). In device time, the counters advance at the end of each
+   microcycle. In daily use, they advance at each clock of the PL (the
+   wall clock). The core stops at a device time that the PS gives (the
+   deadline, step R2e).
 8. **The guest memory is the reserved region.** Word n is at byte offset
    8n, as a little-endian 64-bit value with the word in bits 35:0. The
    PL keeps a cache and a write queue. The PS reads and writes guest
@@ -371,8 +381,9 @@ Design decisions of 2026-11-29.
     has no reset (decision 14 stays): a master reset runs the microcode
     (step R2), and a test reset would add a path into the CRA. The
     comparison needs the same state on both sides, not a known state.
-    - The model on the PS starts at the same power on, with `wall_clock`
-      set, so it runs no 1 ms clock from the device time.
+    - The model on the PS starts at the same power on, in device time at
+      40 ns. The system of the core counts the same device time (decision
+      36), so the 1 ms ticks come at the same microcycle on both sides.
     - The model gets each console action at the same microcycle boundary
       as the core.
     - A difference or a NOT RUN ends the session; the next session needs a
@@ -589,7 +600,9 @@ scan scripts are not in the repository.
       as in a page fail. The 2901 unit, E603, SC, FE, the copy of the
       1 ms flag, PAGE WRITE EN, the write of the page table, INTERRUPT
       REQ and the bus requests hold. Only the next address, the bus clock
-      and the counts change.
+      and the counts change. The timer clocks E1, not the DPE/M clock
+      **[manual]** (M8621-0-DPMC rev D, E1), so a tick of the time base
+      sets E1 also in these words and in a page fail (decision 36).
     Reasons:
     - The drawings do not decide these orders
       ([`unknowns.md`](unknowns.md), "Effects that no ITS word shows").
@@ -707,9 +720,22 @@ scan scripts are not in the repository.
       with A of 12 bits and M = 10 000 × D.
     - A carry out of the 12 bits is the 1 ms tick. The tick sets E1 at
       the end of the microcycle, after the copy E3 ← E1 and after `CLR 1
-      MSEC`. DBM input 2 reads the counter.
+      MSEC`, also in a page fail and in a `MULTI SHIFT` word with FE
+      SIGN 0 (decision 32).
+    - DBM input 2 reads a copy of bits 24–33 of the counter. The copy
+      loads at the end of each microcycle and at a write of the PS. In
+      device time it equals the counter.
     - An event is a microcycle in device time, and a clock of the PL in
-      wall clock. The PS writes Q, R, D, A, B and M.
+      wall clock (`TICK_MODE` 1 and 2; 0 and 3 are off). In wall clock, a
+      carry in a clock without the end of a microcycle stays pending,
+      and E1 takes it once at the end of the next microcycle.
+    - The PS gives Q, R, D, A, B and M, and can write the four counters
+      while the core is stopped. Until step R2f, `ks10_sys` gives the
+      increments of 40 ns from its parameters `UCYCLE_Q`, `UCYCLE_R` and
+      `UCYCLE_D`, in device time, and does not write the counters.
+    - `ks10_time.sv` has the counters. Its cells are not in the set
+      STATE of decision 13: in wall clock they load in each clock, so
+      each path from them has one clock.
     Reasons: [`time.md`](time.md). The core needs no divider for MSEC
     COUNT and no register for the last tick; the tick and the count are
     in phase by their structure.
@@ -913,7 +939,8 @@ and the page fail, and `ks10_cra.sv` has the dispatch ROM inputs of DPEA.
 | `ks10_pag.sv` | Page table, page fail, NXM | DPM6, DPMC |
 | `ks10_apr.sv` | APR flags and enables, PI, the 1 ms clock, the console inputs | DPMB, DPEB, DPMC, CSL4 |
 | `ks10_bus.sv` | I/O bus timing, I/O LATCH, the mailbox to the PS | CRA2 |
-| `ks10_seq.sv` | The clock enable of the core, wait clocks, stops, device time, deadline, the counts | |
+| `ks10_time.sv` | The time base: `TIME`, the MSEC counter, their remainders, the 1 ms tick (decision 36) | DPMC |
+| `ks10_seq.sv` | The clock enable of the core, wait clocks, stops, deadline, the counts | |
 | `ks10_core.sv` | The core without AXI | |
 | `ks10_bridge.sv` | PL cache, write queue, AXI3 master on HP0 | |
 | `ks10_regs.sv` | Register block on M_AXI_GP0, from `spec/regmap.toml` (version 3 since step R2a): the run control, the ports of the PS, the stop causes, the interrupt | |
@@ -1178,8 +1205,13 @@ Results for the design **[estimate]**:
   sides with random microwords from the seed of each run, and runs both
   from power on. The words have a bias, so that the model runs many
   microcycles before a stop (`random_word` in the testbench). The runs of
-  odd seeds set TRAP EN and 1 MSEC EN on both sides, and give both a
-  tick of the 1 ms timer before 1 in 16 microcycles. A stop of
+  odd seeds set TRAP EN and 1 MSEC EN on both sides. Each run gives both
+  sides the same random `ucycle_ns` and the same random start values of
+  the counters of decision 36. Half of the values are whole numbers of
+  nanoseconds, and half are fractions with D from 1 to 65 535. Three in
+  four runs with TRAP EN and 1 MSEC EN take 100 000 to 999 024 ns, so
+  that the 1 ms ticks come often; the other runs spread over the range
+  in powers of 2. One run in 8 starts `TIME` near its 64-bit wrap. A stop of
   the model or the end of the scope ends such a run; it is not a failure.
   The result is the number of microcycles compared, with the ends counted
   by kind. Any difference fails. A seed whose run once differed goes into
@@ -1187,9 +1219,21 @@ Results for the design **[estimate]**:
 - **Directed cases.** `tb_ks10 --directed` runs small control RAMs for
   words that random words reach seldom. Each must be equal for 50
   microcycles, or end the scope of R1 with an expected scope bit.
-- **The 1 ms clock.** The core has no device time before step R2
-  (decision 7). If the model runs the 1 ms clock from the device time
-  (after 1000 instructions), the scope of R1 ends.
+- **The time base.** After each microcycle, the testbench compares
+  `TIME`, the MSEC counter, their remainders and the tick with the
+  microcycle record of the model. The single-instruction cases set the
+  MSEC counter just before its carry, so a tick comes at the end of the
+  first microcycle of each case. The directed cases put a tick into a
+  `SPEC/CLRCLK` word, a page fail and a `MULTI SHIFT` word with FE SIGN
+  0. They read DBM input 2 across a tick, and run at 999 024 ns and at
+  10/3 ns with both remainders at their carries.
+- **The wall clock.** `tb_ks10 --wall` runs the core alone with
+  `TICK_MODE` wall clock and off, with random stops between the
+  microcycles. After each clock it compares the counters with exact
+  integer arithmetic. After each microcycle, E1 must be set exactly when
+  the counter carried since the previous microcycle. The model has no
+  wall clock that the core can follow at each clock, so this check has
+  no model.
 - **The edge of the scope.** A second case file has cases that must
   leave the scope of R1: an I/O read (IORDI), and a halt status block at
   the nonexistent address 2000000 (WRHSB). Each build must end the first
@@ -1280,7 +1324,8 @@ exceptions of `fpga/ks10/build.tcl` are the multicycle paths of
 decision 13: from the state of
 the core to the state, to the counts of the sequencer and to the write
 data of the guest memory. The paths into the register block and the
-signature keep one clock (decisions 22 and 27). Decision 25 gives the
+signature keep one clock (decisions 22 and 27), and so do the paths from
+the time base (decision 36). Decision 25 gives the
 number of clocks of the board build. The slacks are in
 [`pl-core-results.md`](pl-core-results.md), "Step R1c", "Timing".
 
@@ -1351,7 +1396,8 @@ same sessions against the files `sys-c3_fa5a5a5a5a5-*.txt`.
 - Whether a device read with corrected data sets APR flag 29
   ([`unknowns.md`](unknowns.md)). Step R5 decides it with the path of a
   checkpoint.
-- The speed of Verilator for the ITS boot (904 million microcycles).
+- The speed of Verilator for the ITS boot (3203 million microcycles to
+  the listing of `SYS;` at 40 ns since step R2b).
   `make cosim` stays at about 4 minutes; `make cosim-long` (step R2e)
   runs the diagnostics and the ITS boot to IN OPERATION. The testbench
   runs 173 000 microcycles in each second, and 600 000 with a fast
@@ -1361,7 +1407,29 @@ same sessions against the files `sys-c3_fa5a5a5a5a5-*.txt`.
   memory of 64 Ki words in block RAM of step R2c. The ITS boot on the
   board waits for step R3: 512 Ki words do not fit in block RAM.
 - The path of the state of a checkpoint to the copies in the hardware
-  ("Registers", the open item there).
+  ("Registers", the open item there). A run from a checkpoint of the
+  model repeats the saving run only with the page table and the copy of
+  the 1 ms flag of the checkpoint
+  ([`checkpoint.md`](checkpoint.md), decision 4). The register map has
+  no port for that copy yet.
+- The registers of the time base in step R2f: `TICK_MODE`, Q, R, D, A,
+  B, M and the write of the four counters. The ports exist on the core.
+  `ks10_sys` drives them from registers with `DONT_TOUCH` that its reset
+  loads, and does not write the counters. Step R2f connects them to the
+  register block and removes `DONT_TOUCH`. The PS changes the
+  increments only with `TICK_MODE` off, or in device time while the
+  core is stopped: in wall clock, a new increment takes effect in the
+  next clock.
+- The command `TICK` of the PS (`CTRL`) sets E1 at once, as
+  `Machine::millisecond` of the model. It is not part of the time base.
+  The sessions of `ks10-pl` use it before each case. Step R2f keeps it,
+  or replaces it with a write of the MSEC counter just before its
+  carry, as `tb_ks10` does. A replacement changes the sequence of the
+  sessions and the description in `spec/regmap.toml` together.
+- `ks10-pl` cannot read `TIME` or the MSEC counter of the system before
+  step R2f. Only the selftest of `tb_ks10_sys` checks the increments of
+  the system: it compares DBM input 2 after two runs of 60 000
+  microcycles with the arithmetic of 40 ns.
 - The depth of the write queue of the memory bridge. No measurement gives
   it yet: Part C of [`mem-path-experiment.md`](mem-path-experiment.md)
   is to give it, and Part C has not run. Step R3 builds the bridge and

@@ -33,7 +33,7 @@ ITS. [`emulator.md`](emulator.md), "Design decisions", decision 29,
 gives this decision of 2026-11-29. [`unified-core.md`](unified-core.md) proposes to replace
 `ks10-core-soft` by a fast path of the microcode-level model.
 [`time.md`](time.md) gives the time base of the microcode-level model
-and the core in the PL from step R2b: nanoseconds and the 4.1 MHz MSEC
+and the core in the PL since step R2b: nanoseconds and the 4.1 MHz MSEC
 counter, with fractional remainders.
 
 The PS maps the guest memory without the CPU cache. Thus the PS and the
@@ -161,7 +161,7 @@ test runs.
 | 2 | The same emulator runs on the PS of the board | It builds for the board and passes its tests in qemu-arm. It has not run on the board |
 | 3 | Measurements of the PS/PL memory path | Part B is measured, and Part A for the ITS boot. The PL cache is decided. Part C is open ([`mem-path-experiment.md`](mem-path-experiment.md)) |
 | 4a | The microcode-level model | Done. It boots ITS to a login. With the DEC microcode, it boots TOPS-10 7.04 to "Why reload:" ([`microcode-model.md`](microcode-model.md)) |
-| 4b | The processor core, which agrees with the model in co-simulation | Steps R0 to R2a are done: the core without paging and I/O agrees with the model in simulation, and the core of step R1c also on the board ([`pl-core.md`](pl-core.md), "Plan") |
+| 4b | The processor core, which agrees with the model in co-simulation | Steps R0 to R2b are done: the core without paging and I/O agrees with the model in simulation, and the core of step R1c also on the board ([`pl-core.md`](pl-core.md), "Plan") |
 | 5 | The core runs on the board with the devices on the PS | Not started. The interface is designed ([`pl-core.md`](pl-core.md), "Interface to `neoks10`") |
 | 6 | Front panel on HDMI, Chaosnet, IMP interface | The CH11 and IMP registers are modelled with no network. The rest is not started |
 | 7 | The pipelined core ([`conformance.md`](conformance.md)) | Not started |

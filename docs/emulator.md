@@ -134,7 +134,7 @@ same CTY output and the same number of instructions, 520597475.
 
 [`time.md`](time.md) gives the time base in nanoseconds (step R2b of
 [`pl-core.md`](pl-core.md)). The microcode-level model, `ks10-machine`,
-`neoks10` and `ks10-csl` have it. [`unified-core.md`](unified-core.md) proposes one
+`neoks10`, `ks10-csl` and the core in the PL have it. [`unified-core.md`](unified-core.md) proposes one
 processor in software in place of two, with some points decided.
 `ks10-core-soft` keeps the instruction count as its time (decision 29).
 
@@ -678,9 +678,10 @@ run.
 
 The two processors have different device times ([`time.md`](time.md),
 "The software processor"). ITS prints a value of time after the login
-("Fair share"). The first runs printed 90 % on `ks10-core-soft` and
-77 % on the model. The pair `soft-uop` printed 78 %, and the pair
-`uop-soft` 88 % **[measured]** 2026-12-01 (`make its-checkpoint`).
+("Fair share"). The first runs printed 77 % on `ks10-core-soft` and
+90 % on the model. The pair `soft-uop` printed 78 %, and the pair
+`uop-soft` 88 % **[measured]** 2026-12-01 (`make its-checkpoint`, the
+output files of each run).
 
 **[measured]** 2026-12-01, `make its-checkpoint`: the four pairs list
 `SYS;`, and the pairs of one processor give the CTY output, the state
@@ -700,8 +701,7 @@ times. At 40 ns for each microcycle, an instruction of the model is
 about 246 ns of device time, against 1000 ns in `ks10-core-soft`
 ([`time.md`](time.md)): the boot of `tests/its_boot.rs` takes
 3 203 042 453 microcycles for 520 597 343 instructions **[measured]**
-2026-11-30. The pair
-`uop-soft` printed "Fair share = 88%", the first run on the model 90 %.
+2026-11-30.
 
 ### Scripts
 
@@ -1105,7 +1105,8 @@ measurements in [`impldef.md`](impldef.md).
 26. 2026-11-29: the checkpoint file has no compression ("Checkpoints").
     Reason: the file then needs no new crate.
 27. 2026-11-29: the programs keep the rate in one unit, instructions for
-    each millisecond. The command line keeps MIPS. Reason: the 1 ms
+    each millisecond. The command line keeps MIPS. Since 2026-11-30 the
+    rate is the setting of `ks10-core-soft` only (decision 20). Reason: the 1 ms
     clock, the MSEC count of `RDTIME` and the time of the 8080 board
     count in milliseconds. A whole number for each µs cannot give a
     rate below 1 instruction for each µs. People think in MIPS, so the
