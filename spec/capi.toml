@@ -91,7 +91,7 @@ doc = "The microcycles from power on, this one included."
 
 [[ucycle]]
 name = "ticks"
-doc = "The ticks from power on: 2 + T for each microcycle."
+doc = "The ticks from power on: 2 + T for each microcycle. The core does not count them (docs/pl-core.md, decision 38)."
 
 [[ucycle]]
 name = "instructions"
@@ -181,7 +181,7 @@ doc = "The bus state: bit 0 I/O LATCH, bit 1 its copy for SKIP/-IO BUSY, bits 8 
 
 [[ucycle]]
 name = "writes"
-doc = "The writes of the microcycle: bit 0 the RAM file (ram_address), bit 1 main memory by the processor (mem_address, the word is dp), bit 2 the page table, bit 3 the cache directory."
+doc = "The writes of the microcycle: bit 0 the RAM file (ram_address), bit 1 main memory by the processor (mem_address, the word is dp), bit 2 the page table. Bit 3 is 0: the processor has no cache directory (docs/pl-core.md, decision 29)."
 
 [[ucycle]]
 name = "ram_address"
@@ -225,7 +225,7 @@ doc = "Flip-flops of the data path: bit 0 INTERRUPT REQ, 1 the 1 ms flag, 2 its 
 
 [[ucycle]]
 name = "e603"
-doc = "The register E603 of DPE5: bit 0 FUNC 01, 1 CARRY 02, 2 CARRY OUT, 3 FL 02, 4 QR 37. Bits 9 to 12 are 1 where bits 1 to 4 are defined; a word that reads an undefined bit stops the model."
+doc = "The register E603 of DPE5: bit 0 FUNC 01, 1 CARRY 02, 2 CARRY OUT, 3 FL 02, 4 QR 37. Each line is defined (docs/pl-core.md, decision 30), so bits 9 to 12 are 1."
 
 [[function]]
 name = "uop_new"
@@ -370,6 +370,6 @@ field = [
     { name = "ram_word", width = 36 },
     { name = "csl", width = 8 },
     { name = "latches", width = 28 },
-    # E603 bits 1 to 4 are not always defined in the model.
+    # E603 bits 1 to 4: the core of step R2a adds them (decision 30).
     { name = "e603", width = 1, part = true },
 ]

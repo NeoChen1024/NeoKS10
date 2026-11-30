@@ -36,9 +36,9 @@ use ks10_machine::console::Script;
 use ks10_machine::diag::{How, dir, how, load, run_file};
 
 // DSKEB tells cache hits from misses by time: RDTIME before and after a
-// page of JFCLs (DSKEBM.MAC, PHYCHK, CACCHK). The time base of the model
-// counts instructions.
-const DSKEB: &str = "cache hits by time, and the time base of the model counts instructions";
+// page of JFCLs (DSKEBM.MAC, PHYCHK, CACCHK). The processor has no cache
+// of the KS10 (docs/pl-core.md, decision 29).
+const DSKEB: &str = "cache hits by time, and the processor has no cache (decision 29)";
 
 /// The most microcycles without an instruction: no instruction of the
 /// diagnostics takes so long, and the halt loop counts none.
@@ -372,6 +372,39 @@ fn smcpu_dec_v123() {
 fn smcpu_dec_v130() {
     let cram = env_file("KS10_UCODE_V130", "ks10.uld").and_then(|(p, u)| dec_cram(&p, &u));
     smcpu_dec("DEC microcode V130", cram);
+}
+
+/// The check of a control RAM before the PS loads it (`cram::warnings`,
+/// docs/pl-core.md, decision 40) gives no warning for the DEC microcodes
+/// V117, V123 and V130: each class is a word that no supported microcode
+/// has. A microcode whose file is missing is SKIPPED.
+#[test]
+fn dec_microcodes_give_no_warning() {
+    let v117 = dir()
+        .ok_or_else(|| "KS10_DIAG_DIR is not set".to_string())
+        .map(|d| {
+            (
+                d.join("diagnostics..ks10.ram"),
+                d.join("diagnostics..ks10.uld"),
+            )
+        });
+    let files = [
+        ("V117", v117),
+        ("V123", env_file("KS10_UCODE_V123", "ks10.uld")),
+        ("V130", env_file("KS10_UCODE_V130", "ks10.uld")),
+    ];
+    for (what, f) in files {
+        let cram = match f.and_then(|(p, u)| dec_cram(&p, &u)) {
+            Ok(c) => c,
+            Err(e) => {
+                println!("SKIPPED: warnings of {what}: {e}");
+                continue;
+            }
+        };
+        let w = cram::warnings(&cram);
+        println!("{what}: {} warnings", w.len());
+        assert_eq!(w, [], "{what}");
+    }
 }
 
 /// DSKDA, the processor and memory reliability test, on the DEC

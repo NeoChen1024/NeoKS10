@@ -65,14 +65,15 @@ impl std::fmt::Display for Stop {
     }
 }
 
-/// The register E603 of DPE5: values of the previous cycle.
+/// The register E603 of DPE5: values of the previous cycle. Each line is
+/// 0 at power on, for each fill (docs/pl-core.md, decision 30).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Flags603 {
     pub func_01: bool,
-    pub carry_02: Option<bool>,
-    pub carry_out: Option<bool>,
-    pub fl_02: Option<bool>,
-    pub qr_37: Option<bool>,
+    pub carry_02: bool,
+    pub carry_out: bool,
+    pub fl_02: bool,
+    pub qr_37: bool,
 }
 
 /// The program flags (M8620-0-DPE9 rev A1, E209, E210, E305).
@@ -95,6 +96,14 @@ pub struct PcFlags {
 /// The bits of byte 1 to 5 for the byte insertion of DBM (M8621-0-DPM1
 /// rev B, E72, E86: SEL 2 of 00–06, 07–13, 14–20, 21–27, 28–35).
 const BYTE_BITS: [(u32, u32); 5] = [(0, 6), (7, 13), (14, 20), (21, 27), (28, 35)];
+
+/// DBM input 7, the number field in both halves (ks10, "DBM": "#"). It
+/// also gives the RAM file address of `RAMADR` 7 and the input of
+/// `SPEC/FLAGS`, for each value of DBM (docs/pl-core.md, decision 31).
+fn number_word(mw: Microword) -> W36 {
+    let n = u64::from(get(mw, u::NUM));
+    W36::wrap((n << 18) | n)
+}
 
 /// DBM input 1, `BYTES` **[manual]** (M8621-0-DPM1 and DPM2 rev B, input
 /// 1D of each 74LS151): bit b is SCAD 01–07 in turn (SCAD 1 + b mod 7)
@@ -168,16 +177,6 @@ pub struct PageEntry {
     pub page: u16,
 }
 
-/// An entry of the cache directory **[manual]** (M8621-0-DPM7 rev B, E148
-/// to E193): VALID, USER and the virtual page VMA 18–26 of the word in the
-/// RAM file at 1000 + VMA 27–35.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct CacheTag {
-    pub valid: bool,
-    pub user: bool,
-    pub page: u16,
-}
-
 /// The console board: its inputs to the processor and the HALT LOOP flag
 /// (M8616-0-CSL4 rev C). The 8080 sets RUN, CONTINUE and EXECUTE through
 /// register 212, TRAP EN through register 205 and 1 MSEC EN and CACHE EN
@@ -232,10 +231,8 @@ pub struct CycleLog {
     pub ram_write: Option<u16>,
     /// The address of the main memory word that the processor wrote.
     pub mem_write: Option<u32>,
-    /// The microcycle wrote the page table, or the cache directory, with
-    /// the VMA before its load.
+    /// The microcycle wrote the page table, with the VMA before its load.
     pub page_write: bool,
-    pub cache_write: bool,
     /// An I/O read, WRU or vector cycle started: the answer, `None` if no
     /// controller answered (`ks10_machine::bus::read`).
     pub io_read: Option<Option<Answer>>,
@@ -283,11 +280,10 @@ struct IdleView {
     latches: (bool, bool, bool, bool),
     apr: (W36, u8, bool, bool, W36),
     requests: (bool, u8),
-    dp_bounds: Option<(W36, W36)>,
     csl: Csl,
     bus: Bus,
     flags: (PcFlags, bool),
-    other: (u64, u64, u64, u16),
+    other: (u64, u64, u16),
     quiet: bool,
     cty_output: usize,
 }
@@ -329,10 +325,10 @@ pub struct Machine {
     /// VMA SWEEP **[manual]** (DPM4 E189 R1): SET SWEEP of the word that
     /// loaded VMA.
     pub vma_sweep: bool,
-    /// The page table by VMA 18–26 and the cache directory by VMA 27–35;
-    /// `None` for an entry that nothing has written since power on.
+    /// The page table by VMA 18–26; `None` for an entry that nothing has
+    /// written since power on. The processor has no cache directory
+    /// (docs/pl-core.md, decision 29).
     pub page_table: Vec<Option<PageEntry>>,
-    pub cache_dir: Vec<Option<CacheTag>>,
     /// PAGE WRITE EN **[manual]** (DPMC E3 R0): `SPEC/PAGE WRITE` of the
     /// last word.
     pub page_write_en: bool,
@@ -351,14 +347,6 @@ pub struct Machine {
     pub pxct: Pxct,
     /// The DP word of the last `SPEC/APR EN` (DPMB E123, E132; DPEB E173).
     pub apr_enables: W36,
-    /// DP of this word with D all 0 and with D all 1.
-    pub dp_bounds: Option<(W36, W36)>,
-    /// The DP bits of this word that a byte loop of DBM leaves undefined
-    /// ([`Machine::dbm`]).
-    pub byte_loop: Option<u64>,
-    /// The 2901 state after a byte loop with the undefined bits 1, for the
-    /// check in the next word.
-    pub byte_loop_alu: Option<Alu>,
     /// The APR flags 24–31 **[manual]** (M8621-0-DPMB rev B, E159, E158,
     /// E139, E147): bit 7 is flag 24, bit 0 is flag 31.
     pub apr_flags: u8,
@@ -417,9 +405,6 @@ pub struct Machine {
     pub trap_cycle: bool,
     pub flags: PcFlags,
     pub cycles: u64,
-    /// Memory reads that the cache answered (CACHE HIT in the word that
-    /// completes a read).
-    pub cache_hits: u64,
     /// A trace of the main memory cycles on the bus, if not `None`
     /// (docs/mem-path-experiment.md, Part A): one entry for each read and
     /// write of the processor and each write of a device, see
@@ -473,8 +458,6 @@ struct Decoded {
     dest: u32,
     multi_prec: bool,
     divide: bool,
-    /// MULTI SHIFT reaches F 37 (see `step_word`).
-    multi_shift_used: bool,
     ad: u32,
     rsrc: u8,
     a: u8,
@@ -493,13 +476,14 @@ struct Decoded {
     load_sc: bool,
     load_fe: bool,
     disp: u32,
+    /// The word needs SCAD of the DP of the word: a load of SC or FE, the
+    /// dispatch on SCAD 00, EXP TEST.
     scad_needed: bool,
     pc_flags: bool,
     ash_test: bool,
     exp_test: bool,
     set_sweep: bool,
     ldvma: bool,
-    dbus_dp: bool,
     page_write: bool,
     load_pi: bool,
     t: u64,
@@ -513,14 +497,12 @@ impl Decoded {
         let load_sc = get(mw, u::LOADSC) != 0;
         let load_fe = get(mw, u::LOADFE) != 0;
         let disp = get(mw, u::DISP);
-        let dbus = get(mw, u::DBUS);
         Decoded {
             spec_low,
             spec_en,
             dest,
             multi_prec: get(mw, u::MULTI_PREC) != 0,
             divide: get(mw, u::DIVIDE) != 0,
-            multi_shift_used: dest >= 4 && dest & 2 == 0 && spec_low == 0,
             ad: get(mw, u::AD),
             rsrc: get(mw, u::RSRC) as u8,
             a: get(mw, u::A) as u8,
@@ -539,13 +521,15 @@ impl Decoded {
             load_sc,
             load_fe,
             disp,
-            scad_needed: load_sc || load_fe || (disp >> 3 & 1 == 0 && disp & 7 == 7),
+            scad_needed: load_sc
+                || load_fe
+                || (disp >> 3 & 1 == 0 && disp & 7 == 7)
+                || (spec_en & 4 != 0 && spec_low == 5),
             pc_flags: spec_en & 4 != 0 && spec_low == 6,
             ash_test: spec_en & 4 != 0 && spec_low == 4,
             exp_test: spec_en & 4 != 0 && spec_low == 5,
             set_sweep: spec_en & 2 != 0 && spec_low == 4,
             ldvma: get(mw, u::LDVMA) != 0,
-            dbus_dp: dbus == 1 || (dbus == 3 && matches!(get(mw, u::DBM), 3 | 4)),
             page_write: spec_en & 1 != 0 && spec_low == 4,
             load_pi: spec_en & 4 != 0 && spec_low == 3,
             t: u64::from(get(mw, u::T)),
@@ -622,13 +606,14 @@ impl Machine {
     /// (cmds.m80, MEM2CRAM): a CRAM address and eight CRAM writes for each
     /// word, from address 0 to 3777. The 8080 does this before it starts
     /// the microcode (BT.GO, SM1), so a caller does a master reset after
-    /// it.
+    /// it. The diagnostic address stays as it is: only the cleared word of
+    /// the microinstruction register reads it (docs/pl-core.md, decision
+    /// 37).
     pub fn load_cram(&mut self, cram: &[Microword]) {
         assert_eq!(cram.len(), crate::cram::CRAM_WORDS);
         for (a, mw) in cram.iter().enumerate() {
             self.set_cram_word(a, *mw);
         }
-        self.diag_address = 0o4000;
     }
 
     /// A machine with the given control RAM and dispatch ROM. `fill` is
@@ -699,7 +684,6 @@ impl Machine {
             vma_flags,
             vma_sweep: p,
             page_table: vec![None; 512],
-            cache_dir: vec![None; 512],
             page_write_en: p,
             vma_ram: if p { 0o1777 } else { 0 },
             cycle: Cycle {
@@ -721,9 +705,6 @@ impl Machine {
             apr_flags: all(0o377),
             nxm_err: p,
             bad_data_err: p,
-            byte_loop: None,
-            dp_bounds: None,
-            byte_loop_alu: None,
             pi: pw,
             interrupt_req: p,
             bus_requests: all(0o177),
@@ -746,7 +727,6 @@ impl Machine {
             trap_cycle: p,
             flags,
             cycles: 0,
-            cache_hits: 0,
             trace: None,
             ticks: 0,
             record: None,
@@ -864,22 +844,20 @@ impl Machine {
     /// Bits 00–02 are 0 unless `RAMADR` bit 4 is 1 (E7, E16, E8). Bits
     /// 03–05 are a block or VMA 29–31 (E3, E14, E15, E13), and bits 06–09
     /// come from E22, E23, E24, E21.
-    fn ram_address(&mut self, mw: Microword, dp: Option<W40>) -> Result<usize, Stop> {
+    fn ram_address(&self, mw: Microword) -> Result<usize, Stop> {
         let block = |b: u8| usize::from(b & 7) << 4;
         let vma_ram = usize::from(self.vma_ram & 0o1777);
         Ok(match get(mw, u::RAMADR) {
             0 => block(self.cur_block) | usize::from(self.ac & 15),
+            // A 74LS181 on DPE6 combines AC with ACN; ACALU selects the
+            // function (ks10, "# REDEFINED WHEN USED AS AC CONTROL"). The
+            // address is always AC + ACN, the function ACALU 62: each
+            // `RAMADR` 1 word of the supported microcodes has it
+            // (docs/pl-core.md, decision 40). `cram::warnings` names a word
+            // with another ACALU.
             1 => {
-                // A 74LS181 on DPE6 combines AC with ACN; ACALU selects
-                // the function (ks10, "# REDEFINED WHEN USED AS AC
-                // CONTROL"). Only the two named functions are modelled.
                 let n4 = get(mw, u::ACN) as u8;
-                let v = match get(mw, u::ACALU) {
-                    0o25 => n4,
-                    0o62 => self.ac.wrapping_add(n4),
-                    other => return Err(self.unmodelled(format!("ACALU {other:o}"))),
-                };
-                block(self.cur_block) | usize::from(v & 15)
+                block(self.cur_block) | usize::from(self.ac.wrapping_add(n4) & 15)
             }
             // XR: the previous block if XR PREV.
             2 => {
@@ -905,9 +883,11 @@ impl Machine {
                 }
             }
             6 => vma_ram,
-            // #: the number field through DBM, bits 26–28 and 11–17.
+            // #: the bits of the number field that DBM input 7 gives, bits
+            // 26–28 and 11–17, for each value of DBM (docs/pl-core.md,
+            // decision 31).
             7 => {
-                let d = self.dbm(mw, dp)?;
+                let d = number_word(mw);
                 ((d.field(26, 28) as usize) << 7) | d.field(11, 17) as usize
             }
             other => return Err(self.unmodelled(format!("RAMADR {other}"))),
@@ -915,19 +895,14 @@ impl Machine {
     }
 
     /// The SCAD output (M8621-0-DPM3 rev B) for the number field of `mw`
-    /// and DP of this cycle. SCAD has 10 bits, 00 at the left.
-    fn scad(&self, mw: Microword, dp: Option<W36>) -> Result<u16, Stop> {
+    /// and a DP. SCAD has 10 bits, 00 at the left.
+    fn scad(&self, mw: Microword, dp: W36) -> u16 {
         let num = get(mw, u::NUM);
         let nb = |k: u32| u16::from((num >> (17 - k)) & 1 != 0);
         // Bit k of SCAD as a value (bit 09 is 1).
         let at = |k: u32, v: u16| v << (9 - k);
         let sel_a = get(mw, u::SCADA);
         let sel_b = get(mw, u::SCADB);
-        let dp = match dp {
-            Some(w) => w,
-            None if sel_a < 2 && sel_b == 0 => W36::ZERO,
-            None => return Err(self.unmodelled("SCAD needs DP, which depends on the DBus")),
-        };
         let dpb = |k: u32| u16::from(dp.bit(k));
         // SCADA bits 00, 08 and 09: SC if # 05 is 0, else # 08, 16 and 17
         // (E28).
@@ -961,7 +936,7 @@ impl Machine {
             _ => (1..=6).fold(0, |v, k| v | at(k, dpb(k + 5))),
         };
         let m = 0o1777;
-        Ok(match get(mw, u::SCAD) {
+        (match get(mw, u::SCAD) {
             0 => a.wrapping_mul(2),
             1 => a | b,
             2 => a.wrapping_sub(b).wrapping_sub(1),
@@ -970,7 +945,7 @@ impl Machine {
             5 => a & b,
             6 => a.wrapping_sub(1),
             _ => a,
-        } & m)
+        }) & m
     }
 
     /// Run one microinstruction.
@@ -979,7 +954,8 @@ impl Machine {
     /// E33), and the word runs again. When FE SIGN is 0, the CRA clock runs
     /// and the DPE/M clock is off (CSL5 E52, E45, E54): the word does
     /// nothing in the data path **[manual]** (M8616-0-CSL5 rev D;
-    /// EK-OKS10-TM-002 5.4.1, bit 79). While FE SIGN is 1, the DPE/M clock
+    /// EK-OKS10-TM-002 5.4.1, bit 79). It holds what a page fail holds
+    /// (docs/pl-core.md, decision 32). While FE SIGN is 1, the DPE/M clock
     /// also needs CSL5 FS (1) (E53), which this model takes as 1
     /// (docs/unknowns.md).
     pub fn step(&mut self) -> Result<(), Stop> {
@@ -1066,20 +1042,11 @@ impl Machine {
                 self.pi,
             ),
             requests: (self.interrupt_req, self.bus_requests),
-            dp_bounds: self.dp_bounds,
             csl: self.csl,
             bus: self.bus,
             flags: (self.flags, self.trap_cycle),
-            other: (
-                self.cache_hits,
-                self.idle,
-                self.last_tick,
-                self.diag_address,
-            ),
-            quiet: self.byte_loop.is_none()
-                && self.byte_loop_alu.is_none()
-                && self.pending_stop.is_none()
-                && !self.mir_clear,
+            other: (self.idle, self.last_tick, self.diag_address),
+            quiet: self.pending_stop.is_none() && !self.mir_clear,
             cty_output: self.cty.output.len(),
         }
     }
@@ -1119,7 +1086,7 @@ impl Machine {
         let deadline = self.device_deadline();
         let view = self.idle_view();
         let (alu_before, ram_before) = (self.alu.reg, self.ram_file.clone());
-        let (pages, cache) = (self.page_table.clone(), self.cache_dir.clone());
+        let pages = self.page_table.clone();
         let (start, start_time) = (self.instructions, self.now());
         let (cycles, ticks) = (self.cycles, self.ticks);
         let x = W36::wrap(self.ram_file[a].get() + 1);
@@ -1144,7 +1111,6 @@ impl Machine {
             && view.quiet
             && (0..RAM_FILE_WORDS).all(|k| k == a || self.ram_file[k] == ram_before[k])
             && self.page_table == pages
-            && self.cache_dir == cache
             && deadline > start_time;
         if !same {
             return Ok(0);
@@ -1218,20 +1184,20 @@ impl Machine {
             self.step_word(mw, &w)?;
             (self.upc, self.sp, self.stack) = (upc, sp, stack);
         } else {
-            // The DPE/M clock is off (CSL5 E52, E45, E54). The check above
-            // leaves these registers as the only data path state that the
-            // word can change.
-            let (alu, e603, sc, fe, int, bus) = (
-                self.alu.clone(),
-                self.e603,
-                self.sc,
-                self.fe,
-                self.interrupt_req,
-                self.bus_requests,
-            );
+            // The DPE/M clock is off (CSL5 E52, E45, E54), as in a page
+            // fail (docs/pl-core.md, decision 32): the 2901 unit, E603, SC,
+            // FE, the copy of the 1 ms flag, PAGE WRITE EN, the write of the
+            // page table, INTERRUPT REQ and the bus requests hold. The check
+            // above leaves these as the only data path state that the word
+            // can change. The next address, the bus clock and the counts
+            // change.
+            let (alu, e603, sc, fe) = (self.alu.clone(), self.e603, self.sc, self.fe);
+            let (int, bus, one_ms_sync) = (self.interrupt_req, self.bus_requests, self.one_ms_sync);
+            let page_write_en = std::mem::take(&mut self.page_write_en);
             self.step_word(mw, &w)?;
             (self.alu, self.e603, self.sc, self.fe) = (alu, e603, sc, fe);
             (self.interrupt_req, self.bus_requests) = (int, bus);
+            (self.one_ms_sync, self.page_write_en) = (one_ms_sync, page_write_en);
         }
         Ok(())
     }
@@ -1241,31 +1207,15 @@ impl Machine {
         let (spec_low, spec_en, dest) = (w.spec_low, w.spec_en, w.dest);
         let (multi_prec, divide) = (w.multi_prec, w.divide);
         let f = self.e603;
-        let need = |v: Option<bool>, what: &str| -> Result<bool, Stop> {
-            v.ok_or_else(|| self.unmodelled(format!("{what} of the previous cycle is not defined")))
-        };
         // DPE5 E503, E602 (docs/data-path.md, "DIVIDE and MULTI PREC").
-        let flag_carry_out = if divide {
-            need(f.carry_out, "CARRY OUT")?
-        } else {
-            false
-        };
-        let flag_carry_02 = if multi_prec {
-            need(f.carry_02, "CARRY 02")?
-        } else {
-            false
-        };
+        // Each line of E603 is defined (docs/pl-core.md, decision 30).
+        let flag_carry_out = divide && f.carry_out;
+        let flag_carry_02 = multi_prec && f.carry_02;
         // MULTI SHIFT reaches only F 37 of a left shift of F with the shift
-        // style 0 (alu.rs, `into_f37`). Another word does not use FL 02,
-        // which the 2901 drives only in a shift (Am2901A, Figure 4).
-        let multi_shift_used = w.multi_shift_used;
-        let flag_fl_02 = if multi_prec && multi_shift_used {
-            need(f.fl_02, "FL 02")?
-        } else {
-            false
-        };
+        // style 0 (alu.rs, `into_f37`).
+        let flag_fl_02 = multi_prec && f.fl_02;
         let ad = w.ad;
-        let func01 = (ad >> 3) & 1 != 0 || (multi_prec && f.func_01) || (divide && flag_carry_out);
+        let func01 = (ad >> 3) & 1 != 0 || (multi_prec && f.func_01) || flag_carry_out;
         let func = ((ad >> 3) as u8 & 0b110) | u8::from(func01);
         let c = Controls {
             func,
@@ -1274,19 +1224,22 @@ impl Machine {
             dest: dest as u8,
             a: w.a,
             b: w.b,
-            carry_in: w.cry38 || (multi_prec && flag_carry_02) || (divide && flag_carry_out),
+            carry_in: w.cry38 || flag_carry_02 || flag_carry_out,
             inhibit_carry_18: w.inhibit_carry_18,
             clock_left: w.clkl,
             clock_right: w.clkr,
             shstyle: spec_low as u8,
-            multi_shift: multi_prec && flag_fl_02,
-            divide_shift: divide && flag_carry_out,
+            multi_shift: flag_fl_02,
+            divide_shift: flag_carry_out,
         };
 
-        // DP before the clock, where it does not depend on the DBus.
+        // DP before the clock: Y with D = 0, for each user (docs/pl-core.md,
+        // decision 30).
         let early = self.alu.early(&c);
         let dp_early = early.y;
         let uses_d = alu::uses_d(c.src_left) || alu::uses_d(c.src_right);
+        // USER and PCU before the clock, for a load of VMA (decision 32).
+        let flags_before = self.flags;
 
         // Memory control before the clock: the registers hold the values
         // of the last load (docs/data-path.md, "Memory functions").
@@ -1319,13 +1272,11 @@ impl Machine {
         };
         // PF ERR EN (DPM6 E116 ANY): PAGE FAIL 4 to 6 with PAGING OK.
         let pf_err = !int_or_err && entry.is_some_and(|e| self.page_fails(e));
-        let cache_hit =
-            !int_or_err && entry.is_some_and(|e| !self.page_fails(e)) && self.cache_hit()?;
-        // STOP MAIN MEMORY (DPM5 E47): AC REF, DPM6 PAGE FAIL (E54, PAGE
-        // FAIL EN: PF ERR EN or INT OR ERR) or CACHE HIT, in every word:
-        // so ABORT MEM CYCLE after a page fail writes no cache data
-        // **[manual]** (M8621-0-DPM5 rev B; DPM6 rev C).
-        let stop_main_memory = ac_ref || pf_err || int_or_err || cache_hit;
+        // STOP MAIN MEMORY (DPM5 E47): AC REF or DPM6 PAGE FAIL (E54, PAGE
+        // FAIL EN: PF ERR EN or INT OR ERR) **[manual]** (M8621-0-DPM5 rev
+        // B; DPM6 rev C). The processor has no cache, so no CACHE HIT
+        // (docs/pl-core.md, decision 29).
+        let stop_main_memory = ac_ref || pf_err || int_or_err;
         // A page fail (DPM6 E72 PAGE FAIL EN: PF ERR EN or INT OR ERR) in
         // the word that completes the cycle: DPM5 E21 PAGE FAIL DELAY,
         // CSL5 E32 PAGE FAIL. Only the CRA clock runs in it.
@@ -1386,8 +1337,8 @@ impl Machine {
             t.push(trace_entry(self.instructions, kind, address));
         }
         // The memory references for the stops of the operator: a cycle of
-        // the program to memory, also with a cache hit, not one that the
-        // microcode makes with VMA PHYSICAL (the page tables, the vectors).
+        // the program to memory, not one that the microcode makes with VMA
+        // PHYSICAL (the page tables, the vectors).
         if self.debug.on && memory_delay && !io_cycle && !ac_ref && !self.vma_flags.physical {
             self.debug_ref(address);
         }
@@ -1399,119 +1350,65 @@ impl Machine {
                 None => self.io_read_data()?,
             };
         }
-        // DPM5 E14: FORCE RAMFILE for an AC reference or a cache hit.
-        let force_ramfile = (ac_ref || cache_hit) && memory_delay && self.cycle.read;
-        if cache_hit && memory_delay && self.cycle.read {
-            self.cache_hits += 1;
-        }
-        // DPMA E22, E54: the RAM file takes the DBus at the end of a
-        // cycle: an AC write, or a memory cycle (the cache data).
-        let ramfile_write = self.memory_cycle
-            && mem_wait
-            && (if ac_ref {
-                !self.cycle.read
-            } else {
-                !stop_main_memory
-            });
-        // CACHE WRITE at the end of a cycle that is not an AC reference, or
-        // while VMA SWEEP **[manual]** (M8621-0-DPMA rev B, E22, E110).
-        let cache_write =
-            self.vma_sweep || (self.memory_cycle && mem_wait && !ac_ref && !stop_main_memory);
+        // DPM5 E14: FORCE RAMFILE for an AC reference.
+        let force_ramfile = ac_ref && memory_delay && self.cycle.read;
+        // DPMA E22, E54: the RAM file takes the DBus at the end of an AC
+        // write. It takes no cache data: the processor has no cache
+        // (docs/pl-core.md, decision 29).
+        let ramfile_write = self.memory_cycle && mem_wait && ac_ref && !self.cycle.read;
 
         let (fmwrite, ir_load, xr_load) = (w.fmwrite, w.ir_load, w.xr_load);
         let ram_write = fmwrite || ramfile_write;
         let dbus_needed = uses_d || ram_write || ir_load || xr_load;
-        // DP with D all 0 and all 1: the bits that agree do not depend on
-        // the DBus ([`Machine::dbm`], input 2).
-        self.dp_bounds = Some((alu::word(early.bounds.0), alu::word(early.bounds.1)));
         let dbus = if dbus_needed {
             Some(self.dbus(mw, dp_early, force_ramfile)?)
         } else {
             None
         };
         let ram_addr = if ram_write {
-            Some(self.ram_address(mw, dp_early)?)
+            Some(self.ram_address(mw)?)
         } else {
             None
         };
+        let d_in = dbus.map(alu::d_input).unwrap_or(W40::ZERO);
 
-        // SCAD, with the SC of this cycle (before LOADSC).
-        let (load_sc, load_fe, disp) = (w.load_sc, w.load_fe, w.disp);
-        let scad_needed = w.scad_needed;
-        let scad = if scad_needed {
-            let dp = dp_early.or_else(|| dbus.map(|d| self.alu.y(&c, alu::d_input(d))));
-            Some(self.scad(mw, dp.map(alu::word))?)
+        // SCAD of the DP of the word, with the SC of this cycle (before
+        // LOADSC): for the loads of SC and FE, the dispatch on SCAD 00 and
+        // EXP TEST (decision 30).
+        let (load_sc, load_fe) = (w.load_sc, w.load_fe);
+        let scad = if w.scad_needed {
+            let dp = if uses_d && d_in != W40::ZERO {
+                self.alu.y(&c, d_in)
+            } else {
+                dp_early
+            };
+            Some(self.scad(mw, alu::word(dp)))
         } else {
             None
         };
 
         self.check_spec(spec_en, spec_low)?;
         let (pc_flags, ash_test, exp_test) = (w.pc_flags, w.ash_test, w.exp_test);
-        let exp_scad = if exp_test {
-            Some(self.scad(mw, dp_early.map(alu::word))?)
-        } else {
-            None
-        };
-        let dbm_flags = if pc_flags {
-            Some(self.dbm(mw, dp_early)?)
-        } else {
-            None
-        };
+        // SPEC/FLAGS takes the bits of the number field that DBM input 7
+        // gives, for each value of DBM (decision 31).
+        let dbm_flags = pc_flags.then(|| number_word(mw));
         // SET SWEEP also loads VMA **[manual]** (DPE5 VMA EN, E205, E601).
         let set_sweep = w.set_sweep;
         let vma_en = (mem && (w.ldvma || (nb(12) && drom_bit(d::VMA)))) || set_sweep;
         let previous_en = self.previous_en(mw);
+        // SPEC/NICOND loads TRAP CYCLE from NICOND before the clock: the
+        // value that the dispatch of the word uses (decision 32).
+        let nicond = (spec_en & 1 != 0 && spec_low == 5).then(|| self.nicond());
 
         // The clock. The skip and dispatch conditions see F and DP of this
         // cycle, SC before LOADSC, and E603 before its load.
-        let d_in = dbus.map(alu::d_input).unwrap_or(W40::ZERO);
-        // The word after a byte loop: the result must be the same with the
-        // undefined bits 0 and 1. Its D input must not come from DP.
-        // `take` only if there is one: a copy of `Alu` in each word cost
-        // 4 % of the time.
-        let loop_alu = if self.byte_loop_alu.is_some() {
-            self.byte_loop_alu.take()
-        } else {
-            None
-        };
-        let dbus_dp = w.dbus_dp;
-        if loop_alu.is_some() && dbus_needed && dbus_dp {
-            return Err(self.unmodelled("the word after a byte loop of DBM uses DP on the DBus"));
-        }
-        let undefined = self.byte_loop.take();
-        let before = undefined.map(|_| self.alu.clone());
         let out = self.alu.step_after(&c, d_in, &early);
-        if let Some(mut alt) = loop_alu {
-            let alt_out = alt.step(&c, d_in);
-            if alt != self.alu || alt_out != out {
-                return Err(self.unmodelled("a bit of the byte loop of DBM reaches a result"));
-            }
-        }
-        if let (Some(undef), Some(mut alt), Some(d)) = (undefined, before, dbus) {
-            // DPE3 to DPE4: the loop holds only if DP passes D through, and
-            // the word has no other use of the undefined bits.
-            let d_alt = W36::wrap(d.get() | undef);
-            let alt_out = alt.step(&c, alu::d_input(d_alt));
-            let passes = alu::word(out.y) == d && alu::word(alt_out.y) == d_alt;
-            let other_use = ram_write
-                || ir_load
-                || xr_load
-                || mem
-                || spec_en != 0
-                || disp >> 3 != 7
-                || get(mw, u::SKIP) >> 3 != 7;
-            if !passes || other_use {
-                return Err(
-                    self.unmodelled("a byte loop of DBM where DP is not D or has another use")
-                );
-            }
-            self.byte_loop_alu = Some(alt);
-        }
         let dp = alu::word(out.y);
         self.log.dp = dp;
         let jfcl = self.jfcl(dbm_flags);
         let next = self.next_address(mw, scad, &out, jfcl)?;
         if pc_flags || ash_test || exp_test {
+            let exp_scad = if exp_test { scad } else { None };
             self.flags = self.new_flags(dbm_flags, ash_test, exp_scad, &out, jfcl)?;
         }
         if let Some(addr) = ram_addr {
@@ -1604,19 +1501,15 @@ impl Machine {
             self.int_latched = self.interrupt_req;
             self.one_ms_latched = self.one_ms_sync;
         }
-        // The page table and the cache directory take the VMA of the
-        // cycle, before VMA loads.
+        // The page table takes the VMA of the cycle, before VMA loads.
         if self.page_write_en {
             self.write_page_table(dp);
             self.log.page_write = true;
         }
-        if cache_write {
-            self.write_cache_dir();
-            self.log.cache_write = true;
-        }
         self.page_write_en = w.page_write;
         if vma_en {
-            self.load_vma(dp, nb, previous_en, spec_en, spec_low);
+            let p = (previous_en, spec_en & 2 != 0 && spec_low == 0);
+            self.load_vma(dp, nb, p, flags_before);
             self.vma_sweep = set_sweep;
         }
         // The bus in this microcycle, then the cycles that start in it.
@@ -1633,7 +1526,7 @@ impl Machine {
         // from the registers before this clock.
         let bus_next = self.bus_request_lines();
         let int_next = self.interrupt_request();
-        self.spec(mw, spec_en, spec_low, &out);
+        self.spec(mw, spec_en, spec_low, &out, nicond);
         if w.load_pi {
             self.pi = dp;
         }
@@ -1641,8 +1534,8 @@ impl Machine {
         self.bus_requests = bus_next;
         self.e603 = Flags603 {
             func_01: func01,
-            carry_02: Some(out.carry_02),
-            carry_out: Some(out.carry_out),
+            carry_02: out.carry_02,
+            carry_out: out.carry_out,
             fl_02: out.fl_02,
             qr_37: out.qr_37,
         };
@@ -1679,34 +1572,23 @@ impl Machine {
         }
     }
 
-    /// CACHE WRITE **[manual]** (DPMA E110, E134): the entry by VMA 27–35
-    /// takes NOT VMA PHYSICAL as VALID, VMA USER and VMA 18–26 (DPM7).
-    fn write_cache_dir(&mut self) {
-        let t = CacheTag {
-            valid: !self.vma_flags.physical,
-            user: self.vma_flags.user,
-            page: self.vma.field(18, 26) as u16,
-        };
-        let index = self.vma.field(28, 35) as usize;
-        for k in self.halves(self.vma.bit(27), index).into_iter().flatten() {
-            self.cache_dir[k] = Some(t);
-        }
-    }
-
     /// Load VMA and the VMA flags (DPM4 E55, E54, E74, E82, E90, E189).
     /// With `DP FUNC`, E82 takes WRU from DP 11 and E90 takes VECTOR, I/O
     /// BYTE and VMA I/O from DP 12, 13 and 10 (M8621-0-DPM4, E115, E72).
+    /// `previous` is PREVIOUS EN and `SPEC/PREVIOUS`. `flags` are the
+    /// program flags before the clock of the word: VMA takes USER and PCU
+    /// as they are before the loads of the word (docs/pl-core.md, decision
+    /// 32).
     fn load_vma(
         &mut self,
         dp: W36,
         nb: impl Fn(u32) -> bool,
-        previous_en: bool,
-        spec_en: u32,
-        spec_low: u32,
+        (previous_en, spec_previous): (bool, bool),
+        flags: PcFlags,
     ) {
         self.vma = dp;
         self.vma_ram = dp.field(26, 35) as u16;
-        let user_flag = self.flags.user;
+        let user_flag = flags.user;
         let f = if nb(13) {
             VmaFlags {
                 user: dp.bit(0),
@@ -1720,12 +1602,12 @@ impl Machine {
                 extended: nb(15),
             }
         } else {
-            let previous = previous_en || (spec_en & 2 != 0 && spec_low == 0);
+            let previous = previous_en || spec_previous;
             VmaFlags {
                 user: (!nb(1) && !self.csl.execute && user_flag)
                     || (nb(2) && user_flag)
                     || nb(0)
-                    || (previous && self.flags.pcu),
+                    || (previous && flags.pcu),
                 fetch: nb(2),
                 physical: nb(8),
                 previous,
@@ -1741,23 +1623,20 @@ impl Machine {
 
     /// The DBus (DPE3, DPE4). FORCE RAMFILE turns the DBM select into the
     /// RAM file select (M8620-0-DPE3 rev B, E70).
-    fn dbus(&mut self, mw: Microword, dp: Option<W40>, force_ramfile: bool) -> Result<W36, Stop> {
+    /// `dp` is DP before the clock (docs/pl-core.md, decision 30).
+    fn dbus(&self, mw: Microword, dp: W40, force_ramfile: bool) -> Result<W36, Stop> {
         let mut sel = get(mw, u::DBUS);
         if force_ramfile && sel == 3 {
             sel = 2;
         }
-        let dp_word = |m: &Self| {
-            dp.map(alu::word)
-                .ok_or_else(|| m.unmodelled("DP depends on the DBus, which selects DP"))
-        };
         match sel {
             0 => Ok(self.dbus_pc_flags()),
-            1 => dp_word(self),
+            1 => Ok(alu::word(dp)),
             2 => {
-                let a = self.ram_address(mw, dp)?;
+                let a = self.ram_address(mw)?;
                 Ok(self.ram_file[a])
             }
-            3 => self.dbm(mw, dp),
+            3 => self.dbm(mw, alu::word(dp)),
             other => Err(self.unmodelled(format!("DBUS {other}"))),
         }
     }
@@ -1788,45 +1667,34 @@ impl Machine {
         W36::wrap(left << 18 | right)
     }
 
-    /// The DBM mixer (M8621-0-DPM1 and DPM2 rev B).
-    fn dbm(&mut self, mw: Microword, dp: Option<W40>) -> Result<W36, Stop> {
+    /// The DBM mixer (M8621-0-DPM1 and DPM2 rev B). `dp` is DP before the
+    /// clock: Y with D = 0 (docs/pl-core.md, decision 30). If DP depends
+    /// on D, DP and the DBus form a loop that the hardware does not define;
+    /// the inputs of DP then take Y with D = 0.
+    fn dbm(&self, mw: Microword, dp: W36) -> Result<W36, Stop> {
         let dbm = get(mw, u::DBM);
-        let dp_word = |m: &Self| {
-            dp.map(alu::word)
-                .ok_or_else(|| m.unmodelled("DP depends on the DBus, which selects DP"))
-        };
         match dbm {
             0 => self.dbm_apr(mw, dp),
             1 => {
-                let b = bytes(self.scad(mw, dp.map(alu::word))?).get();
-                Ok(W36::wrap(b | u64::from(self.dp_bit(dp, 35)?)))
+                let b = bytes(self.scad(mw, dp)).get();
+                Ok(W36::wrap(b | u64::from(dp.bit(35))))
             }
-            2 => self.dbm_exp(mw, dp),
+            2 => Ok(self.dbm_exp(mw, dp)),
             // SPEC 1 to 5 insert a byte; 6 and 7 are "SAME AS ZERO" (ks10,
             // "MICROCODE FIELDS -- SPEC", the DBM table).
-            3 if matches!(get(mw, u::SPEC) & 7, 0 | 6 | 7) => dp_word(self),
+            3 if matches!(get(mw, u::SPEC) & 7, 0 | 6 | 7) => Ok(dp),
             // DPM1 E94 decodes SPEC 1 to 5 while DBM SEL 4 is 0 and DBM
             // SEL 1 is 1, and clears SEL 2 of that byte (E72, E86): the
-            // byte takes input 1 **[manual]** (M8621-0-DPM1 rev B).
-            // If DP depends on D, DP and the DBus form a loop: only the
-            // inserted byte is defined. The model takes the other bits as
-            // 0 and checks that no result depends on them
-            // ([`Machine::step_word`]).
+            // byte takes input 1 **[manual]** (M8621-0-DPM1 rev B). The
+            // other bits are DP.
             3 => {
                 let (first, last) = BYTE_BITS[(get(mw, u::SPEC) & 7) as usize - 1];
-                let b = bytes(self.scad(mw, dp.map(alu::word))?).get();
+                let b = bytes(self.scad(mw, dp)).get();
                 // Bit 35 of input 1 is DP 35: byte 5 keeps it.
                 let mask = (((1u64 << (last - first + 1)) - 1) << (35 - last)) & !1;
-                let w = match dp {
-                    Some(d) => alu::word(d).get(),
-                    None => {
-                        self.byte_loop = Some(!mask & 0o777777_777777);
-                        0
-                    }
-                };
-                Ok(W36::wrap((w & !mask) | (b & mask)))
+                Ok(W36::wrap((dp.get() & !mask) | (b & mask)))
             }
-            4 => Ok(dp_word(self)?.swap()),
+            4 => Ok(dp.swap()),
             // VMA FLAGS,,VMA.
             5 => {
                 let f = self.vma_flags;
@@ -1853,21 +1721,8 @@ impl Machine {
                 Ok(W36::wrap(left << 18 | self.vma.field(18, 35)))
             }
             6 => Ok(self.mb),
-            7 => {
-                let n = u64::from(get(mw, u::NUM));
-                Ok(W36::wrap((n << 18) | n))
-            }
+            7 => Ok(number_word(mw)),
             other => Err(self.unmodelled(format!("DBM {other}, SPEC {:o}", get(mw, u::SPEC)))),
-        }
-    }
-
-    /// Bit `k` of DP, also if DP depends on the DBus but not that bit
-    /// ([`Machine::dp_bounds`]).
-    fn dp_bit(&self, dp: Option<W40>, k: u32) -> Result<bool, Stop> {
-        match (dp, self.dp_bounds) {
-            (Some(d), _) => Ok(alu::word(d).bit(k)),
-            (None, Some((lo, hi))) if lo.bit(k) == hi.bit(k) => Ok(lo.bit(k)),
-            _ => Err(self.unmodelled(format!("DBM needs DP {k}, which depends on the DBus"))),
         }
     }
 
@@ -1880,17 +1735,12 @@ impl Machine {
     /// as the units of the time base since the last tick: one millisecond
     /// is `per_ms` units of device time and 2^12 units, the time base
     /// of `emu/ks10-core-soft` (docs/microcode-model.md, "Device time").
-    fn dbm_exp(&mut self, mw: Microword, dp: Option<W40>) -> Result<W36, Stop> {
-        let scad = self.scad(mw, dp.map(alu::word))?;
-        let dp_left = match (dp, self.dp_bounds) {
-            (Some(d), _) => alu::word(d).field(9, 17),
-            (None, Some((lo, hi))) if lo.field(9, 17) == hi.field(9, 17) => lo.field(9, 17),
-            _ => return Err(self.unmodelled("DBM EXP needs DP 09-17, which depends on the DBus")),
-        };
+    fn dbm_exp(&self, mw: Microword, dp: W36) -> W36 {
+        let scad = self.scad(mw, dp);
         let exponent = u64::from(scad) & 0o377; // SCAD 02-09
         let count = ks10_machine::msec_count(self.now(), self.last_tick, self.per_ms);
-        let left = exponent << 9 | dp_left;
-        Ok(W36::wrap(left << 18 | (count & 0o7774)))
+        let left = exponent << 9 | dp.field(9, 17);
+        W36::wrap(left << 18 | (count & 0o7774))
     }
 
     /// DBM input 0 **[manual]** (M8621-0-DPM1 and DPM2 rev B, input 0D of
@@ -1899,8 +1749,8 @@ impl Machine {
     /// 22 TRAP EN, 23 PAGE EN, 24–31 the APR flags, 32 APR INT REQ. The
     /// inputs of bits 33–35 are open: the model takes them as 1
     /// **[estimate]** (docs/unknowns.md).
-    fn dbm_apr(&mut self, mw: Microword, dp: Option<W40>) -> Result<W36, Stop> {
-        let scad = self.scad(mw, dp.map(alu::word))?;
+    fn dbm_apr(&self, mw: Microword, dp: W36) -> Result<W36, Stop> {
+        let scad = self.scad(mw, dp);
         let mut left = bytes(scad).lh().get() & !1;
         left |= u64::from((scad >> 9) & 1);
         let e = self.apr_enables;
@@ -1926,29 +1776,6 @@ impl Machine {
     /// (E41) **[manual]** (M8621-0-DPM6 rev C).
     fn page_fails(&self, e: PageEntry) -> bool {
         !e.valid || e.user != self.vma_flags.user || (!e.writeable && self.cycle.write_test)
-    }
-
-    /// CACHE HIT **[manual]** (M8621-0-DPM7 rev B, E114, E41, E163, E177,
-    /// E185) for a cycle whose entry does not page-fail: a read without
-    /// CACHE INH of a valid, cacheable page, CSL3 CACHE EN, and a tag equal
-    /// to VALID, VMA USER and VMA 18–26. The model has no parity bits, so
-    /// the parity compare (E155, E163 A4) is equal. VMA JUST LOADED (E41)
-    /// is 0 in the word that completes the cycle ([`Machine::page_fail`]).
-    fn cache_hit(&self) -> Result<bool, Stop> {
-        let e = self.page_entry()?;
-        if !(self.cycle.read
-            && !self.cycle.cache_inhibit
-            && e.valid
-            && e.cacheable
-            && self.csl.cache_en)
-        {
-            return Ok(false);
-        }
-        let index = self.vma.field(28, 35) as usize;
-        let k = if self.vma.bit(27) { 256 | index } else { index };
-        let t =
-            self.cache_dir[k].ok_or_else(|| self.unmodelled("a cache tag that nothing wrote"))?;
-        Ok(t.valid && t.user == self.vma_flags.user && u64::from(t.page) == self.vma.field(18, 26))
     }
 
     /// INT OR ERR **[manual]** (M8621-0-DPM6 rev C, E15, E9): INT or 1MS
@@ -2146,8 +1973,9 @@ impl Machine {
         Ok(())
     }
 
-    /// The special functions after the clock, except PI LOAD.
-    fn spec(&mut self, mw: Microword, en: u32, low: u32, out: &Outputs) {
+    /// The special functions after the clock, except PI LOAD. `nicond` is
+    /// NICOND 09–11 before the clock, for `SPEC/NICOND`.
+    fn spec(&mut self, mw: Microword, en: u32, low: u32, out: &Outputs, nicond: Option<u16>) {
         let dp = alu::word(out.y);
         if en & 4 != 0 && low == 7 {
             // AC BLOCKS EN: DP 06–08 to the current block, DP 09–11 to the
@@ -2196,10 +2024,12 @@ impl Machine {
                         c.halt_loop = false;
                     }
                 }
-                // NICOND: TRAP CYCLE is NOT NICOND 09 (CRA2 E159). The
-                // word ends an instruction; the devices run to its time.
+                // NICOND: TRAP CYCLE is NOT NICOND 09 (CRA2 E159), from
+                // NICOND before the clock: the value of the dispatch of the
+                // word (docs/pl-core.md, decision 32). The word ends an
+                // instruction; the devices run to its time.
                 5 => {
-                    self.trap_cycle = self.nicond() < 4;
+                    self.trap_cycle = nicond.unwrap_or_else(|| self.nicond()) < 4;
                     self.instruction_boundary();
                 }
                 // PXCT EN, with PXCT OFF from group 20 (DPMA E71).
@@ -2389,14 +2219,13 @@ impl Machine {
     /// Set the processor state of a checkpoint, and start the processor
     /// at the instruction boundary. The model must have reached the halt
     /// loop after a reset (`console_reset`): the microcode then has its
-    /// constants in the 2901 and in the RAM file. The page table and the
-    /// cache directory are cleared. The microcode continues as after a
+    /// constants in the 2901 and in the RAM file. The page table is
+    /// cleared. The microcode continues as after a
     /// `NEXT INST` word without a fetch: at `NICOND` with the dispatch of
     /// NICOND 09–11, so that a trap or a halt that is due comes first
     /// (simple, `NICOND`); the normal case is `START`, which fetches the
     /// instruction at PC. A 1 ms tick that is due comes as at the end of a
-    /// `NICOND` word. The page table and the cache directory have no valid
-    /// entry. If `running` is false, the microcode stays in the halt loop:
+    /// `NICOND` word. The page table has no valid entry. If `running` is false, the microcode stays in the halt loop:
     /// the console command CO then continues at PC (inout, CONT).
     pub fn set_processor_state(&mut self, s: &ProcState, running: bool) -> Result<(), String> {
         s.check()?;
@@ -2468,16 +2297,11 @@ impl Machine {
         // LOAD AC BLOCKS from UBR (DPE5 E308).
         self.cur_block = s.ubr.field(6, 8) as u8;
         self.prev_block = s.ubr.field(9, 11) as u8;
-        // The page table and the cache directory as the microcode clears
-        // them: CLRPT writes DP 0 into each entry of the page table (inout,
-        // CLRPT), the cache sweep writes each tag with VMA PHYSICAL (not
-        // VALID).
+        // The page table as the microcode clears it: CLRPT writes DP 0 into
+        // each entry (inout, CLRPT).
         self.page_table
             .iter_mut()
             .for_each(|e| *e = Some(PageEntry::default()));
-        self.cache_dir
-            .iter_mut()
-            .for_each(|e| *e = Some(CacheTag::default()));
         (self.instructions, self.idle) = (s.count, 0);
         (self.last_tick, self.per_ms) = (s.last_tick, s.per_ms);
         // The ticks of the NICOND word of this boundary: the devices ran
@@ -2798,12 +2622,12 @@ impl Machine {
     /// The passes of a loop of `p` instructions at once
     /// ([`Machine::step_idle`]). A pass A finds the memory words that the
     /// loop writes. A pass B must then leave all the state as it was: the
-    /// registers, the RAM file, the page table, the cache directory, those
-    /// memory words, and the rest of [`Machine::idle_view`]; it must write
-    /// no other memory word, do no I/O cycle and print nothing. Then each
-    /// later pass is the same as pass B, up to the device deadline: the
-    /// model adds their instructions, microcycles, ticks and cache hits,
-    /// and the record is that of the end of pass B with the new counts.
+    /// registers, the RAM file, the page table, those memory words, and
+    /// the rest of [`Machine::idle_view`]; it must write no other memory
+    /// word, do no I/O cycle and print nothing. Then each later pass is the
+    /// same as pass B, up to the device deadline: the model adds their
+    /// instructions, microcycles and ticks, and the record is that of the
+    /// end of pass B with the new counts.
     fn loop_passes(&mut self, p: usize, limit: u64) -> Result<u64, Stop> {
         let p = p as u64;
         // Passes A and B run as `step` does: they must end before `limit`,
@@ -2827,16 +2651,12 @@ impl Machine {
             return self.loop_failed();
         }
         let deadline = self.device_deadline().min(limit);
-        let normal = |v: IdleView| IdleView {
-            other: (0, v.other.1, v.other.2, v.other.3),
-            ..v
-        };
-        let view = normal(self.idle_view());
+        let view = self.idle_view();
         let (regs, ram) = (self.alu.reg, self.ram_file.clone());
-        let (pages, cache) = (self.page_table.clone(), self.cache_dir.clone());
+        let pages = self.page_table.clone();
         let words: Vec<_> = written.iter().map(|&w| self.memory.stored(w)).collect();
         let (start, io) = (self.now(), self.io_cycles);
-        let (cycles, ticks, hits) = (self.cycles, self.ticks, self.cache_hits);
+        let (cycles, ticks) = (self.cycles, self.ticks);
         let Some(b) = self.traced_instructions(p)? else {
             return self.loop_failed();
         };
@@ -2846,11 +2666,10 @@ impl Machine {
             && of_kind(&b, TRACE_DEVICE_WRITE).is_empty()
             && self.io_cycles == io
             && view.quiet
-            && normal(self.idle_view()) == view
+            && self.idle_view() == view
             && self.alu.reg == regs
             && self.ram_file == ram
             && self.page_table == pages
-            && self.cache_dir == cache
             && written
                 .iter()
                 .zip(&words)
@@ -2868,7 +2687,6 @@ impl Machine {
         self.instructions += k * p;
         self.cycles += k * (self.cycles - cycles);
         self.ticks += k * (self.ticks - ticks);
-        self.cache_hits += k * (self.cache_hits - hits);
         if let Some(r) = &mut self.record {
             r.count = self.instructions;
             r.cycles = self.cycles;
@@ -2987,9 +2805,7 @@ impl Machine {
         let dr = |f| drom_field(dw, f) as u16;
         let ad_zero = out.adl_zero() && out.adr_zero();
         let y = alu::word(out.y);
-        let need = |v: Option<bool>, what: &str| {
-            v.ok_or_else(|| self.unmodelled(format!("{what} is not defined")))
-        };
+        let diag = if self.mir_clear { self.diag_address } else { 0 };
 
         // Skip: bit 11.
         let skip = get(mw, u::SKIP);
@@ -3088,8 +2904,10 @@ impl Machine {
         if en & 2 == 0 {
             let rom_j_high = (dr(d::J) >> 4) & 15;
             high |= match sel & 3 {
-                // The diagnostic address register (CRA1 E516 to E521).
-                0 => self.diag_address >> 4 & 0o377,
+                // The diagnostic address register (CRA1 E516 to E521). It
+                // reads 0 outside the cleared word of the microinstruction
+                // register (docs/pl-core.md, decision 37).
+                0 => diag >> 4 & 0o377,
                 1 => sbr_ret >> 4,
                 2 => 0b0011_0000 | rom_j_high,
                 _ => {
@@ -3100,7 +2918,7 @@ impl Machine {
         }
         if en & 1 == 0 {
             low |= match sel {
-                0 => self.diag_address & 15,
+                0 => diag & 15,
                 1 => sbr_ret & 15,
                 2 => {
                     // MUL: 0, FLAG QR 37, FK2, 0. FK2 is a backplane pin
@@ -3109,7 +2927,7 @@ impl Machine {
                     if get(mw, u::J) & 2 == 0 {
                         return Err(self.unmodelled("DISP/MUL with J bit 10 clear (FK2)"));
                     }
-                    u16::from(need(self.e603.qr_37, "FLAG QR 37")?) << 2
+                    u16::from(self.e603.qr_37) << 2
                 }
                 // NICOND: MEMORY CYCLE and NICOND 09–11.
                 4 => (u16::from(self.memory_cycle) << 3) | self.nicond(),
@@ -3419,7 +3237,8 @@ mod tests {
     fn a_clear_microinstruction_register_dispatches_to_the_diagnostic_address() {
         // EK-OKS10-TM-002 5.4.6: with the register clear, J is 0, no skip,
         // and the dispatch selects the diagnostic address. The word takes
-        // 2 ticks (T = 0, 5.2.1).
+        // 2 ticks (T = 0, 5.2.1). Outside the cleared word, DIAG ADR reads
+        // 0 (docs/pl-core.md, decision 37).
         let mut m = Machine::new(
             vec![Microword::from_bits(0); CRAM_WORDS],
             vec![0; DROM_WORDS],
@@ -3431,10 +3250,15 @@ mod tests {
         m.step().unwrap();
         assert_eq!((m.upc, m.mir_clear, m.ticks), (0o1234, false, 2));
         // The next word comes from the control RAM at that address: the
-        // zero word there dispatches to the diagnostic address again.
+        // zero word there selects DIAG ADR, which reads 0.
         m.cram_address_load(0o2345);
         m.step().unwrap();
-        assert_eq!(m.upc, 0o2345);
+        assert_eq!(m.upc, 0);
+        // A whole control RAM leaves no diagnostic address either.
+        let cram = m.cram().to_vec();
+        m.load_cram(&cram);
+        m.step().unwrap();
+        assert_eq!(m.upc, 0);
     }
 
     #[test]
@@ -3592,62 +3416,280 @@ mod tests {
         assert_eq!(bytes(scad), W36::wrap(0o406030_140602));
     }
 
-    // CACHE HIT (DPM7 E114): a read of a valid, cacheable page with CSL3
-    // CACHE EN and a tag of VALID, VMA USER and VMA 18-26; each missing
-    // term gives no hit.
+    /// A machine with `words` at control RAM addresses 0, 1, ...; the
+    /// dispatch ROM is all 0.
+    fn machine_of(words: &[Microword], fill: W40) -> Machine {
+        let mut cram = vec![Microword::from_bits(0); CRAM_WORDS];
+        cram[..words.len()].copy_from_slice(words);
+        Machine::new(cram, vec![0; DROM_WORDS], fill)
+    }
+
+    /// A word with no dispatch, no skip, J `j`, and the halves clocked.
+    fn plain(j: u32) -> Microword {
+        Microword::from_bits(0)
+            .with(u::DISP, 0o70)
+            .with(u::SKIP, 0o70)
+            .with(u::CLKL, 1)
+            .with(u::CLKR, 1)
+            .with(u::J, j)
+    }
+
+    // The processor has no cache of the KS10 (docs/pl-core.md, decision
+    // 29): with CACHE EN and a valid, cacheable page, each read goes to
+    // main memory. A device write between two reads of the same word is
+    // seen at the second read, and the RAM file at 1000 to 1777 takes no
+    // cache data.
     #[test]
-    fn a_cache_hit_needs_every_term_of_e114() {
-        let mut m = Machine::new(
-            vec![Microword::from_bits(0); CRAM_WORDS],
-            vec![0; DROM_WORDS],
-            W40::ZERO,
-        );
-        m.vma = W36::wrap(0o146324);
-        m.vma_flags = VmaFlags::default();
-        m.cycle.read = true;
-        m.csl.cache_en = true;
-        let entry = PageEntry {
+    fn a_read_with_cache_en_goes_to_main_memory() {
+        // Word 0: MEM, READ CYCLE (# 03), LDVMA (# 14), WAIT (# 16); VMA
+        // from register 1 (DEST/A: Y is A). Word 1: MEM, WAIT; the DBus
+        // takes MB (DBUS/DBM, DBM/MEM), and D goes to register 4 (AD/D:
+        // OR with the source DZ, DEST 1).
+        let start = plain(1)
+            .with(u::MEM, 1)
+            .with(u::NUM, num(&[3, 14, 16]))
+            .with(u::A, 1);
+        let done = plain(0)
+            .with(u::MEM, 1)
+            .with(u::NUM, num(&[16]))
+            .with(u::DBUS, 3)
+            .with(u::DBM, 6)
+            .with(u::AD, 0o37)
+            .with(u::RSRC, 7)
+            .with(u::DEST, 1)
+            .with(u::B, 4);
+        let mut m = machine_of(&[start, done], W40::ZERO);
+        m.alu.reg[1] = alu::d_input(W36::wrap(0o100));
+        m.apr_enables = W36::wrap(1 << (35 - 23)); // PAGE EN
+        m.page_table[0] = Some(PageEntry {
             valid: true,
             writeable: true,
             cacheable: true,
             user: false,
-            page: 0o146,
-        };
-        let tag = CacheTag {
-            valid: true,
-            user: false,
-            page: 0o146,
-        };
-        let k = 0o324 & 0o377; // VMA 27 is 0
-        let mut hit = |e: PageEntry, t: CacheTag, read: bool, en: bool| {
-            m.page_table[0o146] = Some(e);
-            m.cache_dir[k] = Some(t);
-            m.cycle.read = read;
-            m.csl.cache_en = en;
-            m.cache_hit().unwrap()
-        };
-        assert!(hit(entry, tag, true, true));
-        assert!(!hit(
-            PageEntry {
-                cacheable: false,
-                ..entry
-            },
-            tag,
-            true,
-            true
-        ));
-        assert!(!hit(
-            entry,
-            CacheTag {
-                valid: false,
-                ..tag
-            },
-            true,
-            true
-        ));
-        assert!(!hit(entry, CacheTag { user: true, ..tag }, true, true));
-        assert!(!hit(entry, CacheTag { page: 0o147, ..tag }, true, true));
-        assert!(!hit(entry, tag, false, true));
-        assert!(!hit(entry, tag, true, false));
+            page: 0,
+        });
+        m.csl.cache_en = true;
+        m.memory.set(0o100, W36::wrap(7));
+        let before: Vec<W36> = m.ram_file[0o1000..].to_vec();
+        for want in [7, 0o1234] {
+            m.step().unwrap();
+            m.step().unwrap();
+            assert_eq!(m.mb, W36::wrap(want));
+            assert_eq!(m.alu.reg[4], alu::d_input(W36::wrap(want)));
+            assert_eq!(m.ram_file[0o1000..], before[..]);
+            // A device write between the two reads.
+            m.memory.set(0o100, W36::wrap(0o1234));
+        }
+    }
+
+    // A word with an ADD of D and A (source DA) whose DBus takes DP
+    // (DBUS 1): DP before the clock is Y with D = 0, the A register
+    // (docs/pl-core.md, decision 30). With A = 000003,,000000, D is A and
+    // the sum D + A is 000006,,000000.
+    #[test]
+    fn a_d_source_with_dbus_dp_takes_y_with_d_zero() {
+        let w = plain(1)
+            .with(u::AD, 0o05)
+            .with(u::RSRC, 5)
+            .with(u::DEST, 1)
+            .with(u::A, 1)
+            .with(u::B, 2)
+            .with(u::DBUS, 1);
+        for fill in [W40::ZERO, W40::ONES] {
+            let mut m = machine_of(&[w], fill);
+            m.alu.reg[1] = alu::d_input(W36::wrap(0o000003_000000));
+            m.step().unwrap();
+            assert_eq!(m.log.dp, W36::wrap(0o000006_000000));
+            assert_eq!(m.alu.reg[2], alu::d_input(W36::wrap(0o000006_000000)));
+        }
+    }
+
+    // The word of the macro []_FE (ks10.47:1637: AD/D, DEST/AD*.5,
+    // DBUS/DBM, DBM/DP, SCAD/A+B, SCADA/S#, S#/0, SCADB/FE, BYTE/BYTE5) in
+    // the ITS microcode. DP is D, so DP and the DBus form a loop outside
+    // byte 5. DP before the clock is Y with D = 0, which is 0 there
+    // (decision 30): the DBus is FE 01-07 in bits 28-34 and 0 in the
+    // other bits, and B takes half of it.
+    #[test]
+    fn the_byte_insertion_of_fe_leaves_the_other_bits_zero() {
+        let at = crate::ucode::CRAM
+            .iter()
+            .filter(|(_, w)| {
+                let w = Microword::from_bits(*w);
+                [
+                    (u::AD, 0o37),
+                    (u::RSRC, 7),
+                    (u::DEST, 7),
+                    (u::DBUS, 3),
+                    (u::DBM, 3),
+                    (u::SPEC, 5),
+                    (u::SCADA, 1),
+                    (u::SCADB, 0),
+                ]
+                .iter()
+                .all(|&(f, v)| w.get(f) == v)
+            })
+            .map(|(a, _)| *a)
+            .collect::<Vec<_>>();
+        assert_eq!(at, [0o121, 0o3320], "the words of []_FE");
+        for a in at {
+            let mut m = Machine::its(W40::ONES);
+            let w = m.cram()[usize::from(a)];
+            m.upc = a;
+            m.fe = 0o123;
+            m.step().unwrap();
+            // SCAD 01-07 of FE 0123 are 0024; byte 5 puts them in bits
+            // 28-34: the DBus is 50. B takes it shifted right with 0 in
+            // bit 02 (BYTE5 is the shift style 5): 24 and 0 in bits 36-37.
+            assert_eq!(m.alu.reg[w.get(u::B) as usize], W40::wrap(0o120), "{a:o}");
+        }
+    }
+
+    // The lines of E603 are 0 at power on, for each fill (decision 30): a
+    // DISP/MUL word at power on reads FLAG QR 37 as 0.
+    #[test]
+    fn e603_is_zero_at_power_on() {
+        let w = plain(0o102).with(u::DISP, 0o62);
+        for fill in [W40::ZERO, W40::ONES] {
+            let mut m = machine_of(&[w], fill);
+            assert_eq!(m.e603, Flags603::default());
+            m.step().unwrap();
+            assert_eq!(m.upc, 0o102);
+        }
+    }
+
+    // The RAM file address of RAMADR 7 and the input of SPEC/FLAGS are the
+    // bits of the number field that DBM input 7 gives, for each value of
+    // DBM (docs/pl-core.md, decision 31). Here DBM is 6, MB.
+    #[test]
+    fn ramadr_7_and_spec_flags_take_the_number_field() {
+        // FMWRITE of the DBus (MB) with RAMADR 7: the address is # 08-17.
+        let w = plain(1)
+            .with(u::FMWRITE, 1)
+            .with(u::RAMADR, 7)
+            .with(u::DBUS, 3)
+            .with(u::DBM, 6)
+            .with(u::NUM, 0o000123);
+        let mut m = machine_of(&[w], W40::ZERO);
+        m.mb = W36::wrap(0o377777_777777);
+        m.step().unwrap();
+        assert_eq!(m.log.ram_write, Some(0o123));
+        assert_eq!(m.ram_file[0o123], W36::wrap(0o377777_777777));
+        // SPEC/FLAGS (group 40, code 6) with # 00: SET OV.
+        let w = plain(1)
+            .with(u::SPEC, 0o46)
+            .with(u::DBM, 6)
+            .with(u::NUM, num(&[0]));
+        let mut m = machine_of(&[w], W40::ZERO);
+        m.mb = W36::ZERO;
+        m.step().unwrap();
+        assert!(m.flags.ov);
+    }
+
+    // A VMA load takes USER and PCU as they are before the clock of the
+    // word, also if SPEC/FLAGS of the same word loads them (decision 32).
+    // SPEC/FLAGS with # 15 (LD FLAGS) loads USER from DP 05 and PCU from DP
+    // 06. # 14 is LDVMA.
+    #[test]
+    fn a_vma_load_takes_user_and_pcu_before_the_clock() {
+        // DP: bits 05 and 06, and the address 100.
+        let dp = W36::wrap(3 << (35 - 6) | 0o100);
+        // VMA USER from the USER flag: # 01 and # 02 are 0.
+        let w = plain(1)
+            .with(u::MEM, 1)
+            .with(u::SPEC, 0o46)
+            .with(u::NUM, num(&[14, 15]))
+            .with(u::A, 1);
+        let mut m = machine_of(&[w], W40::ZERO);
+        m.alu.reg[1] = alu::d_input(dp);
+        m.step().unwrap();
+        assert!(m.flags.user && !m.vma_flags.user);
+        // VMA USER from PCU: PREVIOUS EN (PXCT 1 with B09) and # 01.
+        let w = w.with(u::NUM, num(&[1, 14, 15])).with(u::PXCT, 1);
+        let mut m = machine_of(&[w], W40::ZERO);
+        m.alu.reg[1] = alu::d_input(dp);
+        m.pxct = Pxct { on: true, bits: 8 };
+        m.step().unwrap();
+        assert!(m.flags.pcu && m.vma_flags.previous && !m.vma_flags.user);
+    }
+
+    // SPEC/NICOND loads TRAP CYCLE from NICOND before the clock, the value
+    // that the dispatch of the word uses (decision 32). The word also
+    // loads the APR enables with TRAP EN (DP 22): SPEC 35 is NICOND and
+    // APR EN. With the TRAP 1 flag, NICOND is 7 before the clock and 3
+    // after it. The dispatch gives 7, so TRAP CYCLE is 0.
+    #[test]
+    fn nicond_loads_trap_cycle_from_before_the_clock() {
+        let w = plain(0o100)
+            .with(u::SPEC, 0o35)
+            .with(u::DISP, 0o64)
+            .with(u::A, 1);
+        let mut m = machine_of(&[w], W40::ZERO);
+        m.alu.reg[1] = alu::d_input(W36::wrap(1 << (35 - 22)));
+        m.csl.trap_en = true;
+        m.csl.run = true;
+        m.flags.trap1 = true;
+        m.trap_cycle = true;
+        m.step().unwrap();
+        assert!(m.apr_enables.bit(22), "the APR enables loaded");
+        assert_eq!(m.upc, 0o107, "the dispatch on NICOND");
+        assert!(!m.trap_cycle);
+    }
+
+    // A MULTI SHIFT word with FE SIGN 0 holds what a page fail holds
+    // (decision 32): the 2901 unit, E603, SC, FE, the copy of the 1 ms
+    // flag, PAGE WRITE EN and the write of the page table, INTERRUPT REQ
+    // and the bus requests. The next address and the counts change.
+    #[test]
+    fn multi_shift_with_fe_sign_0_holds_the_data_path() {
+        let w = plain(0o44)
+            .with(u::MULTI_SHIFT, 1)
+            .with(u::AD, 0o04)
+            .with(u::DEST, 1)
+            .with(u::A, 1)
+            .with(u::B, 2)
+            .with(u::LOADSC, 1);
+        let mut m = machine_of(&[w], W40::ZERO);
+        m.alu.reg[1] = alu::d_input(W36::wrap(5));
+        m.fe = 0o0777;
+        m.sc = 0o12;
+        m.one_ms = true;
+        m.page_write_en = true;
+        m.vma = W36::wrap(0o1000);
+        m.e603.carry_out = true;
+        // APR flag 24 with its enable on level 1, and PI 0 (all levels on
+        // and requested): the bus request and INTERRUPT REQ would set.
+        m.apr_flags = 0o200;
+        m.apr_enables = W36::wrap(1 << (35 - 24) | 0o1);
+        let (alu, e603) = (m.alu.clone(), m.e603);
+        m.step().unwrap();
+        assert_eq!((m.alu.clone(), m.e603), (alu, e603));
+        assert_eq!((m.sc, m.fe), (0o12, 0o0777));
+        assert!(!m.one_ms_sync && m.page_write_en);
+        assert_eq!(m.page_table[1], None);
+        assert!(!m.log.page_write);
+        assert_eq!((m.interrupt_req, m.bus_requests), (false, 0));
+        assert_eq!((m.upc, m.cycles), (0o44, 1));
+    }
+
+    // RAMADR 1 is AC + ACN for each ACALU (decision 40).
+    #[test]
+    fn ramadr_1_is_ac_plus_acn() {
+        for acalu in [0o62, 0o25, 0] {
+            let w = plain(1)
+                .with(u::FMWRITE, 1)
+                .with(u::RAMADR, 1)
+                .with(u::ACALU, acalu)
+                .with(u::ACN, 3)
+                .with(u::DBUS, 1)
+                .with(u::A, 1);
+            let mut m = machine_of(&[w], W40::ZERO);
+            m.alu.reg[1] = alu::d_input(W36::wrap(0o4711));
+            m.ac = 0o15;
+            m.cur_block = 2;
+            m.step().unwrap();
+            assert_eq!(m.log.ram_write, Some(0o40), "ACALU {acalu:o}");
+            assert_eq!(m.ram_file[0o40], W36::wrap(0o4711));
+        }
     }
 }

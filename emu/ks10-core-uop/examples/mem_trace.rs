@@ -93,8 +93,8 @@ fn main() -> Result<(), String> {
     w.flush().map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(copy);
     println!(
-        "{} instructions ({skipped} as idle passes at once), {} microcycles, {} cache hits, {entries} entries",
-        m.instructions, m.cycles, m.cache_hits
+        "{} instructions ({skipped} as idle passes at once), {} microcycles, {entries} entries",
+        m.instructions, m.cycles
     );
     for (t, n) in marks {
         println!("{t:?} after {n} instructions");

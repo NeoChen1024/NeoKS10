@@ -99,10 +99,9 @@ fn boot_its_from_disk() {
     }
     let _ = std::fs::remove_file(&copy);
     println!(
-        "{} instructions, {} microcycles, {} cache hits, stop: {}",
+        "{} instructions, {} microcycles, stop: {}",
         m.instructions,
         m.cycles,
-        m.cache_hits,
         stop.as_deref().unwrap_or("none")
     );
     for (text, n) in &milestones {

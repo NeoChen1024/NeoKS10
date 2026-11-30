@@ -48,7 +48,7 @@ pub struct Ks10Record {
 pub struct Ks10Ucycle {
     /// The microcycles from power on, this one included.
     pub cycles: u64,
-    /// The ticks from power on: 2 + T for each microcycle.
+    /// The ticks from power on: 2 + T for each microcycle. The core does not count them (docs/pl-core.md, decision 38).
     pub ticks: u64,
     /// The completed instructions.
     pub instructions: u64,
@@ -92,7 +92,7 @@ pub struct Ks10Ucycle {
     pub pi: u64,
     /// The bus state: bit 0 I/O LATCH, bit 1 its copy for SKIP/-IO BUSY, bits 8 to 15 the microcycles of I/O BUSY, bits 16 to 23 the microcycles to the data cycle (0: none), bit 24 the data cycle is an I/O DATA CYCLE, bit 25 a read word waits.
     pub bus: u64,
-    /// The writes of the microcycle: bit 0 the RAM file (ram_address), bit 1 main memory by the processor (mem_address, the word is dp), bit 2 the page table, bit 3 the cache directory.
+    /// The writes of the microcycle: bit 0 the RAM file (ram_address), bit 1 main memory by the processor (mem_address, the word is dp), bit 2 the page table. Bit 3 is 0: the processor has no cache directory (docs/pl-core.md, decision 29).
     pub writes: u64,
     /// The address of the RAM file write.
     pub ram_address: u64,
@@ -114,7 +114,7 @@ pub struct Ks10Ucycle {
     pub csl: u64,
     /// Flip-flops of the data path: bit 0 INTERRUPT REQ, 1 the 1 ms flag, 2 its copy for SKIP/-1 MS, 3 TRAP CYCLE, 4 INT and 5 1MS as MEM WAIT latched them, 6 NXM ERR, 7 BAD DATA ERR, bits 8 to 14 the latched bus PI requests (level n in bit 15 - n), 16 PAGE WRITE EN, 17 VMA SWEEP, 18 XR PREV, 20 PXCT ON, bits 24 to 27 PXCT B12 to B09.
     pub latches: u64,
-    /// The register E603 of DPE5: bit 0 FUNC 01, 1 CARRY 02, 2 CARRY OUT, 3 FL 02, 4 QR 37. Bits 9 to 12 are 1 where bits 1 to 4 are defined; a word that reads an undefined bit stops the model.
+    /// The register E603 of DPE5: bit 0 FUNC 01, 1 CARRY 02, 2 CARRY OUT, 3 FL 02, 4 QR 37. Each line is defined (docs/pl-core.md, decision 30), so bits 9 to 12 are 1.
     pub e603: u64,
 }
 

@@ -37,7 +37,6 @@ fn state(
 ) -> (
     u64,
     u64,
-    u64,
     Vec<W36>,
     Vec<W36>,
     Option<ks10_core_uop::record::Record>,
@@ -45,7 +44,6 @@ fn state(
     (
         m.instructions,
         m.cycles,
-        m.cache_hits,
         (0..16).map(|k| m.ac(k)).collect(),
         (0..0o4000).map(|a| m.memory[a]).collect(),
         m.record,
@@ -77,11 +75,11 @@ fn compare(program: &[(u32, u64)], n: u64) -> u64 {
     run(&mut b, n, false);
     let (sa, sb) = (state(&a), state(&b));
     assert_eq!(
-        (sa.0, sa.1, sa.2, &sa.3, sa.5),
-        (sb.0, sb.1, sb.2, &sb.3, sb.5),
+        (sa.0, sa.1, &sa.2, sa.4),
+        (sb.0, sb.1, &sb.2, sb.4),
         "counts, ACs and record after {n} instructions"
     );
-    assert!(sa.4 == sb.4, "memory after {n} instructions");
+    assert!(sa.3 == sb.3, "memory after {n} instructions");
     at_once
 }
 

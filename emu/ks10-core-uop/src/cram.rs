@@ -12,7 +12,7 @@
 
 use pdp10::W36;
 
-use crate::fields::{self, Field, RamItem};
+use crate::fields::{self, Field, RamItem, u};
 
 /// The number of control RAM words **[its]** (cmds.m80, DMEM2CR: the
 /// loader stops at CRAM address 4000).
@@ -454,10 +454,270 @@ pub fn cram_from_file(bytes: &[u8]) -> Result<(Vec<Microword>, &'static str), St
     ))
 }
 
+/// A class of the check of a control RAM before the PS loads it
+/// (docs/pl-core.md, decisions 12 and 40): a word that the decisions of
+/// step R2 define and that no supported microcode has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum WarningClass {
+    /// DP depends on D, and the DBus takes DP: DBUS 1, or a DBM input
+    /// that takes DP or SCAD of DP (decision 30). The bits of DP outside
+    /// an inserted byte are not in this class: the macro `[]_FE` of the
+    /// supported microcodes takes them (decision 30).
+    DpOfD,
+    /// `RAMADR` 7 or `SPEC/FLAGS` with a DBM other than 7 (decision 31).
+    NumberField,
+    /// `RAMADR` 1 with an ACALU other than 62 (decision 40).
+    Acalu,
+    /// A DISP that selects DIAG ADR (decision 37).
+    DiagAddress,
+    /// SPEC 35, 55 or 75: `SPEC/NICOND` with a load of the APR enables or
+    /// EXP TEST (decision 32).
+    NicondLoad,
+}
+
+/// A warning of [`warnings`]: the address of the word, its class and a
+/// text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Warning {
+    pub address: usize,
+    pub class: WarningClass,
+    pub text: String,
+}
+
+/// DP in each half (bits 00–17, 18–35) depends on D: DEST is not A, a
+/// source of the half uses D, and the function is not constant in D. AND
+/// and NOT R AND S with the source DZ give 0 for each D. With MULTI PREC
+/// or DIVIDE the weight-1 bit of the function can be 1 (DPE5 E503). In a
+/// sum, the right half reaches the left half through the carry unless
+/// `SPEC/INHCRY18`.
+fn dp_of_d(w: Microword) -> (bool, bool) {
+    let g = |f| w.get(f);
+    if g(u::DEST) == 0 {
+        return (false, false);
+    }
+    let ad = g(u::AD);
+    let f0 = (ad >> 3) as u8;
+    let funcs = if g(u::MULTI_PREC) != 0 || g(u::DIVIDE) != 0 {
+        [f0, f0 | 1]
+    } else {
+        [f0, f0]
+    };
+    let half = |src: u32| {
+        crate::alu::uses_d(src as u8) && !(src == 7 && funcs.iter().all(|&f| f == 4 || f == 5))
+    };
+    let (left, right) = (half(ad & 7), half(g(u::RSRC)));
+    let spec = g(u::SPEC);
+    let inhibit_18 = spec >> 3 & 4 != 0 && spec & 7 == 0;
+    let sum = funcs.iter().any(|&f| f <= 2);
+    (left || (right && sum && !inhibit_18), right)
+}
+
+/// The halves of DP that SCAD takes through SCADA and SCADB (M8621-0-DPM3
+/// rev B; `Machine::scad`).
+fn scad_dp(w: Microword) -> (bool, bool) {
+    let a = match w.get(u::SCADA) {
+        // PTR44: DP 06. BYTE1, BYTE2: DP 00–13. BYTE3: DP 14–20.
+        2..=4 => (true, false),
+        5 => (true, true),
+        // BYTE4, BYTE5: DP 21–34.
+        6 | 7 => (false, true),
+        _ => (false, false),
+    };
+    let b = match w.get(u::SCADB) {
+        // EXP: DP 00–08. SIZE: DP 06–11.
+        1 | 3 => (true, false),
+        // SHIFT: DP 18, 28–35.
+        2 => (false, true),
+        _ => (false, false),
+    };
+    (a.0 || b.0, a.1 || b.1)
+}
+
+/// The halves of DP that the DBus takes (`Machine::dbus`, `Machine::dbm`),
+/// without the bits outside an inserted byte.
+fn dbus_dp(w: Microword) -> (bool, bool) {
+    let scad = scad_dp(w);
+    match w.get(u::DBUS) {
+        1 => (true, true),
+        3 => match w.get(u::DBM) {
+            0 => scad,
+            // DP 35.
+            1 => (scad.0, true),
+            // DP 09–17.
+            2 => (true, scad.1),
+            3 if matches!(w.get(u::SPEC) & 7, 0 | 6 | 7) => (true, true),
+            3 => scad,
+            4 => (true, true),
+            _ => (false, false),
+        },
+        _ => (false, false),
+    }
+}
+
+/// The warnings of the check of a control RAM before the PS loads it
+/// (docs/pl-core.md, decisions 12 and 40): one for each word in each class
+/// of [`WarningClass`]. A word of all 0 bits is a place that the assembly
+/// did not fill; the check skips it. The control RAMs of the supported
+/// microcodes give no warning.
+///
+/// The check reads the fields of each word alone. It has no class for a
+/// read of an E603 line after a word that does not drive it: the
+/// predecessors of a word depend on the dispatch ROM word of the path (the
+/// IR), on DP and on the stack, which the fields do not give. A scan that
+/// takes each dispatch ROM word at each dispatch, and returns to the call
+/// sites whose callee reaches the return, finds such paths in each
+/// supported microcode **[measured]** 2026-11-30 (ITS 1052 and 3111, V117
+/// 0473 and 3214, V123 and V130 0473). The scan goes, for example, from
+/// the `B DISP` of the I/O instructions (ITS 1614) to a `RETURN [4]`
+/// (2133) without its CALL, a path that another dispatch ROM word gives.
+pub fn warnings(cram: &[Microword]) -> Vec<Warning> {
+    let mut v = Vec::new();
+    let mut warn = |address: usize, class: WarningClass, text: String| {
+        v.push(Warning {
+            address,
+            class,
+            text,
+        })
+    };
+    for (a, &w) in cram.iter().enumerate().filter(|(_, w)| w.bits() != 0) {
+        let g = |f| w.get(f);
+        let (dep, takes) = (dp_of_d(w), dbus_dp(w));
+        if (dep.0 && takes.0) || (dep.1 && takes.1) {
+            warn(
+                a,
+                WarningClass::DpOfD,
+                format!(
+                    "DP depends on D (AD {:o}, RSRC {}, DEST {}) and the DBus takes it (DBUS {}, DBM {})",
+                    g(u::AD),
+                    g(u::RSRC),
+                    g(u::DEST),
+                    g(u::DBUS),
+                    g(u::DBM)
+                ),
+            );
+        }
+        let spec = g(u::SPEC);
+        let flags = spec >> 3 & 4 != 0 && spec & 7 == 6;
+        if (g(u::RAMADR) == 7 || flags) && g(u::DBM) != 7 {
+            let what = if flags { "SPEC/FLAGS" } else { "RAMADR 7" };
+            let text = format!("{what} with DBM {}", g(u::DBM));
+            warn(a, WarningClass::NumberField, text);
+        }
+        if g(u::RAMADR) == 1 && g(u::ACALU) != 0o62 {
+            let text = format!("RAMADR 1 with ACALU {:o}", g(u::ACALU));
+            warn(a, WarningClass::Acalu, text);
+        }
+        let disp = g(u::DISP);
+        let (en, sel) = (disp >> 3, disp & 7);
+        if (en & 2 == 0 && sel & 3 == 0) || (en & 1 == 0 && sel == 0) {
+            warn(
+                a,
+                WarningClass::DiagAddress,
+                format!("DISP {disp:02o} selects DIAG ADR"),
+            );
+        }
+        if matches!(spec, 0o35 | 0o55 | 0o75) {
+            warn(a, WarningClass::NicondLoad, format!("SPEC {spec:02o}"));
+        }
+    }
+    v.sort_by_key(|w| (w.address, w.class));
+    v
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fields::u;
+
+    // The check of decision 40 gives no warning for the ITS microcode
+    // (docs/pl-core.md, decisions 30 to 40: each class is a word that no
+    // supported microcode has). tests/diag.rs checks the DEC microcodes.
+    #[test]
+    fn the_its_microcode_gives_no_warning() {
+        let mut c = vec![Microword::default(); CRAM_WORDS];
+        for &(a, w) in crate::ucode::CRAM {
+            c[usize::from(a)] = Microword::from_bits(w);
+        }
+        assert_eq!(warnings(&c), []);
+    }
+
+    // One word of each class, and words next to each class that give no
+    // warning.
+    #[test]
+    fn a_word_of_each_class_gives_its_warning() {
+        // J 1 and no dispatch: a word that gives no warning.
+        let base = Microword::from_bits(0).with(u::DISP, 0o70).with(u::J, 1);
+        let class = |w: Microword| -> Vec<WarningClass> {
+            let mut c = vec![Microword::default(); CRAM_WORDS];
+            c[0o100] = w;
+            warnings(&c)
+                .into_iter()
+                .inspect(|x| assert_eq!(x.address, 0o100))
+                .map(|x| x.class)
+                .collect()
+        };
+        use WarningClass as C;
+        assert_eq!(class(base), []);
+        // ADD of D and A (AD 05, RSRC 5), DEST 1, DBUS 1 (decision 30).
+        let add = base
+            .with(u::AD, 0o05)
+            .with(u::RSRC, 5)
+            .with(u::DEST, 1)
+            .with(u::DBUS, 1);
+        assert_eq!(class(add), [C::DpOfD]);
+        // DEST 0 (Y is A), or AND with the source DZ: Y does not depend
+        // on D.
+        assert_eq!(class(add.with(u::DEST, 0)), []);
+        assert_eq!(class(add.with(u::AD, 0o47).with(u::RSRC, 7)), []);
+        // A sum with D in the right half reaches the left half, and DBM 2
+        // takes DP 09-17; AND does not carry, and SPEC/INHCRY18 stops it.
+        let left = add.with(u::AD, 0o01).with(u::DBUS, 3).with(u::DBM, 2);
+        assert_eq!(class(left), [C::DpOfD]);
+        assert_eq!(class(left.with(u::AD, 0o41)), []);
+        assert_eq!(class(left.with(u::SPEC, 0o40)), []);
+        // DBM 3 with a byte insertion: the bits outside the byte are not
+        // in the class, SCAD of DP is (SCADB SHIFT: DP 18, 28-35).
+        let byte = add.with(u::DBUS, 3).with(u::DBM, 3).with(u::SPEC, 5);
+        assert_eq!(class(byte), []);
+        assert_eq!(class(byte.with(u::SCADB, 2)), [C::DpOfD]);
+        assert_eq!(class(byte.with(u::SPEC, 0)), [C::DpOfD]);
+        // RAMADR 7 and SPEC/FLAGS with a DBM other than 7 (decision 31).
+        assert_eq!(class(base.with(u::RAMADR, 7).with(u::DBM, 7)), []);
+        assert_eq!(
+            class(base.with(u::RAMADR, 7).with(u::DBM, 6)),
+            [C::NumberField]
+        );
+        let flags = base.with(u::SPEC, 0o46);
+        assert_eq!(class(flags.with(u::DBM, 7)), []);
+        assert_eq!(class(flags.with(u::DBM, 0)), [C::NumberField]);
+        // RAMADR 1 with ACALU other than 62 (decision 40).
+        let ramadr_1 = base.with(u::RAMADR, 1).with(u::DBM, 7);
+        assert_eq!(class(ramadr_1.with(u::ACALU, 0o62)), []);
+        assert_eq!(class(ramadr_1.with(u::ACALU, 0o25)), [C::Acalu]);
+        // A DISP that selects DIAG ADR (decision 37): group 20 with select
+        // 0 or 4, group 10 with select 0. DISP 41 (RETURN) does not.
+        for disp in [0o00, 0o04, 0o14, 0o60, 0o44] {
+            assert_eq!(
+                class(base.with(u::DISP, disp)),
+                [C::DiagAddress],
+                "DISP {disp:o}"
+            );
+        }
+        for disp in [0o41, 0o12, 0o64, 0o37] {
+            assert_eq!(class(base.with(u::DISP, disp)), [], "DISP {disp:o}");
+        }
+        // SPEC 35, 55 and 75 (decision 32).
+        for spec in [0o35, 0o55, 0o75] {
+            assert_eq!(
+                class(base.with(u::SPEC, spec)),
+                [C::NicondLoad],
+                "SPEC {spec:o}"
+            );
+        }
+        assert_eq!(class(base.with(u::SPEC, 0o15)), []);
+        // A word of all 0 bits is not checked.
+        assert_eq!(warnings(&vec![Microword::default(); CRAM_WORDS]), []);
+    }
 
     #[test]
     fn a_file_of_the_host_gives_the_control_ram_in_each_form() {

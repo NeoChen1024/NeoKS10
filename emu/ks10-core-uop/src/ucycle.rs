@@ -68,8 +68,6 @@ impl UCycle {
         let (data_at, data_io) = b.data_in.unwrap_or((0, false));
         let csl = &m.csl;
         let e = m.e603;
-        let defined =
-            |v: Option<bool>, n: u32| bit(v.is_some(), n + 8) | bit(v.unwrap_or(false), n);
         let (io, io_word) = match (log.io_read, log.io_write) {
             (Some(Some(a)), _) => (
                 1 | bit(true, 1)
@@ -125,8 +123,7 @@ impl UCycle {
                 | bit(b.reply.is_some(), 25),
             writes: bit(log.ram_write.is_some(), 0)
                 | bit(log.mem_write.is_some(), 1)
-                | bit(log.page_write, 2)
-                | bit(log.cache_write, 3),
+                | bit(log.page_write, 2),
             ram_address: log.ram_write.map_or(0, u32::from),
             mem_address: log.mem_write.unwrap_or(0),
             io,
@@ -159,11 +156,14 @@ impl UCycle {
                 | bit(m.xr_prev, 18)
                 | bit(m.pxct.on, 20)
                 | u32::from(m.pxct.bits & 15) << 24,
+            // Each line of E603 is defined (docs/pl-core.md, decision 30):
+            // bits 9 to 12 are 1.
             e603: bit(e.func_01, 0)
-                | defined(e.carry_02, 1)
-                | defined(e.carry_out, 2)
-                | defined(e.fl_02, 3)
-                | defined(e.qr_37, 4),
+                | bit(e.carry_02, 1)
+                | bit(e.carry_out, 2)
+                | bit(e.fl_02, 3)
+                | bit(e.qr_37, 4)
+                | 0o36 << 8,
         }
     }
 

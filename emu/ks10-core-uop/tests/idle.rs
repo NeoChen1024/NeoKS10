@@ -96,11 +96,10 @@ fn state(m: &Machine) -> Vec<String> {
         format!("csl {:?} bus {:?}", m.csl, m.bus),
         format!("flags {:?}", m.flags),
         format!(
-            "counts {} {} {} {} {} {}",
-            m.instructions, m.idle, m.cycles, m.cache_hits, m.ticks, m.last_tick
+            "counts {} {} {} {} {}",
+            m.instructions, m.idle, m.cycles, m.ticks, m.last_tick
         ),
         format!("page table {:?}", m.page_table),
-        format!("cache directory {:?}", m.cache_dir),
         format!("record {:?}", m.record),
         format!("CTY {:?}", String::from_utf8_lossy(&m.cty.output)),
     ];

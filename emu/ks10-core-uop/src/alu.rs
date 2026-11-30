@@ -77,9 +77,7 @@ pub struct Controls {
     pub divide_shift: bool,
 }
 
-/// The outputs of one microinstruction. A shift line is `None` where
-/// nothing drives it: the 2901 shift pins are inputs in the destinations
-/// that do not shift, and the mixers of DPE1 drive one direction only.
+/// The outputs of one microinstruction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Outputs {
     /// The function output F.
@@ -91,9 +89,14 @@ pub struct Outputs {
     /// CARRY 02: out of bit 02 into bit 01 (DPE2 E710).
     pub carry_02: bool,
     /// The line DPE1 FL 02 between bit 01 and bit 02 of the main register.
-    pub fl_02: Option<bool>,
-    /// The line DPE1-2 QR 37 at the right end of Q.
-    pub qr_37: Option<bool>,
+    /// In a word that shifts left and does not shift F, the 2901 pin is an
+    /// input that nothing drives (Am2901A, Figure 4): the line then takes F
+    /// 02 (docs/pl-core.md, decision 30).
+    pub fl_02: bool,
+    /// The line DPE1-2 QR 37 at the right end of Q. In a word that shifts
+    /// right and does not shift F, nothing drives it: the line then takes
+    /// Q 37 (decision 30).
+    pub qr_37: bool,
 }
 
 impl Outputs {
@@ -118,10 +121,8 @@ impl Outputs {
 /// registers and the controls ([`Alu::early`]).
 #[derive(Clone, Copy, Debug)]
 pub struct Early {
-    /// Y if it does not depend on D ([`Alu::y_without_d`]).
-    pub y: Option<W40>,
-    /// Y with the D input of a word of all zeros and of all ones.
-    pub bounds: (W40, W40),
+    /// DP before the clock: Y with D = 0 (docs/pl-core.md, decision 30).
+    pub y: W40,
     /// F and the carries with D = 0.
     zero: (u64, bool, bool),
 }
@@ -258,40 +259,14 @@ impl Alu {
         (f, carry, carry_02)
     }
 
-    /// The output Y before the registers change, if it does not depend on
-    /// D: `DEST/A` selects the A register, no source uses D, or the
-    /// function gives the same Y for every D.
-    pub fn y_without_d(&self, c: &Controls) -> Option<W40> {
-        self.early(c).y
-    }
-
     /// The results before the clock that do not need the DBus
-    /// ([`Early`]).
+    /// ([`Early`]). Each user of DP before the clock takes Y with D = 0,
+    /// also where Y depends on D: the hardware does not define the loop
+    /// through D, DBM and the DBus (docs/pl-core.md, decision 30).
     pub fn early(&self, c: &Controls) -> Early {
         let zero = self.function(c, W40::ZERO);
-        let y_zero = W40::wrap(self.select_y(c, zero.0));
-        if !uses_d(c.src_left) && !uses_d(c.src_right) {
-            return Early {
-                y: Some(y_zero),
-                bounds: (y_zero, y_zero),
-                zero,
-            };
-        }
-        let y_ones = W40::wrap(self.select_y(c, self.function(c, d_input(W36::ONES)).0));
-        let y = if c.dest & 7 == 0 {
-            Some(y_zero)
-        } else {
-            // D is one operand of each function. A function of D and a
-            // fixed operand gives the same result for D = 0 and D = all
-            // ones only if it does not depend on D: OR with all ones, AND
-            // with 0, and NOT R AND S with S = 0. The sums, differences and
-            // exclusive ORs differ for the two values.
-            let ones = self.function(c, W40::ONES).0;
-            (zero.0 == ones).then_some(y_zero)
-        };
         Early {
-            y,
-            bounds: (y_zero, y_ones),
+            y: W40::wrap(self.select_y(c, zero.0)),
             zero,
         }
     }
@@ -366,10 +341,12 @@ impl Alu {
                 6 => c.divide_shift,
                 _ => f02,
             };
-            qr_37 = Some(into_q37);
+            qr_37 = into_q37;
             // The slice of bits 02–05 drives FL 02 (its RAM3 pin) only in
-            // RAMQU and RAMU (Am2901A, Figure 4).
-            fl_02 = shift_f.then_some(f02);
+            // RAMQU and RAMU (Am2901A, Figure 4). In the other words the
+            // line takes F 02, the value of the core of step R1
+            // (docs/pl-core.md, decision 30).
+            fl_02 = f02;
             if shift_f {
                 let mut v = (f << 1) & ALL;
                 v = with_bit(v, I01, into_f01);
@@ -401,10 +378,12 @@ impl Alu {
                 3 => bit(q, I37),
                 _ => f37,
             };
-            fl_02 = Some(into_f02);
+            fl_02 = into_f02;
             // The rightmost slice drives QR 37 (its Q0 pin) in RAMQD and
-            // RAMD (Am2901A, Figure 4): the field codes 6 and 7.
-            qr_37 = shift_f.then_some(bit(q, I37));
+            // RAMD (Am2901A, Figure 4): the field codes 6 and 7. In the
+            // other words the line takes Q 37 as well, the value of the
+            // core of step R1 (docs/pl-core.md, decision 30).
+            qr_37 = bit(q, I37);
             if shift_f {
                 let mut v = f >> 1;
                 v = with_bit(v, 0, bit(f, 0)); // ADL SIGN into F SIGN
@@ -464,18 +443,48 @@ mod tests {
         }
     }
 
+    // DP before the clock is Y with D = 0 (docs/pl-core.md, decision 30),
+    // also where Y depends on D. The sum D + A with A = 000003,,000000:
+    // a D of all zeros gives A itself, a D of all ones A - 1.
     #[test]
-    fn y_does_not_depend_on_d_if_the_function_is_constant() {
-        let alu = Alu::new(W40::wrap(0o12345));
-        // AND of D with zero (source DZ): Y is 0 for every D.
-        let mut c = ctl(4, 7, 1);
-        assert_eq!(alu.y_without_d(&c), Some(W40::ZERO));
-        // OR of D with zero: Y is D.
-        c.func = 3;
-        assert_eq!(alu.y_without_d(&c), None);
-        // D plus A (source DA).
+    fn dp_before_the_clock_is_y_with_d_zero() {
+        let mut alu = Alu::new(W40::ZERO);
+        alu.reg[1] = d_input(W36::wrap(0o000003_000000));
+        // ADD with the source DA, DEST 1 (F to B, Y is F).
         let c = ctl(0, 5, 1);
-        assert_eq!(alu.y_without_d(&c), None);
+        assert_eq!(word(alu.early(&c).y), W36::wrap(0o000003_000000));
+        assert_eq!(word(alu.y(&c, W40::ZERO)), W36::wrap(0o000003_000000));
+        assert_eq!(
+            word(alu.y(&c, d_input(W36::ONES))),
+            W36::wrap(0o000002_777777)
+        );
+        // DEST 0 (A to Y): Y is A for each D.
+        let c = ctl(0, 5, 0);
+        assert_eq!(word(alu.early(&c).y), W36::wrap(0o000003_000000));
+    }
+
+    // The lines of E603 that the word does not drive (Am2901A, Figure 4)
+    // take the values of the core of step R1 (docs/pl-core.md, decision
+    // 30; rtl/ks10/ks10_alu.sv, `fl_02`, `qr_37`): FL 02 is F 02 in a word
+    // that shifts left, QR 37 is Q 37 in a word that shifts right.
+    #[test]
+    fn undriven_shift_lines_take_f02_and_q37() {
+        let mut u = Alu::new(W40::ZERO);
+        // F 02: bit index 4 of the 40 bits; Q 37: bit index 39.
+        u.reg[1] = W40::wrap(1 << (39 - 4));
+        u.q = W40::wrap(1);
+        // DEST 1 (left, no shift) with the source AB: F = A OR B.
+        let o = u.clone().step(&ctl(3, 1, 1), W40::ZERO);
+        assert!(o.fl_02);
+        // DEST 3 (right, no shift).
+        let o = u.clone().step(&ctl(3, 1, 3), W40::ZERO);
+        assert!(o.qr_37);
+        u.q = W40::ZERO;
+        let o = u.clone().step(&ctl(3, 1, 3), W40::ZERO);
+        assert!(!o.qr_37);
+        u.reg[1] = W40::ZERO;
+        let o = u.step(&ctl(3, 1, 1), W40::ZERO);
+        assert!(!o.fl_02);
     }
 
     #[test]

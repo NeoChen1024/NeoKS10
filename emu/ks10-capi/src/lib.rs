@@ -637,7 +637,7 @@ mod tests {
         // The I/O flag of VMA, a word that waits for its data cycle, and
         // the RAM file write of AC 1 by MOVEI 1,13.
         let (mut vma_io, mut waits, mut ac1) = (false, false, false);
-        let (mut page, mut cache) = (false, false);
+        let mut page = false;
         for _ in 0..200_000 {
             assert_eq!(unsafe { ks10_uop_step(m, &mut u) }, KS10_OK);
             if let Some(c) = last {
@@ -665,7 +665,8 @@ mod tests {
             }
             vma_io |= u.vma_flags & 1 << 4 != 0;
             page |= u.writes & 4 != 0;
-            cache |= u.writes & 8 != 0;
+            // No cache directory (docs/pl-core.md, decision 29).
+            assert_eq!(u.writes & 8, 0, "a write of the cache directory");
             waits |= io_read && u.bus & 1 << 25 != 0 && (u.bus >> 16) & 0xff > 0;
             if u.writes & 1 != 0 && u.ram_address == (u.blocks & 7) * 16 + 1 && u.dp == 0o13 {
                 ac1 = true;
@@ -698,7 +699,7 @@ mod tests {
             assert_eq!(u.events, 0);
         }
         assert!(io_write && io_read && mem_write && cty);
-        assert!(vma_io && waits && ac1 && page && cache);
+        assert!(vma_io && waits && ac1 && page);
         // The next microcycle has no device write.
         assert_eq!(unsafe { ks10_uop_step(m, &mut u) }, KS10_OK);
         assert_eq!(u.device_writes, 0);

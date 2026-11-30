@@ -94,10 +94,9 @@ fn the_loops_at_once_give_the_same_run() {
     println!("{}", text.replace('\r', ""));
     assert!(text.contains("Operator did not answer") && text.contains("Date:"));
     assert_eq!(
-        (a.instructions, a.cycles, a.ticks, a.cache_hits, a.record),
-        (b.instructions, b.cycles, b.ticks, b.cache_hits, b.record)
+        (a.instructions, a.cycles, a.ticks, a.record),
+        (b.instructions, b.cycles, b.ticks, b.record)
     );
-    assert!(a.cache_hits > 0);
     assert!(
         a.ram_file == b.ram_file && a.alu.reg == b.alu.reg,
         "registers"

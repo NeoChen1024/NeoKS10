@@ -159,12 +159,12 @@ fn memory_status_register() {
     }
 }
 
-/// WRUBR ends with SWEEP, which invalidates the whole page table and the
-/// cache directory: SET SWEEP and PAGE WRITE with DP 18 0, for two entries
-/// at a time (EK-OKS10-TM-002 5.6.3; inout, `WRUBR`, `SWEEP`). The ITS
-/// microcode decodes WRUBR as 701 with AC 3 (inout, dispatch 1723).
+/// WRUBR ends with SWEEP, which invalidates the whole page table: SET
+/// SWEEP and PAGE WRITE with DP 18 0, for two entries at a time
+/// (EK-OKS10-TM-002 5.6.3; inout, `WRUBR`, `SWEEP`). The ITS microcode
+/// decodes WRUBR as 701 with AC 3 (inout, dispatch 1723).
 #[test]
-fn wrubr_invalidates_the_page_table_and_the_cache_directory() {
+fn wrubr_invalidates_the_page_table() {
     let haltlp = label("HALTLP");
     for fill in FILLS {
         let mut m = machine(fill);
@@ -185,10 +185,7 @@ fn wrubr_invalidates_the_page_table_and_the_cache_directory() {
         let pages: Vec<usize> = (0..512)
             .filter(|&k| m.page_table[k].is_none_or(|e| e.valid))
             .collect();
-        let tags: Vec<usize> = (0..512)
-            .filter(|&k| m.cache_dir[k].is_none_or(|t| t.valid))
-            .collect();
-        assert_eq!((pages, tags), (vec![], vec![]), "fill {:o}", fill.get());
+        assert_eq!(pages, Vec::<usize>::new(), "fill {:o}", fill.get());
     }
 }
 
