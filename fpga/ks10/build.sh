@@ -38,6 +38,7 @@ cd "$out"
     "$root/rtl/ks10/ks10_core_pkg.sv" "$root/rtl/ks10/ks10_alu.sv" "$root/rtl/ks10/ks10_drom.sv" \
     "$root/rtl/ks10/ks10_cra.sv" "$root/rtl/ks10/ks10_scad.sv" "$root/rtl/ks10/ks10_dbus.sv" \
     "$root/rtl/ks10/ks10_ramfile.sv" "$root/rtl/ks10/ks10_flags.sv" "$root/rtl/ks10/ks10_mem.sv" \
+    "$root/rtl/ks10/ks10_time.sv" \
     "$root/rtl/ks10/ks10_apr.sv" "$root/rtl/ks10/ks10_seq.sv" "$root/rtl/ks10/ks10_core.sv" \
     "$root/rtl/ks10/ks10_gmem.sv" "$root/rtl/ks10/ks10_sig.sv" "$root/rtl/ks10/ks10_regs.sv" \
     "$root/rtl/ks10/ks10_sys.sv" "$root/rtl/ks10/ks10_top.sv" >build.out 2>&1 </dev/null || true

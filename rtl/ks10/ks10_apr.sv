@@ -6,8 +6,13 @@
 // `Machine::interrupt_request`, `Machine::pi_new`, `Machine::dbm_apr` and
 // `Machine::pf_disp`.
 //
-// Step R1 has no I/O and no device time: the bus request lines of the
-// devices are 0, and the 1 ms flag changes only by a tick of the PS.
+// Step R1 has no I/O: the bus request lines of the devices are 0. The 1 ms
+// flag E1 takes 1 MSEC EN at a tick of the time base (ks10_time; decision
+// 36 of docs/pl-core.md), at the end of the microcycle and after the copy
+// E3 <- E1 and CLR 1 MSEC of the word. The DPE/M clock does not hold it:
+// the timer clocks E1 [manual] (DPMC E1; docs/data-path.md, "1 ms timer";
+// `Machine::time_event`). The command TICK of the PS also sets it while the
+// core is stopped (`Machine::millisecond`).
 //
 // Words are [35:0], DEC bit k is bit 35-k.
 //
@@ -18,10 +23,7 @@
 module ks10_apr
   import ks10_core_pkg::*;
 #(
-    parameter logic P = 1'b0,  // the fill is not 0: the state takes all ones
-    // Units of device time in one millisecond: INSTRUCTIONS_PER_MS of
-    // ks10-machine (docs/emulator.md, "Time").
-    parameter int PER_MS = 1000
+    parameter logic P = 1'b0  // the fill is not 0: the state takes all ones
 ) (
     input  logic        clk,
     input  logic        ce,
@@ -39,11 +41,16 @@ module ks10_apr
     input  logic        trap1,
     input  logic        trap2,
     // The PS, while the core is stopped: the console register CSL
-    // (spec/regmap.toml, the fields RUN to IO_DATA_CYCLE), and a tick of the
-    // 1 ms timer.
+    // (spec/regmap.toml, the fields RUN to IO_DATA_CYCLE), and the command
+    // TICK.
     input  logic        csl_we,
     input  logic [6:0]  csl_wdata,
+    input  logic        ps_tick,
+    // The time base (ks10_time): a tick at this `ce`, the MSEC counter after
+    // this clock, and the write of the counters by the PS.
     input  logic        tick,
+    input  logic [9:0]  msec_count_d,
+    input  logic        time_we,
     output logic [35:0] apr_enables = {36{P}},
     output logic [7:0]  apr_flags = {8{P}},
     output logic [35:0] pi = {36{P}},
@@ -57,20 +64,13 @@ module ks10_apr
     output logic [2:0]  nicond,
     output logic [2:0]  pi_new,
     output logic [17:0] apr_right,   // DBM input 0, DEC bits 18-35
-    output logic [9:0]  msec_count,  // MSEC COUNT bits 11:2
+    output logic [9:0]  msec_count = '0,  // MSEC COUNT bits 11:2
     output logic        page_en,
     output logic        doorbell     // SPEC/APR FLAGS sets flag 25: the R1 scope
 );
   // The console inputs are 0 at power on (Csl::default).
   logic csl_run = 1'b0, csl_cont = 1'b0, csl_execute = 1'b0, csl_trap_en = 1'b0;
   logic csl_one_ms_en = 1'b0, csl_cache_en = 1'b0, csl_io_data = 1'b0;
-  // MSEC COUNT: the device time since the last tick (k), and (k * 2^12) /
-  // PER_MS in parts.
-  localparam int STEP_Q = 4096 / PER_MS;
-  localparam int STEP_R = 4096 % PER_MS;
-  logic [11:0] msec_k = '0, msec_r = '0, msec_q = '0;
-  assign msec_count = msec_q[11:2];
-
   function automatic logic nb(input logic [17:0] n, input int k);
     return n[17-k];
   endfunction
@@ -150,16 +150,6 @@ module ks10_apr
           // NICOND before the clock: the value that the dispatch of the
           // word uses (decision 32 of docs/pl-core.md).
           trap_cycle <= nicond < 3'd4;
-          if (msec_k < 12'(PER_MS - 1)) begin
-            msec_k <= msec_k + 12'd1;
-            if (msec_r + 12'(STEP_R) >= 12'(PER_MS)) begin
-              msec_r <= msec_r + 12'(STEP_R) - 12'(PER_MS);
-              msec_q <= msec_q + 12'(STEP_Q) + 12'd1;
-            end else begin
-              msec_r <= msec_r + 12'(STEP_R);
-              msec_q <= msec_q + 12'(STEP_Q);
-            end
-          end
         end
         // [manual] DPMC E1, E3: the copy follows E1 at each clock; CLR 1 MSEC clears
         // E1 after the clock.
@@ -169,12 +159,24 @@ module ks10_apr
         interrupt_req <= int_next;
         bus_requests <= bus_lines;
       end
+      // A tick of the timer: E1 takes 1 MSEC EN [manual] (DPMC), after the
+      // copy and CLR 1 MSEC, also in a word that holds the DPE/M clock
+      // (decision 36 of docs/pl-core.md).
+      if (tick) one_ms <= csl_one_ms_en;
+      // DBM input 2 reads this copy of the MSEC counter: its value after
+      // the event of this microcycle. In device time the counter keeps that
+      // value until the next end of a microcycle, so the copy equals it. In
+      // wall clock the counter changes in each clock; the copy changes only
+      // at the end of a microcycle, so the paths from it have the clocks of
+      // the state of the core (decision 13).
+      msec_count <= msec_count_d;
     end else begin
       if (csl_we)
         {csl_io_data, csl_cache_en, csl_one_ms_en, csl_trap_en, csl_execute, csl_cont, csl_run}
             <= csl_wdata;
-      // A tick of the timer: E1 takes 1 MSEC EN [manual] (DPMC).
-      if (tick) one_ms <= csl_one_ms_en;
+      // The command TICK: E1 takes 1 MSEC EN.
+      if (ps_tick) one_ms <= csl_one_ms_en;
+      if (time_we) msec_count <= msec_count_d;
     end
   end
 

@@ -24,7 +24,7 @@ MEMPROBE_TOP = rtl/memprobe/memprobe_top.sv
 KS10_RTL = rtl/gen/ks10_ucode_pkg.sv rtl/ks10/ks10_core_pkg.sv rtl/ks10/ks10_alu.sv \
            rtl/ks10/ks10_drom.sv rtl/ks10/ks10_cra.sv rtl/ks10/ks10_scad.sv \
            rtl/ks10/ks10_dbus.sv rtl/ks10/ks10_ramfile.sv rtl/ks10/ks10_flags.sv \
-           rtl/ks10/ks10_mem.sv rtl/ks10/ks10_apr.sv rtl/ks10/ks10_seq.sv \
+           rtl/ks10/ks10_mem.sv rtl/ks10/ks10_time.sv rtl/ks10/ks10_apr.sv rtl/ks10/ks10_seq.sv \
            rtl/ks10/ks10_core.sv
 # The system of step R1c: the register block, the core, the guest memory and
 # the signature (ks10_sys), and the top with the PS7 (ks10_top).
@@ -244,7 +244,7 @@ KS10_PL = emu/target/release/ks10-pl
 $(KS10_PL): FORCE
 	cd emu && $(NICE) $(CARGO) build -q --locked --release -p ks10-pl
 $(BUILD_DIR)/tb/ks10/tb_ks10_sys_c%: $(KS10_SYS_RTL) rtl/gen/ks10_cram.mem rtl/gen/ks10_drom.mem \
-                                     tb/ks10/tb_ks10_sys.cpp tb/gen/regmap.h
+                                     tb/ks10/tb_ks10_sys.cpp tb/gen/regmap.h tb/gen/ks10_fields.h
 	mkdir -p $(BUILD_DIR)/tb/ks10/obj_sys_c$*
 	$(NICE) $(VERILATOR) --cc --exe --build -j 0 -Wall --top-module ks10_sys \
 	    -GCYCLE_CLOCKS=$(call ks10_c,$*) -GFILL=40\'h$(call ks10_f,$*) -GBUILD=32\'h$(KS10_SIM_BUILD) \
@@ -256,9 +256,10 @@ $(BUILD_DIR)/tb/ks10/tb_ks10_sys_c%: $(KS10_SYS_RTL) rtl/gen/ks10_cram.mem rtl/g
 # build, the I/O case must end with scope bit 1 and the nonexistent address
 # with scope bit 2, and a run of the I/O case without --expect-scope must
 # fail. The builds with an empty control RAM run the cases after a load of
-# the ITS microcode through the port, the directed cases and the random
-# microwords; the random microwords also run on the other builds, where
-# the load replaces the ITS microcode.
+# the ITS microcode through the port, the directed cases, the check of the
+# time base in wall clock (--wall) and the random microwords; the random
+# microwords also run on the other builds, where the load replaces the ITS
+# microcode.
 cosim: $(TB_CORE) $(TB_HIST4) $(TB_HIST1) $(TB_KS10) $(TB_KS10_LOAD) $(KS10_CASES) $(KS10_SCOPE_CASES) \
        $(TB_KS10_SYS) $(KS10_PL) $(TB_KS10_GMEM)
 	for s in $(COSIM_SEEDS); do \
@@ -283,7 +284,11 @@ cosim: $(TB_CORE) $(TB_HIST4) $(TB_HIST1) $(TB_KS10) $(TB_KS10_LOAD) $(KS10_CASE
 	        > $(BUILD_DIR)/tb/ks10/run.log; rc=$$?; \
 	    tail -n 1 $(BUILD_DIR)/tb/ks10/run.log; test $$rc -eq 0 || { tail -n 40 $(BUILD_DIR)/tb/ks10/run.log; exit 1; }; \
 	done; done
-	for t in $(TB_KS10_LOAD); do $(NICE) $$t --directed || exit 1; done
+	for t in $(TB_KS10_LOAD); do \
+	    $(NICE) $$t --directed || exit 1; \
+	    $(NICE) $$t --wall > $(BUILD_DIR)/tb/ks10/wall.log || { cat $(BUILD_DIR)/tb/ks10/wall.log; exit 1; }; \
+	    tail -n 1 $(BUILD_DIR)/tb/ks10/wall.log; \
+	done
 	for t in $(TB_KS10_LOAD); do \
 	    $(NICE) $$t --fuzz 1 --runs $(KS10_FUZZ_RUNS) --limit $(KS10_FUZZ_LIMIT) \
 	        --seeds $(KS10_FUZZ_SEEDS) --min-cycles $(KS10_FUZZ_MIN) || exit 1; \

@@ -10,7 +10,7 @@ use ks10_machine::bus::{self, Answer, ConsoleRegister, ReadCycle};
 use ks10_machine::console::Console as Cty;
 use ks10_machine::memory::{Memory, Read};
 use ks10_machine::state::ProcState;
-use ks10_machine::time::{HostClock, Increment, TimeBase};
+use ks10_machine::time::{HostClock, TimeBase};
 use ks10_machine::unibus::{Io, level_bit};
 use pdp10::instructions as ins;
 use pdp10::{Half, W36};
@@ -25,6 +25,7 @@ use crate::record::{self, Record};
 pub const RAM_FILE_WORDS: usize = 1024;
 
 pub use ks10_machine::MEMORY_WORDS;
+pub use ks10_machine::time::Increment;
 
 /// The microcycles that `master_reset` and `start_at` wait for the
 /// microcode, as the delay loops of the 8080 do (cmds.m80, HLTCM, DNF).

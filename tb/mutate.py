@@ -23,9 +23,9 @@ Usage: mutate.py --module NAME [--count N] [--seed S] [--jobs J] [--match REGEX]
   The test of the other modules of rtl/ks10 is the co-simulation tb/ks10/tb_ks10.cpp, built
   twice: CYCLE_CLOCKS 1 with the fill a5a5a5a5a5, and CYCLE_CLOCKS 3 with
   the fill 0. First all cases of build/tb/ks10/cases.txt (seed 1); for a
-  mutant that they do not kill, then the directed cases (--directed) and
-  KS10_FUZZ_RUNS runs of random microwords from seed 1 (--fuzz, at most
-  5000 microcycles each). The report gives both counts: the mutants that
+  mutant that they do not kill, then the directed cases (--directed), the
+  check of the time base in wall clock (--wall) and KS10_FUZZ_RUNS runs of
+  random microwords from seed 1 (--fuzz, at most 5000 microcycles each). The report gives both counts: the mutants that
   the cases kill, and those that only the second stage kills. It needs the
   case file and emu/target/release/libks10_capi.a (make mutate makes both).
 
@@ -76,7 +76,7 @@ COSIM_SEEDS = (1, 2, 3)
 
 # The first core: the files of KS10_RTL in the Makefile, in that order.
 KS10_RTL = ["rtl/gen/ks10_ucode_pkg.sv"] + [f"rtl/ks10/ks10_{m}.sv" for m in (
-    "core_pkg", "alu", "drom", "cra", "scad", "dbus", "ramfile", "flags", "mem", "apr", "seq",
+    "core_pkg", "alu", "drom", "cra", "scad", "dbus", "ramfile", "flags", "mem", "time", "apr", "seq",
     "core")]
 KS10_SYS_MODULES = ("ks10_regs", "ks10_gmem", "ks10_sig", "ks10_sys")
 # The files of KS10_SYS_RTL in the Makefile, in that order.
@@ -172,7 +172,7 @@ def test_ks10_mutant(module, text, workdir):
             # stops, or the core reports a scope bit).
             return f"killed: {name}: {first_failure(out)}"
     for name in names:
-        for args in (["--directed"],
+        for args in (["--directed"], ["--wall"],
                      ["--fuzz", "1", "--runs", str(KS10_FUZZ_RUNS), "--limit", "5000"]):
             rc, out = run([f"./{name}"] + args, tree, 600)
             if rc is None:
@@ -187,7 +187,8 @@ def test_ks10_sys_mutant(module, text, workdir):
     its modules: 'killed: reason', 'survived' or 'invalid: reason'."""
     tree = Path(workdir)
     for rel in KS10_SYS_RTL + ["rtl/gen/ks10_cram.mem", "rtl/gen/ks10_drom.mem",
-                               "tb/ks10/tb_ks10_sys.cpp", "tb/gen/regmap.h", KS10_CASES]:
+                               "tb/ks10/tb_ks10_sys.cpp", "tb/gen/regmap.h", "tb/gen/ks10_fields.h",
+                               KS10_CASES]:
         (tree / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / rel, tree / rel)
     (tree / f"rtl/ks10/{module}.sv").write_text(text)

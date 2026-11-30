@@ -2,9 +2,11 @@
 //! on of the core, the power-up and the single-instruction cases of
 //! `ks10_core_uop::cases`, in sequence, on the core and on the model. The
 //! model starts at the same power on, in device time, and gets each
-//! console action at the same microcycle boundary (decision 21). The
-//! model also takes the ticks of its time base (docs/time.md); the core of
-//! step R1c has no time base yet (step R2b).
+//! console action at the same microcycle boundary (decision 21). Both
+//! count the same device time (decision 36 of docs/pl-core.md): the model
+//! with ucycle_ns [`UCYCLE_NS`], the core with the increments of the
+//! parameters of `ks10_sys`. So the 1 ms ticks of the time base come at the
+//! same microcycle on both.
 //!
 //! - Pass `step` compares each field after each microcycle (CTRL.STEP).
 //! - Pass `fast` runs each case at full speed (CTRL.RUN) to the halt rule,
@@ -25,7 +27,7 @@ use std::io::Write;
 use ks10_core_uop::alu::{self, W40};
 use ks10_core_uop::cases::{self, CODE, Case, E, FILLS};
 use ks10_core_uop::cram::ram_mask;
-use ks10_core_uop::machine::Machine;
+use ks10_core_uop::machine::{Increment, Machine};
 use ks10_core_uop::sig;
 use ks10_core_uop::ucycle::{Stepper, UCycle};
 use pdp10::{Half, W36};
@@ -44,6 +46,18 @@ pub const START_LIMIT: u32 = 50;
 pub const POWER_UP_LIMIT: u32 = 100_000;
 /// The microcycles that the history of the model keeps (the trace depth).
 pub const HISTORY: usize = 1024;
+/// ucycle_ns of the core in device time: the parameters UCYCLE_Q,
+/// UCYCLE_R and UCYCLE_D of rtl/ks10/ks10_sys.sv, until the register block
+/// has the increments (step R2f of docs/pl-core.md).
+pub const UCYCLE_NS: u64 = 40;
+
+/// The model of a session: the ITS microcode, the fill, and the
+/// ucycle_ns of the core.
+pub fn new_model(fill: W40) -> Machine {
+    let mut m = Machine::its(fill);
+    m.set_ucycle_ns(Increment::ns(UCYCLE_NS).expect("UCYCLE_NS is a ucycle_ns"));
+    m
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pass {
@@ -657,7 +671,7 @@ pub fn run<R: Regs>(
         return Ok(outcome);
     }
     core.set_mem_wait(opts.mem_wait);
-    let m = Machine::its(fill);
+    let m = new_model(fill);
     let expect_scope = opts.scope_case.map(|s| match s {
         ScopeCase::Iordi => 0o2,
         ScopeCase::Wrhsb => 0o4,

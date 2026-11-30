@@ -15,8 +15,8 @@
 // the initial value of each register.
 //
 // The ports of the PS (the control RAM, the RAM file, the 2901 registers,
-// the program flags, the console register and the 1 ms tick) work only
-// while `busy` is 0. The read ports of the PS (decision 22 of
+// the program flags, the console register, the command TICK and the
+// counters of the time base) work only while `busy` is 0. The read ports of the PS (decision 22 of
 // docs/pl-core.md) give the 2901 registers and Q, the stack and the RAM
 // file without a clock, and the control RAM and the dispatch ROM one clock
 // after the address. A microcycle starts at least one clock after the last
@@ -72,7 +72,21 @@ module ks10_core
     input  logic [17:0]  flags_wdata,
     input  logic         csl_we,
     input  logic [6:0]   csl_wdata,
-    input  logic         tick,
+    input  logic         ps_tick,      // the command TICK (`Machine::millisecond`)
+    // The time base (ks10_time; decision 36 of docs/pl-core.md): TICK_MODE,
+    // the increments of each event, and the port of the PS for the counters.
+    input  logic [1:0]   tick_mode,
+    input  logic [19:0]  inc_q,
+    input  logic [15:0]  inc_r,
+    input  logic [15:0]  inc_d,
+    input  logic [11:0]  inc_a,
+    input  logic [29:0]  inc_b,
+    input  logic [29:0]  inc_m,
+    input  logic         time_we,
+    input  logic [63:0]  time_wdata_ns,
+    input  logic [15:0]  time_wdata_ns_rem,
+    input  logic [11:0]  time_wdata_msec,
+    input  logic [29:0]  time_wdata_msec_rem,
     // The state after the last microcycle, in the form of the fields of
     // ks10_ucycle (spec/capi.toml), and the log of that microcycle.
     output logic [63:0]  o_cycles,
@@ -101,6 +115,13 @@ module ks10_core
     output logic [7:0]   o_csl,
     output logic [27:0]  o_latches,
     output logic [4:0]   o_e603,
+    // The counters of the time base, and the tick of the last microcycle
+    // (the fields time_ns to tick of ks10_ucycle).
+    output logic [63:0]  o_time_ns,
+    output logic [15:0]  o_time_rem,
+    output logic [11:0]  o_msec,
+    output logic [29:0]  o_msec_rem,
+    output logic         o_tick = 1'b0,
     // The microcycle left the scope of R1 (bit 0 paging, 1 I/O, 2 a
     // nonexistent address, 3 the doorbell, 4 PF DISP with paging).
     output logic [4:0]   o_scope = '0,
@@ -377,6 +398,32 @@ module ks10_core
   logic [2:0] nicond, pi_new;
   logic [17:0] apr_right;
   logic [9:0] msec_count;
+  logic [9:0] msec_count_d;
+  logic time_tick;
+  // Outside the set STATE of the timing exceptions (fpga/ks10/build.tcl):
+  // in wall clock its counters load in each clock.
+  ks10_time i_time (
+      .clk,
+      .ce,
+      .mode(tick_mode),
+      .inc_q,
+      .inc_r,
+      .inc_d,
+      .inc_a,
+      .inc_b,
+      .inc_m,
+      .we(time_we),
+      .wdata_ns(time_wdata_ns),
+      .wdata_ns_rem(time_wdata_ns_rem),
+      .wdata_msec(time_wdata_msec),
+      .wdata_msec_rem(time_wdata_msec_rem),
+      .time_ns(o_time_ns),
+      .time_rem(o_time_rem),
+      .msec(o_msec),
+      .msec_rem(o_msec_rem),
+      .msec_count_d,
+      .tick(time_tick)
+  );
   ks10_apr #(
       .P(P)
   ) i_apr (
@@ -395,7 +442,10 @@ module ks10_core
       .trap2,
       .csl_we,
       .csl_wdata,
-      .tick,
+      .ps_tick,
+      .tick(time_tick),
+      .msec_count_d,
+      .time_we,
       .apr_enables,
       .apr_flags,
       .pi,
@@ -584,6 +634,7 @@ module ks10_core
       o_ram_word <= ram_write && !page_fail ? dbus : 36'h0;
       o_mem_address <= mem_write && !page_fail ? mem_address : 22'd0;
       o_scope <= scope;
+      o_tick <= time_tick;
     end
   end
 

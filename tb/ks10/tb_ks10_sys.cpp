@@ -35,6 +35,7 @@
 #include "Vks10_sys.h"
 #include "verilated.h"
 
+#include "../gen/ks10_fields.h"
 #include "../gen/regmap.h"
 
 #ifndef KS10_FILL
@@ -452,6 +453,59 @@ struct Selftest {
                     " in one run, %" PRIu64 " in steps\n", n, run, steps);
     }
 
+    // The time base of the system (decision 36 of docs/pl-core.md): device
+    // time with the increments of the parameters of ks10_sys, ucycle_ns
+    // 40 ns, from power on. The word at the address of the next microcycle
+    // becomes a loop that writes DBM input 2 to RAM file address 1000
+    // (RAMADR 7 with # 1000) and clears the 1 ms flag. Bits 24-33 of the
+    // word are bits 2-11 of the MSEC counter before the last microcycle:
+    // after n - 1 microcycles from power on, (n - 1) * 41 * 40 / 10000
+    // counts of 4.1 MHz (docs/time.md). Two runs of 60000 microcycles cross
+    // a carry of the 12 bits. No session of ks10-pl sees the time base
+    // before the registers of step R2f.
+    void time_base() {
+        using u128 = unsigned __int128;
+        auto set = [](u128 w, int first, int last, uint64_t val) {
+            int n = last - first + 1;
+            u128 mask = ((u128(1) << n) - 1) << (107 - last);
+            return (w & ~mask) | ((u128(val) << (107 - last)) & mask);
+        };
+#define F(name) KS10_U_##name##_FIRST, KS10_U_##name##_LAST
+        uint32_t v = m.rd(R(S_UPC));
+        const uint32_t a = FIELD(S_UPC, UPC) & 03777;
+        u128 w = 0;
+        w = set(w, F(J), a);
+        w = set(w, F(DISP), 070);
+        w = set(w, F(SKIP), 070);
+        w = set(w, F(DEST), 3);
+        w = set(w, F(FMWRITE), 1);
+        w = set(w, F(RAMADR), 7);
+        w = set(w, F(NUM), 01000);
+        w = set(w, F(DBUS), 3);
+        w = set(w, F(DBM), 2);
+        w = set(w, F(SPEC), 011);
+#undef F
+        m.write(KS10_CRAM_OFFSET + 16 * a, {uint32_t(w), uint32_t(w >> 32), uint32_t(w >> 64),
+                                             uint32_t(w >> 96) & 0xFFFu});
+        m.wr(R(CSL), 020);  // 1 MSEC EN
+        m.wr(R(RUN_LIMIT), 60000);
+        for (int k = 0; k < 2; k++) {
+            m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+            v = wait_stop();
+            expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_LIMIT, "the loop of DBM 2: CAUSE LIMIT");
+            const uint64_t n = rd64(R(MICROCYCLES_LO));
+            const uint64_t counts = (n - 1) * 41 * 40 / 10000;
+            const uint64_t got = rd_word(KS10_RAM_FILE_OFFSET, 01000);
+            const uint64_t want = (counts % 4096) >> 2;
+            if ((got >> 2 & 01777) != want || (got & 0770003) != 0)
+                FATAL("selftest: DBM 2 after %" PRIu64 " microcycles: %012" PRIo64
+                      ", MSEC bits 2-11 %04" PRIo64 " expected",
+                      n, got, want);
+            checks++;
+            if (k == 1) expect(counts >= 4096, "the runs cross a carry of the MSEC counter");
+        }
+    }
+
     void run(const CaseFile& cf) {
         const uint64_t fill_word = (FILL >> 2) & WORD_MASK;
         // Identification.
@@ -693,6 +747,7 @@ struct Selftest {
         v = wait_stop();
         expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_LIMIT, "after SCOPE: CAUSE LIMIT");
         expect(FIELD(STATUS, SCOPE) == 0 && FIELD(STATUS, NXM) == 0, "after SCOPE: no scope bit");
+        time_base();
         std::printf("tb_ks10_sys selftest fill %" PRIo64 " CYCLE_CLOCKS %d: %d checks pass, %" PRIu64
                     " clocks\n",
                     FILL, KS10_CYCLE_CLOCKS, checks, m.n);

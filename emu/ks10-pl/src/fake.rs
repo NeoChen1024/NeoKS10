@@ -14,7 +14,7 @@
 
 use ks10_core_uop::alu::W40;
 use ks10_core_uop::cram::{Microword, ram_mask};
-use ks10_core_uop::machine::{CycleLog, Machine};
+use ks10_core_uop::machine::CycleLog;
 use ks10_core_uop::sig;
 use ks10_core_uop::ucycle::{Stepper, UCycle};
 use pdp10::{Half, W36};
@@ -143,7 +143,7 @@ const CYCLE_CLOCKS: u32 = 3;
 impl FakeKs10 {
     /// The block at power on, with the fill `fill` and the ITS microcode.
     pub fn new(fill: W40) -> Self {
-        let mut m = Machine::its(fill);
+        let mut m = crate::session::new_model(fill);
         let mask = ram_mask();
         let cram: Vec<u128> = m.cram().iter().map(|w| w.bits() & mask).collect();
         let words: Vec<Microword> = cram.iter().map(|&b| Microword::from_bits(b)).collect();

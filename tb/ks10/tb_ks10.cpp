@@ -11,9 +11,18 @@
 // the case file (written by emu/ks10-core-uop/examples/cosim_cases.rs from
 // emu/ks10-core-uop/src/cases.rs) the single instruction of tests/instructions.rs:
 // power-up to HALTLP, the ACs, the instruction and its operands, PC in the
-// 2901 register A/PC, a tick of the 1 ms timer, the flags, and CONTINUE
+// 2901 register A/PC, the MSEC counter just before its carry (a tick of the
+// 1 ms timer at the end of the next microcycle), the flags, and CONTINUE
 // without RUN; then the microcode runs to the halt loop again. Both sides
 // get each of these actions at the same microcycle boundary.
+//
+// The time base (decision 36 of docs/pl-core.md; docs/time.md): both sides
+// run in device time with the same ucycle_ns, 40 ns unless a run sets
+// another. The testbench gives the core the increments Q, R, D, A, B and
+// M; it computes A, B and M from Q, R and D itself, as the PS does. After
+// each microcycle it compares TIME, the MSEC counter, their remainders and
+// the tick. A write of the counters goes to the model through
+// ks10_uop_set_time and to the core through its port.
 //
 // The memory of the testbench answers each request after a random number
 // of clocks from the seed. The fill of the core is its parameter FILL; the
@@ -24,10 +33,7 @@
 // but it is not a pass: the summary lists each such run, and the exit
 // status is 1. A request of the core for a nonexistent address (512 Ki
 // words or more) gets an answer without data; the core must report scope
-// bit 2 at the end of that microcycle, else the run differs. The scope of
-// R1 also ends when the model runs the 1 ms clock from the device time
-// (after 1000 instructions, `Machine::run_devices`): the core has no
-// device time before step R2.
+// bit 2 at the end of that microcycle, else the run differs.
 //
 // With --load-cram, each run first writes the control RAM of the core
 // through the port of the PS, and the model gets the same words
@@ -37,10 +43,12 @@
 //
 // With --fuzz, each run fills the control RAM of both sides with random
 // microwords from the seed of the run (random_cram), and runs both from
-// power on for at most --limit microcycles. The runs of odd seeds first set
-// the console inputs TRAP EN and 1 MSEC EN on both sides, and give both a
-// tick of the 1 ms timer before 1 in 16 microcycles (decision 32 of
-// docs/pl-core.md). A stop of the model or the end of the scope ends a
+// power on for at most --limit microcycles. Each run has a random
+// ucycle_ns (random_inc) and random counters at the start. The runs of odd
+// seeds first set the console inputs TRAP EN and 1 MSEC EN on both sides
+// (decision 32 of docs/pl-core.md); their ucycle_ns is mostly 100 000 ns or
+// more, so that the core makes a tick at least every 10 microcycles. A
+// stop of the model or the end of the scope ends a
 // fuzz run: the summary counts these ends by kind, and they are not
 // failures. A difference is a failure. The result is the number of
 // microcycles compared; with --min-cycles it must reach a minimum.
@@ -50,6 +58,7 @@
 //        tb_ks10 --fuzz SEED [--runs N] [--limit N] [--min-cycles N] [--max-wait N]
 //                [--seeds FILE] [--coverage X]
 //        tb_ks10 --directed [--limit N]
+//        tb_ks10 --wall [--seed N]
 //        tb_ks10 --long-words CRAM
 //   --quick         only the power-up and every eighth case
 //   --case          only the cases whose name contains TEXT
@@ -73,6 +82,10 @@
 //   --directed      the directed cases of `directed_cases`: small control
 //                   RAMs for words that random words reach seldom; each
 //                   must be equal to the limit (default 50 microcycles)
+//   --wall          the core alone with TICK_MODE wall clock and off
+//                   (`wall_main`): the counters after each clock and the
+//                   1 ms flag after each microcycle against values that the
+//                   testbench computes with exact integers
 //   --long-words    count the words of the control RAM file CRAM that have
 //                   the long form (decision 26 of docs/pl-core.md)
 // In each run, each microcycle must take CYCLE_CLOCKS clocks without the
@@ -111,22 +124,49 @@ namespace {
 constexpr uint64_t FILL = KS10_FILL;
 constexpr uint32_t MEMORY_WORDS = 1u << 19;  // 512 Ki words (ks10_machine::MEMORY_WORDS)
 constexpr uint64_t WORD_MASK = (1ull << 36) - 1;
-// The instructions of one millisecond of device time
-// (ks10_machine::INSTRUCTIONS_PER_MS): the model runs the 1 ms clock after
-// that many instructions.
-constexpr uint64_t PER_MS = 1000;
 
-// A tick of the 1 ms timer in the model: its MSEC counter just before the
-// carry (default ucycle_ns 40: M = 10000), so that the next microcycle
-// ticks. The model has no direct tick since step R2b (docs/time.md); the
-// testbench follows in step R2b with the core.
-int model_tick(ks10_uop* m) { return ks10_uop_set_time(m, 0, 0, 07777, 9999); }
+using u128 = unsigned __int128;
+
+// TICK_MODE of the core (ks10_core_pkg).
+constexpr uint32_t TICK_OFF = 0, TICK_DEVICE = 1, TICK_WALL = 2;
+
+// The increment of each event of the time base (docs/time.md, "Two
+// counters, one event"): ucycle_ns = Q + R/D ns, and A + B/M counts of
+// 4.1 MHz for the MSEC counter. One count is 10 000/41 ns, so A + B/M =
+// 41 (Q D + R) / (10 000 D) with M = 10 000 D. The testbench computes A, B
+// and M here, as the PS does; the model computes its own.
+constexpr uint64_t MAX_EVENT_NS = 999024;  // one tick at most in an event
+struct Inc {
+    uint64_t q = 40, r = 0, d = 1;
+    uint64_t units() const { return q * d + r; }  // ucycle_ns in units of 1/D ns
+    uint64_t m() const { return 10000 * d; }
+    uint64_t a() const { return 41 * units() / m(); }
+    uint64_t b() const { return 41 * units() % m(); }
+    bool valid() const {
+        return d >= 1 && d <= 65535 && r < d && units() >= 1 && units() <= MAX_EVENT_NS * d;
+    }
+    std::string text() const {
+        char t[64];
+        if (r == 0) std::snprintf(t, sizeof t, "%" PRIu64 " ns", q);
+        else std::snprintf(t, sizeof t, "%" PRIu64 " + %" PRIu64 "/%" PRIu64 " ns", q, r, d);
+        return t;
+    }
+};
+Inc inc_of_units(uint64_t units, uint64_t d) { return Inc{units / d, units % d, d}; }
+
+// The four counters: TIME in ns and its remainder (units of 1/D ns), the
+// MSEC counter (12 bits) and its remainder (units of 1/M counts).
+struct Time {
+    uint64_t ns = 0, ns_rem = 0, msec = 0, msec_rem = 0;
+};
+
+// The counters just before a carry of the MSEC counter, for any increment:
+// the next event ticks. TIME keeps its value.
+Time before_tick(const Time& t, const Inc& i) { return Time{t.ns, t.ns_rem, 07777, i.m() - 1}; }
 
 // A control RAM for ks10_uop_new_cram: two values for each microword, bits
 // 107 to 64 of the word in the first, bits 63 to 0 in the second.
 using Cram = std::vector<uint64_t>;
-
-using u128 = unsigned __int128;
 
 // A field of a 108-bit microword, with the bits of MICRO (bit 0 at the left
 // end is bit 107 of the number).
@@ -194,6 +234,35 @@ struct Rng {
     }
     uint32_t below(uint32_t n) { return n ? uint32_t(next() % n) : 0; }
 };
+
+// A random ucycle_ns for a run of --fuzz: half of the values are a whole
+// number of ns, the others a fraction with a random D up to 65 535. With
+// `large` (the runs with TRAP EN and 1 MSEC EN), 3 runs in 4 take 100 000
+// to 999 024 ns, so that the MSEC counter carries at least every 10
+// microcycles. The other values are from 1/D ns to 999 024 ns, with about
+// as many runs in each power of 2 of the units of 1/D ns.
+Inc random_inc(Rng& r, bool large) {
+    uint64_t d = r.below(2) ? 1 : 1 + r.below(65535);
+    uint64_t lo = 1, hi = MAX_EVENT_NS * d;
+    if (large && r.below(4) != 0) {
+        lo = 100000 * d;
+    } else {
+        unsigned bits = 1 + r.below(unsigned(64 - __builtin_clzll(hi)));
+        if (bits < 64 && (1ull << bits) - 1 < hi) hi = (1ull << bits) - 1;
+    }
+    return inc_of_units(lo + r.next() % (hi - lo + 1), d);
+}
+
+// Random counters at the start of a run of --fuzz. One run in 8 starts at
+// most 2^32 ns before TIME wraps at 2^64 ns.
+Time random_time(Rng& r, const Inc& i) {
+    Time t;
+    t.ns = r.below(8) == 0 ? ~0ull - r.next() % (1ull << 32) : r.next() >> r.below(64);
+    t.ns_rem = r.below(uint32_t(i.d));
+    t.msec = r.below(4096);
+    t.msec_rem = r.next() % i.m();
+    return t;
+}
 
 // A random control RAM for --fuzz. Each word starts with 108 random bits,
 // the bits that the RAM file does not carry included. Then some fields get
@@ -381,12 +450,16 @@ struct Run {
     // scope bit 1 or 2 of the core counts only with the same bit here.
     unsigned model_scope = 0;
     uint64_t last_upc = 0;  // the address of the word of the last microcycle
+    uint64_t fe_before = 0;  // FE before the last microcycle
     uint64_t compared = 0;  // microcycles compared
     uint64_t reads = 0, writes = 0, waits = 0;  // memory requests and their wait clocks
     std::string reason;
     std::string kind;  // the kind of the end, for the counts of --fuzz
     Coverage& cov;
     const Cram* words = nullptr;  // the control RAM that the run loaded
+    Inc inc;          // ucycle_ns of both sides
+    Time now;         // the counters after the last microcycle or write
+    uint64_t ticks = 0;  // microcycles with a tick that the runs compared
 
     // Each run has its own context and core: a power-on. With `cram`, the
     // control RAM of the core gets these words through the port, and the
@@ -404,8 +477,52 @@ struct Run {
         mem.assign(MEMORY_WORDS, (FILL >> 2) & WORD_MASK);
         core->clk = 0;
         core->eval();
+        if (!set_ucycle(Inc{})) {
+            std::fprintf(stderr, "FATAL: the model takes no ucycle_ns of 40 ns\n");
+            std::exit(2);
+        }
         if (cram) load(*cram);
         words = cram;
+    }
+
+    // ucycle_ns on both sides, in device time: the increments of the core.
+    // Only before the first microcycle, while the remainders are 0: the
+    // model rounds them to the new denominators, the core does not.
+    bool set_ucycle(const Inc& i) {
+        if (ks10_uop_set_ucycle_ns(m, i.q, i.r, i.d) != KS10_OK) return false;
+        inc = i;
+        set_increments(i, TICK_DEVICE);
+        return true;
+    }
+    void set_increments(const Inc& i, uint32_t mode) {
+        Vks10_core& k = *core;
+        k.tick_mode = mode;
+        k.inc_q = uint32_t(i.q);
+        k.inc_r = uint32_t(i.r);
+        k.inc_d = uint32_t(i.d);
+        k.inc_a = uint32_t(i.a());
+        k.inc_b = uint32_t(i.b());
+        k.inc_m = uint32_t(i.m());
+        k.eval();
+    }
+
+    // The counters on both sides: the model through the C interface, the
+    // core through its port (one clock).
+    bool set_time(const Time& t) {
+        if (ks10_uop_set_time(m, t.ns, t.ns_rem, t.msec, t.msec_rem) != KS10_OK) return false;
+        write_core_time(t);
+        now = t;
+        return true;
+    }
+    void write_core_time(const Time& t) {
+        Vks10_core& k = *core;
+        port([&](bool on) {
+            k.time_we = on;
+            k.time_wdata_ns = on ? t.ns : ~t.ns;
+            k.time_wdata_ns_rem = uint32_t(on ? t.ns_rem : ~t.ns_rem) & 0xffff;
+            k.time_wdata_msec = uint32_t(on ? t.msec : ~t.msec) & 07777;
+            k.time_wdata_msec_rem = uint32_t(on ? t.msec_rem : ~t.msec_rem) & 0x3fffffff;
+        });
     }
 
     // Write the control RAM of the core through the port of the PS: one
@@ -610,11 +727,17 @@ struct Run {
         // E603: bits 0 to 4. Each line is defined (decision 30 of
         // docs/pl-core.md); bits 9 to 12 of the record are always 1.
         if (differ("e603", u.e603 & 037, c.o_e603, u)) return false;
+        // The time base (decision 36 of docs/pl-core.md).
+        if (differ("time_ns", u.time_ns, c.o_time_ns, u)) return false;
+        if (differ("time_rem", u.time_rem, c.o_time_rem, u)) return false;
+        if (differ("msec", u.msec, c.o_msec, u)) return false;
+        if (differ("msec_rem", u.msec_rem, c.o_msec_rem, u)) return false;
+        if (differ("tick", u.tick, c.o_tick, u)) return false;
         return true;
     }
 
-    // The log of the bus and the devices: none in the scope of R1; and no
-    // 1 ms clock from the device time.
+    // The log of the bus and the devices: none in the scope of R1. A tick of
+    // the time base is not a device event.
     bool in_scope(const ks10_ucycle& u) {
         char text[256];
         if (u.io || u.io_word || u.events || u.bus_req || u.device_writes) {
@@ -625,15 +748,6 @@ struct Run {
                           u.cycles, last_upc, u.io, u.events, u.device_writes);
             reason = text;
             kind = "the model has I/O or device events";
-            return false;
-        }
-        if (u.instructions > PER_MS) {
-            std::snprintf(text, sizeof text,
-                          "microcycle %" PRIu64 ", upc %04" PRIo64
-                          ": the model runs the 1 ms clock from the device time",
-                          u.cycles, last_upc);
-            reason = text;
-            kind = "the 1 ms clock of the device time";
             return false;
         }
         if (core->o_scope) {
@@ -656,6 +770,7 @@ struct Run {
     End step(ks10_ucycle& u) {
         last_upc = u.upc;
         const bool nxm_before = u.latches & 0100;
+        fe_before = core->o_fe;
         int s = ks10_uop_step(m, &u);
         if (s == KS10_STOP) {
             char text[256];
@@ -695,9 +810,11 @@ struct Run {
         }
         if (!compare(u)) return End::Differ;
         compared++;
+        now = Time{u.time_ns, u.time_rem, u.msec, u.msec_rem};
+        if (u.tick) ticks++;
         if (long_word) g_long++;
         cov.runs[last_upc & 07777]++;
-        if (words) count_word();
+        if (words) count_word(u);
         if (u.sp > cov.max_sp) cov.max_sp = u.sp;
         return End::Pass;
     }
@@ -749,8 +866,7 @@ struct Run {
             k.alu_index = uint32_t(cf.pc);
             k.alu_wdata = pc;
         });
-        if (model_tick(m) != KS10_OK) return bad("millisecond");
-        port([&](bool on) { k.tick = on; });
+        if (!set_time(before_tick(now, inc))) return bad("set_time");
         if (ks10_uop_set_flags(m, c.flags) != KS10_OK) return bad("set_flags");
         port([&](bool on) {
             k.flags_we = on;
@@ -790,7 +906,7 @@ struct Run {
     }
 
     // The fields of the loaded word that ran in the last microcycle.
-    void count_word() {
+    void count_word(const ks10_ucycle& u) {
         uint32_t a = uint32_t(last_upc & 03777);
         u128 w = u128((*words)[2 * a]) << 64 | (*words)[2 * a + 1];
         auto f = [&](int first, int last) { return get_field(w, first, last); };
@@ -811,7 +927,13 @@ struct Run {
             {"MULTI PREC", f(FIELD(MULTI_PREC)) != 0},
             {"MEM", f(FIELD(MEM)) != 0},
             {"CALL", f(FIELD(CALL)) != 0},
-            {"a page fail (upc 7777)", (last_upc & 07777) == 07777}};
+            {"a page fail (upc 7777)", (last_upc & 07777) == 07777},
+            {"a tick", u.tick != 0},
+            {"a tick in a SPEC/CLRCLK word", u.tick && (spec & 010) && (spec & 7) == 1},
+            {"a tick in a word with a page fail (next upc 7777)",
+             u.tick && (u.upc & 07777) == 07777 && (last_upc & 07777) != 07777},
+            {"a tick in a MULTI SHIFT word with FE SIGN 0",
+             u.tick && f(FIELD(MULTI_SHIFT)) && !(fe_before & 01000)}};
         for (auto& [n, on] : combos)
             if (on) cov.combinations[n]++;
     }
@@ -819,10 +941,12 @@ struct Run {
     // A run of --fuzz or --directed from power on: Limit if all
     // microcycles to the limit are equal. `csl` sets the console inputs of
     // both sides before the first microcycle (bits 0 to 6 of
-    // ks10_ucycle.csl). Before microcycle k (from 0), both sides get a tick
-    // of the 1 ms timer if `tick(k)` is true.
+    // ks10_ucycle.csl). Both sides take ucycle_ns `i`, and the counters
+    // `start` if it is given. Before microcycle k (from 0), both sides get
+    // the MSEC counter just before its carry if `tick_at(k)` is true: the
+    // tick comes at the end of microcycle k.
     template <typename T>
-    End fuzz(uint64_t limit, uint64_t csl, T tick) {
+    End fuzz(uint64_t limit, uint64_t csl, const Inc& i, const Time* start, T tick_at) {
         ks10_ucycle u;
         std::memset(&u, 0, sizeof u);
         Vks10_core& c = *core;
@@ -833,11 +957,10 @@ struct Run {
                 c.csl_wdata = uint32_t(csl);
             });
         }
+        if (!set_ucycle(i)) return bad("set_ucycle_ns");
+        if (start && !set_time(*start)) return bad("set_time");
         for (uint64_t k = 0; k < limit; k++) {
-            if (tick(k)) {
-                if (model_tick(m) != KS10_OK) return bad("millisecond");
-                port([&](bool on) { c.tick = on; });
-            }
+            if (tick_at(k) && !set_time(before_tick(now, inc))) return bad("set_time");
             End e = step(u);
             if (e != End::Pass) return e;
             if (words) {
@@ -852,6 +975,89 @@ struct Run {
     End bad(const char* what) {
         reason = std::string("ks10_uop_") + what + " failed";
         return End::Differ;
+    }
+
+    // A run of --wall (`wall_main`): the core alone with TICK_MODE `mode`,
+    // the increments of `i` and the counters `t0`, for `microcycles`
+    // microcycles of the loaded control RAM (SPEC/CLRCLK, J 0) with 1 MSEC
+    // EN. Before each microcycle the core stays stopped for a number of
+    // clocks from `gaps`. Limit if all clocks are equal. `carries` counts
+    // the carries of the MSEC counter, `sets` the microcycles after which
+    // the 1 ms flag is 1.
+    End wall(const Inc& i, uint32_t mode, const Time& t0, uint64_t microcycles, Rng& gaps,
+             uint64_t& clocks, uint64_t& carries, uint64_t& sets) {
+        Vks10_core& c = *core;
+        port([&](bool on) {
+            c.csl_we = on;
+            c.csl_wdata = 020;  // 1 MSEC EN
+        });
+        set_increments(i, mode);
+        write_core_time(t0);
+        // The counters after n events, in units of 1/D ns and of 1/M counts.
+        const u128 d = i.d, mm = i.m(), units = i.units();
+        const u128 ns0 = u128(t0.ns) * d + t0.ns_rem, ms0 = u128(t0.msec) * mm + t0.msec_rem;
+        auto carries_to = [&](u128 n) { return (ms0 + 41 * units * n) / (4096 * mm); };
+        u128 n = 0;
+        bool pending = false;  // a carry since the end of the last microcycle
+        char text[256];
+        auto one_clock = [&]() -> bool {
+            const bool end = c.o_ce;  // this clock ends a microcycle
+            clock();
+            clocks++;
+            if (mode == TICK_WALL) {
+                n++;
+                if (carries_to(n) != carries_to(n - 1)) {
+                    carries++;
+                    pending = true;
+                }
+            }
+            const u128 tn = ns0 + units * n, tm = ms0 + 41 * units * n;
+            const uint64_t want[4] = {uint64_t(tn / d), uint64_t(tn % d), uint64_t(tm / mm % 4096),
+                                      uint64_t(tm % mm)};
+            const uint64_t got[4] = {c.o_time_ns, c.o_time_rem, c.o_msec, c.o_msec_rem};
+            static const char* const names[4] = {"time_ns", "time_rem", "msec", "msec_rem"};
+            for (int f = 0; f < 4; f++) {
+                if (want[f] != got[f]) {
+                    std::snprintf(text, sizeof text,
+                                  "clock %" PRIu64 " after the write: %s expected %" PRIo64
+                                  " core %" PRIo64,
+                                  uint64_t(n), names[f], want[f], got[f]);
+                    reason = text;
+                    return false;
+                }
+            }
+            if (end) {
+                const bool e1 = c.o_latches & 2;
+                if (e1 != pending) {
+                    std::snprintf(text, sizeof text,
+                                  "clock %" PRIu64 " after the write: the 1 ms flag %d after the "
+                                  "microcycle, expected %d",
+                                  uint64_t(n), int(e1), int(pending));
+                    reason = text;
+                    return false;
+                }
+                sets += e1;
+                pending = false;
+            }
+            return true;
+        };
+        for (uint64_t k = 0; k < microcycles; k++) {
+            uint32_t g = gaps.below(10);
+            uint32_t idle = g < 7 ? 0 : g < 9 ? 1 + gaps.below(20) : 100 + gaps.below(2900);
+            for (uint32_t j = 0; j < idle; j++)
+                if (!one_clock()) return End::Differ;
+            c.step = 1;
+            bool ok = one_clock();
+            c.step = 0;
+            if (!ok) return End::Differ;
+            for (int j = 0; j < 100 && c.busy; j++)
+                if (!one_clock()) return End::Differ;
+            if (c.busy) {
+                reason = "the core does not end the microcycle";
+                return End::Differ;
+            }
+        }
+        return End::Limit;
     }
 };
 
@@ -938,10 +1144,15 @@ struct Directed {
     // R1 with one of these scope bits of the core.
     unsigned expect_scope = 0;
     // The console inputs before the first microcycle (bits 0 to 6 of
-    // ks10_ucycle.csl), and the microcycle (from 0) before which both sides
-    // get a tick of the 1 ms timer; -1 for none.
+    // ks10_ucycle.csl).
     uint64_t csl = 0;
-    int64_t tick_at = -1;
+    // The microcycles (from 0) at whose end the MSEC counter carries: both
+    // sides get the counter just before its carry before that microcycle.
+    std::vector<uint64_t> ticks_at = {};
+    // ucycle_ns, and the counters at the start if `start` is set.
+    Inc inc = {};
+    bool start = false;
+    Time time = {};
 };
 
 std::vector<Directed> directed_cases() {
@@ -1107,7 +1318,80 @@ std::vector<Directed> directed_cases() {
                   {1, stay(2)},
                   {2, Uw(3).f(FIELD(DEST), 3).f(FIELD(MULTI_SHIFT), 1).w},
                   {3, stay(3)}},
-                 0, 020, 2});
+                 0, 020, {1}});
+
+    // The ticks of the time base (decision 36 of docs/pl-core.md): a carry
+    // of the MSEC counter sets the 1 ms flag E1 to 1 MSEC EN at the end of
+    // the microcycle, after the copy E3 <- E1 and after CLR 1 MSEC, also in
+    // a microcycle in which the DPE/M clock is off. Each case has the
+    // console input 1 MSEC EN and a tick that changes E1, so a core without
+    // the ticks of the time base differs in each.
+    auto clrclk = [](uint64_t j) { return Uw(j).f(FIELD(DEST), 3).f(FIELD(SPEC), 011).w; };
+    // DP 0: A XOR B with A = B.
+    auto zero = [](uint64_t j) {
+        return Uw(j).f(FIELD(AD), 061).f(FIELD(RSRC), 1).f(FIELD(A), 3).f(FIELD(B), 3).f(FIELD(DEST), 3);
+    };
+
+    // A tick in a word with SPEC/CLRCLK stays pending: words 0 and 1 clear
+    // E1, and the tick comes at the end of word 1. E1 is 1 after word 1, and
+    // the copy takes it after word 2. Word 3 clears E1 again.
+    v.push_back({"a tick in a SPEC/CLRCLK word stays pending",
+                 {{0, clrclk(1)}, {1, clrclk(2)}, {2, stay(3)}, {3, clrclk(3)}},
+                 0, 020, {1}});
+
+    // A tick in a word with a page fail. The tick at the end of word 0 sets
+    // E1, and word 1 copies it. Word 2 loads VMA with 0 (an AC, so no page
+    // table) for a read, and latches the copy of the 1 ms flag; it clears
+    // E1. Word 3 waits for the read: the latched flag gives INT OR ERR, so
+    // the word page-fails and goes to 3777. The DPE/M clock is off in it
+    // (decision 32), and the tick at its end sets E1 all the same
+    // (`Machine::time_event`). This is the path of PFTICK in DSKEC.
+    v.push_back({"a tick in a word with a page fail",
+                 {{0, zero(1).f(FIELD(SPEC), 027).w},  // MEM CLR
+                  {1, stay(2)},
+                  {2, zero(3).f(FIELD(MEM), 1).f(FIELD(LDVMA), 1).f(FIELD(READ_CYCLE), 1)
+                          .f(FIELD(WAIT), 1).f(FIELD(SPEC), 011).w},
+                  {3, Uw(4).f(FIELD(DEST), 3).f(FIELD(SPEC), 017).w},  // MEM WAIT
+                  {4, stay(4)},
+                  {03777, stay(03777)}},
+                 0, 020, {0, 3}});
+
+    // A tick in a word with MULTI SHIFT and FE SIGN 0: the DPE/M clock is
+    // off, and the tick sets E1. Word 0 clears E1 and loads FE with 0.
+    v.push_back({"a tick in a MULTI SHIFT word with FE SIGN 0",
+                 {{0, Uw(1).f(FIELD(DEST), 3).f(FIELD(SPEC), 011).f(FIELD(LOADFE), 1)
+                          .f(FIELD(SCAD), 7).f(FIELD(SCADA), 1).f(FIELD(S_NUM), 0).w},
+                  {1, Uw(2).f(FIELD(DEST), 3).f(FIELD(MULTI_SHIFT), 1).w},
+                  {2, stay(3)},
+                  {3, stay(3)}},
+                 0, 020, {1}});
+
+    // DBM input 2 reads bits 24-33 of the MSEC counter, as RDTIME does
+    // (`inout`, RDTIME). At 250 ns a microcycle adds 1 + 250/10000 counts;
+    // from 7740 the counter carries after 32 microcycles. The word writes
+    // the DBus with DBM 2 to AC 0 in each microcycle, and clears E1.
+    v.push_back({"DBM 2 reads the MSEC counter across a tick",
+                 {{0, Uw(0).f(FIELD(DEST), 3).f(FIELD(FMWRITE), 1).f(FIELD(RAMADR), 0)
+                          .f(FIELD(DBUS), 3).f(FIELD(DBM), 2).f(FIELD(SPEC), 011).w}},
+                 0, 020});
+    v.back().inc = Inc{250, 0, 1};
+    v.back().start = true;
+    v.back().time = Time{0, 0, 07740, 0};
+
+    // The largest increment, 999 024 ns: A = 4095, B = 9984, M = 10000. The
+    // counter carries in each microcycle but those that start at 0 without
+    // a carry of the remainder. The word clears E1 in each microcycle.
+    v.push_back({"the largest ucycle_ns 999024 ns", {{0, clrclk(0)}}, 0, 020});
+    v.back().inc = Inc{999024, 0, 1};
+
+    // ucycle_ns 10/3 ns: A = 0, B = 410, M = 30000. The remainders start at
+    // D - R and M - B, so each carries in the first microcycle at equality;
+    // the MSEC counter starts at 7777, so that microcycle ticks. TIME
+    // starts 7 ns before it wraps at 2^64 ns.
+    v.push_back({"ucycle_ns 10/3 ns at the carries", {{0, clrclk(0)}}, 0, 020});
+    v.back().inc = Inc{3, 1, 3};
+    v.back().start = true;
+    v.back().time = Time{~0ull - 6, 2, 07777, 30000 - 410};
 
     // The long form (decision 26 of docs/pl-core.md): the D input takes DP
     // before the clock from its register. Word 0 loads 2901 register 1 with
@@ -1170,7 +1454,7 @@ int directed_main(uint64_t limit, uint32_t max_wait) {
     static const CaseFile none;
     Coverage cov;
     int failed = 0;
-    uint64_t compared = 0;
+    uint64_t compared = 0, ticks = 0;
     std::vector<Directed> cases = directed_cases();
     for (const Directed& d : cases) {
         Cram c(2 * KS10_CRAM_WORDS, 0);
@@ -1180,8 +1464,13 @@ int directed_main(uint64_t limit, uint32_t max_wait) {
         }
         Rng waits(1);
         Run r(none, waits, max_wait, d.name, cov, &c);
-        End e = r.fuzz(limit, d.csl, [&](uint64_t k) { return int64_t(k) == d.tick_at; });
+        End e = r.fuzz(limit, d.csl, d.inc, d.start ? &d.time : nullptr, [&](uint64_t k) {
+            for (uint64_t t : d.ticks_at)
+                if (t == k) return true;
+            return false;
+        });
         compared += r.compared;
+        ticks += r.ticks;
         bool ok = d.expect_scope ? scope_end(e, r.scope_bits, r.model_scope, d.expect_scope)
                                  : e == End::Limit;
         if (!ok) {
@@ -1192,8 +1481,8 @@ int directed_main(uint64_t limit, uint32_t max_wait) {
         }
     }
     std::printf("tb_ks10 directed fill %" PRIo64 " CYCLE_CLOCKS %d: %zu cases, %d fail; %" PRIu64
-                " microcycles compared, %" PRIu64 " of the long form\n",
-                FILL, KS10_CYCLE_CLOCKS, cases.size(), failed, compared, g_long);
+                " microcycles compared, %" PRIu64 " of the long form, %" PRIu64 " with a tick\n",
+                FILL, KS10_CYCLE_CLOCKS, cases.size(), failed, compared, g_long, ticks);
     return failed == 0 ? 0 : 1;
 }
 
@@ -1221,23 +1510,25 @@ int fuzz_main(const std::vector<uint64_t>& seeds, uint64_t limit, uint64_t min_c
     static const CaseFile none;
     Coverage cov;
     std::map<std::string, uint64_t> ends;
-    uint64_t compared = 0, longest = 0, differed = 0, with_console = 0;
+    uint64_t compared = 0, longest = 0, differed = 0, with_console = 0, ticks = 0;
     for (uint64_t seed : seeds) {
         Cram c = random_cram(seed);
         Rng waits(seed ^ 0x5DEECE66Dull);
         Run r(none, waits, max_wait, "fuzz", cov, &c);
-        // Odd seeds: TRAP EN and 1 MSEC EN, and ticks of the 1 ms timer.
+        // Odd seeds: TRAP EN and 1 MSEC EN, and mostly a large ucycle_ns.
         const bool console = seed & 1;
         with_console += console;
-        Rng ticks(seed ^ 0x2545F4914F6CDD1Dull);
-        End e = r.fuzz(limit, console ? 030 : 0,
-                       [&](uint64_t) { return console && ticks.below(16) == 0; });
+        Rng tr(seed ^ 0x2545F4914F6CDD1Dull);
+        const Inc i = random_inc(tr, console);
+        const Time t = random_time(tr, i);
+        End e = r.fuzz(limit, console ? 030 : 0, i, &t, [](uint64_t) { return false; });
         compared += r.compared;
+        ticks += r.ticks;
         if (r.compared > longest) longest = r.compared;
         if (e == End::Differ) {
             differed++;
-            std::printf("FAIL fuzz seed %" PRIu64 " fill %" PRIo64 " CYCLE_CLOCKS %d: %s\n", seed,
-                        FILL, KS10_CYCLE_CLOCKS, r.reason.c_str());
+            std::printf("FAIL fuzz seed %" PRIu64 " fill %" PRIo64 " CYCLE_CLOCKS %d ucycle_ns %s: %s\n",
+                        seed, FILL, KS10_CYCLE_CLOCKS, i.text().c_str(), r.reason.c_str());
             std::fflush(stdout);
         }
         ends[r.kind.empty() ? r.reason : r.kind]++;
@@ -1254,15 +1545,70 @@ int fuzz_main(const std::vector<uint64_t>& seeds, uint64_t limit, uint64_t min_c
     }
     std::printf("tb_ks10 fuzz fill %" PRIo64 " CYCLE_CLOCKS %d: %zu runs (%" PRIu64
                 " with TRAP EN and 1 MSEC EN), %" PRIu64 " differ; %" PRIu64
-                " microcycles compared (longest run %" PRIu64 "), %" PRIu64 " of the long form\n",
+                " microcycles compared (longest run %" PRIu64 "), %" PRIu64 " of the long form, %" PRIu64
+                " with a tick\n",
                 FILL, KS10_CYCLE_CLOCKS, seeds.size(), with_console, differed, compared, longest,
-                g_long);
+                g_long, ticks);
     if (compared < min_cycles) {
         std::printf("FAIL: %" PRIu64 " microcycles compared, fewer than --min-cycles %" PRIu64 "\n",
                     compared, min_cycles);
         return 1;
     }
     return differed == 0 ? 0 : 1;
+}
+
+// --wall: the core alone in wall clock and off (`Run::wall`). A run in wall
+// clock cannot be repeated on the model, so the reference is the
+// arithmetic of docs/time.md with exact integers. The settings: 100 MHz
+// (10 ns), 150 MHz (6 + 2/3 ns), the largest increment, a fraction with
+// several carries in a microcycle, random settings, and TICK_MODE 0 and
+// 3 (off). The MSEC counter starts near its carry.
+int wall_main(uint64_t seed, uint32_t max_wait) {
+    static const CaseFile none;
+    Coverage cov;
+    Cram c(2 * KS10_CRAM_WORDS, 0);
+    const u128 w = Uw(0).f(FIELD(DEST), 3).f(FIELD(SPEC), 011).w;  // CLR 1 MSEC, J 0
+    c[0] = uint64_t(w >> 64);
+    c[1] = uint64_t(w);
+    struct Setting {
+        Inc inc;
+        uint32_t mode;
+    };
+    std::vector<Setting> settings = {{Inc{10, 0, 1}, TICK_WALL},      {Inc{6, 2, 3}, TICK_WALL},
+                                     {Inc{999024, 0, 1}, TICK_WALL},  {Inc{400000, 1, 3}, TICK_WALL},
+                                     {Inc{999024, 0, 1}, TICK_OFF},   {Inc{10, 0, 1}, 3}};
+    Rng r(seed);
+    for (int k = 0; k < 4; k++) settings.push_back({random_inc(r, k & 1), TICK_WALL});
+    int failed = 0;
+    uint64_t clocks = 0, carries = 0, sets = 0;
+    for (const Setting& s : settings) {
+        Time t0 = random_time(r, s.inc);
+        t0.msec = 07777 - r.below(4);
+        Rng waits(seed), gaps(seed ^ s.inc.units());
+        Run run(none, waits, max_wait, "wall", cov, &c);
+        uint64_t n_carries = 0, n_sets = 0;
+        End e = run.wall(s.inc, s.mode, t0, 3000, gaps, clocks, n_carries, n_sets);
+        carries += n_carries;
+        sets += n_sets;
+        bool ok = e == End::Limit && (s.mode == TICK_WALL ? n_carries > 0 && n_sets > 0
+                                                           : n_carries == 0 && n_sets == 0);
+        if (!ok) {
+            failed++;
+            std::printf("FAIL wall ucycle_ns %s TICK_MODE %u fill %" PRIo64 ": %s (%" PRIu64
+                        " carries, %" PRIu64 " settings of the 1 ms flag)\n",
+                        s.inc.text().c_str(), s.mode, FILL,
+                        e == End::Limit ? "no carry of the MSEC counter" : run.reason.c_str(),
+                        n_carries, n_sets);
+        } else {
+            std::printf("wall ucycle_ns %s TICK_MODE %u: %" PRIu64 " carries of the MSEC counter, "
+                        "%" PRIu64 " microcycles with the 1 ms flag set\n",
+                        s.inc.text().c_str(), s.mode, n_carries, n_sets);
+        }
+    }
+    std::printf("tb_ks10 wall fill %" PRIo64 " CYCLE_CLOCKS %d seed %" PRIu64 ": %zu runs, %d fail; %" PRIu64
+                " clocks compared, %" PRIu64 " carries, %" PRIu64 " microcycles with the 1 ms flag set\n",
+                FILL, KS10_CYCLE_CLOCKS, seed, settings.size(), failed, clocks, carries, sets);
+    return failed == 0 ? 0 : 1;
 }
 
 }  // namespace
@@ -1280,7 +1626,7 @@ int main(int argc, char** argv) {
     bool fuzz = false;
     uint64_t fuzz_seed = 1, fuzz_runs = 100, limit = 20000, min_cycles = 0;
     const char* seeds_path = nullptr;
-    bool directed = false;
+    bool directed = false, wall = false;
     const char* long_path = nullptr;
     for (int i = 1; i < argc; i++) {
         if (!std::strcmp(argv[i], "--cases") && i + 1 < argc) cases_path = argv[++i];
@@ -1303,12 +1649,14 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--min-cycles") && i + 1 < argc) min_cycles = std::strtoull(argv[++i], nullptr, 0);
         else if (!std::strcmp(argv[i], "--seeds") && i + 1 < argc) seeds_path = argv[++i];
         else if (!std::strcmp(argv[i], "--directed")) directed = true;
+        else if (!std::strcmp(argv[i], "--wall")) wall = true;
         else if (!std::strcmp(argv[i], "--long-words") && i + 1 < argc) long_path = argv[++i];
         else if (argv[i][0] == '+') continue;  // Verilator arguments
         else {
             std::fprintf(stderr, "usage: tb_ks10 --cases FILE [--seed N] [--quick] [--case TEXT] [--max-wait N] [--coverage CRAM] [--expect-scope MASK] [--load-cram CRAM]\n"
                                  "       tb_ks10 --fuzz SEED [--runs N] [--limit N] [--min-cycles N] [--max-wait N] [--seeds FILE]\n"
                                  "       tb_ks10 --directed [--limit N]\n"
+                                 "       tb_ks10 --wall [--seed N]\n"
                                  "       tb_ks10 --long-words CRAM\n");
             return 2;
         }
@@ -1327,6 +1675,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (directed) return directed_main(limit == 20000 ? 50 : limit, max_wait);
+    if (wall) return wall_main(seed, max_wait);
     if (fuzz) {
         std::vector<uint64_t> seeds;
         for (uint64_t k = 0; k < fuzz_runs; k++) seeds.push_back(fuzz_seed + k);
@@ -1352,9 +1701,10 @@ int main(int argc, char** argv) {
     const Cram* cram = load_path ? &loaded : nullptr;
 
     int runs = 0, passed = 0, differed = 0;
-    uint64_t microcycles = 0, reads = 0, writes = 0, waits = 0;
+    uint64_t microcycles = 0, reads = 0, writes = 0, waits = 0, ticks = 0;
     auto count = [&](const Run& r) {
         microcycles += r.compared;
+        ticks += r.ticks;
         reads += r.reads;
         writes += r.writes;
         waits += r.waits;
@@ -1421,11 +1771,11 @@ int main(int argc, char** argv) {
     if (coverage) print_coverage(coverage, cov);
     std::printf("tb_ks10 fill %" PRIo64 " CYCLE_CLOCKS %d seed %" PRIu64 "%s"
                 ": %d runs, %d %s, %d differ, %zu not run; %" PRIu64
-                " microcycles compared, %" PRIu64 " of the long form; memory: %" PRIu64 " reads, %" PRIu64
-                " writes, %" PRIu64 " wait clocks\n",
+                " microcycles compared, %" PRIu64 " of the long form, %" PRIu64 " with a tick; memory: %" PRIu64
+                " reads, %" PRIu64 " writes, %" PRIu64 " wait clocks\n",
                 FILL, KS10_CYCLE_CLOCKS, seed, load_path ? " (control RAM loaded)" : "", runs, passed,
                 expect ? "as expected" : "equal at each microcycle", differed + unexpected,
-                not_run.size(), microcycles, g_long, reads, writes, waits);
+                not_run.size(), microcycles, g_long, ticks, reads, writes, waits);
     // NOT RUN is not a pass (AGENTS.md: a skip is not a pass).
     return differed == 0 && unexpected == 0 && not_run.empty() ? 0 : 1;
 }

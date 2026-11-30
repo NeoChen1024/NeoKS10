@@ -32,8 +32,9 @@ read_xdc $xdc
 
 # The timing exceptions of docs/pl-core.md, step R1c. STATE is the state of
 # the core: each sequential cell of sys/core outside its sequencer
-# sys/core/i_seq (the registers, the LUTRAM of the RAM file and of the 2901
-# registers, the block RAM of the control RAM and of the dispatch ROM). It
+# sys/core/i_seq and its time base sys/core/i_time (the registers, the
+# LUTRAM of the RAM file and of the 2901 registers, the block RAM of the
+# control RAM and of the dispatch ROM). It
 # loads only at the clock enable of the end of a microcycle; MB at its read,
 # at least CYCLE_CLOCKS clocks before the end (decision 15); a port of the PS
 # at least CYCLE_CLOCKS + 1 clocks before (decision 22); the microinstruction
@@ -44,25 +45,27 @@ read_xdc $xdc
 #   - to the write data of the guest memory, which it takes in the last
 #     clock of the microcycle.
 # All other paths keep one clock: the sequencer (busy, the count, idle),
+# the time base (in wall clock its counters load in each clock; decision 36),
 # the memory request, the answers of the memory, the register block and the
 # signature. In particular, each path from the core into the register block
 # and into the signature starts at a register, a block RAM output or a
 # LUTRAM cell, and has no exception: the read ports of the PS take their
 # addresses from registers of the register block (decision 22).
-set state [get_cells -hierarchical -filter {IS_SEQUENTIAL && NAME =~ sys/core/* && NAME !~ sys/core/i_seq/*}]
+set state [get_cells -hierarchical -filter {IS_SEQUENTIAL && NAME =~ sys/core/* && NAME !~ sys/core/i_seq/* && NAME !~ sys/core/i_time/*}]
+set time_cells [get_cells -hierarchical -filter {IS_SEQUENTIAL && NAME =~ sys/core/i_time/*}]
 set seq_end [get_cells -hierarchical -filter {IS_SEQUENTIAL && (NAME =~ sys/core/i_seq/cycles_reg* || NAME =~ sys/core/i_seq/instructions_reg* || NAME =~ sys/core/i_seq/nicond_q_reg*)}]
 set mem_wd [get_cells -hierarchical -filter {IS_SEQUENTIAL && NAME =~ sys/mem/wd_q_reg*}]
 
 set f [open state_cells.txt w]
 foreach c [lsort [get_property NAME $state]] { puts $f $c }
 close $f
-puts "exception sets: STATE [llength $state], sequencer counts [llength $seq_end], memory write data [llength $mem_wd]"
-if {[llength $state] == 0 || [llength $seq_end] == 0 || [llength $mem_wd] == 0} {
+puts "exception sets: STATE [llength $state], sequencer counts [llength $seq_end], memory write data [llength $mem_wd]; time base outside STATE [llength $time_cells]"
+if {[llength $state] == 0 || [llength $seq_end] == 0 || [llength $mem_wd] == 0 || [llength $time_cells] == 0} {
     puts "ERROR: an exception set is empty"
     exit 1
 }
 foreach c [get_property NAME $state] {
-    if {[string match sys/core/i_seq/* $c] || [string match sys/regs/* $c] || [string match sys/mem/* $c] || [string match sys/sig/* $c]} {
+    if {[string match sys/core/i_seq/* $c] || [string match sys/core/i_time/* $c] || [string match sys/regs/* $c] || [string match sys/mem/* $c] || [string match sys/sig/* $c]} {
         puts "ERROR: $c is in STATE"
         exit 1
     }
@@ -91,7 +94,14 @@ report_exceptions -file exceptions.rpt
 # The paths from the core into the register block, the signature and the
 # guest memory: each has one clock (see above).
 set ps_cells [get_cells -hierarchical -filter {IS_SEQUENTIAL && (NAME =~ sys/regs/* || NAME =~ sys/sig/* || NAME =~ sys/mem/*)}]
+# STATE again: the optimizations after the synthesis replace cells, and a
+# report from the old list can stop Vivado ("instance has no parentViewLH").
+set state [get_cells -hierarchical -filter {IS_SEQUENTIAL && NAME =~ sys/core/* && NAME !~ sys/core/i_seq/* && NAME !~ sys/core/i_time/*}]
 report_timing -from $state -to $ps_cells -max_paths 10 -nworst 1 -path_type full -file paths_ps.rpt
+# The paths from the time base and its increments (sys/inc_*, sys/tick_mode):
+# each has one clock (decision 36).
+set time_from [get_cells -hierarchical -filter {IS_SEQUENTIAL && (NAME =~ sys/core/i_time/* || NAME =~ sys/inc_* || NAME =~ sys/tick_mode*)}]
+report_timing -from $time_from -max_paths 10 -nworst 1 -path_type full -file paths_time.rpt
 report_utilization -file utilization.rpt
 report_utilization -hierarchical -file utilization_hier.rpt
 report_ram_utilization -file ram.rpt

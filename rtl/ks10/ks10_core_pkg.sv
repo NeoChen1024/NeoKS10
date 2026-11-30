@@ -8,6 +8,12 @@
 // - SCAD, SC and FE are [9:0]: SCAD bit 0k is bit 9-k.
 package ks10_core_pkg;
 
+  // TICK_MODE of the time base (ks10_time; decision 36 of
+  // docs/pl-core.md): the event of the counters. The values 0 and 3 are
+  // off: no event.
+  localparam logic [1:0] TICK_DEVICE = 2'd1;  // device time: each microcycle
+  localparam logic [1:0] TICK_WALL = 2'd2;    // wall clock: each clock
+
   // The D input of the 2901 unit for a 36-bit word: two copies of bit 00
   // at the left, two 0 bits at the right [manual] (M8620-0-DPE1 rev A1,
   // E505 D0-D3; M8620-0-DPE2 rev A1, E523 D0-D3).
