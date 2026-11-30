@@ -584,7 +584,8 @@ Not done in this step: a run on the board, the builds with 2 clocks.
 ## Step R2b
 
 Step R2b builds the time base of decision 36 ([`time.md`](time.md)) in
-the model, the emulator and the core. Three commits:
+the model, the emulator and the core. Three commits, and fixes after
+a review:
 
 - f6aeeef, the model and `ks10-machine`. `ks10_machine::time` is the
   one implementation of `time_ns` and the MSEC counter with their
@@ -615,6 +616,12 @@ the model, the emulator and the core. Three commits:
   R2f. `tb_ks10` compares the counters and the tick after each
   microcycle, and gives each random run a random `ucycle_ns` and random
   counters. It has new directed cases and the check `--wall`.
+- 4712859, fixes of the model and of the load of `ks10-core-soft`. A
+  loop that reads DBM input 2 goes at once only up to the next change
+  of the bits that it reads ([`microcode-model.md`](microcode-model.md),
+  "Loops at once"). `ks10-core-soft` takes a tick that is due in a
+  checkpoint of the model before its next instruction, also below
+  `per_ms` instructions.
 
 **The model and the emulator** **[measured]** 2026-11-30, commit
 f6aeeef:
@@ -671,7 +678,7 @@ f6aeeef:
   microcycles and 19 920 ticks. IORDI and WRHSB end with their scope
   bit. The directed cases: 22 of 22 in each build, 1057 microcycles, 56
   with a tick. `make cosim-sys-quick`: pass. The selftest of
-  `tb_ks10_sys`: 287 checks in each build.
+  `tb_ks10_sys`: 298 checks in each build.
 - `tb_ks10 --wall`, 10 runs in each build: 0 failures. The builds
   compared 37 440 936 clocks with 7 743 424 carries, and E1 was set in
   99 246 microcycles. With 3 clocks and the fill 0: 4 695 117 clocks,
@@ -682,6 +689,22 @@ f6aeeef:
   differs. 30 954 976 microcycles agree, 7 643 168 of them with a tick.
 - `make cosim-sys`: pass, 30 sessions, each equal, none NOT RUN.
 - `make formal`: not run; `ks10_regs` did not change.
+
+**The fixes after the review** **[measured]** 2026-12-01, commit
+9fa16e2 (the tree of 4712859 with changes of the documents only):
+
+- `make gen`: no change. `make -j verify` with the disk: pass, no
+  SKIPPED, 462 tests pass and 2 are ignored. The counts of `make diag`
+  (both processors and the DEC microcodes), of the ITS boot of the
+  model (`FREE BLOCKS` after 520 597 343 instructions), of DSKDA,
+  DSXLA and TOPS-10 are those above. The 11 forks of
+  `tests/resume.rs` give the same run. `make its-checkpoint`:
+  `soft-soft` and `uop-uop` give the CTY output, the state hash and the
+  disk of the first run.
+- `make csl` with the disk: pass, 50 tests, no SKIPPED.
+- `make cosim`: pass, with the totals above. `make cosim-sys`: pass, 30
+  sessions, each equal, none NOT RUN.
+- `make formal MODULE=ks10_regs`: cover and prove pass.
 
 The ends of the random runs, all 16 builds of `make cosim` together:
 
