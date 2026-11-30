@@ -3,6 +3,9 @@
 A KS10-compatible PDP-10 processor in the programmable logic of a
 [PYNQ-Z2](https://github.com/NeoChen1024/PYNQ-Z2) board, built to run
 [ITS](https://github.com/PDP-10/its), the Incompatible Timesharing System.
+The goal is the fastest KS10: no part copies the speed or the timing of
+a real KS10 ([`docs/architecture.md`](docs/architecture.md), "Design
+decisions").
 
 The processor is the KS10 data path in the FPGA, and it runs the real ITS
 microcode. Memory, disks, tapes, terminals and a model of the 8080

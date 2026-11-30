@@ -290,11 +290,13 @@ devices behind them, and main memory. The uop `Machine` implements
 run on it.
 
 A function is either modelled or a stop with "unmodelled". The model
-does not guess a value. Where the hardware is undefined, or no supported
-microcode can see a difference, the model and the first core change
-together to the simplest definition ([`pl-core.md`](pl-core.md),
-decision 28). A shift line that nothing drives is undefined; a
-step that reads one stops.
+does not guess a value. Decision 28 of [`pl-core.md`](pl-core.md)
+permits the model and the first core to change a function together to
+its simplest definition, each change as a dated decision. This applies
+where the hardware is undefined, an estimate or an unknown, or where no
+supported microcode and no applicable diagnostic can see a difference.
+Until such a decision, a shift line that nothing drives is undefined,
+and a step that reads one stops.
 
 ### The initial state
 

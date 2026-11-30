@@ -72,13 +72,14 @@ PS to the region").
    KS10 data path runs any KS10 microcode, and the microcode-level model
    already runs the DEC microcode.
 2. 2026-11-30: the design goal is the fastest KS10. No part reproduces
-   the speed or the timing of a real KS10. The reasons: the ITS build
-   needs a fast machine ([`emulator.md`](emulator.md), decision 20), and
-   the instruction times of the KS10 have no source
-   ([`unknowns.md`](unknowns.md)). Where the hardware is undefined, or no
-   supported microcode can see a difference, the model and the first
-   core take the simplest definition ([`pl-core.md`](pl-core.md),
-   decision 28).
+   the speed or the timing of a real KS10. The reason: a copy of the
+   speed or the timing of a KS10 adds logic to the core and detail to
+   the model, and it has no value for this goal. The model and the first
+   core can change a function together to its simplest definition, each
+   change as a dated decision ([`pl-core.md`](pl-core.md), decision 28).
+   This applies where the hardware is undefined, an estimate or an
+   unknown. It also applies where no supported microcode and no
+   applicable diagnostic can see a difference.
 
 ## Components
 
