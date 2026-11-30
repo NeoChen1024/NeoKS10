@@ -1,5 +1,5 @@
 //! The machine: the microsequencer and the data path around the
-//! arithmetic unit (docs/microcode-model.md, "The data path" and "The
+//! arithmetic unit (docs/data-path.md; docs/microcode-model.md, "The
 //! model").
 //!
 //! A function has one of two states: modelled, or a stop with
@@ -1244,7 +1244,7 @@ impl Machine {
         let need = |v: Option<bool>, what: &str| -> Result<bool, Stop> {
             v.ok_or_else(|| self.unmodelled(format!("{what} of the previous cycle is not defined")))
         };
-        // DPE5 E503, E602 (docs/microcode-model.md, "DIVIDE and MULTI PREC").
+        // DPE5 E503, E602 (docs/data-path.md, "DIVIDE and MULTI PREC").
         let flag_carry_out = if divide {
             need(f.carry_out, "CARRY OUT")?
         } else {
@@ -1289,7 +1289,7 @@ impl Machine {
         let uses_d = alu::uses_d(c.src_left) || alu::uses_d(c.src_right);
 
         // Memory control before the clock: the registers hold the values
-        // of the last load (docs/microcode-model.md, "Memory functions").
+        // of the last load (docs/data-path.md, "Memory functions").
         let num = w.num;
         let nb = |k: u32| (num >> (17 - k)) & 1 != 0;
         let mem = w.mem;
@@ -2509,7 +2509,7 @@ impl Machine {
 
     /// NICOND 09–11 (CRA2 E147, DPE9 E125): the first active input of
     /// 0 EA1, 1 TRAP 3, 2 TRAP 2, 3 TRAP 1, 4 EF1, 5 not RUN, 6 EK1, 7.
-    /// EA1, EF1 and EK1 are inactive (docs/microcode-model.md, "NICOND").
+    /// EA1, EF1 and EK1 are inactive (docs/data-path.md, "NICOND").
     fn nicond(&self) -> u16 {
         let trap_en = self.csl.trap_en && self.apr_enables.bit(22);
         let f = self.flags;

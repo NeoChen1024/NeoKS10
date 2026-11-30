@@ -112,7 +112,7 @@ the machine:
 - **The data path** follows the drawings of MP00540 (KS10 maintenance
   schematics, March 1981). MP00540 has two print sets of each board.
   Each citation in the code and the documents gives the revision of its
-  sheet. [`microcode-model.md`](microcode-model.md), "The data path",
+  sheet. [`data-path.md`](data-path.md), "Drawings and revisions",
   gives the index of the revisions and the set that the readings use.
 - **Behaviour outside the PRM and the DEC diagnostics** is
   implementation-defined ([`conformance.md`](conformance.md), "The
@@ -179,7 +179,7 @@ decisions.
 | [`conformance.md`](conformance.md) | The contract of each core: levels A, B and C, and the comparisons |
 | [`emulator.md`](emulator.md) | The program `neoks10` and the Rust workspace: time, the operator console, the control RAM, debug stops, checkpoints, scripts, the DZ11 lines |
 | [`machine.md`](machine.md) | The machine around the processor (`emu/ks10-machine`): the configuration, the Unibus devices, the 8080 console, the device model, the image formats |
-| [`microcode-model.md`](microcode-model.md) | The microcode-level model `ks10-core-uop`: the microcode of the ITS build, the data path, the DEC microcodes |
+| [`microcode-model.md`](microcode-model.md) | The microcode-level model `ks10-core-uop`: the microcode of the ITS build, the DEC microcodes, the model and its tests |
 | [`pl-core.md`](pl-core.md) | The first core in the PL and its interface to `neoks10` |
 | [`memory-word.md`](memory-word.md) | The storage word in the PS memory, the ECC of the KS10 and the watch registers |
 | [`checkpoint.md`](checkpoint.md) | Checkpoints: contents, loading, test items |
@@ -197,6 +197,7 @@ decisions.
 
 | Document | Contents |
 |---|---|
+| [`data-path.md`](data-path.md) | The KS10 data path: what each microword field does, from the field definitions and MP00540 |
 | [`csl-registers.md`](csl-registers.md) | The registers and the wiring of the CSL board, from MP00540 |
 | [`pl-core-results.md`](pl-core-results.md) | The results of the steps of the first core in the PL: co-simulation, mutants, timing, the run on the board |
 | [`verification.md`](verification.md) | How each part is tested: the reference implementations, the tests, the differential runs, the DEC diagnostics, and the current result of each |

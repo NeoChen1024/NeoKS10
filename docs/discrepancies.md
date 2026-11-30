@@ -271,7 +271,7 @@ and the other implementations.
   and DBM 08. E78 loads at each word with `SPEC/FLAGS`, `SPEC/ASHOV` or
   `SPEC/EXPTST` (E47). Rev A1 gives the same terms with other chip
   numbers (E209; the table "Program flags" in
-  [`microcode-model.md`](microcode-model.md)).
+  [`data-path.md`](data-path.md)).
 - Thus such a word clears each trap flag that it does not set. ADD without
   overflow clears Trap 1 and Trap 2. `SET PDL OV` sets Trap 2 and clears
   Trap 1. A step of ASH without overflow clears Trap 1, so Trap 1 is the
@@ -374,7 +374,7 @@ The project uses the microcode and the data path (rank 1). The case
   part of its product in ARX.
 - **[manual]** `AD FLAGS` sets Carry 0 and Carry 1 from the carries of
   the 2901, and keeps a flag that is set (M8620-0-DPE9 rev A1, E305;
-  [`microcode-model.md`](microcode-model.md), "Program flags"). For
+  [`data-path.md`](data-path.md), "Program flags"). For
   ARX + ARX, Carry 0 is the sign of the high part, and Carry 1 is its
   bit 35 in two's complement. Overflow needs a high part outside
   -2^35 to 2^35 - 1. Only the last part of (-2^70)^2 is outside.

@@ -1,6 +1,6 @@
 //! The arithmetic unit: ten Am2901 slices of 4 bits, the 2902 carry
-//! lookahead and the shift mixers, computed for the whole word (docs/microcode-model.md, "Arithmetic
-//! unit" and "Shifts").
+//! lookahead and the shift mixers, computed for the whole word
+//! (docs/data-path.md, "Arithmetic unit" and "Shifts").
 //!
 //! The unit has 40 bits, numbered −2 to 37. Index 0 of a [`W40`] (its most
 //! significant bit) is bit −2. A 36-bit word sits in bits 0 to 35: the D

@@ -61,8 +61,8 @@ one of these kinds:
 
 ## The microcode-level model
 
-[`microcode-model.md`](microcode-model.md), "The data path", gives what
-the manual and the field definitions give. The items below need the
+[`data-path.md`](data-path.md) gives what the manual and the field
+definitions give. The items below need the
 schematics (MP00540), the bus timing of the KS10, or a word that the ITS
 microcode does not have.
 
@@ -111,8 +111,8 @@ microcode does not have.
   "SCAD: seven or eight functions", quotes both. The table on DPM3 can answer it. The model
   gives eight functions.
 - **Answer not found.** MP00540 has DPE9 at rev B and rev A1, and CRA2
-  at rev A1 and rev B ([`microcode-model.md`](microcode-model.md), "The
-  data path"). The code cites both revisions of each: DPE9 rev A1 for the
+  at rev A1 and rev B ([`data-path.md`](data-path.md), "Drawings and
+  revisions"). The code cites both revisions of each: DPE9 rev A1 for the
   flags in `emu/ks10-core-uop`, rev B for PCU in `emu/ks10-core-soft`.
   Whether the cited gates differ between the revisions is not checked.
   The code cites CRA1 rev A1; the CRA1 sheet on page 172 of MP00540 is

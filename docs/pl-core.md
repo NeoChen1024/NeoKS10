@@ -52,8 +52,8 @@ plan of the other steps. The section "Plan" gives their order.
 
 The model gives the data path, the order of the effects in a microcycle,
 and the bus timing in microcycles. The RTL copies the behaviour, not the
-code. Facts from [`microcode-model.md`](microcode-model.md) that set the
-structure of the RTL:
+code. Facts from [`microcode-model.md`](microcode-model.md) and
+[`data-path.md`](data-path.md) that set the structure of the RTL:
 
 - The control RAM has 4000 (octal) words of 96 bits, and the dispatch ROM
   has 512 words of 36 bits **[manual]** (EK-OKS10-TM-002 5.4.3, 5.4.4.1).
@@ -70,8 +70,7 @@ structure of the RTL:
 - The arithmetic unit is ten Am2901 slices with 16 registers and Q. The
   model computes it for the whole 40-bit word (`alu.rs`). Before that
   change, 20 million random cases gave no difference from the slices
-  **[measured]** ([`microcode-model.md`](microcode-model.md), "Arithmetic
-  unit").
+  **[measured]** ([`data-path.md`](data-path.md), "Arithmetic unit").
 - A memory function takes two microinstructions: one starts the cycle,
   one completes it **[manual]** (5.6). If the data is not there, the
   processor clock waits **[manual]** (5.6.1).

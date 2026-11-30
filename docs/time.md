@@ -90,7 +90,7 @@ the figures above, in T clocks, so that they scale with `tick_ns`:
 
 - The command/address cycle starts at the clock of the word that starts
   the memory cycle **[estimate]** (basis: DPM5 loads START CYCLE at that
-  clock; [`microcode-model.md`](microcode-model.md), "The cycle in the
+  clock; [`data-path.md`](data-path.md), "The cycle in the
   registers").
 - A read: the word that completes the read ends no earlier than 5 T
   clocks after the end of the word that started it, and 6 T clocks if
