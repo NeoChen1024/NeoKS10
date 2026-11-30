@@ -27,6 +27,7 @@ case gives both statements and the source that the project uses.
 | Instructions | Trap 1 and Trap 2: each flag word loads them | microcode and DPE9; PRM; SIMH, KLH10, KS10FPGA | microcode and data path | `trap-flags-clear`, `ash-trap-last-step`, `dmul-trap-old-overflow` |
 | Instructions | DMOVN: the carry flags of the complement | microcode and the 2901; KS10FPGA, SIMH, KLH10 | microcode and data path | `dmovn-carry` |
 | Instructions | DMUL: the carry flags of QMULT | microcode and DPE9; SIMH, KLH10 | microcode | `dmul-carry` |
+| Instructions | XPCW: the address of the new flags | PRM; microcode | microcode | — |
 | Data path | SCAD: seven or eight functions | technical manual; microcode | microcode | — |
 | Data path | Dispatch: the address bits of each group | microcode text; CRA1 | CRA1 | — |
 | Data path | The subroutine stack of the CRA: 15 or 16 places | technical manual; CRA3 | CRA3 | — |
@@ -400,6 +401,23 @@ The project uses the microcode and the data path (rank 1). The case
 The project uses the microcode (rank 1). The case [`dmul-carry`](impldef.md#dmul-carry)
 is level B, so each core can choose ([`emulator.md`](emulator.md),
 decision 24).
+
+## XPCW: the address of the new flags
+
+- **[manual]** PRM 1982, p. 2-70, JRST 07: XPCW saves the flags and PC
+  in E and E+1, then restores the flags and PC from E+2 and E+3.
+- **[microcode]** `src/kshack/simple.42`, `XPCW` and `PIXPCW`: the word
+  `VMA_[AR]+1` (`ks10.47`:1904, B/@1 and DEST/AD) stores the PC at E+1
+  and leaves E+1 in AR. The next word, `[AR]_[AR]+1, START READ`, has no
+  `LOAD VMA` (`ks10.47`:1872, `START READ`), so the read goes to E+1.
+  `XJRSTF` takes the flags from that read and the PC from AR + 1 = E+3.
+  The DEC microcodes V117, V123 and V130 have the same words.
+
+The project uses the microcode: the new flags come from E+1, the PC word
+that XPCW stored, and the new PC from E+3. `ks10-core-soft` reads the
+flags from E+2 (`ops.rs`, `xpcw`); it changes to the microcode. No file
+of the ITS system sources uses XPCW **[its]** (a search of `src/system`,
+2026-11-30).
 
 ## SCAD: seven or eight functions
 

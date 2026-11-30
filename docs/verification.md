@@ -310,6 +310,11 @@ that date, `make diag` ran the programs on the software processor only):
   without hits ([DEC diagnostics on the model](#dec-diagnostics-on-the-model)).
   `LOALIT` checks only the data and the write-through, without
   `RDTIME` (DSKEBM.MAC, `LOALIT`).
+- `DSKFA` prints the times of instructions and has no expected values.
+  It is the only processor diagnostic that executes `RDIO` and `WRIO`
+  (DSKFAM.MAC, an RH11). The design goal is not the timing of a KS10
+  ([`architecture.md`](architecture.md), decision 2), so it does not
+  apply. It is not in SMCPU.CMD.
 - `DSKCG` test 9 (page fail recovery) sets up a DEC page table
   **[manual]** (DSKCGM.MAC, PAGSET).
 - `SUBSM` clears UBR with `DATAO PAG,[LLDUSB,,400000]` **[manual]**
@@ -392,6 +397,12 @@ of the program, so it changes only if the program takes another path. Tests of t
 - With the V130 RAM file of KS10FPGA (bit 35 lost), DSKAA to DSKAH stop
   at the second instruction.
 
+DSKEC test 22 takes its interrupt from APR flag 27 (NXM), not from the
+1 ms clock **[measured]** 2026-11-30 (a run of the model). Test 4 sets
+the flag, DSKEC does not clear it, and the NXM interrupt is on channel 1.
+If the flag is cleared, the model fails test 22 ("UNEXPECTED TIMER
+INTERUPT"). Test 22 is thus not a test of a tick inside an instruction.
+
 DSKDA, the processor and memory reliability test, is not in SMCPU.CMD.
 `tests/diag.rs` runs it on V117 under SUBSM, to `END PASS 1.`
 (`DSKDA.TXT` of the KLAD sources, 3.2 and 3.3) **[measured]**
@@ -402,7 +413,10 @@ DSKDA, the processor and memory reliability test, is not in SMCPU.CMD.
   the 1 ms clock, enables its interrupt, and expects the next tick in a
   BLT of 2001 (octal) words (`DSKDAM.MAC`, `BLTTST`). The device time of
   the model counts instructions and runs the clock at instruction
-  boundaries, so no tick comes in an instruction.
+  boundaries, so no tick comes in an instruction. With the time base of
+  [`time.md`](time.md), the tick can come in an instruction, and a run
+  with all switches 0 at 250 ns for each microcycle is the regression
+  test ("DSKDA" there).
 - With the right half switch `INHBLT` (010000, `DSKDAT.MAC`), which skips
   that test, DSKDA printed `END PASS 1.` with no error message after
   121372078 instructions. Its random instructions, arithmetic,

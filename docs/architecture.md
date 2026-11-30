@@ -32,8 +32,9 @@ run microcode. It gets no new functions until the core in the PL runs
 ITS. [`emulator.md`](emulator.md), "Design decisions", decision 29,
 gives this decision of 2026-11-29. [`unified-core.md`](unified-core.md) proposes to replace
 `ks10-core-soft` by a fast path of the microcode-level model.
-[`time.md`](time.md) proposes one time base in nanoseconds for all the
-cores.
+[`time.md`](time.md) gives the time base of the microcode-level model
+and the core in the PL from step R2b: nanoseconds and the 4.1 MHz MSEC
+counter, with fractional remainders.
 
 The PS maps the guest memory without the CPU cache. Thus the PS and the
 PL see the same data without cache maintenance. On the board, `memprobe

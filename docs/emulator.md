@@ -132,10 +132,10 @@ same CTY output and the same number of instructions, 137370648.
 
 ### Time
 
-[`time.md`](time.md) proposes a new time base in nanoseconds, and
-[`unified-core.md`](unified-core.md) one processor in software in place
-of two. Both are proposals with some points decided ("Points decided" in
-each). `ks10-core-soft` keeps the instruction count as its time
+[`time.md`](time.md) gives a new time base in nanoseconds (decided,
+built in step R2b of [`pl-core.md`](pl-core.md)), and
+[`unified-core.md`](unified-core.md) proposes one processor in software
+in place of two, with some points decided. `ks10-core-soft` keeps the instruction count as its time
 (decision 29). This section gives the present design.
 
 - The count of instructions is the device time of both processors.
@@ -1078,8 +1078,8 @@ measurements in [`impldef.md`](impldef.md).
   time of the DZ11 are in instructions. Because the guest works at full
   speed in `normal`, they are shorter in wall time than on a KS10. A
   model in wall time can replace them in `normal`. The modes for tests
-  keep the times in instructions. [`time.md`](time.md) proposes device
-  times in nanoseconds.
+  keep the times in instructions. [`time.md`](time.md) gives device
+  times in nanoseconds from step R2b.
 - The time of the SHA-256 of a disk image on the board (`--record`,
   `--replay`). On the x86-64 host, a 317 MB image takes about 0.25 s
   ("Threads and determinism"); the Cortex-A9 has no SHA instructions.

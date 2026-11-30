@@ -7,8 +7,8 @@ one of these kinds:
   project gives it yet. When an item gets a source, move the value to its
   place and remove the item here.
 - **Approximated:** a manual gives the value, and the models use an
-  estimate in instructions in its place. [`time.md`](time.md) proposes
-  device times in nanoseconds.
+  estimate in instructions in its place. [`time.md`](time.md) gives
+  device times in nanoseconds from step R2b.
 - **Implementation-defined:** the PRM and the DEC diagnostics do not
   define it, and no source decides what the KS10 does. Its case in
   `spec/impldef.toml` takes this item as its source and has the state
@@ -76,7 +76,9 @@ microcode does not have.
   block (60–77) has its words at 61, 62, 63, 65, 67, 71, 72, 73, 75 and
   77, and the assembler put other words at 60, 64, 66, 70, 74 and 76;
   every `DISP/MUL` word has `J` bit 10 set; no word uses `DISP/PAGE
-  FAIL`. The model takes EA1, EF1 and EK1 as inactive.
+  FAIL`. The model takes EA1, EF1 and EK1 as inactive. From step R2c,
+  the model and the core take EU1, FE2, FL2 and FS2 as 0
+  ([`pl-core.md`](pl-core.md), decision 33).
 - **Answer not found.** Which registers DP RESET and CRAM RESET clear
   **[its]** (hcore.m80, MRINT). DP RESET clears the APR flags
   **[manual]** (MP00540 DPMA E23, E87; DPMB). At a master reset
@@ -84,9 +86,9 @@ microcode does not have.
   rest; the power-up sequence sets the state that the microcode uses.
   Elsewhere the model treats CRAM RESET as a microword of all 0 bits that
   dispatches on the diagnostic address **[manual]** (EK-OKS10-TM-002
-  5.4.6). Both forms give the address 0. A master reset in the
-  co-simulation of step R2 needs one of the two forms in both the model
-  and the core.
+  5.4.6). Both forms give the address 0. From step R2c, the model and
+  the core take one master reset, and DIAG ADR reads 0 outside the
+  cleared word ([`pl-core.md`](pl-core.md), decision 37).
 - **Answer not found.** The inputs 0 of DBM bits 33–35 have no
   connection on the drawing **[manual]** (MP00540 DPM2 E187, E165, E188,
   pin 12). The model takes them as 1, as an open
@@ -97,9 +99,9 @@ microcode does not have.
   for one tick after a word that loads VMA **[manual]** (MP00540 DPMC
   E10). The model takes it
   as 0 in the word that completes the cycle, so a page fail takes place
-  in that word also if the word before it loaded VMA **[estimate]**. The
-  same holds for CACHE HIT, which needs VMA JUST LOADED 0 **[manual]**
-  (DPM7 E41).
+  in that word also if the word before it loaded VMA **[estimate]**.
+  The model and the core keep this definition
+  ([`pl-core.md`](pl-core.md), decision 33).
 - **Answer not found.** The D input of CSL5 E53 (FS (1)). While `MULTI SHIFT` and FE SIGN are
   both 1, the DPE/M clock needs FS (1) **[manual]** (MP00540 CSL5 rev D,
   E52, E45). The model clocks the data path at each repeat, as the
@@ -126,10 +128,9 @@ microcode does not have.
 - **Answer not found.** The I/O cycles of the model in microcycles
   ([`microcode-model.md`](microcode-model.md), "I/O cycles"): how long a
   Unibus adapter asserts I/O BUSY before its data cycle, and after a
-  write. The model uses 4 microcycles **[estimate]**. The model and the
-  core can change this value and the other timing estimates here
-  together to the simplest values ([`pl-core.md`](pl-core.md),
-  decision 28).
+  write. The model uses 4 microcycles **[estimate]**. From step R2d, an
+  answered cycle sets I/O LATCH at once, with no I/O BUSY time and no
+  data cycle ([`pl-core.md`](pl-core.md), decision 34).
 - **Answer not found.** What a Unibus adapter does on a read or a write of an address with no
   device. The model gives no I/O BUSY and no data cycle, so IOWAIT ends
   in the page fail "nonexistent I/O register" (inout, IOW5; ksdefs,
@@ -142,6 +143,7 @@ microcode does not have.
   effect of a read are still not known.
 - **Answer not found.** The time from the command/address of a status read to its data cycle.
   The microcode-level model takes 2 microcycles, as for the console.
+  Decision 34 of [`pl-core.md`](pl-core.md) removes this time.
 
 ### Effects that no ITS word shows
 
@@ -150,27 +152,42 @@ microcode does not have.
   keeps no parity bits and marks an entry that nothing wrote. The ITS
   boot loader sweeps both tables with `WRUBR` at 1004, its fifth
   instruction **[measured]** 2026-11-27
-  (`emu/ks10-core-uop/tests/its_boot.rs`).
-- **Answer not found.** Three orders of effects in one microcycle of the
-  model that the drawings do not decide. In each, the core of step R1
-  follows the model, and no word of the microcode can show a difference
-  **[microcode]** (a scan of the words that `spec/micro.py` assembles, in
-  the review of step R1, 2026-11-29):
+  (`emu/ks10-core-uop/tests/its_boot.rs`). From step R2, the cache
+  directory goes away, and each entry of the page table is invalid at
+  power on, with no parity and no mark ([`pl-core.md`](pl-core.md),
+  decisions 29 and 33).
+- **Answer not found.** Three orders of effects in one microcycle that
+  the drawings do not decide. No word of ITS 262, V117, V123 or V130 can
+  show a difference **[measured]** 2026-11-30 (a static scan;
+  [`pl-core.md`](pl-core.md), decision 32). Until step R2a, the model
+  does this:
   - `load_vma` takes USER and PCU of the program flags after the flag
     load of the same word. The flip-flops of DPE9 change at the clock, so
     the hardware probably takes the old flags **[estimate]**. No word
-    loads the flags and VMA together.
+    loads the flags and VMA together. The core of step R1 follows the
+    model.
   - `spec` computes TRAP CYCLE after the loads of the APR enables and the
-    flags in the same word. No word combines those functions.
+    flags in the same word. No word combines those functions. The core
+    of step R1 takes the value before the clock (`ks10_apr.sv`); no test
+    sets TRAP EN, so no test shows the difference.
   - In a `MULTI SHIFT` word with FE SIGN 0, the DPE/M clock is off, but
     the model still loads the copy of the 1 ms flag for `SKIP/-1 MS`,
     PAGE WRITE EN and the strobes of the page table and the cache
     directory. Its page fail path holds them. DPMC E3 is in the DPM
     group, so one of the two paths is probably wrong **[estimate]**.
+  From step R2a, the model and the core take the values before the clock
+  in all three, and a `MULTI SHIFT` word with FE SIGN 0 holds the same
+  state as a page fail (decision 32).
 - **Answer not found.** Two results of the model in words where DP
-  depends on D and the DBus takes DP. The ITS microcode has no such word;
-  random microwords reach both, and the core of step R1b follows the
-  model ([`pl-core-results.md`](pl-core-results.md), "Step R1b"):
+  depends on D and the DBus takes DP. No supported microcode has such a
+  word **[measured]** 2026-11-30 (a static scan of ITS 262, V117, V123
+  and V130); random microwords reach both, and the core of step R1b
+  follows the model ([`pl-core-results.md`](pl-core-results.md), "Step
+  R1b"). From step R2a, DP before the clock is Y with D = 0 in each word,
+  and `RAMADR` 7 takes the number field ([`pl-core.md`](pl-core.md),
+  decisions 30 and 31). The words of the macro `[]_FE` (`ks10.47`:1637;
+  ITS 0121 and 3320) reach the byte loop of DBM; both definitions give
+  them 0. The two results:
   - DBM inputs 1 (DP 35) and 2 (DP 09–17) take a bit of DP if it is the
     same for D = 0 and for D of all ones (`Machine::dp_bit`,
     `Machine::dbm_exp`, `Alu::early`). For a sum or a difference, a bit
