@@ -488,12 +488,22 @@ Design decisions of 2026-11-29.
       model and the software processor read the same word after a device
       write.
     - The core of step R2 needs no cache directory, no hit logic and no
-      writes of cache data into the RAM file.
-    - The cost: the reads that the cache of the KS10 answered, about
-      0.72 for each active instruction, go to the PL cache, at about 2
-      clocks each. At 20 ns, "Speed" gives about 4.3 million
-      instructions in each second; with free hits it would give about
-      4.6 million **[estimate]** ("Speed", "Workload").
+      writes of cache data into the RAM file. The hit selects the source
+      of the DBus (FORCE RAMFILE), and the DBus starts the longest path
+      of the microcycle ("Microcycle"). Without the cache, that path does
+      not get longer **[estimate]** (basis: the paths of "Timing
+      experiment" and of "Step R1c").
+    - The cost depends on the memory bridge. The reads that the cache of
+      the KS10 answered, about 0.72 for each active instruction, go to
+      the PL cache. If each such read costs about 2 clocks, "Speed" gives
+      about 4.3 million instructions in each second at 20 ns, against 4.6
+      million with free hits **[estimate]** ("Speed", "Workload"). The
+      word that starts a read loads VMA one microcycle before the word
+      that takes the data, and 83 % of the reads complete in that next
+      microcycle ("Workload"). A lookup in the PL cache at the load of
+      VMA thus has a whole microcycle, and a hit then costs no clock in
+      most reads **[estimate]**. Step R2 decides it (decision 15,
+      "Open items").
     - Five tests of DSKEB tell a hit from a miss by `RDTIME`. They do not
       apply ([`verification.md`](verification.md), "Diagnostics").
 
@@ -1059,6 +1069,11 @@ same sessions against the files `sys-c3_fa5a5a5a5a5-*.txt`.
     section of [`unknowns.md`](unknowns.md)).
   - The halves and the sweep of the page table, if no supported
     microcode sees them.
+  - The lookup in the PL cache at the load of VMA by the word that
+    starts a read, in place of the request of the word that completes it
+    (decision 15). It changes only the clocks of a microcycle, not its
+    results; a read must still not pass a queued write to the same
+    address (decision 29).
 - The counts of "Workload" and Part A of
   [`mem-path-experiment.md`](mem-path-experiment.md) (`make mem-trace`)
   on the model without the cache of the KS10. Step R2 removes the cache;
