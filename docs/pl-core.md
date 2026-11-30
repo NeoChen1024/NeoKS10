@@ -466,12 +466,26 @@ Design decisions of 2026-11-29.
     and the cache directory go away. CACHE EN can still be set to 1; the
     processor then still has no cache hits, and each read goes to main
     memory through the PL cache (decision 11). Reasons:
-    - The cache of the KS10 changes only the time of a read (decision
-      28). The PL cache gives the speed.
+    - The cache of the KS10 is a feature for the time of a read. The
+      design goal does not need it (decision 28). The PL cache gives the
+      speed.
+    - The cache also changes two results. It does not see the writes of
+      the devices and of the 8080, so a read that hits can give an old
+      word until a sweep. A hit stops main memory, so it reports no
+      memory error ([`microcode-model.md`](microcode-model.md), "The
+      page table and the cache directory"). Without the cache, each read
+      gets the word in main memory, with its memory error.
+    - ITS clears the cache after each device write that it reads, and
+      the microcode sweeps it when the page map changes (the same
+      section). Without a memory fault, ITS thus sees only the time of a
+      read (decision 28).
+    - `ks10-core-soft` has no cache of the KS10. Without the cache, the
+      model and the software processor read the same word after a device
+      write.
     - The core of step R2 needs no cache directory, no hit logic and no
       writes of cache data into the RAM file.
-    - DSKEB tells a hit from a miss by `RDTIME`. It does not apply
-      ([`verification.md`](verification.md), "Diagnostics").
+    - Five tests of DSKEB tell a hit from a miss by `RDTIME`. They do not
+      apply ([`verification.md`](verification.md), "Diagnostics").
 
 ## Microcycle
 

@@ -509,6 +509,15 @@ address is in [`data-path.md`](data-path.md), "Paging".
   DBus takes the word from the RAM file at 1000 + VMA 27–35.
 - **VMA JUST LOADED** is also in CACHE HIT (DPM7 E41). The model takes it
   as 0 in the word that completes the cycle ([`unknowns.md`](unknowns.md)).
+- **Writes of the devices and of the 8080** are not memory cycles of the
+  processor. They change main memory only, so the cache directory and
+  the cached words do not see them. A read that hits then gives the old
+  word until a sweep. A hit also gives no memory error, because main
+  memory does not take part. ITS clears the cache with `CLRCSH` before
+  and after each disk read, and before each tape read **[its]**
+  (disk.1228, `QDE1`, `QINTA1`; nmtape.30, `MGRD1`). The microcode
+  sweeps the cache at `WRUBR`, `WREBR` and `LDBR1` to `LDBR4`, and at
+  the instruction `CLRCSH` **[microcode]** (inout, `SWEEP`, `CLRCSH`).
 
 Step R2 removes the cache directory, the cache data in the RAM file and
 the cache hits from the model ([`pl-core.md`](pl-core.md), decision 29).

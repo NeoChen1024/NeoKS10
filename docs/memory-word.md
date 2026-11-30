@@ -266,7 +266,7 @@ register for each, and the registers of the hit: `BREAKPOINT`, `WATCH`,
 [`regmap.md`](regmap.md), "Block `ks10`".
 
 - The comparators are on the address path of the processor, before the
-  PL cache. A hit of the KS10 cache in the RAM file matches too.
+  PL cache.
 - The rules of the references that match, and the guest effects (none),
   are those of [`emulator.md`](emulator.md), "Debug stops".
 - A device write is a write of the PS. The PS compares it in software,
