@@ -100,10 +100,15 @@ once.
 | Main memory reads for each active instruction | 0.80 | 0.67 |
 | Main memory writes for each active instruction | 0.21 | 0.19 |
 | Reads that the cache of the RAM file answered, share of all reads | 44 % | 52 % |
+| Reads for each active instruction without the cache of the KS10 (decision 29) | 1.43 | 1.39 |
 | Reads completed in the microcycle after the start | 84 % | 83 % |
 | I/O, WRU and vector cycles | 32 856 | 68 620 |
 | Runs of device events | 114 308 | 332 252 |
 | Doorbells | 175 | 1 061 |
+
+The row "without the cache of the KS10" adds the cache hits of the CSV
+to the main memory reads. If some of these hits are in passes of the
+idle loop, the row is high by that number.
 
 Results for the design:
 
@@ -111,8 +116,8 @@ Results for the design:
   start takes the data. So each main memory read stops the core for the
   latency of the memory bridge.
 - In the boot, one action of the PS (an I/O cycle, a device event or a
-  doorbell) comes for each 66 active instructions. At 3.2 to 4.6 million
-  instructions in each second, this is about 48 000 to 70 000 stops in
+  doorbell) comes for each 66 active instructions. At 3.0 to 4.3 million
+  instructions in each second, this is about 45 000 to 65 000 stops in
   each second **[estimate]** (basis: the counts above and "Speed" in
   "Microcycle").
 
@@ -295,8 +300,8 @@ Design decisions of 2026-11-29.
     - The state at the end of a microcycle is the same for each number
       of clocks, so the parameter adds no logic. The paths between the
       state elements get a multicycle constraint of `CYCLE_CLOCKS`.
-    - 2 clocks give about 4.6 million instructions in each second, 3
-      clocks about 3.2 million ("Speed").
+    - 2 clocks give about 4.3 million instructions in each second, 3
+      clocks about 3.0 million ("Speed").
 14. **The power-on state is the initial value of each register.** The
     core has no reset input. The parameter `FILL` gives the state that no
     reset defines, as the fill of the model (`Machine::new`). Reasons: the
@@ -484,6 +489,11 @@ Design decisions of 2026-11-29.
       write.
     - The core of step R2 needs no cache directory, no hit logic and no
       writes of cache data into the RAM file.
+    - The cost: the reads that the cache of the KS10 answered, about
+      0.72 for each active instruction, go to the PL cache, at about 2
+      clocks each. At 20 ns, "Speed" gives about 4.3 million
+      instructions in each second; with free hits it would give about
+      4.6 million **[estimate]** ("Speed", "Workload").
     - Five tests of DSKEB tell a hit from a miss by `RDTIME`. They do not
       apply ([`verification.md`](verification.md), "Diagnostics").
 
@@ -557,22 +567,29 @@ paths between state elements have a multicycle constraint.
   a late selection; AD=0 from a comparison without the carry chain.
 
 **Speed** **[estimate]**. Basis: the counts of "Workload", the read
-latency of B4, and a microcycle of 20 ns or 30 ns.
+latency of B4, and a microcycle of 20 ns or 30 ns. The core has no cache
+of the KS10 (decision 29), so each read goes to the PL cache: the row
+"without the cache of the KS10" of "Workload".
 
 - With the boot workload, 9.05 microcycles take 181 ns at 20 ns, and
   272 ns at 30 ns, without memory waits.
 - A memory read that the bridge cache answers adds about 2 clocks. A miss
-  adds the read latency, 22 clocks at the median. With a miss rate m,
-  each instruction waits 0.8 × (2 + 22 m) clocks.
-- With m = 10 %, this gives about 4.7 million instructions in each
-  second at 20 ns, and 3.3 million at 30 ns. Without a PL cache, it
-  gives 2.7 and 2.2 million. The stops for the PS come in addition.
+  adds the read latency, 22 clocks at the median. With r reads for each
+  instruction and a miss rate m, each instruction waits r × (2 + 22 m)
+  clocks.
+- With r = 1.43 and m = 10 %, this gives about 4.1 million instructions
+  in each second at 20 ns, and 3.0 million at 30 ns. Without a PL cache,
+  it gives 2.0 and 1.7 million. The stops for the PS come in addition.
 - Part A of the memory path experiment gives m **[measured]** for the
   boot to the listing of `SYS;`: 1.2 % for 16 Ki words, lines of 8
   words, 2-way ([`mem-path-experiment.md`](mem-path-experiment.md), A1).
-  With 10.08 microcycles and 0.67 reads for each instruction of that
-  workload, this gives about 4.6 million instructions in each second at
-  20 ns and 3.2 million at 30 ns; without a PL cache, 2.9 and 2.2
+  Its trace has only the 0.67 reads for each instruction that the cache
+  of the KS10 did not answer. The other reads are of words in the 512
+  words of that cache, so the PL cache also holds most of them. The
+  misses then stay at about 0.67 × 1.2 % = 0.008 for each instruction.
+  With 10.08 microcycles and 1.39 reads for each instruction of that
+  workload, this gives about 4.3 million instructions in each second at
+  20 ns and 3.0 million at 30 ns; without a PL cache, 2.0 and 1.6
   million **[estimate]**. The microcycles, not the misses, set most of
   the time.
 
@@ -816,9 +833,9 @@ ordered. The largest values are rare stops of the program by Linux.
 Results for the design **[estimate]**:
 
 - A stop with 4 reads and 4 writes takes about 1.1 µs of register time.
-  At 3.2 to 4.6 million instructions in each second ("Speed" in
+  At 3.0 to 4.3 million instructions in each second ("Speed" in
   "Microcycle") and one stop for each 66 instructions, there are about
-  48 000 to 70 000 stops in each second: about 53 to 77 ms of register
+  45 000 to 65 000 stops in each second: about 50 to 72 ms of register
   time in each second, before the work of the devices.
 - An interrupt for each stop would take about 1.9 s in each second, so
   the PS must poll while the guest is busy. The interrupt is for a wait
@@ -1042,6 +1059,10 @@ same sessions against the files `sys-c3_fa5a5a5a5a5-*.txt`.
     section of [`unknowns.md`](unknowns.md)).
   - The halves and the sweep of the page table, if no supported
     microcode sees them.
+- The counts of "Workload" and Part A of
+  [`mem-path-experiment.md`](mem-path-experiment.md) (`make mem-trace`)
+  on the model without the cache of the KS10. Step R2 removes the cache;
+  the counts then measure the reads and the misses that "Speed" estimates.
 - The speed of Verilator for the ITS boot (904 million microcycles).
 - The path of the state of a checkpoint to the copies in the hardware
   ("Registers", the open item there).

@@ -37,7 +37,9 @@ Parts A and B.
   trace. The microcode-level model has it (`Machine::trace`,
   `emu/ks10-core-uop/examples/mem_trace.rs`). Its trace has the cycles on
   the bus: a hit of the KS10 cache in the RAM file and an AC reference
-  are not in it, as for the PL cache.
+  are not in it. The design has no cache of the KS10
+  ([`pl-core.md`](pl-core.md), decision 29), so the PL cache also gets
+  the reads that were hits of that cache.
 - Part B needs the PS/PL interface of the board repository: the reserved
   memory region, the UIO node and the PL clocks. See `docs/pl-interface.md`
   in <https://github.com/NeoChen1024/PYNQ-Z2>.
@@ -307,7 +309,7 @@ used.
     ([`pl-core.md`](pl-core.md), decision 8), so it needs no flush of
     the PL cache.
   - The writes use a small part of the port **[estimate]**. Basis: 0.19
-    writes for each active instruction (A1), at 3.2 to 4.6 million
+    writes for each active instruction (A1), at 3.0 to 4.3 million
     instructions in each second ([`pl-core.md`](pl-core.md), "Speed" in
     "Microcycle"),
     give less than 1 million writes in each second. One port accepted
@@ -368,6 +370,12 @@ Limits:
 - The windows of the program count all instructions, also the idle
   passes. Their numbers of different words and pages are thus not per
   active instruction; the output of `make mem-trace` has them.
+- The trace has no reads that the cache of the KS10 answered: 13 882 333
+  in the same boot ([`data/uop-bus-counts.csv`](data/uop-bus-counts.csv),
+  `cache_hits`). Without that cache, the PL cache gets about twice the
+  reads. If the misses stay about the same, its miss rate is about half
+  of the table: about 0.6 % for 16 Ki words, lines of 8 words, 2-way
+  **[estimate]**. A run of `make mem-trace` after step R2 measures it.
 
 ### M1: first version of the test design, 100 MHz, PS idle
 
