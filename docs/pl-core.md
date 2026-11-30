@@ -734,7 +734,7 @@ not have.
 | Control | `CTRL`: RUN, STOP (at the next instruction boundary), STEP (one microcycle), CRAM RESET, DP RESET. `DIAG_ADDRESS`: the CRA diagnostic address |
 | Status | `STATUS`: running, stop cause, HALT LOOP, write queue empty, bus error. `IRQ_EN` |
 | Console | `CSL`: RUN, CONTINUE, EXECUTE, TRAP EN, 1 MSEC EN, CACHE EN, I/O DATA CYCLE. `CSL_DATA_LO`, `CSL_DATA_HI`. `INT10` |
-| Time | `TIME` (device time, 64 bits), `DEADLINE` (64 bits), `PER_MS`, `LAST_TICK` (64 bits), `TICK_MODE` (device time, wall clock, off). The counts `INSTRUCTIONS`, `MICROCYCLES`, `TICKS` |
+| Time | `TIME` (device time, 64 bits), `DEADLINE` (64 bits), `UCYCLE_NS` (the nanoseconds that each microcycle adds to `TIME` in device time), `PER_MS`, `LAST_TICK` (64 bits), `TICK_MODE` (device time, wall clock, off). The counts `INSTRUCTIONS`, `MICROCYCLES`, `TICKS` |
 | Bus | `BUS_REQ` (7 levels). `IO_REQUEST`: address, I/O BYTE, read or write, WRU, vector, PI level. `IO_DATA` (the word of a write). `IO_REPLY`: the word, a controller answers, I/O BUSY microcycles, microcycles to the data cycle, I/O DATA CYCLE |
 | Watch | `CTY_WATCH`: an address with an enable bit, for the CTY service (word 32). It is not a stop of the operator |
 | Stops | Breakpoint, watch address, stop count and hit ([`memory-word.md`](memory-word.md), "Watch registers") |
@@ -745,7 +745,7 @@ not have.
 
 | Step | Registers that version 2 does not have |
 |---|---|
-| R2 | CTRL.CRAM_RESET, CTRL.DP_RESET, DIAG_ADDRESS, TICK_MODE, TIME, IO_REQUEST, IO_DATA, IO_REPLY, BUS_REQ, INT10, CSL_DATA, DEADLINE, PER_MS, LAST_TICK, PAGE_TABLE, MEMSTAT |
+| R2 | CTRL.CRAM_RESET, CTRL.DP_RESET, DIAG_ADDRESS, TICK_MODE, TIME, IO_REQUEST, IO_DATA, IO_REPLY, BUS_REQ, INT10, CSL_DATA, DEADLINE, UCYCLE_NS, PER_MS, LAST_TICK, PAGE_TABLE, MEMSTAT |
 | R3 | The HP memory, BRIDGE_CTRL, INVALIDATE_FIRST, INVALIDATE_COUNT, CACHE_HITS, CACHE_MISSES, WAIT_CLOCKS, the ECC registers |
 | R5 | CTY_WATCH, BREAKPOINT, WATCH, STOP_AT, HIT, HIT_PC, the instruction record (REC_*) |
 

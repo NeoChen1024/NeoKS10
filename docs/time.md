@@ -47,10 +47,13 @@ on). Two modes set how it advances:
   get the same `time_ns` at each microcycle. A record of a run on the PL
   thus replays on the model, as today.
 - `ucycle_ns` is a setting: a whole number of nanoseconds, with the
-  default 40. The board build runs 4.26 clocks of 10 ns for each
-  microcycle **[measured]** ([`pl-core-results.md`](pl-core-results.md),
-  "Step R1c"), so 40 ns is near the real time of a microcycle of the
-  core. A smaller value makes a faster machine for the guest.
+  default 40. In the fast pass of the 415 single-instruction cases on
+  the board, the build of step R1c took 4.26 clocks of 10 ns for each
+  microcycle **[measured]** (2026-11-30, `ks10-pl cases`, the bitstream
+  with 3 clocks and fill 0: 55 827 microcycles in 237 831 clocks;
+  [`pl-core-results.md`](pl-core-results.md), "Step R1c"). So 40 ns is
+  near the real time of a microcycle of the core. A smaller value makes
+  a faster machine for the guest.
 
 ### The core in the PL
 
@@ -86,15 +89,18 @@ behaves like a run with the wall clock.
 ### Constants that change their unit
 
 - `INSTRUCTIONS_PER_MS`, `--mips`, `[machine] instructions_per_ms` and
-  the field `rate` of the record: replaced by `ucycle_ns`.
-  `ks10-core-soft` keeps its rate ("The software processor").
+  the field `rate` of the record: replaced by `ucycle_ns` for the
+  microcode-level model and the core in the PL. `ks10-core-soft` keeps
+  `--mips` and `instructions_per_ms` as its rate ("The software
+  processor").
 - The delays of `ks10-machine`: the output and input gaps of the CTY
   (`OUTPUT_DELAY`, `INPUT_GAP`), the timing of the RH11, the TM03, the
   DZ11, the CH11 and the IMP.
 - `Machine::now`, `last_tick`, `per_ms` and `Io::deadline` of the model,
   and the times of the scripts and the records.
 - In the PL: `PER_MS`, `LAST_TICK`, `TIME`, `DEADLINE` and `TICK_MODE` of
-  the register block (`spec/regmap.toml`).
+  the register block (`spec/regmap.toml`). A new register `UCYCLE_NS`
+  holds `ucycle_ns`.
 
 ### The software processor
 
@@ -123,18 +129,21 @@ Design decisions of 2026-11-30:
 1. In the modes of device time, each microcycle adds a fixed
    `ucycle_ns` to `time_ns`: a whole number of nanoseconds, with the
    default 40. The `T` field and the waits for memory do not count.
-   `ucycle_ns` replaces `--mips` and `tick_ns`. Reasons:
+   For the microcode-level model and the core in the PL, `ucycle_ns`
+   replaces `--mips`; `ks10-core-soft` keeps `--mips` as its rate ("The
+   software processor"). Reasons:
    - The design goal is the fastest KS10, not the timing of a KS10
      ([`architecture.md`](architecture.md), decision 2).
    - The `T` field does not set the length of a microcycle of the core
-     in the PL ([`pl-core.md`](pl-core.md), decision 2). A wait for
-     memory adds clocks, not microcycles (decision 3). A count of
+     in the PL. A wait for memory adds clocks, not microcycles
+     (decisions 2 and 3 of [`pl-core.md`](pl-core.md)). A count of
      microcycles is the same in the model and in the core.
    - The default is near the time of a microcycle on the board. A
      deterministic run on the board then behaves like a run with the
      wall clock.
-2. The PL runs daily use with the wall clock and no governor. Reason:
-   the guest gets the full speed of the core, as the ITS build needs.
+2. The PL runs daily use with the wall clock, and nothing limits the
+   speed of the core. Reason: the guest gets the full speed of the
+   core, as the ITS build needs.
 
 ## Work
 
