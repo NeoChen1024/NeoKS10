@@ -284,7 +284,8 @@ and the other implementations.
   a Trap 1 of an earlier instruction **[measured]** (2026-11-27, a boot
   of ITS on the model in step with `emu/ks10-core-soft`).
 - **[measured]** 2026-11-27, the microcode-level model
-  (`emu/ks10-core-uop/tests/instructions.rs`, `flag_cases`). 36 cases
+  (`emu/ks10-core-uop/tests/instructions.rs`, the list `flag_cases` of
+  `emu/ks10-core-uop/src/cases.rs`). 36 cases
   start with the two trap flags set, and again with all flags of
   executive mode except FPD. The model agrees with the rule above,
   from both fills. ASH 1,2 with AC 1 = 200000,,000001 gives AC 1 = 4,
@@ -344,7 +345,8 @@ rules are the cases [`trap-flags-clear`](impldef.md#trap-flags-clear)
   no overflow, so Carry 1 = overflow XOR carry 0 = 1 (EK-OKS10-TM-002,
   5.5.5).
 - **[measured]** 2026-11-27, the microcode-level model
-  (`emu/ks10-core-uop/tests/instructions.rs`, `flag_cases`). DMOVN of
+  (`emu/ks10-core-uop/tests/instructions.rs`, the list `flag_cases` of
+  `emu/ks10-core-uop/src/cases.rs`). DMOVN of
   0,,5, of 5,,5, of 777777,,777777 and 5, of 400000,,0 and 5, and DMOVNM
   set Carry 0 and Carry 1.
 - **[emulator]** KS10FPGA 5090e7a1, `alu.v`: only the arithmetic
@@ -382,7 +384,7 @@ The project uses the microcode and the data path (rank 1). The case
   high part, as a 40-bit number, and the flags after DMUL follow from
   these values in each pair. Thus DMUL sets Carry 0 and Carry 1 if a
   high part is negative, and (-2^70)^2 sets Overflow, Carry 1 and Trap 1.
-  `emu/ks10-core-uop/tests/instructions.rs` (`random_dmuls`) keeps 42
+  `emu/ks10-core-uop/src/cases.rs` (`random_dmuls`) keeps 42
   of these cases.
 - **[emulator]** sims 9556eca0 (`kx10_cpu.c`, DMUL: Overflow and Trap 1
   if `flag3` is 3, that is both operands -2^70) and KLH10 6d733f2
