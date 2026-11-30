@@ -414,8 +414,8 @@ decision 24).
   The DEC microcodes V117, V123 and V130 have the same words.
 
 The project uses the microcode: the new flags come from E+1, the PC word
-that XPCW stored, and the new PC from E+3. `ks10-core-soft` reads the
-flags from E+2 (`ops.rs`, `xpcw`); it changes to the microcode. No file
+that XPCW stored, and the new PC from E+3. `ks10-core-soft` does the
+same (`ops.rs`, `xpcw`). No file
 of the ITS system sources uses XPCW **[its]** (a search of `src/system`,
 2026-11-30).
 

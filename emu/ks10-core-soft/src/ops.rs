@@ -519,13 +519,17 @@ fn xjrstf(m: &mut Machine, e: Half) -> Result<(Flags, Half), Fault> {
 }
 
 /// XPCW: the flags to C(E), the PC `ret` to C(E+1), then the new flags
-/// and PC from E+2 and E+3 as XJRSTF does, in executive mode
-/// **[microcode]** (simple.42, XPCW and PIXPCW). For an interrupt, `ret`
-/// is the PC of the interrupted program, and `old` its flags.
+/// from E+1 and the new PC from E+3, in executive mode **[microcode]**
+/// (simple.42, XPCW and PIXPCW). The word that stores the PC leaves E+1
+/// in AR (`VMA_[]+1`), and the next word adds 1 to AR and starts a read
+/// without `LOAD VMA`, so XJRSTF reads the flags at E+1 and the PC at
+/// AR + 1. The PRM gives E+2 for the flags (docs/discrepancies.md,
+/// "XPCW: the address of the new flags"). For an interrupt, `ret` is the
+/// PC of the interrupted program, and `old` its flags.
 pub fn xpcw(m: &mut Machine, e: Half, old: Flags, ret: Half) -> Result<(Flags, Half), Fault> {
     m.write(e, old.pc_word(Half::ZERO))?;
     m.write(Half::wrap(e.get() + 1), W36::from_halves(Half::ZERO, ret))?;
-    let f = restore_flags(Flags(0), m.read(Half::wrap(e.get() + 2))?);
+    let f = restore_flags(Flags(0), m.read(Half::wrap(e.get() + 1))?);
     let pc = m.read(Half::wrap(e.get() + 3))?.rh();
     Ok((f, pc))
 }
@@ -594,6 +598,31 @@ pub fn muuo(m: &mut Machine, i: Inst, e: Half) -> Result<(), Fault> {
 #[cfg(test)]
 mod tests {
     use pdp10::instructions::OPS;
+    use pdp10::{Half, W36};
+
+    use crate::flags::Flags;
+    use crate::machine::Machine;
+
+    // simple.42, XPCW and PIXPCW: the third word reads at VMA = E+1 (no
+    // LOAD VMA after `VMA_[AR]+1`), so XJRSTF takes the flags from the PC
+    // word that XPCW stored there, and the PC from E+3.
+    #[test]
+    fn xpcw_takes_the_flags_from_e_plus_1() {
+        let mut m = Machine::new();
+        let e = Half::wrap(0o1000);
+        m.mem
+            .set(0o1002, W36::from_halves(Half::wrap(0o400000), Half::ZERO)); // AROV at E+2
+        m.mem
+            .set(0o1003, W36::from_halves(Half::ZERO, Half::wrap(0o4000)));
+        let old = Flags(Flags::AROV);
+        let (f, pc) = super::xpcw(&mut m, e, old, Half::wrap(0o2000)).unwrap();
+        assert_eq!(
+            m.mem[0o1001],
+            W36::from_halves(Half::ZERO, Half::wrap(0o2000))
+        );
+        assert_eq!(f, Flags(0), "the flags of the PC word at E+1, not of E+2");
+        assert_eq!(pc, Half::wrap(0o4000));
+    }
 
     // The decode of the families in this module, written as a mnemonic,
     // must give the name that MIDAS gives (spec/instructions.toml, from
