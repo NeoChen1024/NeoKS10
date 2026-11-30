@@ -84,12 +84,16 @@ special functions APR FLAGS, PXCT EN (16) and CLR 1 MSEC
 **[measured]** (`tb_ks10 --coverage`, the same runs). The diagnostics and
 the ITS boot of step R2 use them.
 
-The surviving mutants of `ks10_scad` and `ks10_cra` in step R1 show more
-parts that the cases do not reach: the SCAD function A*2, the SCADA
-input PTR44, the skips TXXX and DP CRY1 with both inputs 1, and the skip
-of an unused select value **[measured]** 2026-11-29 (`tb/mutate.py`,
-mutation seed 1, the runs above). The table of "Step R1b" gives the
-current results of these two modules.
+The surviving mutants of `ks10_scad`, `ks10_cra`, `ks10_alu` and
+`ks10_core` in step R1 show more parts that the cases do not reach: the
+SCAD function A*2, the SCADA input PTR44, the skips TXXX and DP CRY1
+with both inputs 1, the skip of an unused select value, the power-on
+value of E603 FUNC 01, and the hold of INTERRUPT REQ in a MULTI SHIFT
+word **[measured]** 2026-11-29 (`tb/mutate.py`, mutation seed 1, the
+runs above). The first word of each case loads E603 before a word reads
+it. The other E603 values are not defined at power on, and the model
+stops if a word reads one (decision 16). The table of "Step R1b" gives
+the current results of these modules.
 
 ## Step R1b
 
