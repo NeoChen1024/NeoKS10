@@ -313,8 +313,8 @@ fill of all ones, location 0 keeps its content:
 - The loop for the powers of ten leaves VMA at an address that is not an
   AC.
 - If E33 holds READ and WRITE at power on, RPW CYCLE is 1 at `PWRON`.
-  That word starts no cycle, and its `MEM WRITE` sends no data ("The
-  cycle in the registers").
+  That word starts no cycle, and its `MEM WRITE` sends no data
+  ([`data-path.md`](data-path.md), "The cycle in the registers").
 - E33 then holds the write type, and the write of PC to location 1 takes
   place.
 
@@ -517,9 +517,9 @@ CACHE EN then gives no hit.
 ### The APR, interrupts and page fails
 
 All come from the schematics **[manual]** (MP00540); the drawing and the
-chip numbers are also in the code. The interrupt system is in
-[`data-path.md`](data-path.md), "Interrupt request", and the condition INT OR ERR
-in "The cycle in the registers".
+chip numbers are also in the code. The interrupt system and the
+condition INT OR ERR are in [`data-path.md`](data-path.md), "Interrupt
+request" and "The cycle in the registers".
 
 - **APR flags** (M8621-0-DPMB rev B). APR flags 24–31 are 74LS74
   flip-flops. `SPEC/APR FLAGS` loads them from DP 24–31 (DPM5 CLK APR

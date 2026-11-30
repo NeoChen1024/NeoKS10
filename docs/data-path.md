@@ -199,12 +199,13 @@ microword:
   (The Am2900 Family Data Book, 1978, Am2901A, Figure 8). So a logic
   function also has a defined CARRY OUT and CARRY 02.
 - The model computes F, CARRY OUT and CARRY 02 for the whole word
-  (`alu.rs`, `Alu::function`), not slice by slice (decision 3). An
+  (`alu.rs`, `Alu::function`), not slice by slice
+  ([`microcode-model.md`](microcode-model.md), decision 3). An
   arithmetic function is a sum in two halves, with the carry between
   them. A logic function takes G and P of each slice from the terms
   above.
 - The carry chain of a logic function is one addition (`carry_chain` in
-  `alu.rs`; decision 7). The sum of G + P and G gives the carry G +
+  `alu.rs`; [`microcode-model.md`](microcode-model.md), decision 7). The sum of G + P and G gives the carry G +
   P·(carry in) at each bit. The 3 bits between two slices pass the
   carry, and INHCRY18 clears them above the slice of bits 18–21. A unit
   test compares it with the chain slice by slice.

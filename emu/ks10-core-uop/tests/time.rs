@@ -17,9 +17,10 @@ fn code(name: &str) -> u64 {
 }
 
 // RDTIME with 30 instructions for each µs: the hardware part of the time
-// base counts 2^12 units in each millisecond (DPMC MSEC COUNT, docs/
-// microcode-model.md), so after 15000 instructions, half of the first
-// millisecond of 30000, it is 2048. The rate of 1000 would give 4088.
+// base counts 2^12 units in each millisecond (DPMC MSEC COUNT: docs/
+// data-path.md, "DBus and DBM"; the counter of the model: docs/
+// microcode-model.md, "Device time"), so after 15000 instructions, half
+// of the first millisecond of 30000, it is 2048. The rate of 1000 would give 4088.
 #[test]
 fn rdtime_counts_at_the_rate_of_the_model() {
     let haltlp = label("HALTLP");
