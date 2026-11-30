@@ -34,5 +34,5 @@ pub const SIG_FIELDS: &[(&str, u32, bool)] = &[
     ("ram_word", 36, false),
     ("csl", 8, false),
     ("latches", 28, false),
-    ("e603", 1, true),
+    ("e603", 5, true),
 ];

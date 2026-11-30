@@ -18,9 +18,10 @@ module ks10_flags #(
     input  logic        pc_flags,   // SPEC/FLAGS
     input  logic        ash_test,   // SPEC/ASHOV
     input  logic        exp_test,   // SPEC/EXPTST
-    // DBM bits 0-17 for SPEC/FLAGS, with the DBM select of the word
-    // (`Machine::new_flags`): bit i is [17-i].
-    input  logic [17:0] dbm_left,
+    // The number field for SPEC/FLAGS: the left half of DBM input 7, for
+    // each value of DBM (decision 31 of docs/pl-core.md;
+    // `Machine::new_flags`). Bit i is [17-i].
+    input  logic [17:0] num,
     input  logic [3:0]  ac,
     input  logic [39:0] y,
     input  logic        carry_out,
@@ -35,9 +36,7 @@ module ks10_flags #(
     output logic        pcu,
     output logic        fpd,
     output logic        trap1,
-    output logic        trap2,
-    output logic        user_next,  // USER and PCU after this word
-    output logic        pcu_next
+    output logic        trap2
 );
   localparam logic [17:0] FLAG_BITS = 18'o774740;
 
@@ -46,15 +45,13 @@ module ks10_flags #(
   assign {f_ov, f_cry0, f_cry1, f_fov, f_fpd, f_user, f_pcu} = flags[17:11];
   assign {f_trap2, f_trap1, f_fxu, f_nodiv} = flags[8:5];
 
-  // n(i): DBM bit i with SPEC/FLAGS, else 0. DP bit k is y[37-k].
+  // n(i): # bit i with SPEC/FLAGS, else 0. DP bit k is y[37-k].
   function automatic logic nbit(input logic [17:0] nv, input int i);
     return nv[17-i];
   endfunction
   logic [17:0] n;
-  assign n = pc_flags ? dbm_left : 18'd0;
+  assign n = pc_flags ? num : 18'd0;
   logic [17:0] flags_next;
-  assign user_next = flags_next[17-5];
-  assign pcu_next = flags_next[17-6];
   logic load, carry, jfcl_en, overflow;
   assign load = nbit(n, 15);
   assign carry = nbit(n, 17);

@@ -271,15 +271,15 @@
 #define MEMPROBE_HIST_WR_RESP_DEPTH 1024u
 #define MEMPROBE_HIST_WR_RESP_WIDTH 32u
 
-/* The first processor core in the PL: the KS10 data path with the ITS microcode (docs/pl-core.md). Version 2: the R1 core of step R1c, with the guest memory in block RAM (docs/pl-core.md, "Step R1c"). The registers of the later steps are in docs/pl-core.md, "Registers". */
+/* The first processor core in the PL: the KS10 data path with the ITS microcode (docs/pl-core.md). Version 3: the core of step R2a, with the guest memory in block RAM (docs/pl-core.md, "Step R1c"). The core does not count the ticks (decision 38). The later steps of R2 extend version 3. The registers of the later steps are in docs/pl-core.md, "Registers". */
 #define KS10_WINDOW_BYTES 0x00100000u
 #define KS10_ID_VALUE 0x4B533130u
-#define KS10_VERSION_VALUE 2u
+#define KS10_VERSION_VALUE 3u
 #define KS10_ID_OFFSET 0x000u
 #define KS10_ID_RESET 0x4B533130u
 #define KS10_ID_MASK 0xFFFFFFFFu
 #define KS10_VERSION_OFFSET 0x004u
-#define KS10_VERSION_RESET 0x00000002u
+#define KS10_VERSION_RESET 0x00000003u
 #define KS10_VERSION_MASK 0xFFFFFFFFu
 #define KS10_BUILD_OFFSET 0x008u
 #define KS10_BUILD_RESET 0x00000000u
@@ -443,12 +443,6 @@
 #define KS10_MICROCYCLES_HI_OFFSET 0x098u
 #define KS10_MICROCYCLES_HI_RESET 0x00000000u
 #define KS10_MICROCYCLES_HI_MASK 0xFFFFFFFFu
-#define KS10_TICKS_LO_OFFSET 0x09Cu
-#define KS10_TICKS_LO_RESET 0x00000000u
-#define KS10_TICKS_LO_MASK 0xFFFFFFFFu
-#define KS10_TICKS_HI_OFFSET 0x0A0u
-#define KS10_TICKS_HI_RESET 0x00000000u
-#define KS10_TICKS_HI_MASK 0xFFFFFFFFu
 #define KS10_RUN_CLOCKS_LO_OFFSET 0x0A4u
 #define KS10_RUN_CLOCKS_LO_RESET 0x00000000u
 #define KS10_RUN_CLOCKS_LO_MASK 0xFFFFFFFFu

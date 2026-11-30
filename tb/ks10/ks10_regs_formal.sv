@@ -52,7 +52,7 @@ module ks10_regs_formal (
     input logic [31:0] wdata,
     // The core, the memory and the signature: free.
     input logic        busy, ce, settled, nicond,
-    input logic [63:0] cycles, ticks, instructions,
+    input logic [63:0] cycles, instructions,
     input logic [11:0] upc,
     input logic [3:0]  sp,
     input logic [35:0] dp, vma, mb, apr_enables, pi, ram_word,
@@ -111,7 +111,7 @@ module ks10_regs_formal (
         .araddr(araddr), .arid(arid), .arlen(arlen), .arvalid(arvalid), .arready(arready),
         .rdata(rdata), .rid(rid), .rresp(rresp), .rlast(rlast), .rvalid(rvalid), .rready(rready),
         .irq(irq), .step(step), .busy(busy), .ce(ce), .settled(settled), .nicond(nicond),
-        .cycles(cycles), .ticks(ticks), .instructions(instructions), .upc(upc), .sp(sp), .dp(dp),
+        .cycles(cycles), .instructions(instructions), .upc(upc), .sp(sp), .dp(dp),
         .sc(sc), .fe(fe), .ir(ir), .xr(xr), .blocks(blocks), .vma(vma), .vma_flags(vma_flags),
         .cycle(cycle), .mb(mb), .flags(flags), .apr_enables(apr_enables), .apr_flags(apr_flags),
         .pi(pi), .writes(writes), .ram_address(ram_address), .mem_address(mem_address),

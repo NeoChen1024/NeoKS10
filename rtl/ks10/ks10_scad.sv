@@ -8,15 +8,13 @@
 // Sources. A comment that names a sheet and its chips reads that drawing of
 // MP00540 [manual]: M8621-0-DPM3 and DPM4 rev B.
 //
-// The unit has two copies of SCAD (docs/pl-core.md, decision 5), as the
-// model has two uses of `Machine::scad`:
-// - `scad_e` takes DP before the clock (`dp_e`, `Alu::early`), for the DBM
+// The unit has two copies of SCAD (docs/pl-core.md, decisions 5 and 30),
+// as the model has two uses of `Machine::scad`:
+// - `scad_e` takes DP before the clock (`dp_e`, Y with D = 0), for the DBM
 //   inputs 0, 1, 2 and 3 (`Machine::dbm`);
 // - `scad_l` takes DP of this word (`dp_l`), for the loads of SC and FE,
 //   the dispatch on SCAD 00 and EXP TEST.
-// If the model defines DP before the clock, the two DP values are equal.
-// Else the model takes DP of the word for the loads and the dispatch, and
-// it stops if a DBM input needs SCAD of DP.
+// The two DP values differ only where Y depends on D.
 module ks10_scad #(
     parameter logic [9:0] SC_INIT = 10'd0,
     parameter logic [9:0] FE_INIT = 10'd0

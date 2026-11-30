@@ -4,10 +4,8 @@
 //
 // The RAM file is distributed RAM: a microcycle reads the old word, and the
 // new word loads at its end. One address serves the read and the write of a
-// microcycle. For RAMADR 7, the read takes the DBM word with DP before the
-// clock from the register of ks10_core (`dbm_rd`), and the write takes it
-// from the 2901 unit (`dbm`); at the end of each word that reads the RAM
-// file there, the two are the same (decision 26 of docs/pl-core.md).
+// microcycle. RAMADR 7 takes the number field (decision 31 of
+// docs/pl-core.md), and RAMADR 1 is always AC + ACN (decision 40).
 //
 // While the core is stopped, the write address is the address of the port
 // of the PS. The read of the core keeps its own address, so no multiplexer
@@ -30,12 +28,8 @@ module ks10_ramfile
     input  logic        we,           // FMWRITE or RAMFILE WRITE, not a page fail
     input  logic [35:0] wdata,        // the DBus
     input  logic [2:0]  ramadr,
-    input  logic [5:0]  acalu,
     input  logic [3:0]  acn,
-    /* verilator lint_off UNUSEDSIGNAL */
-    input  logic [35:0] dbm,          // the DBM word: RAMADR 7 takes 10 bits
-    input  logic [35:0] dbm_rd,       // the same for the read
-    /* verilator lint_on UNUSEDSIGNAL */
+    input  logic [9:0]  num,          // bits 08-17 of the number field
     input  logic [3:0]  ac,
     input  logic [3:0]  xr,
     input  logic        xr_prev,
@@ -55,30 +49,31 @@ module ks10_ramfile
 );
   (* ram_style = "distributed" *) logic [35:0] ram[1024] = '{default: FILL_WORD};
 
-  logic [9:0] base, ra;
+  logic [9:0] base;
   always_comb begin
     case (ramadr)
       3'd0: base = {3'b000, cur_block, ac};
-      // A 74LS181 combines AC and ACN: ACALU 25 gives ACN, 62 AC+N without a
-      // carry into the block [manual] (DPE6). The model stops for the other
-      // functions (`Machine::ram_address`).
-      3'd1: base = {3'b000, cur_block, acalu == 6'o25 ? acn : ac + acn};
+      // A 74LS181 combines AC and ACN [manual] (DPE6). The address is always
+      // AC + ACN without a carry into the block, the function of ACALU 62
+      // (decision 40 of docs/pl-core.md; `Machine::ram_address`).
+      3'd1: base = {3'b000, cur_block, ac + acn};
       3'd2: base = {3'b000, xr_prev ? prev_block : cur_block, xr};
       3'd4:
       base = ac_ref ? {3'b000, vma_previous ? prev_block : cur_block, vma_ram[3:0]}
                     : {1'b1, vma_ram[8:0]};
       3'd6: base = vma_ram;
+      // #: DBM bits 26-28 and 11-17 [manual] (DPE6) of DBM input 7, for
+      // each value of DBM (decision 31 of docs/pl-core.md). Input 7 has #
+      // in both halves, so these are # bits 08 to 17 (`Machine::ram_address`).
+      3'd7: base = num;
       default: base = 10'd0;  // RAMADR 3 and 5: the model stops
     endcase
   end
-  // #: DBM bits 26-28 and 11-17 [manual] (DPE6), with the DBM select of the
-  // word (`Machine::ram_address`).
-  assign address = ramadr == 3'd7 ? {dbm[35-26:35-28], dbm[35-11:35-17]} : base;
-  assign ra = ramadr == 3'd7 ? {dbm_rd[35-26:35-28], dbm_rd[35-11:35-17]} : base;
+  assign address = base;
 
   logic [9:0] wa;
   assign wa = busy ? address : port_address;
-  assign rdata = ram[ra];
+  assign rdata = ram[address];
   assign port_rdata = ram[port_address];
 
   always_ff @(posedge clk) begin

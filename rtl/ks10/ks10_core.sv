@@ -76,7 +76,6 @@ module ks10_core
     // The state after the last microcycle, in the form of the fields of
     // ks10_ucycle (spec/capi.toml), and the log of that microcycle.
     output logic [63:0]  o_cycles,
-    output logic [63:0]  o_ticks,
     output logic [63:0]  o_instructions,
     output logic [11:0]  o_upc,
     output logic [3:0]   o_sp,
@@ -142,15 +141,15 @@ module ks10_core
   logic [2:0] cur_block = {3{P}}, prev_block = {3{P}};
 
   // ---- The parts.
-  logic ce, page_fail, fe_sign, multi_shift_off, hold;
+  logic ce, page_fail, fe_sign, multi_shift_off, hold, clock_en;
   logic [9:0] sc, fe, scad_e;
   /* verilator lint_off UNUSEDSIGNAL */
   logic [9:0] scad_l;  // SC and FE load it in ks10_scad; bits 00 and 01 go out
   logic [39:0] y0;  // DP before the clock is bits 00-35
   /* verilator lint_on UNUSEDSIGNAL */
   logic [39:0] f, y, d;
-  logic early_ok, carry_out, carry_02, flag_qr_37;
-  logic [35:0] dp_e, dp_ins, dp_l, dbus, dbm_word, ram_rdata, dbus_d, dbm_rd;
+  logic carry_out, carry_02, flag_qr_37;
+  logic [35:0] dp_e, dp_l, dbus, ram_rdata, dbus_d;
   logic [9:0] ram_address;
 
   assign fe_sign = fe[9];
@@ -158,6 +157,12 @@ module ks10_core
   // FE SIGN 0 the DPE/M clock is off.
   assign hold = u_multi_shift(mir) & fe_sign;
   assign multi_shift_off = u_multi_shift(mir) & ~fe_sign;
+  // The DPE/M clock runs: not a page fail, and not MULTI SHIFT with FE SIGN
+  // 0. One rule for both (decision 32 of docs/pl-core.md): the 2901 unit,
+  // E603, SC, FE, the program flags, the APR state with the copy of the
+  // 1 ms flag, INTERRUPT REQ and the bus requests, and the memory control
+  // with PAGE WRITE EN and the write of the page table hold.
+  assign clock_en = ~page_fail & ~multi_shift_off;
 
   logic [35:0] dw;
   logic [3:0] j_low, j_high, rom_a, rom_b;
@@ -189,7 +194,7 @@ module ks10_core
   ) i_alu (
       .clk,
       .ce,
-      .clock_en(~page_fail & ~multi_shift_off),
+      .clock_en,
       .ad(u_ad(mir)),
       .rsrc(u_rsrc(mir)),
       .dest,
@@ -212,7 +217,6 @@ module ks10_core
       .f,
       .y,
       .y0,
-      .early_ok,
       .carry_out,
       .carry_02,
       .flag_qr_37,
@@ -220,46 +224,36 @@ module ks10_core
       .e603_out(e603)
   );
 
-  // DP before the clock: Y with D = 0 (`Alu::early`). The byte insertion of
-  // DBM keeps its other bits only if the model defines DP before the clock,
-  // else it takes 0 there (the byte loop of `Machine::dbm`; decision 5 of
+  // DP before the clock: Y with D = 0 (`Alu::early`; decisions 5 and 30 of
   // docs/pl-core.md).
   assign dp_e = y0[37:2];
-  assign dp_ins = early_ok ? dp_e : 36'h0;
   assign dp_l = y[37:2];
   assign d = d_input(dbus_d);
 
   // ---- The long form (decision 26 of docs/pl-core.md). The D input of the
-  // 2901 unit and the read address of the RAM file (RAMADR 7) take DP
-  // before the clock, and SCAD of it, from a register (`dp_q`). A word that
-  // needs it there has the long form: 2 * CYCLE_CLOCKS clocks, and the
-  // register loads after the first CYCLE_CLOCKS (ks10_seq, `early_load`).
-  // So no path has the sum of the 2901 unit with D = 0 and the sum with D in
-  // series. A word needs the register if the D input takes DP or a DBM
-  // input of it (DBM 0 to 4: SCAD, BYTES, EXP, the byte insertion, DP
-  // SWAP), or if the RAMADR 7 address takes such a DBM input and the DBus
-  // takes the RAM file (DBUS 2, or 3 with FORCE RAMFILE) for the D input,
-  // a RAM file write, IR or XR. The decision takes the fields of the word
-  // only, so a few words take the long form without the need.
-  logic long_word, early_load, d_used, dbus_used, dbm_dp, early_ok_q = 1'b0;
-  logic [35:0] dp_q = '0, dp_ins_q;
+  // 2901 unit takes DP before the clock, and SCAD of it, from a register
+  // (`dp_q`). A word that needs it there has the long form: 2 *
+  // CYCLE_CLOCKS clocks, and the register loads after the first
+  // CYCLE_CLOCKS (ks10_seq, `early_load`). So no path has the sum of the
+  // 2901 unit with D = 0 and the sum with D in series. A word needs the
+  // register if a source of the 2901 function uses D and the D input takes
+  // DP or a DBM input of it (DBUS 1, or DBUS 3 with DBM 0 to 4: SCAD,
+  // BYTES, EXP, the byte insertion, DP SWAP). The RAMADR 7 address takes
+  // the number field (decision 31), so it needs no register. The decision
+  // takes the fields of the word only, so a few words take the long form
+  // without the need.
+  logic long_word, early_load, d_used, dbm_dp;
+  logic [35:0] dp_q = '0;
   logic [9:0] scad_q = '0;
   assign dbm_dp = dbm_sel <= 3'd4;
   assign d_used = u_lsrc(mir) >= 3'd5 || u_rsrc(mir) >= 3'd5;
-  // The RAM file writes at FMWRITE, and in a word with MEM, SPEC/MEM WAIT or
-  // SPEC/MEM CLR (RAMFILE WRITE, ks10_mem).
-  assign dbus_used = d_used || u_fmwrite(mir) == 1'b1 || u_mem(mir) == 1'b1
-      || (spec_en[1:0] != 2'd0 && spec_low == 3'd7) || ir_load || xr_load;
-  assign long_word = (d_used && (dbus_sel == 2'd1 || (dbus_sel == 2'd3 && dbm_dp)))
-      || (ramadr == 3'd7 && dbm_dp && dbus_sel[1] && dbus_used);
+  assign long_word = d_used && (dbus_sel == 2'd1 || (dbus_sel == 2'd3 && dbm_dp));
   always_ff @(posedge clk) begin
     if (early_load) begin
       dp_q <= dp_e;
-      early_ok_q <= early_ok;
       scad_q <= scad_e;
     end
   end
-  assign dp_ins_q = early_ok_q ? dp_q : 36'h0;
   assign o_early_load = early_load;
 
   ks10_scad #(
@@ -268,7 +262,7 @@ module ks10_core
   ) i_scad (
       .clk,
       .ce,
-      .clock_en(~page_fail & ~multi_shift_off),
+      .clock_en,
       .num,
       .load_sc(u_loadsc(mir)),
       .load_fe(u_loadfe(mir)),
@@ -282,18 +276,17 @@ module ks10_core
 
   // Program flags.
   logic [17:0] flags;
-  logic flag_user_next, flag_pcu_next;
   logic jfcl_skip, flag_user, flag_pcu, flag_fpd, trap1, trap2;
   ks10_flags #(
       .FLAGS_INIT({18{P}})
   ) i_flags (
       .clk,
       .ce,
-      .clock_en(~page_fail),
+      .clock_en,
       .pc_flags,
       .ash_test,
       .exp_test,
-      .dbm_left(dbm_word[35:18]),
+      .num,
       .ac,
       .y,
       .carry_out,
@@ -306,9 +299,7 @@ module ks10_core
       .pcu(flag_pcu),
       .fpd(flag_fpd),
       .trap1,
-      .trap2,
-      .user_next(flag_user_next),
-      .pcu_next(flag_pcu_next)
+      .trap2
   );
 
   // Memory control.
@@ -316,7 +307,7 @@ module ks10_core
   logic [8:0] vma_flags;
   logic [3:0] cycle;
   logic memory_cycle, vma_previous, ac_ref, int_or_err, nxm_err, bad_data_err, mem_wait;
-  logic force_ramfile, ram_write, mem_read, mem_write, page_write, cache_write, previous_en;
+  logic force_ramfile, ram_write, mem_read, mem_write, page_write, previous_en;
   logic int_latched, one_ms_latched, page_write_en, vma_sweep, pxct_on;
   logic [3:0] pxct_bits;
   logic scope_paging, scope_io, scope_nxm, mb_load;
@@ -326,6 +317,7 @@ module ks10_core
   ) i_mem (
       .clk,
       .ce,
+      .clock_en,
       .mem(u_mem(mir)),
       .num,
       .spec_en(spec_en[1:0]),
@@ -336,8 +328,8 @@ module ks10_core
       .drom_test(d_test(dw)),
       .drom_write(d_write(dw)),
       .dp(dp_l),
-      .flag_user_next,
-      .flag_pcu_next,
+      .flag_user,
+      .flag_pcu,
       .csl_execute,
       .interrupt_req,
       .one_ms_sync,
@@ -364,7 +356,6 @@ module ks10_core
       .mem_write,
       .address(mem_address),
       .page_write,
-      .cache_write,
       .previous_en,
       .int_latched,
       .one_ms_latched,
@@ -391,8 +382,7 @@ module ks10_core
   ) i_apr (
       .clk,
       .ce,
-      .clock_en(~page_fail),
-      .req_en(~page_fail & ~multi_shift_off),
+      .clock_en,
       .spec_en,
       .spec_low,
       .num,
@@ -434,10 +424,8 @@ module ks10_core
       .we(ram_write & ~page_fail),
       .wdata(dbus),
       .ramadr,
-      .acalu(u_acalu(mir)),
       .acn(u_acn(mir)),
-      .dbm(dbm_word),
-      .dbm_rd,
+      .num(num[9:0]),
       .ac,
       .xr,
       .xr_prev,
@@ -466,10 +454,8 @@ module ks10_core
       .force_ramfile,
       .num,
       .dp_e,
-      .dp_ins,
       .scad_e,
       .dp_q,
-      .dp_ins_q,
       .scad_q,
       .ram_word(ram_rdata),
       .pc_flags_word,
@@ -477,9 +463,7 @@ module ks10_core
       .msec_count,
       .vma_word,
       .mb,
-      .dbm_word,
       .dbus,
-      .dbm_rd,
       .dbus_d
   );
 
@@ -545,7 +529,6 @@ module ks10_core
       .mem_read,
       .mem_write,
       .mem_ack,
-      .t(u_t(mir)),
       .nicond(nicond_word & ~page_fail),
       .long_word,
       .ce,
@@ -557,7 +540,6 @@ module ks10_core
       .mem_we,
       .mb_load,
       .cycles(o_cycles),
-      .ticks(o_ticks),
       .instructions(o_instructions)
   );
 
@@ -582,20 +564,22 @@ module ks10_core
   end
 
   // ---- The scope of R1. PF DISP (DBM input 0) reads the page table with
-  // PAGING OK (`Machine::pf_disp`); the model takes DBM for DBUS 3, for
-  // RAMADR 7 and for SPEC/FLAGS.
+  // PAGING OK (`Machine::pf_disp`); the model takes DBM only for DBUS 3
+  // (decision 31 of docs/pl-core.md).
   logic paging_ok;
   logic [4:0] scope;
   assign paging_ok = ~ac_ref & page_en & ~vma_flags[2] & ~int_or_err;
-  assign scope = {paging_ok && dbm_sel == 3'd0 && (dbus_sel == 2'd3 || ramadr == 3'd7 || pc_flags),
+  assign scope = {paging_ok && dbm_sel == 3'd0 && dbus_sel == 2'd3,
                   doorbell, scope_nxm, scope_io, scope_paging};
 
   // ---- The log of the microcycle (CycleLog of the model). A page fail
-  // writes nothing and gives DP 0.
+  // writes nothing and gives DP 0. Bit 3 of the writes, the cache
+  // directory, is 0: the processor has no cache (decision 29 of
+  // docs/pl-core.md).
   always_ff @(posedge clk) begin
     if (ce) begin
       o_dp <= page_fail ? 36'h0 : dp_l;
-      o_writes <= page_fail ? 4'd0 : {cache_write, page_write, mem_write, ram_write};
+      o_writes <= page_fail ? 4'd0 : {1'b0, page_write, mem_write, ram_write};
       o_ram_address <= ram_write && !page_fail ? ram_address : 10'd0;
       o_ram_word <= ram_write && !page_fail ? dbus : 36'h0;
       o_mem_address <= mem_write && !page_fail ? mem_address : 22'd0;

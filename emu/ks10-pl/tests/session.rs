@@ -167,7 +167,7 @@ const AT: u64 = 647;
 fn faults() -> Vec<(Fault, String)> {
     let mut v = Vec::new();
     for &name in FIELDS {
-        let persistent = matches!(name, "cycles" | "ticks" | "instructions");
+        let persistent = matches!(name, "cycles" | "instructions");
         v.push((
             Fault {
                 target: Target::Field(name),
@@ -266,7 +266,7 @@ fn fast_mode_finds_each_fault() {
         let p = o.first_problem.clone().unwrap_or_default();
         assert_eq!(o.differ, 1, "{name}: not found:\n{out}");
         match fault.target {
-            Target::Field("cycles" | "ticks" | "instructions") => {
+            Target::Field("cycles" | "instructions") => {
                 assert!(p.contains("counts at the halt"), "{name}: {p}")
             }
             Target::Field(_) => assert!(

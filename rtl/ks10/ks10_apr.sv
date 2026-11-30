@@ -25,8 +25,9 @@ module ks10_apr
 ) (
     input  logic        clk,
     input  logic        ce,
-    input  logic        clock_en,  // not a page fail
-    input  logic        req_en,    // [manual] DPEB E167 takes the request lines
+    // The DPE/M clock runs in this microcycle: not a page fail, and not
+    // MULTI SHIFT with FE SIGN 0 (decision 32 of docs/pl-core.md).
+    input  logic        clock_en,
     input  logic [2:0]  spec_en,
     input  logic [2:0]  spec_low,
     input  logic [17:0] num,
@@ -146,6 +147,8 @@ module ks10_apr
           else if (nb(num, 15)) halt_loop <= 1'b1;
         end
         if (spec_nicond) begin
+          // NICOND before the clock: the value that the dispatch of the
+          // word uses (decision 32 of docs/pl-core.md).
           trap_cycle <= nicond < 3'd4;
           if (msec_k < 12'(PER_MS - 1)) begin
             msec_k <= msec_k + 12'd1;
@@ -162,8 +165,6 @@ module ks10_apr
         // E1 after the clock.
         one_ms_sync <= one_ms;
         if (spec_clr_clk) one_ms <= 1'b0;
-      end
-      if (req_en) begin
         // [manual] DPEB E167, from the registers before this clock.
         interrupt_req <= int_next;
         bus_requests <= bus_lines;

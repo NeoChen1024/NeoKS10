@@ -11,8 +11,8 @@
 //
 // A trace entry has 4 words: w0 upc in 11:0, sp in 15:12, writes in 19:16,
 // csl in 27:20, e603 bit 0 in 28; w1 DEC bits 4 to 35 of dp; w2 DEC bits 0
-// to 3 of dp in 3:0, mem_address in 25:4; w3 the signature after the
-// microcycle. Word i of the memory TRACE is word i mod 4 of entry
+// to 3 of dp in 3:0, mem_address in 25:4, e603 bits 1 to 4 in 29:26; w3 the
+// signature after the microcycle. Word i of the memory TRACE is word i mod 4 of entry
 // (ptr + i / 4) mod 1024, so entry 0 is the oldest.
 module ks10_sig
   import ks10_sig_pkg::*;
@@ -42,7 +42,7 @@ module ks10_sig
     input  logic [35:0] ram_word,
     input  logic [7:0]  csl,
     input  logic [27:0] latches,
-    input  logic        e603_0,
+    input  logic [4:0]  e603,
     output logic [31:0] signature = '0,
     input  logic [11:0] trace_addr,
     output logic [31:0] trace_rdata
@@ -54,11 +54,11 @@ module ks10_sig
   logic [31:0] next;
   assign next = ks10_sig_next(signature, ks10_sig_pack(
       upc, sp, q, dp, sc, fe, ir, xr, blocks, vma, vma_flags, cycle, mb, flags, apr_enables,
-      apr_flags, pi, writes, ram_address, mem_address, ram_word, csl, latches, e603_0));
+      apr_flags, pi, writes, ram_address, mem_address, ram_word, csl, latches, e603));
 
   logic [127:0] entry;
-  assign entry = {next, 6'd0, mem_address, dp[35:32], dp[31:0],
-                  3'd0, e603_0, csl, writes, sp, upc};
+  assign entry = {next, 2'd0, e603[4:1], mem_address, dp[35:32], dp[31:0],
+                  3'd0, e603[0], csl, writes, sp, upc};
 
   always_ff @(posedge clk) begin
     ce_q <= ce;

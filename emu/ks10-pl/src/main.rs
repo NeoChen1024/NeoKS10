@@ -134,7 +134,7 @@ fn info<R: Regs>(
 ) -> Result<bool, String> {
     let i = core.info()?;
     let st = core.status();
-    let (mc, tk, ins) = core.counts();
+    let (mc, ins) = core.counts();
     let _ = writeln!(
         out,
         "ID {:08x} VERSION {} BUILD {:08x} CAPS {:08x} (CYCLE_CLOCKS {}) FILL {:o} MEM_WORDS {:o}",
@@ -148,7 +148,7 @@ fn info<R: Regs>(
     );
     let _ = writeln!(
         out,
-        "STATUS: RUNNING {} FRESH {} HALT_LOOP {} CAUSE {} ({}); MICROCYCLES {mc} TICKS {tk} INSTRUCTIONS {ins} SIGNATURE {:08x}",
+        "STATUS: RUNNING {} FRESH {} HALT_LOOP {} CAUSE {} ({}); MICROCYCLES {mc} INSTRUCTIONS {ins} SIGNATURE {:08x}",
         u8::from(st.running),
         u8::from(st.fresh),
         u8::from(st.halt_loop),

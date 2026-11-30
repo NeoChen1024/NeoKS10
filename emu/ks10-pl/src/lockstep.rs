@@ -6,11 +6,12 @@ use ks10_core_uop::ucycle::UCycle;
 
 /// The compared fields of a record, with their names. The fields of the
 /// log of the bus and the devices are not here: [`in_scope`] requires them
-/// to be 0 in the model. E603 is apart ([`e603_mask`]).
+/// to be 0 in the model. The ticks are not here: the core does not count
+/// them (docs/pl-core.md, decision 38). E603 has its bits 0 to 4; bits 9 to
+/// 12 of the record of the model are always 1 (decision 30).
 pub fn fields(u: &UCycle) -> Vec<(String, u64)> {
     let mut v = vec![
         ("cycles".to_string(), u.cycles),
-        ("ticks".to_string(), u.ticks),
         ("instructions".to_string(), u.instructions),
         ("upc".to_string(), u.upc.into()),
         ("sp".to_string(), u.sp.into()),
@@ -41,14 +42,9 @@ pub fn fields(u: &UCycle) -> Vec<(String, u64)> {
         ("ram_word".to_string(), u.ram_word.get()),
         ("csl".to_string(), u.csl.into()),
         ("latches".to_string(), u.latches.into()),
+        ("e603".to_string(), (u.e603 & 0o37).into()),
     ]);
     v
-}
-
-/// The bits of E603 that the model defines: bit 0 always, bits 1 to 4 where
-/// bits 9 to 12 of the model record are 1.
-pub fn e603_mask(model: &UCycle) -> u32 {
-    1 | ((model.e603 >> 8) & 0o36)
 }
 
 /// A difference: the field, the value of the model and of the core.
@@ -69,15 +65,6 @@ pub fn compare(model: &UCycle, core: &UCycle) -> Result<(), Difference> {
                 core: c,
             });
         }
-    }
-    let mask = e603_mask(model);
-    let (m, c) = (model.e603 & mask, core.e603 & mask);
-    if m != c {
-        return Err(Difference {
-            field: "e603".into(),
-            model: m.into(),
-            core: c.into(),
-        });
     }
     Ok(())
 }
@@ -102,7 +89,6 @@ pub fn record_text(u: &UCycle) -> String {
     for (name, v) in fields(u) {
         s += &format!(" {name}={v:o}");
     }
-    s += &format!(" e603={:o}", u.e603);
     s
 }
 
@@ -122,13 +108,19 @@ mod tests {
         let mut b = a;
         b.mb = W36::wrap(0o7);
         assert_eq!(compare(&a, &b).unwrap_err().field, "mb");
-        // E603 bit 1 counts only where the model defines it.
-        let mut b = a;
-        b.e603 = 0b10;
-        assert!(compare(&a, &b).is_ok());
+        // Each of E603 bits 0 to 4 counts; bits 9 to 12 of the model do not.
+        for bit in 0..5 {
+            let mut b = a;
+            b.e603 = 1 << bit;
+            assert_eq!(compare(&a, &b).unwrap_err().field, "e603");
+        }
         let mut m = a;
-        m.e603 = 1 << 9;
-        assert_eq!(compare(&m, &b).unwrap_err().field, "e603");
+        m.e603 = 0o36 << 8;
+        assert!(compare(&m, &a).is_ok());
+        // The ticks do not count.
+        let mut b = a;
+        b.ticks = 7;
+        assert!(compare(&a, &b).is_ok());
     }
 
     // The model has an I/O bus state; the core of R1 has none (0).

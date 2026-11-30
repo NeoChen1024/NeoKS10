@@ -150,14 +150,14 @@ Test design for the memory path between the PL and the PS DDR (docs/mem-path-exp
 
 ## Block `ks10`
 
-The first processor core in the PL: the KS10 data path with the ITS microcode (docs/pl-core.md). Version 2: the R1 core of step R1c, with the guest memory in block RAM (docs/pl-core.md, "Step R1c"). The registers of the later steps are in docs/pl-core.md, "Registers".
+The first processor core in the PL: the KS10 data path with the ITS microcode (docs/pl-core.md). Version 3: the core of step R2a, with the guest memory in block RAM (docs/pl-core.md, "Step R1c"). The core does not count the ticks (decision 38). The later steps of R2 extend version 3. The registers of the later steps are in docs/pl-core.md, "Registers".
 
-- ID: 0x4B533130. Version: 2.
+- ID: 0x4B533130. Version: 3.
 - Window: 0x100000 bytes.
 
 **Words of 36 bits.** A guest word takes two registers or two memory words. The register _LO (or the word 2n) has DEC bits 4 to 35 in bits 31:0; the register _HI (or the word 2n + 1) has DEC bits 0 to 3 in bits 3:0. A value of 40 bits (ALU_REGS) has bits 39:32 in bits 7:0 of the second word. For a write, the first word goes to a staging register, and the write of the second word stores the value. The registers of the state have no latch: the PS reads them only while STATUS.RUNNING is 0.
 
-**Values of 64 bits.** A 64-bit value (MICROCYCLES, TICKS, INSTRUCTIONS, RUN_CLOCKS) takes two registers: _LO with bits 31:0, _HI with bits 63:32. A read of _LO latches _HI into a hold register of that value, and a read of _HI gives the hold register. These values can be read while the core runs.
+**Values of 64 bits.** A 64-bit value (MICROCYCLES, INSTRUCTIONS, RUN_CLOCKS) takes two registers: _LO with bits 31:0, _HI with bits 63:32. A read of _LO latches _HI into a hold register of that value, and a read of _HI gives the hold register. These values can be read while the core runs.
 
 **Writes while the core runs.** A write of a register of the state, of a memory word, or of CTRL.RUN, STEP or TICK while STATUS.RUNNING is 1 or a microcycle is in progress is lost and sets STATUS.BAD_WRITE. An accepted RUN or STEP clears BAD_WRITE. CTRL.STOP and CTRL.HALT_NOW are always accepted. A read while the core runs gets an answer; the value of a register of the state or of a memory word is then not defined.
 
@@ -168,7 +168,7 @@ The first processor core in the PL: the KS10 data path with the ITS microcode (d
 | Offset | Name | Access | Reset | Description |
 |---|---|---|---|---|
 | 0x000 | ID | ro | 0x4B533130 | Constant. Identifies the design. Read it before any other register. |
-| 0x004 | VERSION | ro | 0x00000002 | Version of this register map. |
+| 0x004 | VERSION | ro | 0x00000003 | Version of this register map. |
 | 0x008 | BUILD | ro | 0x00000000 | The first 8 hexadecimal digits of the git commit of the build. |
 | 0x00C | CAPS | ro | 0x00000000 | What the design has. |
 | 0x010 | CTRL | wo | 0x00000000 | Commands. Write 1 to one bit. |
@@ -185,8 +185,6 @@ The first processor core in the PL: the KS10 data path with the ITS microcode (d
 | 0x070 | CSL | rw | 0x00000000 | The inputs of the console board to the processor (docs/pl-core.md, decision 10; ks10_ucycle.csl bits 0 to 6). |
 | 0x094 | MICROCYCLES_LO | ro | 0x00000000 | The microcycles from power on (ks10_ucycle.cycles), bits 31:0. |
 | 0x098 | MICROCYCLES_HI | ro | 0x00000000 | The microcycles, bits 63:32. |
-| 0x09C | TICKS_LO | ro | 0x00000000 | The ticks from power on (ks10_ucycle.ticks), bits 31:0. |
-| 0x0A0 | TICKS_HI | ro | 0x00000000 | The ticks, bits 63:32. |
 | 0x0A4 | RUN_CLOCKS_LO | ro | 0x00000000 | The clocks with STATUS.RUNNING 1 from power on, bits 31:0. |
 | 0x0A8 | RUN_CLOCKS_HI | ro | 0x00000000 | The clocks with RUNNING 1, bits 63:32. |
 | 0x100 | MEM_WORDS | ro | 0x00004000 | The words of the guest memory (GUEST). The core gets an answer without data for a larger address. |
@@ -215,7 +213,7 @@ The first processor core in the PL: the KS10 data path with the ITS microcode (d
 | 0x2000 | DROM | ro | | 1024 words of 32 bits. The dispatch ROM: word n in the words 2n (bits 31:0) and 2n + 1 (bits 35:32 in 3:0). |
 | 0x4000 | RAM_FILE | rw | | 2048 words of 32 bits. The RAM file: word n in the words 2n and 2n + 1 (note "Words of 36 bits"). |
 | 0x8000 | CRAM | rw | | 8192 words of 32 bits. The control RAM, in the 108-bit form of rtl/gen/ks10_cram.mem and ks10_uop_new_cram (bit 0 of MICRO in bit 107): microword n in the words 4n (bits 31:0), 4n + 1 (63:32), 4n + 2 (95:64) and 4n + 3 (bits 107:96 in 11:0). A write of 4n + 3 stores the microword with the bits that the RAM file carries (CRAM_CARRIED); the other bits read 0. |
-| 0x10000 | TRACE | ro | | 4096 words of 32 bits. The last 1024 microcycles, 4 words each, the oldest first (docs/pl-core.md, "Step R1c"). Word 0: upc in 11:0, sp in 15:12, writes in 19:16, csl in 27:20, e603 bit 0 in 28. Word 1: DEC bits 4 to 35 of dp. Word 2: DEC bits 0 to 3 of dp in 3:0, mem_address in 25:4. Word 3: SIGNATURE after the microcycle. The valid entries are the last min(MICROCYCLES, 1024). |
+| 0x10000 | TRACE | ro | | 4096 words of 32 bits. The last 1024 microcycles, 4 words each, the oldest first (docs/pl-core.md, "Step R1c"). Word 0: upc in 11:0, sp in 15:12, writes in 19:16, csl in 27:20, e603 bit 0 in 28. Word 1: DEC bits 4 to 35 of dp. Word 2: DEC bits 0 to 3 of dp in 3:0, mem_address in 25:4, e603 bits 1 to 4 in 29:26. Word 3: SIGNATURE after the microcycle. The valid entries are the last min(MICROCYCLES, 1024). |
 | 0x80000 | GUEST | rw | | 32768 words of 32 bits. The guest memory: word n in the words 2n and 2n + 1 (note "Words of 36 bits"), for n below MEM_WORDS. Its value after the configuration is FILL bits 37:2 in each word. |
 
 ### CAPS
@@ -265,8 +263,8 @@ The first processor core in the PL: the KS10 data path with the ITS microcode (d
 |---|---|---|---|
 | 0 | RUNNING | ro | 1: the core runs microcycles (CTRL.RUN or CTRL.STEP). |
 | 1 | HALT_LOOP | ro | HALT LOOP of the console (ks10_ucycle.csl bit 7): the microcode is in the halt loop. |
-| 2 | QUEUE_EMPTY | ro | 1: no write of the core to the guest memory waits. Always 1 in version 2. |
-| 3 | BUS_ERROR | ro | An error of the memory bridge. Always 0 in version 2. |
+| 2 | QUEUE_EMPTY | ro | 1: no write of the core to the guest memory waits. Always 1 in version 3. |
+| 3 | BUS_ERROR | ro | An error of the memory bridge. Always 0 in version 3. |
 | 4 | BAD_WRITE | ro | A write was lost because the core ran (note "Writes while the core runs"). An accepted RUN or STEP clears it. |
 | 5 | FRESH | ro | 1 from the configuration of the PL until the first microcycle or the first accepted write of the state. A PL reset does not set it. |
 | 6 | NXM | ro | A microcycle of the last run asked the guest memory for a word at 2000000 (octal) or above. |

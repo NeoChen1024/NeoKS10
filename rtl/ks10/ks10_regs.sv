@@ -1,6 +1,6 @@
 /* verilator lint_off PROCASSINIT */  // the power-on state is the initial values (ks10_core.sv)
 // The register block of the first core on M_AXI_GP0 (docs/pl-core.md, step
-// R1c): block ks10, version 2, of spec/regmap.toml. One clock (FCLK0).
+// R1c): block ks10, version 3, of spec/regmap.toml. One clock (FCLK0).
 //
 // The AXI3 slave answers each request (docs/pl-interface.md of the board
 // repository, rule 3). It takes one request at a time: in the idle state it
@@ -86,7 +86,6 @@ module ks10_regs #(
     input  logic         nicond,
     // The state of the core after the last microcycle (ks10_core, o_*).
     input  logic [63:0]  cycles,
-    input  logic [63:0]  ticks,
     input  logic [63:0]  instructions,
     input  logic [11:0]  upc,
     input  logic [3:0]   sp,
@@ -185,7 +184,7 @@ module ks10_regs #(
     wire [31:0] bmask = {{8{wstrb[3]}}, {8{wstrb[2]}}, {8{wstrb[1]}}, {8{wstrb[0]}}};
 
     // The 64-bit values: a read of _LO latches _HI.
-    logic [31:0] hold_cycles = '0, hold_ticks = '0, hold_inst = '0, hold_clocks = '0;
+    logic [31:0] hold_cycles = '0, hold_inst = '0, hold_clocks = '0;
     logic [63:0] run_clocks = '0;
     logic [31:0] rmux = '0;
     logic        lo64;
@@ -194,7 +193,6 @@ module ks10_regs #(
         lo64 = 1'b1;
         case (32'(ra))
             MICROCYCLES_LO_OFFSET:  v64 = cycles;
-            TICKS_LO_OFFSET:        v64 = ticks;
             INSTRUCTIONS_LO_OFFSET: v64 = instructions;
             RUN_CLOCKS_LO_OFFSET:   v64 = run_clocks;
             default: begin
@@ -226,7 +224,6 @@ module ks10_regs #(
                         rdata <= v64[31:0];
                         case (32'(ra))
                             MICROCYCLES_LO_OFFSET:  hold_cycles <= v64[63:32];
-                            TICKS_LO_OFFSET:        hold_ticks <= v64[63:32];
                             INSTRUCTIONS_LO_OFFSET: hold_inst <= v64[63:32];
                             default:                hold_clocks <= v64[63:32];
                         endcase
@@ -330,7 +327,6 @@ module ks10_regs #(
             INSTRUCTIONS_HI_OFFSET: reg_read = hold_inst;
             CSL_OFFSET:             reg_read = {25'd0, csl[6:0]};
             MICROCYCLES_HI_OFFSET:  reg_read = hold_cycles;
-            TICKS_HI_OFFSET:        reg_read = hold_ticks;
             RUN_CLOCKS_HI_OFFSET:   reg_read = hold_clocks;
             MEM_WORDS_OFFSET:       reg_read = MEM_WORDS_RESET;
             S_UPC_OFFSET:           reg_read = {12'd0, sp, 4'd0, upc};

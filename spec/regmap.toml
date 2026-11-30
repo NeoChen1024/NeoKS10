@@ -681,11 +681,13 @@ description = "Histogram of WR_RESP."
 name = "ks10"
 description = """
 The first processor core in the PL: the KS10 data path with the ITS \
-microcode (docs/pl-core.md). Version 2: the R1 core of step R1c, with \
-the guest memory in block RAM (docs/pl-core.md, "Step R1c"). The \
-registers of the later steps are in docs/pl-core.md, "Registers"."""
+microcode (docs/pl-core.md). Version 3: the core of step R2a, with \
+the guest memory in block RAM (docs/pl-core.md, "Step R1c"). The core \
+does not count the ticks (decision 38). The later steps of R2 extend \
+version 3. The registers of the later steps are in docs/pl-core.md, \
+"Registers"."""
 id = 0x4B53_3130       # "KS10"
-version = 2
+version = 3
 window_bytes = 0x10_0000
 
 [[block.note]]
@@ -702,7 +704,7 @@ reads them only while STATUS.RUNNING is 0."""
 [[block.note]]
 title = "Values of 64 bits"
 text = """
-A 64-bit value (MICROCYCLES, TICKS, INSTRUCTIONS, RUN_CLOCKS) takes two \
+A 64-bit value (MICROCYCLES, INSTRUCTIONS, RUN_CLOCKS) takes two \
 registers: _LO with bits 31:0, _HI with bits 63:32. A read of _LO \
 latches _HI into a hold register of that value, and a read of _HI gives \
 the hold register. These values can be read while the core runs."""
@@ -744,7 +746,7 @@ description = "Constant. Identifies the design. Read it before any other registe
 name = "VERSION"
 offset = 0x004
 access = "ro"
-reset = 2
+reset = 3
 description = "Version of this register map."
 
 [[block.register]]
@@ -940,13 +942,13 @@ description = "HALT LOOP of the console (ks10_ucycle.csl bit 7): the microcode i
 name = "QUEUE_EMPTY"
 lsb = 2
 width = 1
-description = "1: no write of the core to the guest memory waits. Always 1 in version 2."
+description = "1: no write of the core to the guest memory waits. Always 1 in version 3."
 
 [[block.register.field]]
 name = "BUS_ERROR"
 lsb = 3
 width = 1
-description = "An error of the memory bridge. Always 0 in version 2."
+description = "An error of the memory bridge. Always 0 in version 3."
 
 [[block.register.field]]
 name = "BAD_WRITE"
@@ -1059,20 +1061,6 @@ offset = 0x098
 access = "ro"
 reset = 0
 description = "The microcycles, bits 63:32."
-
-[[block.register]]
-name = "TICKS_LO"
-offset = 0x09C
-access = "ro"
-reset = 0
-description = "The ticks from power on (ks10_ucycle.ticks), bits 31:0."
-
-[[block.register]]
-name = "TICKS_HI"
-offset = 0x0A0
-access = "ro"
-reset = 0
-description = "The ticks, bits 63:32."
 
 [[block.register]]
 name = "RUN_CLOCKS_LO"
@@ -1375,7 +1363,7 @@ offset = 0x10000
 depth = 4096
 width = 32
 access = "ro"
-description = "The last 1024 microcycles, 4 words each, the oldest first (docs/pl-core.md, \"Step R1c\"). Word 0: upc in 11:0, sp in 15:12, writes in 19:16, csl in 27:20, e603 bit 0 in 28. Word 1: DEC bits 4 to 35 of dp. Word 2: DEC bits 0 to 3 of dp in 3:0, mem_address in 25:4. Word 3: SIGNATURE after the microcycle. The valid entries are the last min(MICROCYCLES, 1024)."
+description = "The last 1024 microcycles, 4 words each, the oldest first (docs/pl-core.md, \"Step R1c\"). Word 0: upc in 11:0, sp in 15:12, writes in 19:16, csl in 27:20, e603 bit 0 in 28. Word 1: DEC bits 4 to 35 of dp. Word 2: DEC bits 0 to 3 of dp in 3:0, mem_address in 25:4, e603 bits 1 to 4 in 29:26. Word 3: SIGNATURE after the microcycle. The valid entries are the last min(MICROCYCLES, 1024)."
 
 [[block.memory]]
 name = "GUEST"

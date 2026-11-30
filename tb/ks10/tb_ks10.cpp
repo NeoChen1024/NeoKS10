@@ -37,11 +37,13 @@
 //
 // With --fuzz, each run fills the control RAM of both sides with random
 // microwords from the seed of the run (random_cram), and runs both from
-// power on for at most --limit microcycles. A stop of the model or the end
-// of the scope ends a fuzz run: the summary counts these ends by kind, and
-// they are not failures. A difference is a failure. The result is the
-// number of microcycles compared; with --min-cycles it must reach a
-// minimum.
+// power on for at most --limit microcycles. The runs of odd seeds first set
+// the console inputs TRAP EN and 1 MSEC EN on both sides, and give both a
+// tick of the 1 ms timer before 1 in 16 microcycles (decision 32 of
+// docs/pl-core.md). A stop of the model or the end of the scope ends a
+// fuzz run: the summary counts these ends by kind, and they are not
+// failures. A difference is a failure. The result is the number of
+// microcycles compared; with --min-cycles it must reach a minimum.
 //
 // Usage: tb_ks10 --cases FILE [--seed N] [--quick] [--case TEXT] [--max-wait N]
 //                [--coverage CRAM] [--expect-scope MASK] [--load-cram CRAM]
@@ -135,22 +137,15 @@ u128 set_field(u128 w, int first, int last, uint64_t v) {
 #define FIELD(name) KS10_U_##name##_FIRST, KS10_U_##name##_LAST
 
 // The long form of decision 26 of docs/pl-core.md, from the fields of the
-// word, as the testbench reads the rule there: the D input takes DP before
-// the clock (DBUS 1, or DBUS 3 with DBM 0 to 4), or the RAMADR 7 address
-// takes DBM 0 to 4 and the DBus may take the RAM file (DBUS 2 or 3) for
-// the D input, a RAM file write (FMWRITE, MEM, SPEC/MEM WAIT, SPEC/MEM CLR),
-// IR or XR (SPEC/LOAD IR, SPEC/XR LOAD). Such a word takes 2 * CYCLE_CLOCKS
-// clocks.
+// word, as the testbench reads the rule there: a source of the 2901
+// function uses D, and the D input takes DP before the clock (DBUS 1, or
+// DBUS 3 with DBM 0 to 4). Such a word takes 2 * CYCLE_CLOCKS clocks.
+// Decision 31 removed the second case of the rule (the RAMADR 7 address).
 bool long_form(u128 w) {
     uint64_t lsrc = get_field(w, FIELD(LSRC)), rsrc = get_field(w, FIELD(RSRC));
     uint64_t dbus = get_field(w, FIELD(DBUS)), dbm = get_field(w, FIELD(DBM));
-    uint64_t spec = get_field(w, FIELD(SPEC)), en = spec >> 3, low = spec & 7;
     bool d_used = lsrc >= 5 || rsrc >= 5;
-    bool dbm_dp = dbm <= 4;
-    bool used = d_used || get_field(w, FIELD(FMWRITE)) || get_field(w, FIELD(MEM)) ||
-                ((en & 3) && low == 7) || ((en & 6) && low == 1);
-    return (d_used && (dbus == 1 || (dbus == 3 && dbm_dp))) ||
-           (get_field(w, FIELD(RAMADR)) == 7 && dbm_dp && dbus >= 2 && used);
+    return d_used && (dbus == 1 || (dbus == 3 && dbm <= 4));
 }
 
 // The microcycles of the long form that the runs compared.
@@ -200,20 +195,18 @@ struct Rng {
 // ("not modelled") and the core stays longer in the scope of R1. The
 // values that the model does not handle come from emu/ks10-core-uop,
 // machine.rs: SPEC code 2 of groups 40 and 20 (`check_spec`), RAMADR 3 and
-// 5 and the ACALU functions other than 25 and 62 (`ram_address`), DISP
-// input 3 of group 10 and DISP/MUL without J bit 10 (`next_address`),
-// CALL with RETURN, MULTI SHIFT with MEM, FMWRITE or a SPEC group
-// (`step_cycle`). Most words that need DP before the clock get sources
-// without D, because the model stops if DP depends on D there
-// (`Machine::dbus`, `Machine::dbm`, `Machine::scad`). The others are less
-// frequent: they end the scope of R1 (APR EN with PAGE EN, DP FUNC with an
-// I/O flag, EXT ADR, APR FLAGS with the doorbell) or stop the model soon
-// (DISP/MUL while E603 QR 37 is not defined). A MULTI SHIFT word counts FE
-// up, so that its loop ends. The word at 3777, where a page fail goes,
-// completes no memory cycle. Word 0, the first after
-// power on, has no DIVIDE and no MULTI PREC: E603 is not defined then. The
-// bias only selects the inputs; it is not a part of the comparison.
-u128 random_word(Rng& r, bool first, bool page_fail_entry) {
+// 5 (`ram_address`), DISP input 3 of group 10 and DISP/MUL without J bit
+// 10 (`next_address`), CALL with RETURN, MULTI SHIFT with MEM, FMWRITE or a
+// SPEC group (`step_cycle`). The others are less frequent: they end the
+// scope of R1 (APR EN with PAGE EN, DP FUNC with an I/O flag, EXT ADR, APR
+// FLAGS with the doorbell). A MULTI SHIFT word counts FE up, so that its
+// loop ends. The word at 3777, where a page fail goes, completes no memory
+// cycle. The sources of the 2901 function, ACALU, DIVIDE and MULTI PREC
+// keep their random values: DP before the clock is Y with D = 0 in each
+// word, the lines of E603 are always defined (decision 30 of
+// docs/pl-core.md), and RAMADR 1 is always AC + ACN (decision 40). The bias
+// only selects the inputs; it is not a part of the comparison.
+u128 random_word(Rng& r, bool page_fail_entry) {
     auto bit = [&](uint32_t one_in) { return r.below(one_in) == 0; };
     u128 w = (u128(r.next()) << 64 | r.next()) & ((u128(1) << 108) - 1);
     static const uint64_t ramadr[] = {0, 1, 2, 4, 6, 7};
@@ -228,7 +221,6 @@ u128 random_word(Rng& r, bool first, bool page_fail_entry) {
     // DISP and SKIP: half of the words enable no group (70).
     uint64_t disp = bit(2) ? 070 : r.below(64);
     if (!(disp & 010) && (disp & 7) == 3) disp |= 010;
-    if (!(disp & 010) && (disp & 7) == 2 && (first || !bit(4))) disp |= 010;
     uint64_t j = get_field(w, FIELD(J));
     if (!(disp & 010) && (disp & 7) == 2) j |= 2;  // DISP/MUL: J bit 10
     w = set_field(w, FIELD(J), j);
@@ -247,22 +239,8 @@ u128 random_word(Rng& r, bool first, bool page_fail_entry) {
         w = set_field(w, FIELD(DP_FUNC), bit(8));
         w = set_field(w, FIELD(EXT_ADR), bit(8));
     }
-    w = set_field(w, FIELD(DIVIDE), !first && bit(8));
-    w = set_field(w, FIELD(MULTI_PREC), !first && bit(8));
-    // DP before the clock: needed by DBUS 1 (DP), by DBM 1 to 4 (DP 35, DP
-    // 09-17, DP), and by DBM 0 if SCAD takes DP (SCADA 2 to 7 or SCADB 1 to
-    // 3), where the model takes DBM: DBUS 3, RAMADR 7, SPEC/FLAGS. EXP TEST
-    // takes SCAD of it.
-    uint64_t dbus = get_field(w, FIELD(DBUS)), dbm = get_field(w, FIELD(DBM));
-    bool scad_dp = get_field(w, FIELD(SCADA)) >= 2 || get_field(w, FIELD(SCADB)) != 0;
-    bool dbm_dp = (dbm >= 1 && dbm <= 4) || (dbm == 0 && scad_dp);
-    bool flags = (en & 4) && low == 6, exp_test = (en & 4) && low == 5;
-    bool needs_dp = dbus == 1 || ((dbus == 3 || ra == 7 || flags) && dbm_dp) || (exp_test && scad_dp);
-    bool uses_d = get_field(w, FIELD(LSRC)) >= 5 || get_field(w, FIELD(RSRC)) >= 5;
-    if (needs_dp && uses_d && get_field(w, FIELD(DEST)) != 0 && !bit(64)) {
-        w = set_field(w, FIELD(LSRC), r.below(5));
-        w = set_field(w, FIELD(RSRC), r.below(5));
-    }
+    w = set_field(w, FIELD(DIVIDE), bit(8));
+    w = set_field(w, FIELD(MULTI_PREC), bit(8));
     bool multi_shift = bit(16);
     w = set_field(w, FIELD(MULTI_SHIFT), multi_shift);
     if (multi_shift) {
@@ -277,8 +255,6 @@ u128 random_word(Rng& r, bool first, bool page_fail_entry) {
         w = set_field(w, FIELD(SCADB), 0);
         w = set_field(w, FIELD(S_NUM), 1 + r.below(7));
     }
-    // ACALU is in the bits of #: after the other fields there.
-    if (ra == 1) w = set_field(w, FIELD(ACALU), bit(2) ? 025 : 062);
     return w;
 }
 
@@ -286,7 +262,7 @@ Cram random_cram(uint64_t seed) {
     Rng r(seed);
     Cram c;
     for (int a = 0; a < KS10_CRAM_WORDS; a++) {
-        u128 w = random_word(r, a == 0, a == 03777);
+        u128 w = random_word(r, a == 03777);
         c.push_back(uint64_t(w >> 64));
         c.push_back(uint64_t(w));
     }
@@ -571,7 +547,6 @@ struct Run {
         Vks10_core& c = *core;
         char f[32];
         if (differ("cycles", u.cycles, c.o_cycles, u)) return false;
-        if (differ("ticks", u.ticks, c.o_ticks, u)) return false;
         if (differ("instructions", u.instructions, c.o_instructions, u)) return false;
         if (differ("upc", u.upc, c.o_upc, u)) return false;
         if (differ("sp", u.sp, c.o_sp, u)) return false;
@@ -626,9 +601,9 @@ struct Run {
         if (differ("ram_word", u.ram_word, c.o_ram_word, u)) return false;
         if (differ("csl", u.csl, c.o_csl, u)) return false;
         if (differ("latches", u.latches, c.o_latches, u)) return false;
-        // E603: bit 0 always, bits 1 to 4 where the model defines them.
-        uint64_t defined = 1 | ((u.e603 >> 8) & 036);
-        if (differ("e603", u.e603 & defined, c.o_e603 & defined, u)) return false;
+        // E603: bits 0 to 4. Each line is defined (decision 30 of
+        // docs/pl-core.md); bits 9 to 12 of the record are always 1.
+        if (differ("e603", u.e603 & 037, c.o_e603, u)) return false;
         return true;
     }
 
@@ -835,14 +810,34 @@ struct Run {
             if (on) cov.combinations[n]++;
     }
 
-    // A run of --fuzz from power on: Limit if all microcycles to the limit
-    // are equal.
-    End fuzz(uint64_t limit) {
+    // A run of --fuzz or --directed from power on: Limit if all
+    // microcycles to the limit are equal. `csl` sets the console inputs of
+    // both sides before the first microcycle (bits 0 to 6 of
+    // ks10_ucycle.csl). Before microcycle k (from 0), both sides get a tick
+    // of the 1 ms timer if `tick(k)` is true.
+    template <typename T>
+    End fuzz(uint64_t limit, uint64_t csl, T tick) {
         ks10_ucycle u;
         std::memset(&u, 0, sizeof u);
+        Vks10_core& c = *core;
+        if (csl) {
+            if (ks10_uop_set_console(m, csl) != KS10_OK) return bad("set_console");
+            port([&](bool on) {
+                c.csl_we = on;
+                c.csl_wdata = uint32_t(csl);
+            });
+        }
         for (uint64_t k = 0; k < limit; k++) {
+            if (tick(k)) {
+                if (ks10_uop_millisecond(m) != KS10_OK) return bad("millisecond");
+                port([&](bool on) { c.tick = on; });
+            }
             End e = step(u);
             if (e != End::Pass) return e;
+            if (words) {
+                if (u.latches & 010) cov.combinations["TRAP CYCLE 1 after the microcycle"]++;
+                if ((u.latches & 6) == 2) cov.combinations["the 1 ms flag 1 and its copy 0"]++;
+            }
         }
         kind = "the limit of microcycles";
         return End::Limit;
@@ -936,55 +931,50 @@ struct Directed {
     // 0: equal to the limit; else the run must end outside the scope of
     // R1 with one of these scope bits of the core.
     unsigned expect_scope = 0;
+    // The console inputs before the first microcycle (bits 0 to 6 of
+    // ks10_ucycle.csl), and the microcycle (from 0) before which both sides
+    // get a tick of the 1 ms timer; -1 for none.
+    uint64_t csl = 0;
+    int64_t tick_at = -1;
 };
 
 std::vector<Directed> directed_cases() {
     std::vector<Directed> v;
-    // The byte insertion of DBM inside the RAM file address of RAMADR 7,
-    // while DP depends on D: the model takes 0 for the bits of DP outside
-    // the byte (`Machine::dbm`, byte loop), here in the address. Word 0
-    // loads 2901 register 1 with 001000,,001000 (DBM #); word 1 writes all
-    // ones (DP of A XNOR B with A = B) at RAM file address 17 (RAMADR 7 with
-    // DBM #); word 2 reads the RAM file at the address of DBM 3 with SPEC 3:
-    // byte 3 of BYTES (DEC 14-20, all ones from S# 1777) gives address 17,
-    // and the other bits of the address are 0. Its function is D OR A
-    // (register 1), which passes the word through. A core that took DP 26
-    // of Y with D = 0 (bit 26 of register 1) would read address 1017.
-    v.push_back({"byte insertion in the RAMADR 7 address with DP of D",
-                 {{0, Uw(1).f(FIELD(AD), 037).f(FIELD(RSRC), 7).f(FIELD(DEST), 1).f(FIELD(B), 1)
-                          .f(FIELD(CLKL), 1).f(FIELD(CLKR), 1).f(FIELD(DBUS), 3).f(FIELD(DBM), 7)
-                          .f(FIELD(NUM), 0001000).w},
-                  {1, Uw(2).f(FIELD(AD), 071).f(FIELD(RSRC), 1).f(FIELD(A), 3).f(FIELD(B), 3)
-                          .f(FIELD(DEST), 3).f(FIELD(FMWRITE), 1).f(FIELD(RAMADR), 7)
-                          .f(FIELD(DBUS), 1).f(FIELD(DBM), 7).f(FIELD(NUM), 017).w},
-                  {2, Uw(3).f(FIELD(AD), 035).f(FIELD(RSRC), 5).f(FIELD(A), 1).f(FIELD(DEST), 3)
-                          .f(FIELD(RAMADR), 7).f(FIELD(DBUS), 2).f(FIELD(DBM), 3).f(FIELD(SPEC), 3)
-                          .f(FIELD(SCAD), 7).f(FIELD(SCADA), 1).f(FIELD(S_NUM), 01777).w},
-                  {3, Uw(3).f(FIELD(DEST), 3).w}}});
+    // Words that several cases use. `ones(r, j)` sets 2901 register r to all
+    // ones (A XNOR B with A = B); `num(r, n, j)` loads register r with n in
+    // both halves (D OR 0, D from DBM #); `stay(j)` changes no state that
+    // the cases look at (DEST 3, no load).
+    auto ones = [](uint64_t r, uint64_t j) {
+        return Uw(j).f(FIELD(AD), 071).f(FIELD(RSRC), 1).f(FIELD(A), r).f(FIELD(B), r)
+            .f(FIELD(DEST), 1).f(FIELD(CLKL), 1).f(FIELD(CLKR), 1).w;
+    };
+    auto num = [](uint64_t r, uint64_t n, uint64_t j) {
+        return Uw(j).f(FIELD(AD), 037).f(FIELD(RSRC), 7).f(FIELD(DEST), 1).f(FIELD(B), r)
+            .f(FIELD(CLKL), 1).f(FIELD(CLKR), 1).f(FIELD(DBUS), 3).f(FIELD(DBM), 7)
+            .f(FIELD(NUM), n).w;
+    };
+    auto stay = [](uint64_t j) { return Uw(j).f(FIELD(DEST), 3).w; };
+
     // The byte insertion of DBM while DP does not depend on D: the function
-    // is D OR A with A all ones in both halves (`Alu::early`), so the model
-    // keeps the bits of DP outside the byte. Word 0 sets 2901 register 2 to
-    // all ones (A XNOR A); word 1 takes DBM 3 with SPEC 3 and S# 0 (byte 3 is
-    // 0) and writes the DBus to AC 0 of block 0: 777777,,777777 without
-    // DEC 14-20.
+    // is D OR A with A all ones in both halves. DP before the clock is Y
+    // with D = 0 (`Alu::early`; decision 30 of docs/pl-core.md). Word 0 sets
+    // 2901 register 2 to all ones; word 1 takes DBM 3 with SPEC 3 and S# 0
+    // (byte 3 is 0) and writes the DBus to AC 0 of the block: 777777,,777777
+    // without DEC 14-20.
     v.push_back({"byte insertion with D OR all ones",
-                 {{0, Uw(1).f(FIELD(AD), 071).f(FIELD(RSRC), 1).f(FIELD(A), 2).f(FIELD(B), 2)
-                          .f(FIELD(DEST), 1).f(FIELD(CLKL), 1).f(FIELD(CLKR), 1).w},
+                 {{0, ones(2, 1)},
                   {1, Uw(2).f(FIELD(AD), 035).f(FIELD(RSRC), 5).f(FIELD(A), 2).f(FIELD(DEST), 3)
                           .f(FIELD(FMWRITE), 1).f(FIELD(RAMADR), 0).f(FIELD(DBUS), 3)
                           .f(FIELD(DBM), 3).f(FIELD(SPEC), 3).f(FIELD(SCAD), 7).f(FIELD(SCADA), 1)
                           .f(FIELD(S_NUM), 0).w},
-                  {2, Uw(2).f(FIELD(DEST), 3).w}}});
+                  {2, stay(2)}}});
 
-    // The other functions with the same F for each D (`Alu::early`): AND
-    // and NOT R AND S with S = 0 (source 7, D and 0) in the half that uses
-    // D. The other half takes no D and gives a value that is not 0, so the
-    // model keeps DP before the clock outside the byte. Word 0 sets 2901
-    // register 2 to all ones (A XNOR A), word 1 register 3 to 0 (A XOR A).
-    // Word 2 inserts byte 0 of BYTES (S# 0) and writes the DBus to an AC:
-    // the half without D is all ones there.
-    const u128 ones2 = Uw(1).f(FIELD(AD), 071).f(FIELD(RSRC), 1).f(FIELD(A), 2).f(FIELD(B), 2)
-                           .f(FIELD(DEST), 1).f(FIELD(CLKL), 1).f(FIELD(CLKR), 1).w;
+    // AND and NOT R AND S with S = 0 (source 7, D and 0) in the half that
+    // uses D. The other half takes no D and gives a value that is not 0.
+    // DP before the clock is Y with D = 0 in both halves. Word 0 sets 2901
+    // register 2 to all ones, word 1 register 3 to 0 (A XOR A). Word 2
+    // inserts byte 0 of BYTES (S# 0) and writes the DBus to an AC: the half
+    // without D is all ones there.
     const u128 zero3 = Uw(2).f(FIELD(AD), 061).f(FIELD(RSRC), 1).f(FIELD(A), 3).f(FIELD(B), 3)
                            .f(FIELD(DEST), 1).f(FIELD(CLKL), 1).f(FIELD(CLKR), 1).w;
     auto insert = [](uint64_t ad, uint64_t rsrc, uint64_t a, uint64_t b, uint64_t byte) {
@@ -993,53 +983,137 @@ std::vector<Directed> directed_cases() {
             .f(FIELD(DBM), 3).f(FIELD(SPEC), byte).f(FIELD(SCAD), 7).f(FIELD(SCADA), 1)
             .f(FIELD(S_NUM), 0).w;
     };
-    const u128 stay = Uw(3).f(FIELD(DEST), 3).w;
     v.push_back({"byte insertion with D AND 0 in the left half",
-                 {{0, ones2}, {1, zero3}, {2, insert(047, 1, 2, 2, 1)}, {3, stay}}});
+                 {{0, ones(2, 1)}, {1, zero3}, {2, insert(047, 1, 2, 2, 1)}, {3, stay(3)}}});
     v.push_back({"byte insertion with D AND 0 in the right half",
-                 {{0, ones2}, {1, zero3}, {2, insert(041, 7, 2, 2, 5)}, {3, stay}}});
+                 {{0, ones(2, 1)}, {1, zero3}, {2, insert(041, 7, 2, 2, 5)}, {3, stay(3)}}});
     v.push_back({"byte insertion with NOT D AND 0 in the left half",
-                 {{0, ones2}, {1, zero3}, {2, insert(057, 1, 3, 2, 1)}, {3, stay}}});
+                 {{0, ones(2, 1)}, {1, zero3}, {2, insert(057, 1, 3, 2, 1)}, {3, stay(3)}}});
     v.push_back({"byte insertion with NOT D AND 0 in the right half",
-                 {{0, ones2}, {1, zero3}, {2, insert(051, 7, 3, 2, 5)}, {3, stay}}});
+                 {{0, ones(2, 1)}, {1, zero3}, {2, insert(051, 7, 3, 2, 5)}, {3, stay(3)}}});
 
-    // The byte loop of the RAMADR 7 address with D OR A, where A is all ones
-    // in one half only: F depends on D in the other half, so the model takes
-    // 0 outside the byte in the address. Word 0 sets register 4 to all ones,
-    // word 1 clears one half of it (A XOR A with one CLK), word 2 writes all
-    // ones at RAM file address 17, and word 3 reads the RAM file at address
-    // 17 (byte 3 of BYTES), as in the first case. A core that took DP before
-    // the clock there would read address 177 (DEC 11-13 of the left half)
-    // or 1617 (DEC 26-28 of the right half).
+    // The byte insertion of DBM while DP depends on D (decision 30): the
+    // function is D OR A, and A is all ones in one half only, so F depends
+    // on D in the other half. This is a loop through D, DBM and the DBus
+    // that the hardware does not define. DP before the clock is Y with
+    // D = 0, register 4. Word 0 sets register 4 to all ones, and word 1
+    // clears one half of it (A XOR A with one CLK). Word 2 (long form)
+    // inserts byte 3 of BYTES (DEC 14-20, 0 from S# 0) and writes the DBus
+    // to an AC: register 4 without DEC 14-20. The core of step R1 took 0
+    // outside the byte there (the byte loop; `dp_ins`).
     for (int left_ones = 1; left_ones >= 0; left_ones--) {
-        v.push_back({left_ones ? "byte loop of the RAMADR 7 address, D OR A with A ones in the left half"
-                               : "byte loop of the RAMADR 7 address, D OR A with A ones in the right half",
-                     {{0, Uw(1).f(FIELD(AD), 071).f(FIELD(RSRC), 1).f(FIELD(A), 4).f(FIELD(B), 4)
-                              .f(FIELD(DEST), 1).f(FIELD(CLKL), 1).f(FIELD(CLKR), 1).w},
+        v.push_back({left_ones ? "byte insertion with D OR A, A ones in the left half"
+                               : "byte insertion with D OR A, A ones in the right half",
+                     {{0, ones(4, 1)},
                       {1, Uw(2).f(FIELD(AD), 061).f(FIELD(RSRC), 1).f(FIELD(A), 4).f(FIELD(B), 4)
                               .f(FIELD(DEST), 1).f(FIELD(CLKL), !left_ones).f(FIELD(CLKR), left_ones).w},
-                      {2, Uw(3).f(FIELD(AD), 071).f(FIELD(RSRC), 1).f(FIELD(A), 5).f(FIELD(B), 5)
-                              .f(FIELD(DEST), 3).f(FIELD(FMWRITE), 1).f(FIELD(RAMADR), 7)
-                              .f(FIELD(DBUS), 1).f(FIELD(DBM), 7).f(FIELD(NUM), 017).w},
-                      {3, Uw(4).f(FIELD(AD), 035).f(FIELD(RSRC), 5).f(FIELD(A), 4).f(FIELD(DEST), 3)
-                              .f(FIELD(RAMADR), 7).f(FIELD(DBUS), 2).f(FIELD(DBM), 3).f(FIELD(SPEC), 3)
-                              .f(FIELD(SCAD), 7).f(FIELD(SCADA), 1).f(FIELD(S_NUM), 01777).w},
-                      {4, Uw(4).f(FIELD(DEST), 3).w}}});
+                      {2, Uw(3).f(FIELD(AD), 035).f(FIELD(RSRC), 5).f(FIELD(A), 4).f(FIELD(DEST), 3)
+                              .f(FIELD(FMWRITE), 1).f(FIELD(RAMADR), 0).f(FIELD(DBUS), 3)
+                              .f(FIELD(DBM), 3).f(FIELD(SPEC), 3).f(FIELD(SCAD), 7)
+                              .f(FIELD(SCADA), 1).f(FIELD(S_NUM), 0).w},
+                      {3, stay(3)}}});
     }
 
-    // The long form (decision 26 of docs/pl-core.md): the D input and the
-    // RAMADR 7 read address take DP before the clock from its register.
-    // Word 0 loads 2901 register 1 with 000017,,000017 (DBM #). Word 1 (long)
-    // adds D and A with DEST/A, so DP before the clock is A (register 1)
-    // and the DBus is DP: register 2 gets twice register 1. Word 2 writes
-    // register 2 at RAM file address 17 (RAMADR 7 with DBM #). Word 3 (long)
-    // reads the RAM file at the address of DBM 4 (DP SWAP) with DEST/A and A
-    // register 1, address 17, and writes D OR A to register 4: 000037,,000037.
-    // The testbench checks the clocks of each microcycle (core_step).
-    v.push_back({"long form: D input from DP and RAMADR 7 with DP SWAP",
-                 {{0, Uw(1).f(FIELD(AD), 037).f(FIELD(RSRC), 7).f(FIELD(DEST), 1).f(FIELD(B), 1)
-                          .f(FIELD(CLKL), 1).f(FIELD(CLKR), 1).f(FIELD(DBUS), 3).f(FIELD(DBM), 7)
-                          .f(FIELD(NUM), 017).w},
+    // RAMADR 7 and SPEC/FLAGS take the number field for each value of DBM
+    // (decision 31). Word 0 writes all ones (DP of A XNOR B with A = B) at
+    // RAM file address 17 (RAMADR 7 with DBM #). Word 1 reads the RAM file
+    // at RAMADR 7 with DBM 6 (MB) and # 17, and loads register 5 with it
+    // (D OR 0): all ones. Word 2 has SPEC/FLAGS with DBM 6 and # SETOV: it
+    // sets OV and no other flag input. The core of step R1 took the address
+    // and the flag inputs from the DBM word, here MB: the fill.
+    v.push_back({"RAMADR 7 and SPEC/FLAGS with DBM 6 take the number field",
+                 {{0, Uw(1).f(FIELD(AD), 071).f(FIELD(RSRC), 1).f(FIELD(A), 3).f(FIELD(B), 3)
+                          .f(FIELD(DEST), 3).f(FIELD(FMWRITE), 1).f(FIELD(RAMADR), 7)
+                          .f(FIELD(DBUS), 1).f(FIELD(DBM), 7).f(FIELD(NUM), 017).w},
+                  {1, Uw(2).f(FIELD(AD), 037).f(FIELD(RSRC), 7).f(FIELD(DEST), 1).f(FIELD(B), 5)
+                          .f(FIELD(CLKL), 1).f(FIELD(CLKR), 1).f(FIELD(RAMADR), 7).f(FIELD(DBUS), 2)
+                          .f(FIELD(DBM), 6).f(FIELD(NUM), 017).w},
+                  {2, Uw(3).f(FIELD(DEST), 3).f(FIELD(SPEC), 046).f(FIELD(DBM), 6)
+                          .f(FIELD(SETOV), 1).w},
+                  {3, stay(3)}}});
+
+    // RAMADR 1 is AC + ACN for each ACALU (decision 40). Word 0 writes all
+    // ones at RAMADR 1 with ACALU 25 and ACN 3. With the fill a5a5a5a5a5,
+    // AC is 17, so the address is AC 2 of the block; the function of ACALU
+    // 25 would give AC 3.
+    v.push_back({"RAMADR 1 with ACALU 25 is AC + ACN",
+                 {{0, Uw(1).f(FIELD(AD), 071).f(FIELD(RSRC), 1).f(FIELD(A), 3).f(FIELD(B), 3)
+                          .f(FIELD(DEST), 3).f(FIELD(FMWRITE), 1).f(FIELD(RAMADR), 1)
+                          .f(FIELD(DBUS), 1).f(FIELD(ACALU), 025).f(FIELD(ACN), 3).w},
+                  {1, stay(1)}}});
+
+    // A VMA load takes USER as it is before the clock of the word (decision
+    // 32). Word 0 clears USER (SPEC/FLAGS, LD FLAGS with DP 0). Word 1 loads
+    // register 1 with DEC 5 in both halves. Word 2 loads VMA from DP
+    // (register 1; MEM with LDVMA, no cycle) and the flags (SPEC/FLAGS, LD
+    // FLAGS): USER goes to 1, and VMA USER takes the 0 before the clock. No
+    // supported microcode has such a word. The core of step R1 took the
+    // flags after the clock. VMA PHYSICAL keeps the fill a5a5a5a5a5 (PAGE
+    // EN, MEMORY CYCLE) away from the page table; in SPEC/FLAGS, this bit
+    // of # sets TRAP 1.
+    v.push_back({"VMA USER before the clock of SPEC/FLAGS",
+                 {{0, Uw(1).f(FIELD(AD), 061).f(FIELD(RSRC), 1).f(FIELD(A), 3).f(FIELD(B), 3)
+                          .f(FIELD(DEST), 3).f(FIELD(SPEC), 046).f(FIELD(LD_FLAGS), 1).w},
+                  {1, num(1, 0010000, 2)},
+                  {2, Uw(3).f(FIELD(AD), 034).f(FIELD(RSRC), 4).f(FIELD(A), 1).f(FIELD(DEST), 3)
+                          .f(FIELD(MEM), 1).f(FIELD(LDVMA), 1).f(FIELD(PHYSICAL), 1)
+                          .f(FIELD(SPEC), 046).f(FIELD(LD_FLAGS), 1).w},
+                  {3, stay(3)}}});
+
+    // SPEC/NICOND loads TRAP CYCLE from NICOND before the clock (decision
+    // 32). The console has TRAP EN. Word 0 clears the APR enables (SPEC/APR
+    // EN with DP 0), and word 1 sets TRAP 1 (SPEC/FLAGS with # TRAP1).
+    // Word 2 loads register 1 with DEC 4 in both halves: DEC 22 in the
+    // right half. Word 3 has SPEC 35, SPEC/APR EN and SPEC/NICOND together,
+    // with DP register 1: the APR enable TRAP EN goes to 1, and NICOND goes
+    // from 5 (no trap) to 3 (TRAP 1) at the clock. TRAP CYCLE takes 0, the
+    // NICOND before the clock. No supported microcode has SPEC 35.
+    v.push_back({"TRAP CYCLE from NICOND before the clock of SPEC 35",
+                 {{0, Uw(1).f(FIELD(AD), 061).f(FIELD(RSRC), 1).f(FIELD(A), 3).f(FIELD(B), 3)
+                          .f(FIELD(DEST), 3).f(FIELD(SPEC), 025).w},
+                  {1, Uw(2).f(FIELD(DEST), 3).f(FIELD(SPEC), 046).f(FIELD(TRAP1), 1).w},
+                  {2, num(1, 0020000, 3)},
+                  {3, Uw(4).f(FIELD(AD), 034).f(FIELD(RSRC), 4).f(FIELD(A), 1).f(FIELD(DEST), 3)
+                          .f(FIELD(SPEC), 035).w},
+                  {4, stay(4)}},
+                 0, 010});
+
+    // MULTI SHIFT with FE SIGN 0 holds PAGE WRITE EN and the write of the
+    // page table, as a page fail does (decision 32). Word 0 sets PAGE WRITE
+    // EN (SPEC/PAGE WRITE) and loads FE with 0 (SCAD of S# 0). Word 1 has
+    // MULTI SHIFT: the DPE/M clock is off, so no page write happens and
+    // PAGE WRITE EN stays 1. Word 2 writes the page table.
+    v.push_back({"MULTI SHIFT with FE SIGN 0 holds the page write",
+                 {{0, Uw(1).f(FIELD(DEST), 3).f(FIELD(SPEC), 014).f(FIELD(LOADFE), 1)
+                          .f(FIELD(SCAD), 7).f(FIELD(SCADA), 1).f(FIELD(S_NUM), 0).w},
+                  {1, Uw(2).f(FIELD(DEST), 3).f(FIELD(MULTI_SHIFT), 1).w},
+                  {2, stay(3)},
+                  {3, stay(3)}}});
+
+    // MULTI SHIFT with FE SIGN 0 holds the copy of the 1 ms flag (decision
+    // 32). The console has 1 MSEC EN. Word 0 clears the 1 ms flag (SPEC/CLR
+    // 1 MSEC) and loads FE with 0; after word 1 the copy is 0 too. A tick of
+    // the timer before microcycle 2 sets the flag. Word 2 has MULTI SHIFT:
+    // the copy stays 0. Word 3 copies the flag.
+    v.push_back({"MULTI SHIFT with FE SIGN 0 holds the copy of the 1 ms flag",
+                 {{0, Uw(1).f(FIELD(DEST), 3).f(FIELD(SPEC), 011).f(FIELD(LOADFE), 1)
+                          .f(FIELD(SCAD), 7).f(FIELD(SCADA), 1).f(FIELD(S_NUM), 0).w},
+                  {1, stay(2)},
+                  {2, Uw(3).f(FIELD(DEST), 3).f(FIELD(MULTI_SHIFT), 1).w},
+                  {3, stay(3)}},
+                 0, 020, 2});
+
+    // The long form (decision 26 of docs/pl-core.md): the D input takes DP
+    // before the clock from its register. Word 0 loads 2901 register 1 with
+    // 000017,,000017 (DBM #). Word 1 (long) adds D and A with DEST/A, so DP
+    // before the clock is A (register 1) and the DBus is DP: register 2 gets
+    // twice register 1. Word 2 writes register 2 at RAM file address 17
+    // (RAMADR 7 with DBM #). Word 3 reads the RAM file at RAMADR 7 with DBM
+    // 4 and # 17, so at address 17 (decision 31), with DEST/A and A
+    // register 1, and writes D OR A to register 4: 000037,,000037. The
+    // testbench checks the clocks of each microcycle (core_step).
+    v.push_back({"long form: D input from DP, and RAMADR 7 with DBM 4",
+                 {{0, num(1, 017, 1)},
                   {1, Uw(2).f(FIELD(AD), 005).f(FIELD(RSRC), 5).f(FIELD(DEST), 0).f(FIELD(A), 1)
                           .f(FIELD(B), 2).f(FIELD(CLKL), 1).f(FIELD(CLKR), 1).f(FIELD(DBUS), 1).w},
                   {2, Uw(3).f(FIELD(AD), 034).f(FIELD(RSRC), 4).f(FIELD(A), 2).f(FIELD(DEST), 3)
@@ -1047,8 +1121,8 @@ std::vector<Directed> directed_cases() {
                           .f(FIELD(DBM), 7).f(FIELD(NUM), 017).w},
                   {3, Uw(4).f(FIELD(AD), 035).f(FIELD(RSRC), 5).f(FIELD(DEST), 0).f(FIELD(A), 1)
                           .f(FIELD(B), 4).f(FIELD(CLKL), 1).f(FIELD(CLKR), 1).f(FIELD(RAMADR), 7)
-                          .f(FIELD(DBUS), 2).f(FIELD(DBM), 4).w},
-                  {4, Uw(4).f(FIELD(DEST), 3).w}}});
+                          .f(FIELD(DBUS), 2).f(FIELD(DBM), 4).f(FIELD(NUM), 017).w},
+                  {4, stay(4)}}});
 
     // PF DISP (DBM input 0) without PAGING OK: from power on, the fill 0
     // has PAGE EN 0 and the fill a5a5a5a5a5 VMA PHYSICAL 1. The DBus goes
@@ -1100,7 +1174,7 @@ int directed_main(uint64_t limit, uint32_t max_wait) {
         }
         Rng waits(1);
         Run r(none, waits, max_wait, d.name, cov, &c);
-        End e = r.fuzz(limit);
+        End e = r.fuzz(limit, d.csl, [&](uint64_t k) { return int64_t(k) == d.tick_at; });
         compared += r.compared;
         bool ok = d.expect_scope ? scope_end(e, r.scope_bits, r.model_scope, d.expect_scope)
                                  : e == End::Limit;
@@ -1141,12 +1215,17 @@ int fuzz_main(const std::vector<uint64_t>& seeds, uint64_t limit, uint64_t min_c
     static const CaseFile none;
     Coverage cov;
     std::map<std::string, uint64_t> ends;
-    uint64_t compared = 0, longest = 0, differed = 0;
+    uint64_t compared = 0, longest = 0, differed = 0, with_console = 0;
     for (uint64_t seed : seeds) {
         Cram c = random_cram(seed);
         Rng waits(seed ^ 0x5DEECE66Dull);
         Run r(none, waits, max_wait, "fuzz", cov, &c);
-        End e = r.fuzz(limit);
+        // Odd seeds: TRAP EN and 1 MSEC EN, and ticks of the 1 ms timer.
+        const bool console = seed & 1;
+        with_console += console;
+        Rng ticks(seed ^ 0x2545F4914F6CDD1Dull);
+        End e = r.fuzz(limit, console ? 030 : 0,
+                       [&](uint64_t) { return console && ticks.below(16) == 0; });
         compared += r.compared;
         if (r.compared > longest) longest = r.compared;
         if (e == End::Differ) {
@@ -1167,10 +1246,11 @@ int fuzz_main(const std::vector<uint64_t>& seeds, uint64_t limit, uint64_t min_c
         for (auto& [c, n] : cov.combinations)
             std::printf("fuzz coverage: %" PRIu64 " microcycles with %s\n", n, c.c_str());
     }
-    std::printf("tb_ks10 fuzz fill %" PRIo64 " CYCLE_CLOCKS %d: %zu runs, %" PRIu64
-                " differ; %" PRIu64 " microcycles compared (longest run %" PRIu64 "), %" PRIu64
-                " of the long form\n",
-                FILL, KS10_CYCLE_CLOCKS, seeds.size(), differed, compared, longest, g_long);
+    std::printf("tb_ks10 fuzz fill %" PRIo64 " CYCLE_CLOCKS %d: %zu runs (%" PRIu64
+                " with TRAP EN and 1 MSEC EN), %" PRIu64 " differ; %" PRIu64
+                " microcycles compared (longest run %" PRIu64 "), %" PRIu64 " of the long form\n",
+                FILL, KS10_CYCLE_CLOCKS, seeds.size(), with_console, differed, compared, longest,
+                g_long);
     if (compared < min_cycles) {
         std::printf("FAIL: %" PRIu64 " microcycles compared, fewer than --min-cycles %" PRIu64 "\n",
                     compared, min_cycles);

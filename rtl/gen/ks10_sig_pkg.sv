@@ -59,7 +59,7 @@ package ks10_sig_pkg;
       input logic [35:0] ram_word,
       input logic [7:0] csl,
       input logic [27:0] latches,
-      input logic [0:0] e603);
+      input logic [4:0] e603);
     logic [447:0] p;
     p = '0;
     p[11:0] = upc;
@@ -85,7 +85,7 @@ package ks10_sig_pkg;
     p[391:356] = ram_word;
     p[399:392] = csl;
     p[427:400] = latches;
-    p[428:428] = e603;
+    p[432:428] = e603;
     return p;
   endfunction
 

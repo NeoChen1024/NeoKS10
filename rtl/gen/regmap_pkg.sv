@@ -372,13 +372,13 @@ package memprobe_regmap_pkg;
   localparam [31:0] HIST_WR_RESP_WIDTH = 32'd32;
 endpackage : memprobe_regmap_pkg
 
-// The first processor core in the PL: the KS10 data path with the ITS microcode (docs/pl-core.md). Version 2: the R1 core of step R1c, with the guest memory in block RAM (docs/pl-core.md, "Step R1c"). The registers of the later steps are in docs/pl-core.md, "Registers".
+// The first processor core in the PL: the KS10 data path with the ITS microcode (docs/pl-core.md). Version 3: the core of step R2a, with the guest memory in block RAM (docs/pl-core.md, "Step R1c"). The core does not count the ticks (decision 38). The later steps of R2 extend version 3. The registers of the later steps are in docs/pl-core.md, "Registers".
 package ks10_regmap_pkg;
   localparam [31:0] WINDOW_BYTES = 32'h00100000;
   localparam [31:0] ID_VALUE = 32'h4B533130;
-  localparam [31:0] VERSION_VALUE = 32'h00000002;
+  localparam [31:0] VERSION_VALUE = 32'h00000003;
   // Words of 36 bits: A guest word takes two registers or two memory words. The register _LO (or the word 2n) has DEC bits 4 to 35 in bits 31:0; the register _HI (or the word 2n + 1) has DEC bits 0 to 3 in bits 3:0. A value of 40 bits (ALU_REGS) has bits 39:32 in bits 7:0 of the second word. For a write, the first word goes to a staging register, and the write of the second word stores the value. The registers of the state have no latch: the PS reads them only while STATUS.RUNNING is 0.
-  // Values of 64 bits: A 64-bit value (MICROCYCLES, TICKS, INSTRUCTIONS, RUN_CLOCKS) takes two registers: _LO with bits 31:0, _HI with bits 63:32. A read of _LO latches _HI into a hold register of that value, and a read of _HI gives the hold register. These values can be read while the core runs.
+  // Values of 64 bits: A 64-bit value (MICROCYCLES, INSTRUCTIONS, RUN_CLOCKS) takes two registers: _LO with bits 31:0, _HI with bits 63:32. A read of _LO latches _HI into a hold register of that value, and a read of _HI gives the hold register. These values can be read while the core runs.
   // Writes while the core runs: A write of a register of the state, of a memory word, or of CTRL.RUN, STEP or TICK while STATUS.RUNNING is 1 or a microcycle is in progress is lost and sets STATUS.BAD_WRITE. An accepted RUN or STEP clears BAD_WRITE. CTRL.STOP and CTRL.HALT_NOW are always accepted. A read while the core runs gets an answer; the value of a register of the state or of a memory word is then not defined.
   // Other offsets: An offset that this block does not name reads 0, and a write to it does nothing. The block answers each request (docs/pl-interface.md of the board repository, rule 3).
   // Field forms: The fields of the state registers (S_*) have the forms of the fields of ks10_ucycle in spec/capi.toml. Each description names the field of ks10_ucycle.
@@ -390,7 +390,7 @@ package ks10_regmap_pkg;
 
   // VERSION (ro): Version of this register map.
   localparam [31:0] VERSION_OFFSET = 32'h00000004;
-  localparam [31:0] VERSION_RESET = 32'h00000002;
+  localparam [31:0] VERSION_RESET = 32'h00000003;
   localparam [31:0] VERSION_MASK = 32'hFFFFFFFF;
 
   // BUILD (ro): The first 8 hexadecimal digits of the git commit of the build.
@@ -587,16 +587,6 @@ package ks10_regmap_pkg;
   localparam [31:0] MICROCYCLES_HI_RESET = 32'h00000000;
   localparam [31:0] MICROCYCLES_HI_MASK = 32'hFFFFFFFF;
 
-  // TICKS_LO (ro): The ticks from power on (ks10_ucycle.ticks), bits 31:0.
-  localparam [31:0] TICKS_LO_OFFSET = 32'h0000009C;
-  localparam [31:0] TICKS_LO_RESET = 32'h00000000;
-  localparam [31:0] TICKS_LO_MASK = 32'hFFFFFFFF;
-
-  // TICKS_HI (ro): The ticks, bits 63:32.
-  localparam [31:0] TICKS_HI_OFFSET = 32'h000000A0;
-  localparam [31:0] TICKS_HI_RESET = 32'h00000000;
-  localparam [31:0] TICKS_HI_MASK = 32'hFFFFFFFF;
-
   // RUN_CLOCKS_LO (ro): The clocks with STATUS.RUNNING 1 from power on, bits 31:0.
   localparam [31:0] RUN_CLOCKS_LO_OFFSET = 32'h000000A4;
   localparam [31:0] RUN_CLOCKS_LO_RESET = 32'h00000000;
@@ -782,7 +772,7 @@ package ks10_regmap_pkg;
   localparam [31:0] CRAM_DEPTH = 32'd8192;
   localparam [31:0] CRAM_WIDTH = 32'd32;
 
-  // TRACE (ro): The last 1024 microcycles, 4 words each, the oldest first (docs/pl-core.md, "Step R1c"). Word 0: upc in 11:0, sp in 15:12, writes in 19:16, csl in 27:20, e603 bit 0 in 28. Word 1: DEC bits 4 to 35 of dp. Word 2: DEC bits 0 to 3 of dp in 3:0, mem_address in 25:4. Word 3: SIGNATURE after the microcycle. The valid entries are the last min(MICROCYCLES, 1024).
+  // TRACE (ro): The last 1024 microcycles, 4 words each, the oldest first (docs/pl-core.md, "Step R1c"). Word 0: upc in 11:0, sp in 15:12, writes in 19:16, csl in 27:20, e603 bit 0 in 28. Word 1: DEC bits 4 to 35 of dp. Word 2: DEC bits 0 to 3 of dp in 3:0, mem_address in 25:4, e603 bits 1 to 4 in 29:26. Word 3: SIGNATURE after the microcycle. The valid entries are the last min(MICROCYCLES, 1024).
   localparam [31:0] TRACE_OFFSET = 32'h00010000;
   localparam [31:0] TRACE_DEPTH = 32'd4096;
   localparam [31:0] TRACE_WIDTH = 32'd32;

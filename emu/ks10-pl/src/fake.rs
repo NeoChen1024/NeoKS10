@@ -1,4 +1,4 @@
-//! A model of block `ks10` (spec/regmap.toml, version 2) over a second
+//! A model of block `ks10` (spec/regmap.toml, version 3) over a second
 //! microcode-level model, for the unit tests of the driver and for
 //! `ks10-pl dry-run`. It can flip one bit of one value at one microcycle,
 //! so that a test shows that the check finds each kind of difference.
@@ -50,7 +50,6 @@ pub struct Fault {
 /// The fields of the record that a fault can flip.
 pub const FIELDS: &[&str] = &[
     "cycles",
-    "ticks",
     "instructions",
     "upc",
     "sp",
@@ -83,7 +82,6 @@ fn flip(u: &mut UCycle, name: &str, bit: u32) {
     let b64 = 1u64 << bit;
     match name {
         "cycles" => u.cycles ^= b64,
-        "ticks" => u.ticks ^= b64,
         "instructions" => u.instructions ^= b64,
         "upc" => u.upc ^= b32,
         "sp" => u.sp ^= b32,
@@ -240,7 +238,7 @@ impl FakeKs10 {
         self.trace[self.ptr] = [
             r.upc | r.sp << 12 | r.writes << 16 | r.csl << 20 | (r.e603 & 1) << 28,
             r.dp.get() as u32,
-            (r.dp.get() >> 32) as u32 | r.mem_address << 4,
+            (r.dp.get() >> 32) as u32 | r.mem_address << 4 | (r.e603 >> 1 & 0o17) << 26,
             self.signature,
         ];
         self.ptr = (self.ptr + 1) % 1024;
@@ -387,8 +385,6 @@ impl FakeKs10 {
             o if o == rm::CSL.offset => r.csl & 0o177,
             o if o == rm::MICROCYCLES_LO.offset => lo64(r.cycles, &mut self.hold[0]),
             o if o == rm::MICROCYCLES_HI.offset => self.hold[0],
-            o if o == rm::TICKS_LO.offset => lo64(r.ticks, &mut self.hold[1]),
-            o if o == rm::TICKS_HI.offset => self.hold[1],
             o if o == rm::RUN_CLOCKS_LO.offset => lo64(self.run_clocks, &mut self.hold[3]),
             o if o == rm::RUN_CLOCKS_HI.offset => self.hold[3],
             o if o == rm::MEM_WORDS.offset => MEM_WORDS as u32,

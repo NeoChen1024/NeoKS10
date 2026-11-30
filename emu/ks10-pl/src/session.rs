@@ -288,7 +288,7 @@ impl<R: Regs> Pair<'_, R> {
     /// The console actions of a case (tb/ks10/tb_ks10.cpp, `single`), on
     /// both, in the same order.
     fn actions(&mut self, c: &Case) -> Step<()> {
-        let (cycles, _, _) = self.core.counts();
+        let (cycles, _) = self.core.counts();
         if cycles != self.last.cycles {
             return Err(End::Differ(format!(
                 "MICROCYCLES {cycles} before the case, the model {}",
@@ -406,12 +406,12 @@ impl<R: Regs> Pair<'_, R> {
                 cause_name(st.cause)
             )));
         }
-        let (cycles, ticks, instructions) = self.core.counts();
+        let (cycles, instructions) = self.core.counts();
         let s = self.core.signature();
-        if (cycles, ticks, instructions) != (u.cycles, u.ticks, u.instructions) {
+        if (cycles, instructions) != (u.cycles, u.instructions) {
             return Err(End::Differ(format!(
-                "counts at the halt: model MICROCYCLES {} TICKS {} INSTRUCTIONS {}, core {cycles} {ticks} {instructions}",
-                u.cycles, u.ticks, u.instructions
+                "counts at the halt: model MICROCYCLES {} INSTRUCTIONS {}, core {cycles} {instructions}",
+                u.cycles, u.instructions
             )));
         }
         if s != self.chain {
@@ -598,7 +598,7 @@ pub fn run<R: Regs>(
     let t0 = std::time::Instant::now();
     let info = core.info()?;
     let st = core.status();
-    let (cycles, _, _) = core.counts();
+    let (cycles, _) = core.counts();
     if !st.fresh || cycles != 0 {
         return Err(format!(
             "the core is not at its power on (FRESH {}, MICROCYCLES {cycles}): load the bitstream again",
@@ -737,11 +737,11 @@ pub fn run<R: Regs>(
             let _ = writeln!(out, "{line}");
             outcome.first_problem.get_or_insert(line);
         }
-        let (mc, tk, ins) = pair.core.counts();
+        let (mc, ins) = pair.core.counts();
         let clocks = pair.core.run_clocks() - start_clocks;
         let micro = pair.last.cycles - start_cycles;
         let mut line = format!(
-            "pass {}: {cases_run} cases, {compared} microcycles compared one by one; MICROCYCLES {mc} TICKS {tk} INSTRUCTIONS {ins}; RUN_CLOCKS of the pass {clocks}",
+            "pass {}: {cases_run} cases, {compared} microcycles compared one by one; MICROCYCLES {mc} INSTRUCTIONS {ins}; RUN_CLOCKS of the pass {clocks}",
             pass.name()
         );
         if pass == Pass::Fast && micro > 0 {
@@ -817,7 +817,7 @@ impl<R: Regs> Pair<'_, R> {
     fn case_fast_scope(&mut self, c: &Case) -> Step<u64> {
         self.actions(c)?;
         let st = self.core.run(CASE_LIMIT).map_err(End::Differ)?;
-        let (cycles, _, _) = self.core.counts();
+        let (cycles, _) = self.core.counts();
         if st.cause != rm::status::cause::SCOPE {
             return Err(End::Differ(format!(
                 "the core stops with {} at microcycle {cycles}, not SCOPE",
@@ -864,7 +864,7 @@ fn trace_entry(u: &UCycle, chain: u32) -> [u32; 4] {
     [
         u.upc | u.sp << 12 | u.writes << 16 | u.csl << 20 | (u.e603 & 1) << 28,
         u.dp.get() as u32,
-        (u.dp.get() >> 32) as u32 | u.mem_address << 4,
+        (u.dp.get() >> 32) as u32 | u.mem_address << 4 | (u.e603 >> 1 & 0o17) << 26,
         chain,
     ]
 }

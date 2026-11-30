@@ -45,10 +45,9 @@ module ks10_alu #(
     output logic [39:0] dbg_data,
     output logic [39:0] f,
     output logic [39:0] y,
-    // DP before the clock (`Alu::early`): Y with D = 0, and whether the
-    // model takes it as DP before the clock (Y does not depend on D).
+    // DP before the clock (`Alu::early`): Y with D = 0 (decision 30 of
+    // docs/pl-core.md).
     output logic [39:0] y0,
-    output logic        early_ok,
     output logic        carry_out,
     output logic        carry_02,
     output logic        flag_qr_37,  // E603 FLAG QR 37 of the last word (DISP/MUL)
@@ -61,9 +60,8 @@ module ks10_alu #(
 
   logic [39:0] r[16] = '{default: FILL};
   logic [39:0] q = FILL;
-  // E603 of DPE5: the values of the last word. At power on FUNC 01 is 0; the
-  // others are not defined in the model (Flags603::default), and a word
-  // that reads one stops the model.
+  // E603 of DPE5: the values of the last word. Each line is 0 at power on,
+  // for each fill (`Flags603`; decision 30 of docs/pl-core.md).
   logic e_func_01 = 1'b0, e_carry_02 = 1'b0, e_carry_out = 1'b0, e_fl_02 = 1'b0, e_qr_37 = 1'b0;
 
   // ---- Controls (Machine::step_word).
@@ -141,29 +139,17 @@ module ks10_alu #(
   assign ss = (opl[39:0] & LEFT) | (opr[39:0] & RIGHT);
   assign {gr, gs} = g_operands(func, rr, ss);
 
-  // ---- DP before the clock (alu.rs, `Alu::early`). The model takes Y with
-  // D = 0 as DP before the clock if no source uses D, with DEST/A, or if
-  // F is the same for D = 0 and for D of all ones. D is R in each source
-  // that uses it (5 DA, 6 DQ, 7 DZ). So for a half that uses D, this holds
-  // only for OR with S all ones, and for AND and NOT R AND S with S = 0;
-  // the sums, the differences and the exclusive ORs differ for the two
-  // values. The core has no other use of Y with D = 0 than the inputs of
-  // the DBus and DBM (decision 5 of docs/pl-core.md).
+  // ---- DP before the clock (alu.rs, `Alu::early`): Y with D = 0 in each
+  // word, also where Y depends on D (decision 30 of docs/pl-core.md). The
+  // core has no other use of it than the inputs of the DBus and DBM
+  // (decision 5).
   logic [79:0] opl0, opr0;
   logic [39:0] rr0, ss0;
-  logic uses_l, uses_r, same_l, same_r;
   assign opl0 = operands(ad[2:0], ra, rb, q, 40'h0);
   assign opr0 = operands(rsrc, ra, rb, q, 40'h0);
   assign rr0 = (opl0[79:40] & LEFT) | (opr0[79:40] & RIGHT);
   assign ss0 = (opl0[39:0] & LEFT) | (opr0[39:0] & RIGHT);
   assign y0 = dest == 3'd0 ? ra : function_f(func, rr0, ss0, carry_in, inhibit_18);
-  assign uses_l = ad[2:0] >= 3'd5;
-  assign uses_r = rsrc >= 3'd5;
-  assign same_l = ~uses_l | (func == 3'd3 && ss0[39:20] == 20'hFFFFF)
-      | ((func == 3'd4 || func == 3'd5) && ss0[39:20] == 20'h0);
-  assign same_r = ~uses_r | (func == 3'd3 && ss0[19:0] == 20'hFFFFF)
-      | ((func == 3'd4 || func == 3'd5) && ss0[19:0] == 20'h0);
-  assign early_ok = dest == 3'd0 || (same_l && same_r);
 
   // ---- The carries of the arithmetic functions: ADD, SUBR, SUBS.
   /* verilator lint_off UNUSEDSIGNAL */
@@ -271,8 +257,9 @@ module ks10_alu #(
   assign b_we = dest == 3'd0 || dest == 3'd1 || shift_f;
   assign q_we = dest == 3'd2 || shift_q;
 
-  // The lines of E603 that nothing drives in a word are not defined in the
-  // model; the model stops if a later word reads one. These take a value.
+  // The lines of E603 that nothing drives in a word: FL 02 takes F 02 in a
+  // word that shifts left, and QR 37 takes Q 37 in the other words, as in
+  // the model (decision 30 of docs/pl-core.md).
   logic fl_02, qr_37;
   assign fl_02 = left ? f[35] : into_f02;
   assign qr_37 = left ? into_q37 : q[0];

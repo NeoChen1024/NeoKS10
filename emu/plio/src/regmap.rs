@@ -593,11 +593,11 @@ pub mod memprobe {
     };
 }
 
-/// The first processor core in the PL: the KS10 data path with the ITS microcode (docs/pl-core.md). Version 2: the R1 core of step R1c, with the guest memory in block RAM (docs/pl-core.md, "Step R1c"). The registers of the later steps are in docs/pl-core.md, "Registers".
+/// The first processor core in the PL: the KS10 data path with the ITS microcode (docs/pl-core.md). Version 3: the core of step R2a, with the guest memory in block RAM (docs/pl-core.md, "Step R1c"). The core does not count the ticks (decision 38). The later steps of R2 extend version 3. The registers of the later steps are in docs/pl-core.md, "Registers".
 ///
 /// Words of 36 bits: A guest word takes two registers or two memory words. The register _LO (or the word 2n) has DEC bits 4 to 35 in bits 31:0; the register _HI (or the word 2n + 1) has DEC bits 0 to 3 in bits 3:0. A value of 40 bits (ALU_REGS) has bits 39:32 in bits 7:0 of the second word. For a write, the first word goes to a staging register, and the write of the second word stores the value. The registers of the state have no latch: the PS reads them only while STATUS.RUNNING is 0.
 ///
-/// Values of 64 bits: A 64-bit value (MICROCYCLES, TICKS, INSTRUCTIONS, RUN_CLOCKS) takes two registers: _LO with bits 31:0, _HI with bits 63:32. A read of _LO latches _HI into a hold register of that value, and a read of _HI gives the hold register. These values can be read while the core runs.
+/// Values of 64 bits: A 64-bit value (MICROCYCLES, INSTRUCTIONS, RUN_CLOCKS) takes two registers: _LO with bits 31:0, _HI with bits 63:32. A read of _LO latches _HI into a hold register of that value, and a read of _HI gives the hold register. These values can be read while the core runs.
 ///
 /// Writes while the core runs: A write of a register of the state, of a memory word, or of CTRL.RUN, STEP or TICK while STATUS.RUNNING is 1 or a microcycle is in progress is lost and sets STATUS.BAD_WRITE. An accepted RUN or STEP clears BAD_WRITE. CTRL.STOP and CTRL.HALT_NOW are always accepted. A read while the core runs gets an answer; the value of a register of the state or of a memory word is then not defined.
 ///
@@ -612,7 +612,7 @@ pub mod ks10 {
     /// Value of the ID register.
     pub const ID_VALUE: u32 = 0x4b53_3130;
     /// Version of the register map.
-    pub const VERSION_VALUE: u32 = 2;
+    pub const VERSION_VALUE: u32 = 3;
 
     /// Constant. Identifies the design. Read it before any other register. Access: ro.
     pub const ID: Reg = Reg {
@@ -623,7 +623,7 @@ pub mod ks10 {
     /// Version of this register map. Access: ro.
     pub const VERSION: Reg = Reg {
         offset: 0x004,
-        reset: 0x0000_0002,
+        reset: 0x0000_0003,
     };
 
     /// The first 8 hexadecimal digits of the git commit of the build. Access: ro.
@@ -719,18 +719,6 @@ pub mod ks10 {
     /// The microcycles, bits 63:32. Access: ro.
     pub const MICROCYCLES_HI: Reg = Reg {
         offset: 0x098,
-        reset: 0x0000_0000,
-    };
-
-    /// The ticks from power on (ks10_ucycle.ticks), bits 31:0. Access: ro.
-    pub const TICKS_LO: Reg = Reg {
-        offset: 0x09c,
-        reset: 0x0000_0000,
-    };
-
-    /// The ticks, bits 63:32. Access: ro.
-    pub const TICKS_HI: Reg = Reg {
-        offset: 0x0a0,
         reset: 0x0000_0000,
     };
 
@@ -1009,13 +997,13 @@ pub mod ks10 {
             width: 1,
         };
 
-        /// 1: no write of the core to the guest memory waits. Always 1 in version 2. Access: ro.
+        /// 1: no write of the core to the guest memory waits. Always 1 in version 3. Access: ro.
         pub const QUEUE_EMPTY: Field = Field {
             lsb: 2,
             width: 1,
         };
 
-        /// An error of the memory bridge. Always 0 in version 2. Access: ro.
+        /// An error of the memory bridge. Always 0 in version 3. Access: ro.
         pub const BUS_ERROR: Field = Field {
             lsb: 3,
             width: 1,
@@ -1281,7 +1269,7 @@ pub mod ks10 {
         depth: 8192,
     };
 
-    /// The last 1024 microcycles, 4 words each, the oldest first (docs/pl-core.md, "Step R1c"). Word 0: upc in 11:0, sp in 15:12, writes in 19:16, csl in 27:20, e603 bit 0 in 28. Word 1: DEC bits 4 to 35 of dp. Word 2: DEC bits 0 to 3 of dp in 3:0, mem_address in 25:4. Word 3: SIGNATURE after the microcycle. The valid entries are the last min(MICROCYCLES, 1024). Access: ro.
+    /// The last 1024 microcycles, 4 words each, the oldest first (docs/pl-core.md, "Step R1c"). Word 0: upc in 11:0, sp in 15:12, writes in 19:16, csl in 27:20, e603 bit 0 in 28. Word 1: DEC bits 4 to 35 of dp. Word 2: DEC bits 0 to 3 of dp in 3:0, mem_address in 25:4, e603 bits 1 to 4 in 29:26. Word 3: SIGNATURE after the microcycle. The valid entries are the last min(MICROCYCLES, 1024). Access: ro.
     pub const TRACE: Mem = Mem {
         offset: 0x10000,
         depth: 4096,

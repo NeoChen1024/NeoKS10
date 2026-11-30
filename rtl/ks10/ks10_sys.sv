@@ -62,7 +62,7 @@ module ks10_sys #(
   logic [11:0] stack_rdata;
   logic [17:0] flags_wdata;
   logic [6:0] csl_wdata;
-  logic [63:0] cycles, ticks, instructions;
+  logic [63:0] cycles, instructions;
   logic [11:0] upc;
   logic [3:0] sp, writes;
   logic [39:0] q;
@@ -129,7 +129,6 @@ module ks10_sys #(
       .settled,
       .nicond,
       .cycles,
-      .ticks,
       .instructions,
       .upc,
       .sp,
@@ -232,7 +231,6 @@ module ks10_sys #(
       .o_settled(settled),
       .o_nicond(nicond),
       .o_cycles(cycles),
-      .o_ticks(ticks),
       .o_instructions(instructions),
       .o_upc(upc),
       .o_sp(sp),
@@ -310,7 +308,7 @@ module ks10_sys #(
       .ram_word,
       .csl,
       .latches,
-      .e603_0(e603[0]),
+      .e603,
       .signature,
       .trace_addr,
       .trace_rdata

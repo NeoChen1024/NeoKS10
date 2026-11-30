@@ -1,10 +1,11 @@
 /* verilator lint_off PROCASSINIT */  // the power-on state is the initial values (ks10_core.sv)
 // Memory control without paging (step R1 of docs/pl-core.md): VMA and the
 // VMA flags, the cycle type, MEM EN and MEM WAIT, MEMORY CYCLE, PXCT, AC REF,
-// MB, INT OR ERR and the page fail, and the write strobes of the page table
-// and the cache directory ([manual] DPM4, DPM5, DPM6, DPMA). The reference is
-// emu/ks10-core-uop, `Machine::step_word`, `Machine::load_vma` and
-// `Machine::int_or_err`.
+// MB, INT OR ERR and the page fail, and the write strobe of the page table
+// ([manual] DPM4, DPM5, DPM6, DPMA). The reference is emu/ks10-core-uop,
+// `Machine::step_word`, `Machine::load_vma` and `Machine::int_or_err`. The
+// processor has no cache (decision 29 of docs/pl-core.md): no cache
+// directory, no CACHE HIT and no cache data in the RAM file.
 //
 // Words are [35:0], DEC bit k is bit 35-k. The # field is [17:0], # bit k is
 // bit 17-k.
@@ -17,6 +18,9 @@ module ks10_mem #(
 ) (
     input  logic        clk,
     input  logic        ce,
+    // The DPM clock runs in this microcycle: not a page fail, and not
+    // MULTI SHIFT with FE SIGN 0 (decision 32 of docs/pl-core.md).
+    input  logic        clock_en,
     input  logic        mem,             // the MEM field
     input  logic [17:0] num,
     input  logic [1:0]  spec_en,         // the enables of groups 20 and 10
@@ -27,8 +31,8 @@ module ks10_mem #(
     input  logic        drom_test,
     input  logic        drom_write,
     input  logic [35:0] dp,              // DP of this word
-    input  logic        flag_user_next,  // the program flags after this word
-    input  logic        flag_pcu_next,
+    input  logic        flag_user,       // the program flags before the clock
+    input  logic        flag_pcu,
     input  logic        csl_execute,
     input  logic        interrupt_req,
     input  logic        one_ms_sync,
@@ -56,7 +60,6 @@ module ks10_mem #(
     output logic        mem_write,       // this word writes main memory with DP
     output logic [21:0] address,         // the physical address of the bus cycle
     output logic        page_write,      // the page table write strobe of this word
-    output logic        cache_write,     // the cache directory write strobe
     output logic        previous_en,
     // Other state, for the co-simulation: INT and 1MS latched, PAGE WRITE
     // EN, VMA SWEEP, PXCT ON, PXCT B09-B12.
@@ -98,8 +101,8 @@ module ks10_mem #(
   // INT OR ERR [manual] (DPM6 E15, E9).
   assign int_or_err = (memory_cycle & ~f_physical & ~c_write & (int_latched | one_ms_latched))
       | nxm_err | bad_data_err;
-  // Without PAGE EN there is no page table entry: no PF ERR and no cache
-  // hit. STOP MAIN MEMORY [manual] (DPM5 E47).
+  // Without PAGE EN there is no page table entry: no PF ERR. STOP MAIN
+  // MEMORY [manual] (DPM5 E47).
   assign stop_main_memory = ac_ref | int_or_err;
   assign page_fail = memory_delay & int_or_err;
   assign rpw = c_read & c_write & ~stop_main_memory;
@@ -108,11 +111,13 @@ module ks10_mem #(
   assign mem_read = bus_cycle & ~io_cycle & c_read;
   assign mem_write = bus_cycle & ~io_cycle & c_write & ~c_read;
   assign force_ramfile = ac_ref & memory_delay & c_read;
-  // [manual] DPMA E22, E54: the RAM file takes the DBus at the end of a cycle.
-  assign ramfile_write = memory_cycle & mem_wait & (ac_ref ? ~c_read : ~stop_main_memory);
+  // [manual] DPMA E22, E54: the RAM file takes the DBus at the end of an AC
+  // write, and no cache data (decision 29).
+  assign ramfile_write = memory_cycle & mem_wait & ac_ref & ~c_read;
   assign ram_write = fmwrite | ramfile_write;
-  assign cache_write = vma_sweep | (memory_cycle & mem_wait & ~ac_ref & ~stop_main_memory);
-  assign page_write = page_write_en;
+  // MULTI SHIFT with FE SIGN 0 holds the write of the page table, as a page
+  // fail does (decision 32).
+  assign page_write = page_write_en & clock_en;
 
   // PREVIOUS EN [manual] (DPMA E62, E63).
   always_comb begin
@@ -155,17 +160,17 @@ module ks10_mem #(
       flags_load = {dp[35], dp[35-2], dp[35-8], dp[35-9], dp[35-10], dp[35-11], dp[35-12],
                     dp[35-13], nb(num, 15)};
     end else begin
-      // The model takes the program flags after this word
-      // (`Machine::load_vma` after `Machine::new_flags`).
-      flags_load = {(~nb(num, 1) & ~csl_execute & flag_user_next) | (nb(num, 2) & flag_user_next)
-                        | nb(num, 0) | (prev & flag_pcu_next),
+      // USER and PCU as they are before the clock of the word (decision 32
+      // of docs/pl-core.md; `Machine::load_vma`).
+      flags_load = {(~nb(num, 1) & ~csl_execute & flag_user) | (nb(num, 2) & flag_user)
+                        | nb(num, 0) | (prev & flag_pcu),
                     nb(num, 2), nb(num, 8), prev, 4'd0, nb(num, 15)};
     end
   end
 
   always_ff @(posedge clk) begin
     if (mb_load) mb <= rdata;
-    if (ce && !page_fail) begin
+    if (ce && clock_en) begin
       {c_read, c_write_test, c_write, c_cache_inhibit} <= cycle_next;
       if (mem_wait) begin
         // [manual] DPM5 E5, DPM6 E16; CLEAR MEM CYCLE ends NXM ERR and BAD DATA ERR.

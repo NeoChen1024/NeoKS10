@@ -1,5 +1,5 @@
 //! The driver of the core in the PL through the registers of block `ks10`
-//! (spec/regmap.toml, version 2): identification, run control, the ports
+//! (spec/regmap.toml, version 3): identification, run control, the ports
 //! of the state, and the read of the state in the form of the record of
 //! the model (`UCycle`).
 
@@ -89,11 +89,11 @@ impl<R: Regs> PlCore<R> {
         u64::from(h) << 32 | u64::from(l)
     }
 
-    /// MICROCYCLES, TICKS and INSTRUCTIONS.
-    pub fn counts(&mut self) -> (u64, u64, u64) {
+    /// MICROCYCLES and INSTRUCTIONS. The core does not count the ticks
+    /// (docs/pl-core.md, decision 38).
+    pub fn counts(&mut self) -> (u64, u64) {
         (
             self.read64(rm::MICROCYCLES_LO.offset),
-            self.read64(rm::TICKS_LO.offset),
             self.read64(rm::INSTRUCTIONS_LO.offset),
         )
     }
@@ -246,7 +246,8 @@ impl<R: Regs> PlCore<R> {
 
     /// The state after the last microcycle, in the form of the record of
     /// the model. The fields of the log of the bus and the devices are 0:
-    /// the core of R1 has none.
+    /// the core of R1 has none. The ticks are 0: the core does not count
+    /// them.
     pub fn read_state(&mut self) -> Result<UCycle, String> {
         let mut s = [0u32; 20];
         self.regs.read_many(rm::S_UPC.offset, &mut s);
@@ -259,7 +260,7 @@ impl<R: Regs> PlCore<R> {
         let flags = self.regs.read32(rm::FLAGS.offset);
         let csl = self.regs.read32(rm::CSL.offset);
         let status = self.status();
-        let (cycles, ticks, instructions) = self.counts();
+        let (cycles, instructions) = self.counts();
         self.check()?;
         let upc = at(rm::S_UPC);
         let scfe = at(rm::S_SC_FE);
@@ -273,7 +274,6 @@ impl<R: Regs> PlCore<R> {
         }
         Ok(UCycle {
             cycles,
-            ticks,
             instructions,
             upc: rm::s_upc::UPC.get(upc),
             sp: rm::s_upc::SP.get(upc),

@@ -112,10 +112,6 @@ module ks10_cra
   end
   /* verilator lint_on MULTIDRIVEN */
 
-  // The diagnostic address register of the CRA [manual] (CSL4 CRAM ADR LOAD). The
-  // PS loads it in step R2; here it keeps its power-on value 0.
-  localparam logic [11:0] DIAG_ADDRESS = 12'd0;
-
   // ---- AD=0 and the other conditions of F (ADL=0, ADR=0 and the signs).
   logic adl_zero, adr_zero, ad_zero;
   assign adl_zero = f[39:20] == 20'h0;
@@ -200,21 +196,22 @@ module ks10_cra
       3'd6: low40 = rom_a;
       default: low40 = rom_b;
     endcase
+    // Input 0, DIAG ADR, reads 0: the core has no diagnostic address
+    // (decision 37 of docs/pl-core.md).
     case (dsel[1:0])
-      2'd0: high20 = DIAG_ADDRESS[11:4];
+      2'd0: high20 = 8'd0;
       2'd1: high20 = sbr_ret[11:4];
       2'd2: high20 = {4'b0011, j_high};
       default: high20 = a_eq_j ? {4'b0011, j_high} : 8'b0000_0010;
     endcase
     case (dsel)
-      3'd0: low10 = DIAG_ADDRESS[3:0];
       3'd1: low10 = sbr_ret[3:0];
       3'd2: low10 = {1'b0, flag_qr_37, 2'b00};  // MUL: FK2 is J bit 10
       3'd4: low10 = {memory_cycle, nicond};  // NICOND
       3'd5: low10 = byte_disp;
       3'd6: low10 = {~(ir == 9'o254 && ac == 4'd0), indirect, xr == 4'd0, 1'b0};  // EA MODE
       3'd7: low10 = {2'b00, scad_00, 1'b0};  // SCAD 00
-      default: low10 = 4'd0;  // input 3: the model stops
+      default: low10 = 4'd0;  // input 0 (DIAG ADR); input 3: the model stops
     endcase
   end
 

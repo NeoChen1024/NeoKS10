@@ -1,6 +1,7 @@
 /* verilator lint_off PROCASSINIT */  // the power-on state is the initial values (ks10_core.sv)
 // The clock enable of the core, the wait clocks and the counts
-// (docs/pl-core.md, "Microcycle", decisions 2, 3 and 13).
+// (docs/pl-core.md, "Microcycle", decisions 2, 3 and 13). The core does not
+// count the ticks (2 + T) (decision 38).
 //
 // A microcycle starts at `step` and takes CYCLE_CLOCKS clocks, plus the
 // clocks of a wait for memory. `ce` is 1 in its last clock: the state of
@@ -43,7 +44,6 @@ module ks10_seq #(
     input  logic        mem_read,   // this word reads main memory
     input  logic        mem_write,  // this word writes main memory
     input  logic        mem_ack,    // the memory answers the request
-    input  logic [1:0]  t,          // the T field
     input  logic        nicond,     // SPEC/NICOND, not a page fail
     input  logic        long_word,  // the word has the long form
     output logic        ce,
@@ -55,7 +55,6 @@ module ks10_seq #(
     output logic        mem_we,
     output logic        mb_load,
     output logic [63:0] cycles = '0,
-    output logic [63:0] ticks = '0,
     output logic [63:0] instructions = '0
 );
   localparam int CW = $clog2(2 * CYCLE_CLOCKS);
@@ -95,7 +94,6 @@ module ks10_seq #(
     end else if (ce) begin
       busy <= 1'b0;
       cycles <= cycles + 64'd1;
-      ticks <= ticks + 64'd2 + {62'd0, t};
       if (nicond) instructions <= instructions + 64'd1;
       nicond_q <= nicond;
     end else if (!last) begin

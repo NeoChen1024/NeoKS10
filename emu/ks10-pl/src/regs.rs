@@ -1,4 +1,4 @@
-//! The forms of the values of block `ks10` (spec/regmap.toml, version 2):
+//! The forms of the values of block `ks10` (spec/regmap.toml, version 3):
 //! words of 36 and 40 bits in two registers, microwords in four, and the
 //! fields of STATUS. The offsets and fields come from `plio::regmap::ks10`.
 
@@ -94,11 +94,11 @@ mod tests {
     use super::*;
 
     // The values are read by hand from spec/regmap.toml (block ks10,
-    // version 2) and from rtl/gen/ks10_cram.mem.
+    // version 3) and from rtl/gen/ks10_cram.mem.
     #[test]
     fn register_map() {
         assert_eq!(rm::ID_VALUE, 0x4B53_3130);
-        assert_eq!(rm::VERSION_VALUE, 2);
+        assert_eq!(rm::VERSION_VALUE, 3);
         assert_eq!(rm::CTRL.offset, 0x010);
         assert_eq!(rm::ctrl::STEP.mask(), 1 << 2);
         assert_eq!(rm::ctrl::TICK.mask(), 1 << 5);
