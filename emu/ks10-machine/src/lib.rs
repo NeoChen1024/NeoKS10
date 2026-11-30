@@ -12,6 +12,8 @@
 //!   microcycles.
 //! - [`sav`]: the SAV loader for stand-alone programs; [`diag`]: the run
 //!   file of the DEC diagnostics.
+//! - [`time`]: the time base, `time_ns` and the MSEC counter. The device
+//!   times of this crate are in ns of it.
 
 pub mod boot;
 pub mod bus;
@@ -46,24 +48,25 @@ pub mod rh11;
 pub mod sav;
 #[rustfmt::skip]
 pub mod state;
+pub mod time;
 pub mod tm03;
 pub mod unibus;
 
 /// Words of memory: 512 Ki (docs/machine.md, "Configuration", `TSYSM`).
 pub const MEMORY_WORDS: usize = 512 * 1024;
 
-/// Virtual time: the default number of completed instructions in one
-/// millisecond of the 1 ms clock **[estimate]**: 1 µs for each
-/// instruction (docs/emulator.md, "Time"). The KS10 instruction times are
-/// not known yet (docs/unknowns.md). The microcode-level model always
-/// uses it; the software processor can use another rate
-/// (`Timer::per_ms` of `ks10-core-soft`).
+/// The default rate of the software processor (`ks10-core-soft`,
+/// `Timer::per_ms`): completed instructions in one millisecond of its time
+/// base **[estimate]**: 1 µs for each instruction (docs/time.md, "The
+/// software processor"). The microcode-level model counts device time in
+/// microcycles instead ([`time`]).
 pub const INSTRUCTIONS_PER_MS: u64 = 1000;
 
-/// The MSEC counter (DPMC E181, E189, E180) at instruction `now`, for a
-/// tick at `last_tick` and `per_ms` instructions in each millisecond: it
-/// counts 2^12 units in each millisecond of the time base, and stays below
-/// 2^12 until the next tick.
+/// The MSEC counter of the software processor (DPMC E181, E189, E180) at
+/// instruction `now`, for a tick at `last_tick` and `per_ms` instructions
+/// in each millisecond: it counts 2^12 units in each millisecond of the
+/// time base, and stays below 2^12 until the next tick. The
+/// microcode-level model has the counter of [`time::TimeBase`].
 pub fn msec_count(now: u64, last_tick: u64, per_ms: u64) -> u64 {
     let k = now.saturating_sub(last_tick).min(per_ms - 1);
     (k << 12) / per_ms

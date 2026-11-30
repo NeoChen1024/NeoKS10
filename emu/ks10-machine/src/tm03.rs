@@ -45,13 +45,17 @@ use pdp10::{Half, W36};
 use crate::devregs::{Instance, tm03 as t};
 use crate::unibus::{Event, Uba};
 
-/// The time of a command, in instructions. **[estimate]**: as the disk
-/// (`rh11::DELAY`); a real record takes milliseconds (docs/unknowns.md).
-pub const DELAY: u64 = 100;
+/// The time of a command, in ns of device time. **[estimate]**: as the
+/// disk (`rh11::DELAY`); a real record takes milliseconds
+/// (docs/unknowns.md).
+pub const DELAY: u64 = 100_000;
 
-/// The time of a rewind, in instructions. **[estimate]**: long enough
-/// that ITS sees PIP; a real rewind takes seconds (docs/unknowns.md).
-pub const REWIND_TIME: u64 = 1000;
+/// The time of a rewind, in ns of device time. **[estimate]**: long
+/// enough that ITS sees PIP; a real rewind takes seconds
+/// (docs/unknowns.md). The value is the estimate of the time base in
+/// instructions, 1000 instructions at 1000 ns each (docs/time.md, "Units
+/// of the constants").
+pub const REWIND_TIME: u64 = 1_000_000;
 
 /// The drive type word with a transport: not sector addressed (2.7), tape
 /// (2.6), slave present (2.2), TM03 (050) with a TU45 (012). Without a

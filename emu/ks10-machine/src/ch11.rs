@@ -21,9 +21,11 @@ use std::collections::VecDeque;
 use crate::devregs::{Instance, ch11 as c};
 use crate::unibus::Event;
 
-/// The time of one transmission, in instructions. **[estimate]**: a
-/// message of 512 bytes at 4 Mbit/s takes about 1 ms.
-pub const XMT_TIME: u64 = 1000;
+/// The time of one transmission, in ns of device time. **[estimate]**: a
+/// message of 512 bytes at 4 Mbit/s takes about 1 ms. The value is the
+/// estimate of the time base in instructions, 1000 instructions at 1000
+/// ns each (docs/time.md, "Units of the constants").
+pub const XMT_TIME: u64 = 1_000_000;
 
 /// The words of the hardware buffers: 512 bytes of data and 3 more.
 const BUFFER: usize = 256 + 3;

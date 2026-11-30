@@ -21,9 +21,9 @@ use ks10_machine::boot;
 use ks10_machine::console::Script;
 use pdp10::W36;
 
-/// The longest run, in instructions. The listing comes after about 138
-/// million.
-const LIMIT: u64 = 300_000_000;
+/// The longest run, in instructions. The listing comes after about 521
+/// million (`tests/its_boot.rs`).
+const LIMIT: u64 = 1_000_000_000;
 
 fn run(name: &str, idle: bool) -> (Machine, u64) {
     let src = std::env::var_os("KS10_ITS_DISK").expect("KS10_ITS_DISK");
@@ -48,7 +48,7 @@ fn run(name: &str, idle: bool) -> (Machine, u64) {
     while m.instructions < LIMIT {
         if m.instructions != last {
             last = m.instructions;
-            script.tick(m.now(), &mut m.cty);
+            script.tick(m.instructions, &mut m.cty);
             if m.cty.output.len() != seen {
                 seen = m.cty.output.len();
                 if m.cty.output.windows(11).any(|w| w == b"FREE BLOCKS") {
@@ -96,9 +96,10 @@ fn state(m: &Machine) -> Vec<String> {
         format!("csl {:?} bus {:?}", m.csl, m.bus),
         format!("flags {:?}", m.flags),
         format!(
-            "counts {} {} {} {} {}",
-            m.instructions, m.idle, m.cycles, m.ticks, m.last_tick
+            "counts {} {} {} {}",
+            m.instructions, m.idle, m.cycles, m.ticks
         ),
+        format!("time {:?} 1 ms flag {} {}", m.time, m.one_ms, m.one_ms_sync),
         format!("page table {:?}", m.page_table),
         format!("record {:?}", m.record),
         format!("CTY {:?}", String::from_utf8_lossy(&m.cty.output)),
@@ -141,11 +142,13 @@ fn idle_passes_at_once_give_the_state_of_single_passes() {
 }
 
 /// The model in the loop `AOJA 0,17` at 17, with AC 0 at `ac0`, after
-/// the power-up sequence (as `tests/instructions.rs` starts a program).
+/// the power-up sequence (as `tests/instructions.rs` starts a program),
+/// with `ucycle_ns` 250 ns: a tick each 3996 or 3997 microcycles.
 fn in_loop(ac0: u64) -> Machine {
     let haltlp = label("HALTLP");
     let mut m = machine(FILLS[0]);
     run_until(&mut m, 100_000, |m| m.upc == haltlp && m.csl.halt_loop).unwrap();
+    m.set_ucycle_ns(ks10_machine::time::Increment::ns(250).unwrap());
     m.ram_file[0o17] = W36::wrap(0o344000_000017);
     m.ram_file[0] = W36::wrap(ac0);
     m.alu.reg[symbol("A", "PC")] = alu::d_input(W36::wrap(0o17));
@@ -160,8 +163,10 @@ fn in_loop(ac0: u64) -> Machine {
 }
 
 // The passes at once stop before the AC reaches 377777,,777777 and
-// 777777,,777777, where AOJA sets flags, and before each tick of the
-// 1 ms clock. The run crosses both values and several ticks.
+// 777777,,777777, where AOJA sets flags, and before the microcycle of each
+// tick of the 1 ms clock. The run crosses both values and several ticks:
+// the counters, the ticks and the time base are those of the run with
+// `step`.
 #[test]
 fn idle_passes_stop_before_a_flag_and_a_tick() {
     const END: u64 = 6000;
@@ -178,5 +183,11 @@ fn idle_passes_stop_before_a_flag_and_a_tick() {
         assert_eq!(state(&one), state(&fast), "from {start:o}");
         assert!(one.flags.cry1, "the run did not cross {:o}", start + 2500);
         assert!(one.cycles > 6 * END + 100, "no tick took microcycles");
+        // 6 microcycles of 250 ns for each pass: at least 8 ticks, and
+        // TOCK adds 10000 (octal) to TIME1 for each (inout, TOCK).
+        assert_eq!(one.time, fast.time);
+        assert!(one.time.ns() > 8 * 1_000_000);
+        let time1 = one.processor_state().unwrap().time[1].get();
+        assert!(time1 >= 8 * 0o10000, "TIME1 {time1:o}");
     }
 }

@@ -31,18 +31,21 @@ fn started(program: &[(u32, u64)]) -> Machine {
     m
 }
 
+/// The counts: instructions, ticks (2 + T) and the time base.
+type Counts = (u64, u64, ks10_machine::time::TimeBase);
+
 /// The state that two runs must share.
 fn state(
     m: &Machine,
 ) -> (
-    u64,
+    Counts,
     u64,
     Vec<W36>,
     Vec<W36>,
     Option<ks10_core_uop::record::Record>,
 ) {
     (
-        m.instructions,
+        (m.instructions, m.ticks, m.time),
         m.cycles,
         (0..16).map(|k| m.ac(k)).collect(),
         (0..0o4000).map(|a| m.memory[a]).collect(),

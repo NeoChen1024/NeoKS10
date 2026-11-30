@@ -5,12 +5,12 @@
 //! A function has one of two states: modelled, or a stop with
 //! [`Stop::Unmodelled`]. The model never guesses a value.
 
-use ks10_machine::INSTRUCTIONS_PER_MS;
 use ks10_machine::boot;
 use ks10_machine::bus::{self, Answer, ConsoleRegister, ReadCycle};
 use ks10_machine::console::Console as Cty;
 use ks10_machine::memory::{Memory, Read};
 use ks10_machine::state::ProcState;
+use ks10_machine::time::{HostClock, Increment, TimeBase};
 use ks10_machine::unibus::{Io, level_bit};
 use pdp10::instructions as ins;
 use pdp10::{Half, W36};
@@ -242,6 +242,9 @@ pub struct CycleLog {
     pub int_10: bool,
     /// A device read of corrected data preset APR flag 29.
     pub corrected: bool,
+    /// The MSEC counter carried at the end of the microcycle: the 1 ms
+    /// tick (docs/time.md, "Who reads the counters").
+    pub tick: bool,
 }
 
 /// The most microcycles of a pass of the idle loop that
@@ -283,7 +286,7 @@ struct IdleView {
     csl: Csl,
     bus: Bus,
     flags: (PcFlags, bool),
-    other: (u64, u64, u16),
+    other: (u64, u16),
     quiet: bool,
     cty_output: usize,
 }
@@ -373,17 +376,19 @@ pub struct Machine {
     pub io: Io,
     /// The completed instructions: the `SPEC/NICOND` words.
     pub instructions: u64,
-    /// The time that passed while the processor clock was stopped, in the
-    /// units of the device time (`idle`).
+    /// The events of the time base while the processor clock was stopped
+    /// ([`Machine::idle`]).
     pub idle: u64,
-    /// The device time of the last 1 ms tick.
-    pub last_tick: u64,
-    /// Units of device time in one millisecond of the 1 ms clock, by
-    /// default `INSTRUCTIONS_PER_MS` (docs/emulator.md, "Time").
-    pub per_ms: u64,
-    /// The host gives the 1 ms ticks ([`Machine::tick`]), and the
-    /// device time gives none (`neoks10 run --pace normal`).
+    /// The time base: `time_ns` and the MSEC counter (docs/time.md). In
+    /// device time, each microcycle is one event of `ucycle_ns`
+    /// ([`Machine::set_ucycle_ns`]).
+    pub time: TimeBase,
+    /// The wall clock (`neoks10 run --pace normal`): the time base takes
+    /// the events of the host time, not of the microcycles. Not
+    /// repeatable (docs/time.md, "Device time and the wall clock").
     pub wall_clock: bool,
+    /// The host time of the wall clock.
+    host: HostClock,
     /// The CTY service of the 8080 (the communication words 32 and 33).
     pub cty: Cty,
     /// The diagnostic address register of the CRA (CSL4 CRAM ADR LOAD;
@@ -714,9 +719,9 @@ impl Machine {
             bus: Bus::default(),
             io: Io::default(),
             instructions: 0,
-            last_tick: 0,
-            per_ms: INSTRUCTIONS_PER_MS,
+            time: TimeBase::default(),
             wall_clock: false,
+            host: HostClock::default(),
             cty: Cty::default(),
             diag_address: 0,
             mir_clear: false,
@@ -996,18 +1001,30 @@ impl Machine {
             .then_some(base + ac)
     }
 
-    /// The first device time at which the 1 ms clock, the 8080 or a device
-    /// can do something, if the processor does not change their state.
+    /// The first device time (ns) at which the 8080 or a device can do
+    /// something, if the processor does not change their state.
     fn device_deadline(&self) -> u64 {
-        let tick = if self.wall_clock {
-            u64::MAX
-        } else {
-            self.last_tick + self.per_ms
-        };
         let cty = self
             .cty
             .deadline(self.memory[ks10_machine::console::CTYIN as usize]);
-        tick.min(cty).min(self.io.deadline())
+        cty.min(self.io.deadline())
+    }
+
+    /// The passes of `cycles` microcycles each that can go at once: their
+    /// microcycles end before the microcycle of the next 1 ms tick, and
+    /// before the device time reaches the deadline `deadline` (ns), so
+    /// that no tick and no device event comes in them. With the wall
+    /// clock, the passes take no time.
+    fn passes_before_events(&self, cycles: u64, deadline: u64) -> u64 {
+        if self.wall_clock {
+            return u64::MAX;
+        }
+        let events = self
+            .time
+            .events_to_tick()
+            .min(self.time.events_to(deadline))
+            .saturating_sub(1);
+        events / cycles.max(1)
     }
 
     /// The state that a pass of the idle loop must leave as it is
@@ -1045,7 +1062,7 @@ impl Machine {
             csl: self.csl,
             bus: self.bus,
             flags: (self.flags, self.trap_cycle),
-            other: (self.idle, self.last_tick, self.diag_address),
+            other: (self.idle, self.diag_address),
             quiet: self.pending_stop.is_none() && !self.mir_clear,
             cty_output: self.cty.output.len(),
         }
@@ -1054,20 +1071,21 @@ impl Machine {
     /// One [`Machine::step`]. If the last step ended an instruction and
     /// the next instruction is a pass of the idle loop
     /// ([`Machine::idle_loop`]), do that pass instead, and then the next
-    /// passes at once, up to the first device time at which the 1 ms
-    /// clock, the 8080 or a device can do something, and at most up to
-    /// the device time `limit` ([`Machine::now`]). Returns the number of
-    /// passes done at once. A caller that types on the CTY when its output
-    /// is quiet gives that time as `limit` (`Script::due`).
+    /// passes at once, up to the microcycle of the next 1 ms tick, the
+    /// first device time at which the 8080 or a device can do something,
+    /// and at most up to the instruction count `limit`. Returns the number
+    /// of passes done at once. A caller that types on the CTY when its
+    /// output is quiet gives that count as `limit` (`Script::due`).
     ///
     /// The passes at once give the state of the same number of passes:
     /// the pass before them must change only the AC of the loop (plus
     /// 1), the 2901 registers that take the new AC, the instruction
-    /// count, the microcycles and the ticks; it must write no memory and
-    /// print nothing. Each later pass does the same with the next value
-    /// of the AC. Passes that would set a flag (the AC at 377777,,777777
-    /// or 777777,,777777) are done one by one. `step` does no passes at
-    /// once; it stays the model for the RTL.
+    /// count, the microcycles, the ticks and the time base; it must write
+    /// no memory and print nothing. Each later pass does the same with
+    /// the next value of the AC, and adds the microcycles of the pass to
+    /// the time base. Passes that would set a flag (the AC at
+    /// 377777,,777777 or 777777,,777777) are done one by one. `step` does
+    /// no passes at once; it stays the model for the RTL.
     ///
     /// Without the ITS idle loop, a loop of at most [`LOOP_PERIOD_MAX`]
     /// instructions that leaves the state as it is, for example a wait of
@@ -1115,11 +1133,12 @@ impl Machine {
         if !same {
             return Ok(0);
         }
+        let deadline = deadline.min(self.device_deadline());
+        let pass_cycles = self.cycles - cycles;
         let to_flag = |top: u64| top.wrapping_sub(x.get()) & W36::MASK;
-        let n = deadline
-            .min(self.device_deadline())
-            .saturating_sub(self.now())
-            .min(limit.saturating_sub(self.now()))
+        let n = self
+            .passes_before_events(pass_cycles, deadline)
+            .min(limit.saturating_sub(self.instructions))
             .min(to_flag(W36::SIGN - 1))
             .min(to_flag(W36::MASK));
         if n == 0 {
@@ -1133,8 +1152,12 @@ impl Machine {
         }
         self.ram_file[a] = xn;
         self.instructions += n;
-        self.cycles += n * (self.cycles - cycles);
+        self.cycles += n * pass_cycles;
         self.ticks += n * (self.ticks - ticks);
+        if !self.wall_clock {
+            let t = self.time.events(n * pass_cycles);
+            debug_assert_eq!(t, 0, "a tick in the passes at once");
+        }
         self.take_record();
         Ok(n)
     }
@@ -1163,6 +1186,58 @@ impl Machine {
         if let Some(s) = self.pending_stop.take() {
             return Err(s);
         }
+        self.microcycle()?;
+        self.time_event();
+        Ok(())
+    }
+
+    /// The end of a microcycle in the time base (docs/time.md, "Who reads
+    /// the counters"). In device time the microcycle is one event. A carry
+    /// out of the MSEC counter is the 1 ms tick: DPMC E1 takes 1 MSEC EN at
+    /// the end of the microcycle, after the copy E3 ← E1 and after `CLR 1
+    /// MSEC` of the word (`spec`), so a tick in a word with
+    /// `SPEC/CLRCLK` stays pending.
+    ///
+    /// E1 is clocked by the timer, not by the DPE/M clock **[manual]**
+    /// (M8621-0-DPMC rev D, E1; docs/data-path.md, "1 ms timer"). So a
+    /// tick sets it also in a page fail and in a `MULTI SHIFT` word with FE
+    /// SIGN 0, in which only the copy E3 holds (docs/pl-core.md, decision
+    /// 32).
+    fn time_event(&mut self) {
+        let tick = if self.wall_clock {
+            // The host time, at most each 4096 microcycles.
+            self.cycles & 0o7777 == 0 && self.host_events()
+        } else {
+            self.time.event()
+        };
+        if tick {
+            self.timer_tick();
+        }
+    }
+
+    /// The events of the host time since the last call, with the wall
+    /// clock. True if they carried the MSEC counter: several ticks in them
+    /// are one, as for the 1 ms flag.
+    fn host_events(&mut self) -> bool {
+        let n = self.host.poll(&self.time.inc);
+        self.time.events(n) > 0
+    }
+
+    /// The 1 ms tick: DPMC E1 takes 1 MSEC EN.
+    fn timer_tick(&mut self) {
+        self.millisecond();
+        self.log.tick = true;
+    }
+
+    /// The time of one microcycle in device time: `ucycle_ns`, the
+    /// increment of each event (docs/time.md, "Device time and the wall
+    /// clock"). The counters keep their values.
+    pub fn set_ucycle_ns(&mut self, inc: Increment) {
+        self.time.set_increment(inc);
+    }
+
+    /// One microcycle, without the time base.
+    fn microcycle(&mut self) -> Result<(), Stop> {
         // A clear microinstruction register: J 0, no skip, and the
         // dispatch selects the diagnostic address (EK-OKS10-TM-002 5.4.6).
         if self.mir_clear {
@@ -1730,17 +1805,14 @@ impl Machine {
     /// input 2D of each 74LS151): bit 00 is 0, bits 01–08 are SCAD 02–09,
     /// bits 09–17 are DP 09–17, bits 18–23 are 0, bits 24–33 are DPMC MSEC
     /// COUNT 24–33, and bits 34–35 are 0. The MSEC counter (DPMC E181,
-    /// E189, E180) counts 4.1 MHz in 12 bits, so it wraps about each
-    /// millisecond; its two low bits do not reach DBM. The model takes it
-    /// as the units of the time base since the last tick: one millisecond
-    /// is `per_ms` units of device time and 2^12 units, the time base
-    /// of `emu/ks10-core-soft` (docs/microcode-model.md, "Device time").
+    /// E189, E180) counts 4.1 MHz in 12 bits; its carry is the 1 ms tick,
+    /// and its two low bits do not reach DBM. It is the MSEC counter of
+    /// the time base (docs/time.md, "Who reads the counters").
     fn dbm_exp(&self, mw: Microword, dp: W36) -> W36 {
         let scad = self.scad(mw, dp);
         let exponent = u64::from(scad) & 0o377; // SCAD 02-09
-        let count = ks10_machine::msec_count(self.now(), self.last_tick, self.per_ms);
         let left = exponent << 9 | dp.field(9, 17);
-        W36::wrap(left << 18 | (count & 0o7774))
+        W36::wrap(left << 18 | self.time.dbm_count())
     }
 
     /// DBM input 0 **[manual]** (M8621-0-DPM1 and DPM2 rev B, input 0D of
@@ -2050,31 +2122,30 @@ impl Machine {
         }
     }
 
-    /// The end of an instruction. The 1 ms clock, the 8080 and the devices
-    /// run to the instruction count before it counts this instruction, in
-    /// the order of `ks10-core-soft` (`Machine::step`).
+    /// The end of an instruction. The 8080 and the devices run to the
+    /// device time before it counts this instruction, in the order of
+    /// `ks10-core-soft` (`Machine::step`).
     fn instruction_boundary(&mut self) {
         self.run_devices();
         self.instructions += 1;
         self.record_due = true;
     }
 
-    /// The device time: the instruction count, and the time that passed
-    /// while the processor clock was stopped (docs/microcode-model.md,
-    /// "Device time").
+    /// The device time: `time_ns` of the time base, in whole ns
+    /// (docs/time.md). Each device event of `ks10-machine` has a time in
+    /// it.
     pub fn now(&self) -> u64 {
-        self.instructions + self.idle
+        self.time.ns()
     }
 
-    /// The 1 ms clock, the CTY service of the 8080 and the devices run to
-    /// the device time.
+    /// The CTY service of the 8080 and the devices run to the device time.
+    /// With the wall clock, the time base first takes the host time.
     fn run_devices(&mut self) {
-        let now = self.now();
-        while !self.wall_clock && now >= self.last_tick + self.per_ms {
-            self.last_tick += self.per_ms;
-            self.millisecond();
+        if self.wall_clock && self.host_events() {
+            self.timer_tick();
         }
-        if !self.csl_model && self.cty.run(now, &mut self.memory) {
+        let now = self.now();
+        if !self.csl_model && self.cty.run(now, self.instructions, &mut self.memory) {
             self.int_10();
             self.log.int_10 = true;
         }
@@ -2113,30 +2184,42 @@ impl Machine {
         }
     }
 
-    /// `units` of device time while the processor clock is stopped: at
-    /// each unit the 1 ms clock and the devices run, as at an instruction
-    /// boundary, and no instruction counts. A model of the CSL board calls
-    /// it; the processor does not run.
-    pub fn idle(&mut self, units: u64) {
-        for _ in 0..units {
+    /// `events` of the time base while the processor clock is stopped: the
+    /// 1 ms clock ticks, and the devices run at their times, as at an
+    /// instruction boundary; no microcycle runs and no instruction counts.
+    /// A model of the CSL board calls it; the processor does not run.
+    pub fn idle(&mut self, events: u64) {
+        let mut left = events;
+        while left > 0 {
             self.run_devices();
-            self.idle += 1;
+            // Up to the next tick or the next device time, whichever is
+            // first; the devices run before the next part.
+            let to_device = self.time.events_to(self.device_deadline()).max(1);
+            let k = left.min(self.time.events_to_tick()).min(to_device);
+            if self.time.events(k) > 0 {
+                self.timer_tick();
+            }
+            self.idle += k;
+            left -= k;
         }
     }
 
-    /// A 1 ms tick of the timer (DPMC E1): E1 takes 1 MSEC EN.
+    /// A 1 ms tick of the timer (DPMC E1): E1 takes 1 MSEC EN. The time
+    /// base gives the ticks; a caller can give one more, as the PS of the
+    /// core of step R1c does (`ks10-pl`).
     pub fn millisecond(&mut self) {
         self.one_ms = self.csl.one_ms_en;
     }
 
-    /// A 1 ms tick from the host, with [`Machine::wall_clock`]. The
-    /// microcode takes the tick (the time base and the interval are in
-    /// the RAM file), so a caller gives the next tick only after more
-    /// instructions: the result is always true, as for a tick at which
-    /// the interval of `ks10-core-soft` expires.
+    /// The host time, with [`Machine::wall_clock`]: the time base takes
+    /// the events of the host time since the last call. The microcode
+    /// takes a tick (the time base and the interval are in the RAM file),
+    /// so the result is always true, as for a tick at which the interval
+    /// of `ks10-core-soft` expires.
     pub fn tick(&mut self) -> bool {
-        self.last_tick = self.now();
-        self.millisecond();
+        if self.wall_clock && self.host_events() {
+            self.timer_tick();
+        }
         true
     }
 
@@ -2163,9 +2246,22 @@ impl Machine {
     /// at the end of a `NICOND` word. Each field comes from the place
     /// where the ITS microcode keeps it; `spec/state.toml` gives them. A
     /// 1 ms tick that the microcode has not taken yet (the 1 ms flag is
-    /// set) is a tick that is due: `last_tick` is that of the tick
-    /// before. In the halt loop the state is that of the halt: the 2901
-    /// register PC holds the address at which CONT fetches (inout, CONT).
+    /// set) is a tick that is due (`tick_due`). The time base gives
+    /// `time_ns`, the MSEC counter, their remainders and `ucycle_ns`; the
+    /// model has no rate and no instruction count of a tick (`per_ms` and
+    /// `last_tick` 0). In the halt loop the state is that of the halt: the
+    /// 2901 register PC holds the address at which CONT fetches (inout,
+    /// CONT).
+    ///
+    /// A model that loads the state starts at the NICOND dispatch without
+    /// a fetch: at `START`, which starts the fetch and goes to `XCTGO`
+    /// (simple, `START`). If this model is at `XCTGO` with the fetch in
+    /// progress (the dispatch `NICOND-FETCH`), the loader thus runs one
+    /// word more. The time base of the state is then that of one event
+    /// before, and the due tick is the copy of the 1 ms flag (DPMC E3),
+    /// which the `NICOND` word took before a tick at its end: the loader
+    /// runs that event in its `START` word, and reaches `XCTGO` with the
+    /// state of this model.
     pub fn processor_state(&self) -> Result<ProcState, String> {
         if !self.its_microcode() {
             return Err(NOT_ITS.into());
@@ -2175,11 +2271,13 @@ impl Machine {
         }
         let apr = self.work("APR");
         let (flg, pi) = (self.reg36("FLG"), self.reg36("PI"));
-        let last_tick = if self.one_ms {
-            self.last_tick.saturating_sub(self.per_ms)
-        } else {
-            self.last_tick
-        };
+        let mut t = self.time;
+        let mut tick_due = self.one_ms;
+        let nicond_fetch = crate::ucode::tag("NICOND").map(|n| n | 0o17);
+        if self.at_boundary && Some(self.upc) == nicond_fetch && t.back() {
+            tick_due = self.one_ms_sync;
+        }
+        let (ucycle_q, ucycle_r, ucycle_d) = t.inc.ns_parts();
         let half = |w: W36| Half::wrap(w.field(18, 35));
         Ok(ProcState {
             ac: self.ram_file[..128].to_vec(),
@@ -2210,10 +2308,29 @@ impl Machine {
             period: self.work("PERIOD"),
             ttg: self.work("TTG"),
             quantum: self.work("QUAN"),
-            count: self.now(),
-            last_tick,
-            per_ms: self.per_ms,
+            count: self.instructions,
+            last_tick: 0,
+            per_ms: 0,
+            time_ns: t.ns(),
+            time_rem: t.ns_rem(),
+            msec: t.msec() as u16,
+            msec_rem: t.msec_rem(),
+            ucycle_q,
+            ucycle_r,
+            ucycle_d,
+            tick_due,
         })
+    }
+
+    /// Clear the page table as the microcode clears it: CLRPT writes DP 0
+    /// into each entry (inout, CLRPT). A checkpoint does not have the page
+    /// table (docs/checkpoint.md), so a load clears it. The refills after
+    /// it take microcycles, and so device time (docs/time.md): a run that
+    /// must repeat a loaded run clears its table at the same boundary.
+    pub fn clear_page_table(&mut self) {
+        self.page_table
+            .iter_mut()
+            .for_each(|e| *e = Some(PageEntry::default()));
     }
 
     /// Set the processor state of a checkpoint, and start the processor
@@ -2224,17 +2341,28 @@ impl Machine {
     /// `NEXT INST` word without a fetch: at `NICOND` with the dispatch of
     /// NICOND 09–11, so that a trap or a halt that is due comes first
     /// (simple, `NICOND`); the normal case is `START`, which fetches the
-    /// instruction at PC. A 1 ms tick that is due comes as at the end of a
-    /// `NICOND` word. The page table has no valid entry. If `running` is false, the microcode stays in the halt loop:
-    /// the console command CO then continues at PC (inout, CONT).
+    /// instruction at PC. A 1 ms tick that is due sets the 1 ms flag; its
+    /// copy is set too, unless the tick came in the `NICOND` word, the last
+    /// event of the time base (`TimeBase::ticked_last`). The time base
+    /// takes `time_ns`, the MSEC counter and `ucycle_ns` of the state; a
+    /// state without `ucycle_ns` (`ucycle_d` 0: from `ks10-core-soft`)
+    /// keeps the `ucycle_ns` of the model, with the remainders 0. The page
+    /// table has no valid entry. If `running` is false, the microcode
+    /// stays in the halt loop: the console command CO then continues at
+    /// PC (inout, CONT).
     pub fn set_processor_state(&mut self, s: &ProcState, running: bool) -> Result<(), String> {
         s.check()?;
         if !self.its_microcode() {
             return Err(NOT_ITS.into());
         }
-        if s.per_ms == 0 {
-            return Err("per_ms: 0".into());
+        let mut time = self.time;
+        if s.ucycle_d != 0 {
+            time.inc = Increment::new(s.ucycle_q, s.ucycle_r, s.ucycle_d)
+                .map_err(|e| format!("ucycle_ns: {e}"))?;
+        } else if s.time_rem != 0 || s.msec_rem != 0 {
+            return Err("a remainder of the time base without ucycle_ns".into());
         }
+        time.set(s.time_ns, s.time_rem, u64::from(s.msec), s.msec_rem)?;
         if !self.csl.halt_loop {
             return Err("the microcode is not in the halt loop".into());
         }
@@ -2297,22 +2425,13 @@ impl Machine {
         // LOAD AC BLOCKS from UBR (DPE5 E308).
         self.cur_block = s.ubr.field(6, 8) as u8;
         self.prev_block = s.ubr.field(9, 11) as u8;
-        // The page table as the microcode clears it: CLRPT writes DP 0 into
-        // each entry (inout, CLRPT).
-        self.page_table
-            .iter_mut()
-            .for_each(|e| *e = Some(PageEntry::default()));
+        self.clear_page_table();
         (self.instructions, self.idle) = (s.count, 0);
-        (self.last_tick, self.per_ms) = (s.last_tick, s.per_ms);
-        // The ticks of the NICOND word of this boundary: the devices ran
-        // to the count before it (`instruction_boundary`).
-        let before = s.count.saturating_sub(1);
-        self.one_ms = false;
-        while !self.wall_clock && before >= self.last_tick + self.per_ms {
-            self.last_tick += self.per_ms;
-            self.millisecond();
-        }
-        self.one_ms_sync = self.one_ms;
+        self.time = time;
+        // A due tick: DPMC E1 is set. Its copy E3 took E1 at the clock of
+        // the NICOND word, before a tick at the end of that word.
+        self.one_ms = s.tick_due;
+        self.one_ms_sync = s.tick_due && !self.time.ticked_last();
         self.record = None;
         self.record_due = false;
         if !running {
@@ -2485,7 +2604,6 @@ impl Machine {
         self.dp_reset();
         self.memory.set(0, W36::ONES);
         self.upc = 0;
-        self.last_tick = self.now();
         if !self.run_until(CONSOLE_WAIT_CYCLES, |m| m.csl.halt_loop)? {
             return Err(self.unmodelled("the microcode does not reach the halt loop"));
         }
@@ -2502,7 +2620,7 @@ impl Machine {
         let a = address as u32;
         if self.cycle.read && self.vma_flags.fetch {
             let pc = self.vma.field(18, 35) as u32;
-            self.debug.fetch_ref(self.now(), a, pc);
+            self.debug.fetch_ref(self.instructions, a, pc);
         } else if self.cycle.read {
             self.debug.data_ref(a, false);
         } else if self.cycle.write {
@@ -2577,7 +2695,7 @@ impl Machine {
             || self.csl_model
             || self.trace.is_some()
             || self.debug.on
-            || self.now() < self.loop_retry.0
+            || self.instructions < self.loop_retry.0
         {
             return None;
         }
@@ -2615,7 +2733,7 @@ impl Machine {
     /// A failed try of a loop: wait, twice as long as the last time.
     fn loop_failed(&mut self) -> Result<u64, Stop> {
         let wait = self.loop_retry.1;
-        self.loop_retry = (self.now() + wait, (wait * 2).min(LOOP_RETRY_MAX));
+        self.loop_retry = (self.instructions + wait, (wait * 2).min(LOOP_RETRY_MAX));
         Ok(0)
     }
 
@@ -2625,14 +2743,16 @@ impl Machine {
     /// registers, the RAM file, the page table, those memory words, and
     /// the rest of [`Machine::idle_view`]; it must write no other memory
     /// word, do no I/O cycle and print nothing. Then each later pass is the
-    /// same as pass B, up to the device deadline: the model adds their
-    /// instructions, microcycles and ticks, and the record is that of the
-    /// end of pass B with the new counts.
+    /// same as pass B, up to the microcycle of the next 1 ms tick and the
+    /// device deadline: the model adds their instructions, microcycles,
+    /// ticks and time, and the record is that of the end of pass B with
+    /// the new counts.
     fn loop_passes(&mut self, p: usize, limit: u64) -> Result<u64, Stop> {
         let p = p as u64;
-        // Passes A and B run as `step` does: they must end before `limit`,
-        // and before the device deadline, which would change the state.
-        if self.now() + 2 * p >= self.device_deadline().min(limit) {
+        // Passes A and B run as `step` does: they must end before `limit`.
+        // A tick or a device event in them changes the state, and the try
+        // fails.
+        if self.instructions + 2 * p >= limit {
             self.step()?;
             return Ok(0);
         }
@@ -2650,18 +2770,18 @@ impl Machine {
         if !of_kind(&a, TRACE_DEVICE_WRITE).is_empty() || !self.at_boundary {
             return self.loop_failed();
         }
-        let deadline = self.device_deadline().min(limit);
+        let deadline = self.device_deadline();
         let view = self.idle_view();
         let (regs, ram) = (self.alu.reg, self.ram_file.clone());
         let pages = self.page_table.clone();
         let words: Vec<_> = written.iter().map(|&w| self.memory.stored(w)).collect();
-        let (start, io) = (self.now(), self.io_cycles);
+        let (start, io) = (self.instructions, self.io_cycles);
         let (cycles, ticks) = (self.cycles, self.ticks);
         let Some(b) = self.traced_instructions(p)? else {
             return self.loop_failed();
         };
         let same = self.at_boundary
-            && self.now() == start + p
+            && self.instructions == start + p
             && of_kind(&b, TRACE_WRITE).iter().all(|w| written.contains(w))
             && of_kind(&b, TRACE_DEVICE_WRITE).is_empty()
             && self.io_cycles == io
@@ -2674,19 +2794,26 @@ impl Machine {
                 .iter()
                 .zip(&words)
                 .all(|(&w, s)| self.memory.stored(w) == *s)
-            && self.device_deadline().min(limit) == deadline
+            && self.device_deadline() == deadline
             && deadline > self.now();
         if !same {
             return self.loop_failed();
         }
         self.loop_retry.1 = LOOP_RETRY_MIN;
-        let k = (deadline - 1 - self.now()) / p;
+        let pass_cycles = self.cycles - cycles;
+        let k = self
+            .passes_before_events(pass_cycles, deadline)
+            .min(limit.saturating_sub(1 + self.instructions) / p);
         if k == 0 {
             return Ok(0);
         }
         self.instructions += k * p;
-        self.cycles += k * (self.cycles - cycles);
+        self.cycles += k * pass_cycles;
         self.ticks += k * (self.ticks - ticks);
+        if !self.wall_clock {
+            let t = self.time.events(k * pass_cycles);
+            debug_assert_eq!(t, 0, "a tick in the passes at once");
+        }
         if let Some(r) = &mut self.record {
             r.count = self.instructions;
             r.cycles = self.cycles;
@@ -3181,56 +3308,97 @@ mod tests {
         assert_eq!(m.ac(0o25).get(), 0o123, "k is 4 bits");
     }
 
-    // With 30 instructions for each µs, the 1 ms clock ticks every 30000
-    // units of device time. With the wall clock, the device time gives no
-    // tick, and the host gives each one.
-    #[test]
-    fn the_rate_and_the_wall_clock_give_the_ticks() {
-        let mut m = Machine::new(
+    /// A model with a control RAM of zero words: each word jumps to 0.
+    fn zero_machine() -> Machine {
+        Machine::new(
             vec![Microword::from_bits(0); CRAM_WORDS],
             vec![0; DROM_WORDS],
             W40::ZERO,
-        );
+        )
+    }
+
+    // docs/time.md, "Who reads the counters": each microcycle is an event
+    // of ucycle_ns, and the carry of the MSEC counter is the tick. At 250
+    // ns each event adds 1.025 counts: the first tick is in microcycle
+    // 3997 (4096 / 1.025 = 3996.1).
+    #[test]
+    fn the_carry_of_the_msec_counter_is_the_tick() {
+        let mut m = zero_machine();
+        m.set_ucycle_ns(Increment::ns(250).unwrap());
         m.csl.one_ms_en = true;
-        m.per_ms = 30_000;
-        m.instructions = 29_999;
-        m.run_devices();
+        m.instructions = 7;
+        for _ in 0..3996 {
+            m.step().unwrap();
+        }
+        assert!(!m.one_ms && !m.log.tick);
+        assert_eq!(m.now(), 3996 * 250);
+        m.step().unwrap();
+        assert!(m.one_ms && m.log.tick);
+        assert_eq!((m.instructions, m.time.msec()), (7, 0));
+        // DBM input 2 reads bits 24 to 33 of the counter.
+        assert_eq!(m.time.dbm_count(), 0);
+        m.step().unwrap();
+        assert_eq!(m.time.dbm_count(), 0);
+        for _ in 0..3 {
+            m.step().unwrap();
+        }
+        assert_eq!((m.time.msec(), m.time.dbm_count()), (5, 4));
+    }
+
+    // The tick sets E1 at the end of the microcycle, after the copy E3 ← E1
+    // and after CLR 1 MSEC: a tick in a SPEC/CLRCLK word stays pending
+    // (docs/pl-core.md, decision 36).
+    #[test]
+    fn a_tick_in_a_clrclk_word_stays_pending() {
+        let mut m = zero_machine();
+        let clrclk = Microword::from_bits(0).with(u::SPEC, 0o11);
+        m.set_cram_word(0, clrclk);
+        m.csl.one_ms_en = true;
+        let (_, _, mm) = m.time.inc.msec_parts();
+        m.time.set(0, 0, 4095, mm - 1).unwrap();
+        m.step().unwrap();
+        assert_eq!((m.one_ms, m.one_ms_sync), (true, false));
+        // The next CLRCLK word copies E1 into E3 and clears E1.
+        m.step().unwrap();
+        assert_eq!((m.one_ms, m.one_ms_sync), (false, true));
+        // Without 1 MSEC EN, E1 takes 0 at the tick.
+        m.csl.one_ms_en = false;
+        m.set_cram_word(0, Microword::from_bits(0));
+        m.one_ms = true;
+        m.time.set(0, 0, 4095, mm - 1).unwrap();
+        m.step().unwrap();
         assert!(!m.one_ms);
-        assert_eq!(m.device_deadline().min(30_000), 30_000);
-        m.instructions = 30_000;
-        m.run_devices();
-        assert!(m.one_ms);
-        assert_eq!(m.last_tick, 30_000);
-        m.one_ms = false;
+    }
+
+    // The wall clock: the time base takes the host time, not the
+    // microcycles.
+    #[test]
+    fn the_wall_clock_takes_no_time_from_the_microcycles() {
+        let mut m = zero_machine();
         m.wall_clock = true;
-        m.instructions = 1_000_000;
-        m.run_devices();
-        assert!(!m.one_ms);
+        for _ in 0..100 {
+            m.step().unwrap();
+        }
+        assert_eq!((m.cycles, m.now()), (100, 0));
+        // The first look at the host clock starts it: at most the few ns
+        // since then.
         assert!(m.tick());
-        assert!(m.one_ms);
-        assert_eq!(m.last_tick, 1_000_000);
+        assert!(m.now() < 1_000_000_000);
     }
 
     #[test]
-    fn devices_and_the_clock_run_before_the_instruction_count_increases() {
-        // ks10-core-soft polls the devices with the count of the steps
-        // before it counts the next one (`Machine::step`).
+    fn devices_run_before_the_instruction_count_increases() {
+        // ks10-core-soft polls the devices before it counts the next
+        // instruction (`Machine::step`). The devices run at the device time
+        // of the boundary.
         use ks10_machine::unibus::Event;
-        let mut m = Machine::new(
-            vec![Microword::from_bits(0); CRAM_WORDS],
-            vec![0; DROM_WORDS],
-            W40::ZERO,
-        );
-        m.instructions = INSTRUCTIONS_PER_MS;
-        m.io.events = vec![
-            (INSTRUCTIONS_PER_MS, Event::Dz),
-            (INSTRUCTIONS_PER_MS + 1, Event::Dz),
-        ];
-        m.csl.one_ms_en = true;
+        let mut m = zero_machine();
+        m.instructions = 1000;
+        m.time.set(1_000_000, 0, 0, 0).unwrap();
+        m.io.events = vec![(1_000_000, Event::Dz), (1_000_001, Event::Dz)];
         m.instruction_boundary();
-        assert_eq!(m.io.events, [(INSTRUCTIONS_PER_MS + 1, Event::Dz)]);
-        assert!(m.one_ms);
-        assert_eq!(m.instructions, INSTRUCTIONS_PER_MS + 1);
+        assert_eq!(m.io.events, [(1_000_001, Event::Dz)]);
+        assert_eq!(m.instructions, 1001);
     }
 
     #[test]
@@ -3306,25 +3474,20 @@ mod tests {
     #[test]
     fn idle_time_runs_the_clock_and_the_devices_but_no_instruction() {
         // The CSL model gives time while the processor clock is stopped:
-        // each unit runs the devices as a boundary does, and no
-        // instruction counts.
+        // the devices run at their times as a boundary does, the 1 ms clock
+        // ticks, and no instruction counts. At 40 ns the first tick is in
+        // event 24 976 (4096 / 0.164 = 24 975.6).
         use ks10_machine::unibus::Event;
-        let mut m = Machine::new(
-            vec![Microword::from_bits(0); CRAM_WORDS],
-            vec![0; DROM_WORDS],
-            W40::ZERO,
-        );
-        m.io.events = vec![
-            (INSTRUCTIONS_PER_MS - 1, Event::Dz),
-            (INSTRUCTIONS_PER_MS + 1, Event::Dz),
-        ];
+        let mut m = zero_machine();
+        m.io.events = vec![(999_960, Event::Dz), (1_000_040, Event::Dz)];
         m.csl.one_ms_en = true;
-        m.idle(INSTRUCTIONS_PER_MS);
-        assert_eq!(m.io.events, [(INSTRUCTIONS_PER_MS + 1, Event::Dz)]);
+        m.idle(24_975);
         assert!(!m.one_ms);
-        m.idle(1);
+        m.idle(25);
         assert!(m.one_ms);
-        assert_eq!((m.instructions, m.now()), (0, INSTRUCTIONS_PER_MS + 1));
+        assert_eq!(m.io.events, [(1_000_040, Event::Dz)]);
+        assert_eq!((m.instructions, m.now(), m.idle), (0, 1_000_000, 25_000));
+        assert_eq!(m.cycles, 0);
     }
 
     #[test]

@@ -116,6 +116,12 @@ constexpr uint64_t WORD_MASK = (1ull << 36) - 1;
 // that many instructions.
 constexpr uint64_t PER_MS = 1000;
 
+// A tick of the 1 ms timer in the model: its MSEC counter just before the
+// carry (default ucycle_ns 40: M = 10000), so that the next microcycle
+// ticks. The model has no direct tick since step R2b (docs/time.md); the
+// testbench follows in step R2b with the core.
+int model_tick(ks10_uop* m) { return ks10_uop_set_time(m, 0, 0, 07777, 9999); }
+
 // A control RAM for ks10_uop_new_cram: two values for each microword, bits
 // 107 to 64 of the word in the first, bits 63 to 0 in the second.
 using Cram = std::vector<uint64_t>;
@@ -743,7 +749,7 @@ struct Run {
             k.alu_index = uint32_t(cf.pc);
             k.alu_wdata = pc;
         });
-        if (ks10_uop_millisecond(m) != KS10_OK) return bad("millisecond");
+        if (model_tick(m) != KS10_OK) return bad("millisecond");
         port([&](bool on) { k.tick = on; });
         if (ks10_uop_set_flags(m, c.flags) != KS10_OK) return bad("set_flags");
         port([&](bool on) {
@@ -829,7 +835,7 @@ struct Run {
         }
         for (uint64_t k = 0; k < limit; k++) {
             if (tick(k)) {
-                if (ks10_uop_millisecond(m) != KS10_OK) return bad("millisecond");
+                if (model_tick(m) != KS10_OK) return bad("millisecond");
                 port([&](bool on) { c.tick = on; });
             }
             End e = step(u);

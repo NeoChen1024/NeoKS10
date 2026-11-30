@@ -70,8 +70,8 @@ pub fn compare(model: &UCycle, core: &UCycle) -> Result<(), Difference> {
 }
 
 /// The microcycle of the model stays in the scope of step R1: no I/O cycle,
-/// no device event, no bus request and no device write. The model has
-/// `wall_clock` set, so it runs no 1 ms clock from the device time.
+/// no device event, no bus request and no device write. A tick of the time
+/// base of the model is not a device event (`UCycle::tick`).
 pub fn in_scope(u: &UCycle) -> Result<(), String> {
     if u.io != 0 || u.io_word.get() != 0 || u.events != 0 || u.bus_req != 0 || u.device_writes != 0
     {

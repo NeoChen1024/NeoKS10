@@ -1,8 +1,10 @@
 //! A session of `ks10-pl cases` (docs/pl-core.md, step R1c): from one power
 //! on of the core, the power-up and the single-instruction cases of
 //! `ks10_core_uop::cases`, in sequence, on the core and on the model. The
-//! model starts at the same power on, with `wall_clock` set, and gets each
-//! console action at the same microcycle boundary (decision 21).
+//! model starts at the same power on, in device time, and gets each
+//! console action at the same microcycle boundary (decision 21). The
+//! model also takes the ticks of its time base (docs/time.md); the core of
+//! step R1c has no time base yet (step R2b).
 //!
 //! - Pass `step` compares each field after each microcycle (CTRL.STEP).
 //! - Pass `fast` runs each case at full speed (CTRL.RUN) to the halt rule,
@@ -655,8 +657,7 @@ pub fn run<R: Regs>(
         return Ok(outcome);
     }
     core.set_mem_wait(opts.mem_wait);
-    let mut m = Machine::its(fill);
-    m.wall_clock = true;
+    let m = Machine::its(fill);
     let expect_scope = opts.scope_case.map(|s| match s {
         ScopeCase::Iordi => 0o2,
         ScopeCase::Wrhsb => 0o4,

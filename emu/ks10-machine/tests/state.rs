@@ -4,7 +4,7 @@ use ks10_machine::state::{FIELDS, ProcState};
 use pdp10::{Half, W36};
 
 // The expected hash comes from a separate computation in Python from
-// spec/state.toml: FNV-1a 64 over the 155 values of the state in the
+// spec/state.toml: FNV-1a 64 over the 163 values of the state in the
 // order of the file and two memory words, each as 8 bytes, least
 // significant first.
 #[test]
@@ -13,10 +13,10 @@ fn the_state_hash_follows_the_spec() {
     s.ac[0] = W36::wrap(1);
     s.pc = Half::wrap(0o1000);
     s.count = 5;
-    assert_eq!(s.values().len(), 155);
-    assert_eq!(FIELDS.iter().map(|f| f.1).sum::<usize>(), 155);
+    assert_eq!(s.values().len(), 163);
+    assert_eq!(FIELDS.iter().map(|f| f.1).sum::<usize>(), 163);
     let mem = [W36::wrap(0o777777_777777), W36::wrap(2)];
-    assert_eq!(s.hash(&mem), 0x96e9_9d66_d209_3986);
+    assert_eq!(s.hash(&mem), 0x6a3a_3edf_a691_f886);
 }
 
 // The serialized form has guest words as numbers and refuses a value

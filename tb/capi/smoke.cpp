@@ -113,8 +113,8 @@ int main() {
 
     // The functions that set state between microcycles, each once. The
     // record of the next microcycle (in the halt loop) shows the flags,
-    // the console inputs and the 1 ms flag, with the bits of their
-    // definitions in spec/capi.toml.
+    // the console inputs, the time base, the tick and the 1 ms flag, with
+    // the bits of their definitions in spec/capi.toml.
     m = ks10_uop_new(0);
     check(m != nullptr && ks10_uop_master_reset(m) == KS10_OK, "third model");
     if (m == nullptr) {
@@ -125,11 +125,18 @@ int main() {
     check(ks10_uop_set_alu(m, 16, 5) == KS10_OK, "set Q");
     check(ks10_uop_set_flags(m, 0400000) == KS10_OK, "set Overflow");
     check(ks10_uop_set_console(m, 1u << 4) == KS10_OK, "1 MSEC EN");
-    check(ks10_uop_millisecond(m) == KS10_OK, "a tick");
+    // ucycle_ns 250 ns: 1 + 250/10000 counts of 4.1 MHz for each
+    // microcycle; the MSEC counter just before its carry gives a tick.
+    check(ks10_uop_set_ucycle_ns(m, 250, 0, 1) == KS10_OK, "ucycle_ns 250");
+    check(ks10_uop_set_ucycle_ns(m, 0, 0, 1) == KS10_BAD_ARG, "ucycle_ns 0");
+    check(ks10_uop_set_time(m, 1000, 0, 07776, 9999) == KS10_OK, "set the time base");
+    check(ks10_uop_set_time(m, 0, 1, 0, 0) == KS10_BAD_ARG, "a remainder of 1/1");
     check(ks10_uop_step(m, &u) == KS10_OK, "a step after the settings");
     check((u.flags & 0400000) != 0, "Overflow in the record");
     check((u.csl & 0177) == (1u << 4), "the console inputs in the record");
-    check((u.latches & 2) != 0, "the 1 ms flag in the record");
+    check(u.time_ns == 1250 && u.time_rem == 0 && u.msec == 0 && u.msec_rem == 249,
+          "the time base in the record");
+    check(u.tick == 1 && (u.latches & 2) != 0, "the tick and the 1 ms flag in the record");
     ks10_uop_free(m);
     ks10_uop_free(nullptr);
 

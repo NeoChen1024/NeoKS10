@@ -7,7 +7,7 @@ send "its\r"
 expect its
 send "\eg"
 expect "IN OPERATION" --steps 400000000
-expect DELRNM --steps 400000000
+expect DELRNM --steps 1000000000
 checkpoint save mid.ckpt
 send "\x1a"
 expect Fair

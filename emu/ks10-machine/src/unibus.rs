@@ -120,7 +120,7 @@ impl Uba {
     }
 }
 
-/// A device event, due at an instruction count.
+/// A device event, due at a device time (ns).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Event {
     /// Disk drive `unit` finishes the command with this number.
@@ -465,7 +465,7 @@ impl Io {
         }
     }
 
-    /// The first instruction count at which [`Io::poll`] or
+    /// The first device time (ns) at which [`Io::poll`] or
     /// [`Io::run_events`] can change the state, if the processor does no
     /// I/O.
     pub fn deadline(&self) -> u64 {
@@ -473,6 +473,20 @@ impl Io {
             .iter()
             .map(|e| e.0)
             .fold(self.dz.deadline(), u64::min)
+    }
+
+    /// Move the device times of the events and of the DZ11 from the time
+    /// base `from` to the time base `to` (ns): a checkpoint of one
+    /// processor loaded on another with another device time.
+    pub fn shift_time(&mut self, from: u64, to: u64) {
+        let shift = |t: u64| {
+            (i128::from(t) - i128::from(from) + i128::from(to)).clamp(0, i128::from(u64::MAX))
+                as u64
+        };
+        for e in &mut self.events {
+            e.0 = shift(e.0);
+        }
+        self.dz.shift_time(shift);
     }
 
     /// Device work between instructions: the DZ11 receivers.

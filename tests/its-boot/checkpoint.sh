@@ -7,12 +7,18 @@
 # Then each pair FROM-TO loads the mid.ckpt of FROM on the processor TO,
 # does the same steps (checkpoint-load.script) with a record, and a
 # replay of the record repeats that run. Each run must list SYS;, and the
-# replay must give its CTY output, and the CTY output must be that of
-# the first run. If FROM and TO are the same processor, the state hash at
-# the end and the disk at the end must also be those of the first run.
-# The two processors take a 1 ms tick at different instructions
-# (docs/microcode-model.md, "Time and the boot of ITS"), so the state of
-# a run on the other processor is not that of the first run.
+# replay must give its CTY output. If FROM and TO are the same processor,
+# the CTY output must be that of the first run. If both are the software
+# processor, the state hash at the end and the disk at the end must also
+# be those of the first run.
+# - The two processors have different device times: the model counts
+#   microcycles, the software processor 1000 ns for each instruction
+#   (docs/time.md). ITS prints a time value ("Fair share"), so the CTY
+#   output of a run on the other processor can differ from the first run.
+# - A load clears the page table of the model (docs/checkpoint.md). The
+#   refills after the load add microcycles of device time, so the ticks
+#   come at other instructions than in the first run, and the state at
+#   the end differs from it.
 set -e
 neoks10=$1
 disk=$2
@@ -47,8 +53,10 @@ for p in soft-soft uop-uop soft-uop uop-soft; do
         "$neoks10" run --no-control --replay b.rec < /dev/null > c.out ||
             fail "$p: the replay failed"
         cmp -s b.out c.out || fail "$p: the replay gave another CTY output"
-        cmp -s "../$from/a.out" b.out || fail "$p: another CTY output than the first run"
         if [ "$from" = "$to" ]; then
+            cmp -s "../$from/a.out" b.out || fail "$p: another CTY output than the first run"
+        fi
+        if [ "$p" = soft-soft ]; then
             [ -n "$(hash_of "../$from/a-end.ckpt")" ] || fail "$p: no state hash"
             [ "$(hash_of "../$from/a-end.ckpt")" = "$(hash_of b-end.ckpt)" ] ||
                 fail "$p: another state hash than the first run"
@@ -56,6 +64,6 @@ for p in soft-soft uop-uop soft-uop uop-soft; do
                 fail "$p: another disk than the first run"
         fi
     )
-    echo "its-checkpoint: $p: listed SYS; with the output of the first run, the replay repeated the run$([ "$from" = "$to" ] && echo ", the same state hash and disk as the first run")"
+    echo "its-checkpoint: $p: listed SYS;$([ "$from" = "$to" ] && echo " with the output of the first run"), the replay repeated the run$([ "$p" = soft-soft ] && echo ", the same state hash and disk as the first run")"
 done
 rm -f ./*/*.disk0 ./*/*.run ./*/rp0.dsk

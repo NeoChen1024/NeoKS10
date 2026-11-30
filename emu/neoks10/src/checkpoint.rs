@@ -32,8 +32,10 @@ const MAGIC: &str = "neoks10 checkpoint";
 
 /// The version of the file format. It changes when the header or the
 /// state of a device changes its form; a change of spec/state.toml
-/// changes `state_spec`.
-pub const FORMAT: u32 = 2;
+/// changes `state_spec`. Format 3: the device times of the console and
+/// the devices are in ns of `time_ns` (docs/time.md, "Records and
+/// checkpoints").
+pub const FORMAT: u32 = 3;
 
 /// An image of the machine at the point.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

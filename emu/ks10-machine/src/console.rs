@@ -29,14 +29,15 @@ pub const CTYOT: u32 = 0o33;
 pub const KLKOT: u32 = 0o35;
 
 /// The time from the doorbell of the KS10 to the end of the 8080 service,
-/// in instructions. **[estimate]**: 1 character at 9600 baud (10 bits,
-/// about 1 ms) at the default 1 µs per instruction (docs/emulator.md,
-/// "Time"). The CTY line speed is not known (docs/unknowns.md).
-pub const OUTPUT_DELAY: u64 = 1000;
+/// in ns of device time. **[estimate]**: 1 character at 9600 baud (10
+/// bits, about 1 ms); the value of the time base in instructions, 1000
+/// instructions at 1000 ns each (docs/time.md, "Units of the constants").
+/// The CTY line speed is not known (docs/unknowns.md).
+pub const OUTPUT_DELAY: u64 = 1_000_000;
 
-/// The minimum time between two input characters, in instructions; the
-/// same estimate.
-pub const INPUT_GAP: u64 = 1000;
+/// The minimum time between two input characters, in ns; the same
+/// estimate.
+pub const INPUT_GAP: u64 = 1_000_000;
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Console {
@@ -45,9 +46,9 @@ pub struct Console {
     pub input: VecDeque<u8>,
     /// Characters that the 8080 printed on the CTY.
     pub output: Vec<u8>,
-    /// The instruction count at which the 8080 serves the last doorbell.
+    /// The device time (ns) at which the 8080 serves the last doorbell.
     service_at: Option<u64>,
-    /// The earliest instruction count for the next input character.
+    /// The earliest device time (ns) for the next input character.
     next_input_at: u64,
     /// The instruction count of the last character of `output`.
     last_output_at: u64,
@@ -69,8 +70,8 @@ fn control(w: W36) -> u64 {
 }
 
 impl Console {
-    /// The KS10 set the APR flag "KS interrupting the 8080" at instruction
-    /// `now`.
+    /// The KS10 set the APR flag "KS interrupting the 8080" at the device
+    /// time `now` (ns).
     pub fn doorbell(&mut self, now: u64) {
         if self.service_at.is_none() {
             self.service_at = Some(now + OUTPUT_DELAY);
@@ -99,13 +100,13 @@ impl Console {
         self.quiet_bound_for(QUIET)
     }
 
-    /// As [`Console::quiet_bound`], for [`Console::quiet_for`] `n`.
+    /// As [`Console::quiet_bound`], for [`Console::quiet_for`] `n`. A
+    /// service that is due can only print later, so the bound holds.
     pub fn quiet_bound_for(&self, n: u64) -> u64 {
-        let q = self.last_output_at.saturating_add(n);
-        self.service_at.map_or(q, |t| t.max(q))
+        self.last_output_at.saturating_add(n)
     }
 
-    /// The first instruction count at which [`Console::poll`] can do
+    /// The first device time (ns) at which [`Console::poll`] can do
     /// something, if the KS10 does not change `ctyin` (the word
     /// `CTYIN`) or ring the doorbell.
     pub fn deadline(&self, ctyin: W36) -> u64 {
@@ -116,11 +117,12 @@ impl Console {
         t
     }
 
-    /// The work of the 8080 at the instruction count `now`, on the memory
-    /// of the processor: [`Console::poll`] and its writes. True if the
-    /// 8080 interrupts the KS (APR flag "8080 interrupting the KS").
-    pub fn run(&mut self, now: u64, mem: &mut Memory) -> bool {
-        let Some(e) = self.poll(now, |a| mem[a as usize]) else {
+    /// The work of the 8080 at the device time `now` (ns) and the
+    /// instruction count `count`, on the memory of the processor:
+    /// [`Console::poll`] and its writes. True if the 8080 interrupts the
+    /// KS (APR flag "8080 interrupting the KS").
+    pub fn run(&mut self, now: u64, count: u64, mem: &mut Memory) -> bool {
+        let Some(e) = self.poll(now, count, |a| mem[a as usize]) else {
             return false;
         };
         if let Some(a) = e.clear {
@@ -132,15 +134,15 @@ impl Console {
         e.interrupt
     }
 
-    /// The work of the 8080 at instruction `now`. `word` reads a
-    /// communication word.
-    fn poll(&mut self, now: u64, word: impl Fn(u32) -> W36) -> Option<Effect> {
+    /// The work of the 8080 at the device time `now` (ns) and the
+    /// instruction count `count`. `word` reads a communication word.
+    fn poll(&mut self, now: u64, count: u64, word: impl Fn(u32) -> W36) -> Option<Effect> {
         if self.service_at.is_some_and(|t| now >= t) {
             self.service_at = None;
             let n = self.output.len();
             let e = self.serve(&word);
             if self.output.len() != n {
-                self.last_output_at = now;
+                self.last_output_at = count;
             }
             return Some(e);
         }
@@ -160,6 +162,18 @@ impl Console {
             });
         }
         None
+    }
+
+    /// Move the device times of the console from the time base `from` to
+    /// the time base `to` (ns): a checkpoint of one processor loaded on
+    /// another with another device time. The instruction counts stay.
+    pub fn shift_time(&mut self, from: u64, to: u64) {
+        let shift = |t: u64| {
+            (i128::from(t) - i128::from(from) + i128::from(to)).clamp(0, i128::from(u64::MAX))
+                as u64
+        };
+        self.service_at = self.service_at.map(shift);
+        self.next_input_at = shift(self.next_input_at);
     }
 
     fn serve(&mut self, word: &impl Fn(u32) -> W36) -> Effect {
@@ -195,8 +209,10 @@ impl Console {
 /// monitor takes and drops a character that comes while it prints (KLAD
 /// sources, SUBSMM.MAC, `$TOUTB`, `$CYTYI`). **[measured]** 2026-11-28,
 /// `make diag-soft`: with 53 the monitor loses the answer of DSKAI, with
-/// 56 all programs pass. The value is a margin over that **[estimate]**.
-pub const QUIET: u64 = 10 * OUTPUT_DELAY;
+/// 56 all programs pass. The value is a margin over that **[estimate]**:
+/// ten times the output delay at 1000 ns for each instruction. It stays
+/// in instructions (docs/time.md, "Records and checkpoints").
+pub const QUIET: u64 = 10_000;
 
 /// Host input for tests: answers that are typed when their prompts appear
 /// in the CTY output, in order.
@@ -258,17 +274,24 @@ mod tests {
         }
     }
 
+    /// The instruction count at the device time `t` of the software
+    /// processor: 1000 ns for each instruction.
+    fn count(t: u64) -> u64 {
+        t / 1000
+    }
+
     // hcore.m80, CTYONLY: code 1 in bits 20-27 prints bits 28-35, then
     // TTOCOM clears word 33 and POKE10 interrupts the KS.
     #[test]
     fn output_after_delay() {
         let mut c = Console::default();
         c.doorbell(10);
+        let t = 10 + OUTPUT_DELAY;
         assert!(
-            c.poll(10 + OUTPUT_DELAY - 1, words(0o400 | 0o101, 0))
+            c.poll(t - 1, count(t - 1), words(0o400 | 0o101, 0))
                 .is_none()
         );
-        let e = c.poll(10 + OUTPUT_DELAY, words(0o400 | 0o101, 0)).unwrap();
+        let e = c.poll(t, count(t), words(0o400 | 0o101, 0)).unwrap();
         assert_eq!(c.output, b"A");
         assert_eq!(e.clear, Some(CTYOT));
         assert!(e.interrupt);
@@ -280,11 +303,11 @@ mod tests {
     fn noaction_and_klinik() {
         let mut c = Console::default();
         c.doorbell(0);
-        let e = c.poll(OUTPUT_DELAY, words(0o1000 | 0o101, 0)).unwrap();
+        let e = c.poll(OUTPUT_DELAY, 0, words(0o1000 | 0o101, 0)).unwrap();
         assert!(!e.interrupt && e.clear.is_none());
         c.doorbell(0);
         let e = c
-            .poll(OUTPUT_DELAY, words(0o400 | 0o101, 0o400 | 0o102))
+            .poll(OUTPUT_DELAY, 0, words(0o400 | 0o101, 0o400 | 0o102))
             .unwrap();
         assert_eq!(e.clear, Some(KLKOT));
         assert!(c.output.is_empty());
@@ -300,19 +323,20 @@ mod tests {
         // The KS10 prints "AB": the prompt matches at "A", and "B" is
         // still to come.
         c.doorbell(0);
-        c.poll(OUTPUT_DELAY, words(0o400 | 0o101, 0));
-        s.tick(OUTPUT_DELAY, &mut c);
-        assert_eq!(s.due(&c), Some(OUTPUT_DELAY + QUIET));
-        c.doorbell(OUTPUT_DELAY + 10);
-        assert!(s.due(&c).is_some_and(|t| t >= 2 * OUTPUT_DELAY + 10));
-        s.tick(2 * OUTPUT_DELAY, &mut c);
-        c.poll(2 * OUTPUT_DELAY + 10, words(0o400 | 0o102, 0));
+        let a = OUTPUT_DELAY;
+        c.poll(a, count(a), words(0o400 | 0o101, 0));
+        s.tick(count(a), &mut c);
+        assert_eq!(s.due(&c), Some(count(a) + QUIET));
+        c.doorbell(OUTPUT_DELAY + 10_000);
+        assert!(s.due(&c).is_some_and(|t| t >= count(a) + QUIET));
+        s.tick(count(2 * OUTPUT_DELAY), &mut c);
+        let b = 2 * OUTPUT_DELAY + 10_000;
+        c.poll(b, count(b), words(0o400 | 0o102, 0));
         assert_eq!(c.output, b"AB");
         // The quiet time starts again at "B".
-        let b = 2 * OUTPUT_DELAY + 10;
-        s.tick(b + QUIET - 1, &mut c);
+        s.tick(count(b) + QUIET - 1, &mut c);
         assert!(c.input.is_empty());
-        s.tick(b + QUIET, &mut c);
+        s.tick(count(b) + QUIET, &mut c);
         assert_eq!(c.input, b"x");
         assert_eq!(s.due(&c), None);
     }
@@ -321,12 +345,34 @@ mod tests {
     fn input_waits_for_empty_word() {
         let mut c = Console::default();
         c.input.extend(b"0\r");
-        let e = c.poll(0, words(0, 0)).unwrap();
+        let e = c.poll(0, 0, words(0, 0)).unwrap();
         assert_eq!(e.input.unwrap().get(), 0o400 | 0o60);
-        assert!(c.poll(INPUT_GAP, |_| W36::wrap(0o460)).is_none());
+        assert!(c.poll(INPUT_GAP, 1, |_| W36::wrap(0o460)).is_none());
         assert_eq!(
-            c.poll(INPUT_GAP, words(0, 0)).unwrap().input.unwrap().get(),
+            c.poll(INPUT_GAP, 1, words(0, 0))
+                .unwrap()
+                .input
+                .unwrap()
+                .get(),
             0o415
         );
+    }
+
+    // A checkpoint on another time base: the device times move, the
+    // instruction count of the last output stays.
+    #[test]
+    fn the_device_times_move_to_another_time_base() {
+        let mut c = Console::default();
+        c.doorbell(5_000);
+        c.input.extend(b"x");
+        c.next_input_at = 7_000;
+        c.last_output_at = 3;
+        c.shift_time(5_000, 2_000);
+        assert_eq!(
+            (c.service_at, c.next_input_at, c.last_output_at),
+            (Some(1_002_000), 4_000, 3)
+        );
+        c.shift_time(4_000, 0);
+        assert_eq!(c.next_input_at, 0);
     }
 }

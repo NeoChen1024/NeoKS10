@@ -191,7 +191,7 @@ pub fn op700(m: &mut Machine, i: Inst, e: Half) -> R {
             // 8080.
             if m.apr.flags & flag::KS_TO_8080 != 0 {
                 m.apr.flags &= !flag::KS_TO_8080;
-                m.console.doorbell(m.count);
+                m.console.doorbell(m.now_ns());
                 m.wake();
             }
         }

@@ -51,6 +51,11 @@ pub struct UCycle {
     pub csl: u32,
     pub latches: u32,
     pub e603: u32,
+    pub time_ns: u64,
+    pub time_rem: u64,
+    pub msec: u64,
+    pub msec_rem: u64,
+    pub tick: u64,
 }
 
 /// A bit of a packed field.
@@ -164,6 +169,11 @@ impl UCycle {
                 | bit(e.fl_02, 3)
                 | bit(e.qr_37, 4)
                 | 0o36 << 8,
+            time_ns: m.time.ns(),
+            time_rem: m.time.ns_rem(),
+            msec: m.time.msec(),
+            msec_rem: m.time.msec_rem(),
+            tick: u64::from(log.tick),
         }
     }
 
@@ -204,6 +214,11 @@ impl UCycle {
             "csl" => self.csl.into(),
             "latches" => self.latches.into(),
             "e603" => self.e603.into(),
+            "time_ns" => self.time_ns,
+            "time_rem" => self.time_rem,
+            "msec" => self.msec,
+            "msec_rem" => self.msec_rem,
+            "tick" => self.tick,
             _ => return None,
         })
     }
@@ -339,6 +354,24 @@ impl Stepper {
     /// A tick of the 1 ms timer (`Machine::millisecond`).
     pub fn millisecond(&mut self) {
         self.m.millisecond();
+    }
+
+    /// Set `ucycle_ns` to `q` + `r`/`d` ns (`Machine::set_ucycle_ns`).
+    /// False for a value out of range.
+    pub fn set_ucycle_ns(&mut self, q: u64, r: u64, d: u64) -> bool {
+        match ks10_machine::time::Increment::new(q, r, d) {
+            Ok(i) => {
+                self.m.set_ucycle_ns(i);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Set the counters of the time base (`TimeBase::set`). False for a
+    /// value out of range.
+    pub fn set_time(&mut self, ns: u64, ns_rem: u64, msec: u64, msec_rem: u64) -> bool {
+        self.m.time.set(ns, ns_rem, msec, msec_rem).is_ok()
     }
 
     /// Set the console inputs from bits 0 to 6 of `ks10_ucycle.csl`. False

@@ -343,12 +343,24 @@ PENDING: it is neither a pass nor a failure.
 **[measured]** 2026-11-27, the ITS listing 262:
 
 - Pass: DSKAA to DSKAH (PASCNT), DSKAI to DSKAM, DSKCA to DSKCF and
-  DSKBA ("END PASS n."). Under SUBSM, the instruction counts equal those
-  of `emu/ks10-core-soft`.
+  DSKBA ("END PASS n."). Under SUBSM, the instruction counts equaled
+  those of `emu/ks10-core-soft` while the model counted device time in
+  instructions. Since the time base of [`time.md`](time.md) (step R2b),
+  the model counts about 5.4 million instructions more for each of
+  DSKAI to DSKAM and DSKCA to DSKCF **[measured]** 2026-11-30 (for
+  example DSKAI: 7 858 756 against 2 425 010), and DSKBA 1.7 million
+  more (86 471 588 against 84 802 341). A probable cause is the
+  CTY output delay of 1 ms of device time: at 40 ns for each microcycle
+  it is about 3800 instructions of the model, against 1000 of
+  `emu/ks10-core-soft`, and the programs wait for each character
+  **[estimate]**.
 - DSKCG runs tests 1 to 8 without an error, with the fixture of
-  `emu/ks10-core-soft`, to the start of test 9 (035223). The model counts
-  1 706 706 instructions and `emu/ks10-core-soft` 1 706 705. The model
-  also counts the JRST with which the console starts the program.
+  `emu/ks10-core-soft`, to the start of test 9 (035223). With the time
+  base in instructions, the model counted 1 483 955 instructions and
+  `emu/ks10-core-soft` 1 483 954. The model also counts the JRST with
+  which the console starts the program. With the time base of
+  [`time.md`](time.md), the model counts 3 040 181 **[measured]**
+  2026-11-30; the probable cause is the same CTY output delay.
 - Not run: DSKEA and DSKEC, for the reasons of `emu/ks10-core-soft`. On
   the DEC microcode they pass ("DEC diagnostics on the DEC microcode").
 - Not run: DSKEB ("Which programs apply"). Five of its cache tests
@@ -374,22 +386,25 @@ the pass criteria of "DEC diagnostics on the model". The differences:
   `HALTLP` is a symbol of the ITS microcode.
 - DSKEB is not run, for the reason of "DEC diagnostics on the model".
 
-**[measured]** 2026-11-29, instructions to the pass criterion:
+**[measured]** 2026-11-30, instructions to the pass criterion, with the
+time base of [`time.md`](time.md) at 40 ns for each microcycle:
 
 | Program | V117 and V123 | V130 |
 |---|---|---|
 | DSKAA to DSKAG (64 passes) | 34763 to 121483 | 34763 to 121483 |
-| DSKAH (8 passes) | 223427 | 223907 |
-| DSKAI to DSKAM, DSKCA to DSKCE (`END PASS 64.`) | 2150537 to 2382973 | 2256509 to 2489014 |
-| DSKCF (`END PASS 64.`) | 5334073 | 5583948 |
-| DSKCG (`END PASS 64.`) | 24842132 | 25144333 |
-| DSKBA (`END PASS 1.`) | 10350184 | 10551937 |
-| DSKEA (`END PASS 1.`) | 4083055 | 4304369 |
-| DSKEC (`END PASS 1.`) | 1232824 | 1340909 |
+| DSKAH (8 passes) | 223426 | 223906 |
+| DSKAI to DSKAM, DSKCA to DSKCE (`END PASS 64.`) | 7548881 to 7837861 | 7659200 to 7948258 |
+| DSKCF (`END PASS 64.`) | 10867270 | 11121477 |
+| DSKCG (`END PASS 64.`) | 30244826 to 30244832 | 30551377 |
+| DSKBA (`END PASS 1.`) | 12011884 | 12217987 |
+| DSKEA (`END PASS 1.`) | 5644698 to 5644699 | 5870369 |
+| DSKEC (`END PASS 1.`) | 2733568 | 2846006 |
 
 All 23 programs pass on the three microcodes. V117 and V123 give the
-same count for each program. The count is the number of instructions
-of the program, so it changes only if the program takes another path. Tests of the test, 2026-11-29:
+same count for each program, within 6 instructions: a 1 ms tick in an
+instruction depends on its microcycles. The counts of the programs that
+print grew by about 5.4 million against the time base in instructions
+("DEC diagnostics on the model"). Tests of the test, 2026-11-29:
 
 - Without the page fail of a write test to a page that is not writable
   (`Machine::page_fails`, DPM6 E41), DSKEC printed an error message on
@@ -404,24 +419,35 @@ the flag, DSKEC does not clear it, and the NXM interrupt is on channel 1.
 If the flag is cleared, the model fails test 22 ("UNEXPECTED TIMER
 INTERUPT"). Test 22 is thus not a test of a tick inside an instruction.
 
+DSKEC meets the 1 ms tick in a page fail at 40 ns: the refill of an
+indirect pointer tests the tick (`PTRIND`, `SKIP/-1 MS`) and goes to
+`PFTICK` **[measured]** 2026-11-30 (`dskec_takes_the_tick_in_a_page_fail`:
+3, 3 and 2 microcycles at `PFTICK` on V117, V123 and V130).
+
 DSKDA, the processor and memory reliability test, is not in SMCPU.CMD.
 `tests/diag.rs` runs it on V117 under SUBSM, to `END PASS 1.`
 (`DSKDA.TXT` of the KLAD sources, 3.2 and 3.3) **[measured]**
 2026-11-29:
 
-- With all switches 0, the pass ended with one error message:
-  "INTERRUPT DID NOT OCCUR DURING BLT". The test waits for a tick of
-  the 1 ms clock, enables its interrupt, and expects the next tick in a
-  BLT of 2001 (octal) words (`DSKDAM.MAC`, `BLTTST`). The device time of
-  the model counts instructions and runs the clock at instruction
-  boundaries, so no tick comes in an instruction. With the time base of
-  [`time.md`](time.md), the tick can come in an instruction, and a run
-  with all switches 0 at 250 ns for each microcycle is the regression
-  test ("DSKDA" there).
+- With all switches 0, the model that ran the 1 ms clock at instruction
+  boundaries ended the pass with one error message: "INTERRUPT DID NOT
+  OCCUR DURING BLT". The test waits for a tick of the 1 ms clock,
+  enables its interrupt, and expects the next tick in a BLT of 2001
+  (octal) words (`DSKDAM.MAC`, `BLTTST`).
+- With the time base of [`time.md`](time.md), the tick comes in the
+  microcycle of the carry. With all switches 0, DSKDA fails at 159 ns or
+  less for each microcycle and passes at 160 ns or more
+  **[measured]** 2026-11-30 ([`time.md`](time.md), "DSKDA"). The run
+  at 250 ns (`END PASS 1.` after 124576503 instructions) is the
+  regression test of the time base in microcycles,
+  `dskda_all_switches_0_at_250_ns`. A changed copy of the model that
+  holds each tick until the `NICOND` word also passes it, so it is not
+  a test of the tick inside an instruction ([`time.md`](time.md),
+  "DSKDA"). Why that copy passes is not examined.
 - With the right half switch `INHBLT` (010000, `DSKDAT.MAC`), which skips
   that test, DSKDA printed `END PASS 1.` with no error message after
-  121372078 instructions. Its random instructions, arithmetic,
-  interrupt, NXM and memory tests passed.
+  122497972 instructions at 40 ns **[measured]** 2026-11-30. Its random
+  instructions, arithmetic, interrupt, NXM and memory tests passed.
 
 ### Second round: memory and device diagnostics
 
@@ -435,9 +461,9 @@ unit 0 and an empty scratch tape on transport 0 **[measured]**
 
 | Program | Function (its title) | State |
 |---|---|---|
-| DSKDA | CPU and memory reliability | Passes with `INHBLT` ([DEC diagnostics on the DEC microcode](#dec-diagnostics-on-the-dec-microcode)); `tests/diag.rs` |
-| DSMMB | BLT and floating 1-0 memory exerciser | `END PASS 1.` after 74697225 instructions, no error; `tests/diag.rs` |
-| DSMMC | Fast AC diagnostic | `END PASS 1.` after 8203102 instructions, no error; `tests/diag.rs` |
+| DSKDA | CPU and memory reliability | Passes with `INHBLT` at 40 ns, and with all switches 0 at 160 ns or more ([DEC diagnostics on the DEC microcode](#dec-diagnostics-on-the-dec-microcode)); `tests/diag.rs` |
+| DSMMB | BLT and floating 1-0 memory exerciser | `END PASS 1.` after 76311075 instructions (2026-11-30, 40 ns), no error; `tests/diag.rs` |
+| DSMMC | Fast AC diagnostic | `END PASS 1.` after 10425949 instructions (2026-11-30, 40 ns), no error; `tests/diag.rs` |
 | DSMMA | 1024K memory diagnostic | No pass and no output after 300 million instructions: a loop in AC 6 to 13 writes memory with a step of 4000 |
 | DSMMD | Memory diagnostic | Asks for the test selection; not run to a pass |
 | DSDZA | DZ11 | Finds the DZ11 (3760010, vector 340, BR 5); then "AFTER XMITTING CHAR RDONE DID NOT SET" in each transmit and receive test |

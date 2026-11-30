@@ -148,7 +148,6 @@ impl FakeKs10 {
         let cram: Vec<u128> = m.cram().iter().map(|w| w.bits() & mask).collect();
         let words: Vec<Microword> = cram.iter().map(|&b| Microword::from_bits(b)).collect();
         m.load_cram(&words);
-        m.wall_clock = true;
         FakeKs10 {
             s: Stepper::new(m),
             fill,

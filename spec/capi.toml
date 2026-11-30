@@ -227,6 +227,26 @@ doc = "Flip-flops of the data path: bit 0 INTERRUPT REQ, 1 the 1 ms flag, 2 its 
 name = "e603"
 doc = "The register E603 of DPE5: bit 0 FUNC 01, 1 CARRY 02, 2 CARRY OUT, 3 FL 02, 4 QR 37. Each line is defined (docs/pl-core.md, decision 30), so bits 9 to 12 are 1."
 
+[[ucycle]]
+name = "time_ns"
+doc = "The device time after the microcycle: time_ns of the time base, in whole ns (docs/time.md, \"Two counters, one event\"). In device time each microcycle adds ucycle_ns."
+
+[[ucycle]]
+name = "time_rem"
+doc = "The remainder of time_ns, in units of 1/D ns of ucycle_ns = Q + R/D (below D)."
+
+[[ucycle]]
+name = "msec"
+doc = "The MSEC counter after the microcycle: 12 bits of 4.1 MHz. DBM input 2 reads its bits 24 to 33 (bits 2 to 11 here)."
+
+[[ucycle]]
+name = "msec_rem"
+doc = "The remainder of the MSEC counter, in units of 1/M counts with M = 10000 D (below M)."
+
+[[ucycle]]
+name = "tick"
+doc = "1 if the MSEC counter carried at the end of this microcycle: the 1 ms tick. The 1 ms flag took 1 MSEC EN after the copy and after CLR 1 MSEC of the word (docs/pl-core.md, decision 36)."
+
 [[function]]
 name = "uop_new"
 returns = "ks10_uop *"
@@ -318,10 +338,16 @@ args = [["ks10_uop *", "m"], ["uint64_t", "flags"]]
 doc = "Set the program flags, as the left half of a PC word (the form of ks10_ucycle.flags). No microcycle runs. BAD_ARG if a bit other than the 11 flag bits is 1."
 
 [[function]]
-name = "uop_millisecond"
+name = "uop_set_ucycle_ns"
 returns = "int"
-args = [["ks10_uop *", "m"]]
-doc = "A tick of the 1 ms timer: the 1 ms flag takes 1 MSEC EN. The device time and the time of the last tick do not change. No microcycle runs."
+args = [["ks10_uop *", "m"], ["uint64_t", "q"], ["uint64_t", "r"], ["uint64_t", "d"]]
+doc = "Set ucycle_ns, the time of one microcycle in device time, to q + r/d ns (docs/time.md): the increment of time_ns at each microcycle; the model computes the increment of the MSEC counter from it. The default of a new model is 40 ns. The remainders keep their fractions, rounded down to the new denominators. No microcycle runs. BAD_ARG if d is not 1 to 65535, r is not below d, or the value is not 1/65535 ns to 999024 ns."
+
+[[function]]
+name = "uop_set_time"
+returns = "int"
+args = [["ks10_uop *", "m"], ["uint64_t", "time_ns"], ["uint64_t", "time_rem"], ["uint64_t", "msec"], ["uint64_t", "msec_rem"]]
+doc = "Set the counters of the time base, with the fields of ks10_ucycle of the same names: for example the MSEC counter just before a carry, for a tick in the next microcycle. No microcycle runs. BAD_ARG if time_rem is not below D, msec has more than 12 bits, or msec_rem is not below M."
 
 [[function]]
 name = "uop_set_console"

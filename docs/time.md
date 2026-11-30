@@ -3,9 +3,11 @@
 State (2026-11-30): decided. The section "Points decided" lists the
 design decisions of 2026-11-30. Step R2b builds the design in the
 microcode-level model, `ks10-machine`, `neoks10`, `ks10-csl` and the core
-in the PL ([`pl-core.md`](pl-core.md), "Plan", and decision 36). Until
-then, the present design is in [`emulator.md`](emulator.md), "Time", and
-in decision 7 of [`pl-core.md`](pl-core.md).
+in the PL ([`pl-core.md`](pl-core.md), "Plan", and decision 36). The
+model, `ks10-machine`, its C interface and the checkpoint have it
+(2026-11-30). For the settings of `neoks10` and for the core in the PL,
+the present design is in [`emulator.md`](emulator.md), "Time", and in
+decision 7 of [`pl-core.md`](pl-core.md), until step R2b ends.
 
 This document gives one time base for the whole machine: a 64-bit count
 of nanoseconds, and the MSEC counter of the KS10 with its 1 ms tick. The
@@ -125,18 +127,28 @@ Examples:
 ### DSKDA
 
 With ticks inside instructions, DSKDA gets its tick inside the BLT only
-if the BLT takes longer than a tick. The BLT takes 6166 microcycles. In
-a prototype of the model with a tick each 1 000 000 ns, DSKDA with all
-switches 0 failed at 0, 40, 150 and 159 ns for each microcycle, and
-passed at 160, 165, 170 and 250 ns **[measured]** (2026-11-30). With the
-tick of 999.024 µs, the limit is to be measured again. The default of
-40 ns is below it, so the runs with the default keep INHBLT, and a run
-of DSKDA with all switches 0 at 250 ns is the regression test of the
-tick inside an instruction.
+if the BLT takes longer than a tick. The BLT takes 6166 microcycles. With
+the tick of 999.024 µs of the model, DSKDA with all switches 0 on V117
+failed at 40, 150, 155 and 159 ns for each microcycle ("INTERRUPT DID
+NOT OCCUR DURING BLT"), and passed at 160, 161, 162, 163, 165, 170 and
+250 ns **[measured]** (2026-11-30, `emu/ks10-core-uop/tests/diag.rs`,
+`dskda_limit_of_ucycle_ns`). The default of 40 ns is below the limit,
+so the runs with the default keep INHBLT, and a run of DSKDA with all
+switches 0 at 250 ns is a regression test (`dskda_all_switches_0_at_250_ns`).
+It is a test of the time base in microcycles. The model with the time
+base in instructions fails it. A changed copy of the model that counts
+microcycles but holds each tick until the `NICOND` word passes it
+**[measured]** 2026-11-30 (`END PASS 1.` after 124 287 341
+instructions). The tick inside an instruction thus has its own tests:
+the unit tests `the_carry_of_the_msec_counter_is_the_tick` and
+`a_tick_in_a_clrclk_word_stays_pending` of `ks10-core-uop`, and the
+tests of the tick in the record of the C interface, fail with that copy
+**[measured]** 2026-11-30.
 
 DSKEC also meets the new tick: at 40 ns it reaches the path of the tick
 in a page fail (`SKIP/-1 MS`, `PFTICK`, `CLRCLK`, `TOCK`) **[measured]**
-2026-11-30 (the prototype, on V117, V123 and V130).
+2026-11-30 (`dskec_takes_the_tick_in_a_page_fail`: 3, 3 and 2
+microcycles at `PFTICK` on V117, V123 and V130).
 
 ### Units of the constants
 
@@ -182,6 +194,19 @@ base, 0.0976 % slow against the KS10.
 1. Whether a device event inside a long instruction is necessary. The
    KS10 does a DMA at any time; the model does it at boundaries. No test
    needs it now.
+2. Whether a run from a checkpoint of the model must repeat the run that
+   saved it. In device time it does not **[measured]** 2026-11-30:
+   - A load clears the page table ([`checkpoint.md`](checkpoint.md)),
+     and the refills take microcycles (`make its-checkpoint`, pair
+     `uop-uop`; `emu/ks10-core-uop/tests/resume.rs`).
+   - With a 1 ms tick due, the `START` word of the load latches the
+     copy of the 1 ms flag for its fetch (DPM6 E16). The saved model
+     completes the fetch of its `NICOND` word with the latch of an
+     earlier word. The loaded model can thus take the tick one
+     instruction earlier (`resume.rs`, fork 2).
+   A checkpoint with the page table and that latch would repeat it. So
+   would a save that sets them in the saving run as a load does, but
+   then a save changes the run.
 
 ## Points decided
 

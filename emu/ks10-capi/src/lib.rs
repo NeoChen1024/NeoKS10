@@ -50,7 +50,8 @@ const _: UopDeviceWrites = ks10_uop_device_writes;
 const _: UopSetRamFile = ks10_uop_set_ram_file;
 const _: UopSetAlu = ks10_uop_set_alu;
 const _: UopSetFlags = ks10_uop_set_flags;
-const _: UopMillisecond = ks10_uop_millisecond;
+const _: UopSetUcycleNs = ks10_uop_set_ucycle_ns;
+const _: UopSetTime = ks10_uop_set_time;
 const _: UopSetConsole = ks10_uop_set_console;
 
 impl From<&UCycle> for Ks10Ucycle {
@@ -92,6 +93,11 @@ impl From<&UCycle> for Ks10Ucycle {
             csl: u.csl.into(),
             latches: u.latches.into(),
             e603: u.e603.into(),
+            time_ns: u.time_ns,
+            time_rem: u.time_rem,
+            msec: u.msec,
+            msec_rem: u.msec_rem,
+            tick: u.tick,
         }
     }
 }
@@ -470,17 +476,43 @@ pub unsafe extern "C" fn ks10_uop_set_flags(m: *mut Ks10Uop, flags: u64) -> c_in
     }
 }
 
-/// `ks10_uop_millisecond` (spec/capi.toml).
+/// `ks10_uop_set_ucycle_ns` (spec/capi.toml).
 ///
 /// # Safety
 /// Each pointer is NULL or valid: `m` from `ks10_uop_new` and not freed,
 /// and not used by another thread at the same time.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ks10_uop_millisecond(m: *mut Ks10Uop) -> c_int {
+pub unsafe extern "C" fn ks10_uop_set_ucycle_ns(m: *mut Ks10Uop, q: u64, r: u64, d: u64) -> c_int {
     // SAFETY: the contract of this function.
     unsafe {
         with_mut(m, |u| {
-            u.s.millisecond();
+            if !u.s.set_ucycle_ns(q, r, d) {
+                return KS10_BAD_ARG;
+            }
+            KS10_OK
+        })
+    }
+}
+
+/// `ks10_uop_set_time` (spec/capi.toml).
+///
+/// # Safety
+/// Each pointer is NULL or valid: `m` from `ks10_uop_new` and not freed,
+/// and not used by another thread at the same time.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ks10_uop_set_time(
+    m: *mut Ks10Uop,
+    time_ns: u64,
+    time_rem: u64,
+    msec: u64,
+    msec_rem: u64,
+) -> c_int {
+    // SAFETY: the contract of this function.
+    unsafe {
+        with_mut(m, |u| {
+            if !u.s.set_time(time_ns, time_rem, msec, msec_rem) {
+                return KS10_BAD_ARG;
+            }
             KS10_OK
         })
     }
@@ -727,7 +759,8 @@ mod tests {
         assert_eq!(unsafe { ks10_uop_set_ram_file(null, 0, 0) }, KS10_NULL);
         assert_eq!(unsafe { ks10_uop_set_alu(null, 0, 0) }, KS10_NULL);
         assert_eq!(unsafe { ks10_uop_set_flags(null, 0) }, KS10_NULL);
-        assert_eq!(unsafe { ks10_uop_millisecond(null) }, KS10_NULL);
+        assert_eq!(unsafe { ks10_uop_set_ucycle_ns(null, 40, 0, 1) }, KS10_NULL);
+        assert_eq!(unsafe { ks10_uop_set_time(null, 0, 0, 0, 0) }, KS10_NULL);
         assert_eq!(unsafe { ks10_uop_set_console(null, 0) }, KS10_NULL);
         let m = ks10_uop_new(0);
         assert_eq!(unsafe { ks10_uop_set_ram_file(m, 0o1777, 1) }, KS10_OK);
@@ -743,6 +776,64 @@ mod tests {
         assert_eq!(unsafe { ks10_uop_set_flags(m, 0o000020) }, KS10_BAD_ARG);
         assert_eq!(unsafe { ks10_uop_set_console(m, 0o177) }, KS10_OK);
         assert_eq!(unsafe { ks10_uop_set_console(m, 0o200) }, KS10_BAD_ARG);
+        // ucycle_ns: 1/65535 ns to 999024 ns, D up to 65535, R below D.
+        assert_eq!(unsafe { ks10_uop_set_ucycle_ns(m, 0, 1, 65_535) }, KS10_OK);
+        assert_eq!(unsafe { ks10_uop_set_ucycle_ns(m, 999_024, 0, 1) }, KS10_OK);
+        for (q, r, d) in [
+            (0, 0, 1),
+            (999_024, 1, 2),
+            (1, 0, 0),
+            (1, 0, 65_536),
+            (1, 2, 2),
+        ] {
+            assert_eq!(unsafe { ks10_uop_set_ucycle_ns(m, q, r, d) }, KS10_BAD_ARG);
+        }
+        // The counters: below their denominators, 12 bits of MSEC.
+        assert_eq!(unsafe { ks10_uop_set_ucycle_ns(m, 3, 1, 3) }, KS10_OK);
+        assert_eq!(
+            unsafe { ks10_uop_set_time(m, 5, 2, 0o7777, 29_999) },
+            KS10_OK
+        );
+        assert_eq!(unsafe { ks10_uop_set_time(m, 5, 3, 0, 0) }, KS10_BAD_ARG);
+        assert_eq!(
+            unsafe { ks10_uop_set_time(m, 5, 0, 0o10000, 0) },
+            KS10_BAD_ARG
+        );
+        assert_eq!(
+            unsafe { ks10_uop_set_time(m, 5, 0, 0, 30_000) },
+            KS10_BAD_ARG
+        );
+        // SAFETY: from ks10_uop_new, freed once.
+        unsafe { ks10_uop_free(m) };
+    }
+
+    // The counters of the time base in the record of each microcycle: each
+    // microcycle adds ucycle_ns, and a counter set just before the carry
+    // gives the tick in the next microcycle.
+    #[test]
+    fn the_record_has_the_time_base_and_the_tick() {
+        let m = ks10_uop_new(0);
+        let mut u = Ks10Ucycle::default();
+        assert_eq!(unsafe { ks10_uop_step(m, &mut u) }, KS10_OK);
+        assert_eq!(
+            (u.time_ns, u.time_rem, u.msec, u.msec_rem, u.tick),
+            (40, 0, 0, 1640, 0)
+        );
+        assert_eq!(unsafe { ks10_uop_set_ucycle_ns(m, 6, 2, 3) }, KS10_OK);
+        assert_eq!(
+            unsafe { ks10_uop_set_time(m, 1000, 0, 0o7777, 29_999) },
+            KS10_OK
+        );
+        assert_eq!(unsafe { ks10_uop_step(m, &mut u) }, KS10_OK);
+        assert_eq!(
+            (u.time_ns, u.time_rem, u.msec, u.msec_rem, u.tick),
+            (1006, 2, 0, 819, 1)
+        );
+        assert_eq!(unsafe { ks10_uop_step(m, &mut u) }, KS10_OK);
+        assert_eq!(
+            (u.time_ns, u.time_rem, u.msec, u.msec_rem, u.tick),
+            (1013, 1, 0, 1639, 0)
+        );
         // SAFETY: from ks10_uop_new, freed once.
         unsafe { ks10_uop_free(m) };
     }
@@ -762,7 +853,8 @@ mod tests {
     // The console command SI of a single instruction, from the functions
     // of the C interface alone: power-up to the halt loop, then the AC, the
     // instruction MOVEM 1,2000 at 1000, PC 1000 in the 2901 register A/PC
-    // (ks10, `A/PC`), a tick of the 1 ms timer, the flags, and CONTINUE
+    // (ks10, `A/PC`), a tick of the 1 ms timer (the MSEC counter set
+    // before its carry), the flags, and CONTINUE
     // without RUN (cmds.m80, SICMD). The expected values: the microcode
     // halts at HALTLP after one instruction with the halt code 2 in
     // location 0 and the PC 1001 in location 1 (inout, HALTED), and MOVEM
@@ -787,12 +879,18 @@ mod tests {
         );
         let d_1000 = ks10_core_uop::alu::d_input(W36::wrap(0o1000)).get();
         assert_eq!(unsafe { ks10_uop_set_alu(m, pc, d_1000) }, KS10_OK);
-        // 1 MSEC EN, then a tick: the 1 ms flag and, after a microcycle,
-        // its copy are 1.
+        // 1 MSEC EN, then a tick: the MSEC counter just before its carry.
+        // The 1 ms flag is 1 after the next microcycle, its copy after one
+        // more.
         assert_eq!(unsafe { ks10_uop_set_console(m, 1 << 4) }, KS10_OK);
-        assert_eq!(unsafe { ks10_uop_millisecond(m) }, KS10_OK);
+        assert_eq!(
+            unsafe { ks10_uop_set_time(m, 0, 0, 0o7777, 9_999) },
+            KS10_OK
+        );
         let u = step_until(m, 1, |_| true);
-        assert_eq!((u.latches & 6, u.csl & 0o177), (6, 1 << 4));
+        assert_eq!((u.latches & 6, u.tick, u.csl & 0o177), (2, 1, 1 << 4));
+        let u = step_until(m, 1, |_| true);
+        assert_eq!((u.latches & 6, u.tick), (6, 0));
         assert!(halted(&u), "CONTINUE is 0: the halt loop");
         assert_eq!(unsafe { ks10_uop_set_flags(m, 1 << (17 - 10)) }, KS10_OK);
         let u = step_until(m, 1, |_| true);

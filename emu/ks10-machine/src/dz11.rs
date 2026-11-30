@@ -24,9 +24,11 @@ use std::collections::VecDeque;
 use crate::devregs::{Instance, dz11 as d};
 use crate::unibus::Event;
 
-/// The time to send one character, in instructions. **[estimate]**: 9600
-/// baud (about 1 ms for 10 bits) at 1 µs for each instruction.
-pub const CHAR_TIME: u64 = 1000;
+/// The time to send one character, in ns of device time. **[estimate]**:
+/// 9600 baud, about 1 ms for 10 bits. The value is the estimate of the
+/// time base in instructions, 1000 instructions at 1000 ns each
+/// (docs/time.md, "Units of the constants").
+pub const CHAR_TIME: u64 = 1_000_000;
 
 const SILO: usize = 64;
 const ALARM: usize = 16;
@@ -41,7 +43,7 @@ pub struct Line {
     pub carrier: bool,
     /// The line parameters as written (LPR without the line number).
     pub lpr: u16,
-    /// The transmitter sends a character until this instruction count.
+    /// The transmitter sends a character until this device time (ns).
     pub busy_until: u64,
     /// The host holds the output of the line (a flow control of the host
     /// layer, not of the DZ11): the scanner passes over the line, as if
@@ -63,7 +65,7 @@ pub struct Dz11 {
     scan: usize,
     /// An event for the scanner is pending.
     pub tick_pending: bool,
-    /// The instruction count of the last receive poll.
+    /// The device time (ns) of the last receive poll.
     last_poll: u64,
     /// The receive interrupt condition at the last update.
     rx_cond: bool,
@@ -207,7 +209,7 @@ impl Dz11 {
         self.update_tx(now, events);
     }
 
-    /// The first instruction count at which [`Dz11::poll`] can change
+    /// The first device time (ns) at which [`Dz11::poll`] can change
     /// the state, if the processor does no I/O: the next receive poll,
     /// or the end of a busy transmitter that the scanner waits for.
     pub fn deadline(&self) -> u64 {
@@ -220,6 +222,14 @@ impl Dz11 {
             }
         }
         t
+    }
+
+    /// Move the device times with `shift` ([`crate::unibus::Io::shift_time`]).
+    pub fn shift_time(&mut self, shift: impl Fn(u64) -> u64) {
+        self.last_poll = shift(self.last_poll);
+        for l in &mut self.lines {
+            l.busy_until = shift(l.busy_until);
+        }
     }
 
     pub fn read(&mut self, off: u32) -> u16 {

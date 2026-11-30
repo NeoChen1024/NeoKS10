@@ -37,7 +37,7 @@ fn no_register(m: &Machine, a: u32, byte: bool) -> Fault {
 /// Read an I/O register.
 pub fn io_read(m: &mut Machine, a: u32, byte: bool) -> Result<u64, Fault> {
     m.wake();
-    let now = m.count;
+    let now = m.now_ns();
     match m.io.read_cycle(&m.mem, a, byte, now) {
         Reply::Value(v) => Ok(v),
         Reply::NoDevice => Err(no_register(m, a, byte)),
@@ -48,8 +48,9 @@ pub fn io_read(m: &mut Machine, a: u32, byte: bool) -> Result<u64, Fault> {
 /// selects: the high byte for an odd address.
 pub fn io_write(m: &mut Machine, a: u32, value: u64, byte: bool) -> Result<(), Fault> {
     m.wake();
-    let Machine { io, mem, count, .. } = m;
-    if io.write_cycle(mem, *count, a, value, byte) {
+    let now = m.now_ns();
+    let Machine { io, mem, .. } = m;
+    if io.write_cycle(mem, now, a, value, byte) {
         m.device_reads();
         Ok(())
     } else {

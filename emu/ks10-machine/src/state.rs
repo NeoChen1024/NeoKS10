@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 /// The SHA-256 of spec/state.toml: a checkpoint names the list of
 /// the state that it has.
-pub const SOURCE_SHA256: &str = "ad4b4047d7fcc78a19cde27f62ffd13b0a1ec0b94961ce8fbcafa339d2e1c387";
+pub const SOURCE_SHA256: &str = "330980a47ea859b5365845b94fc0484abfb9076ae198a48180712849621e9bc4";
 
 /// The offset basis of the state hash (FNV-1a 64).
 pub const HASH_OFFSET: u64 = 0xcbf29ce484222325;
@@ -42,6 +42,14 @@ pub const FIELDS: &[(&str, usize)] = &[
     ("count", 1),
     ("last_tick", 1),
     ("per_ms", 1),
+    ("time_ns", 1),
+    ("time_rem", 1),
+    ("msec", 1),
+    ("msec_rem", 1),
+    ("ucycle_q", 1),
+    ("ucycle_r", 1),
+    ("ucycle_d", 1),
+    ("tick_due", 1),
 ];
 
 /// The processor state at an instruction boundary.
@@ -102,12 +110,28 @@ pub struct ProcState {
     /// The ITS quantum counter.
     #[serde(with = "guest::word")]
     pub quantum: W36,
-    /// The instructions done: the device time of the processor.
+    /// The instructions done. The stamps of the inputs of a record and the waits of a script count them.
     pub count: u64,
-    /// The count of the last tick of the 1 ms clock.
+    /// The instruction count of the last tick of the 1 ms clock. ks10-core-soft ticks again per_ms instructions after it. 0 from the microcode-level model, which ticks at the carry of the MSEC counter.
     pub last_tick: u64,
-    /// Instructions in one millisecond of the 1 ms clock.
+    /// The rate of ks10-core-soft: instructions in one millisecond of its time base. 0 from the microcode-level model, which has no rate.
     pub per_ms: u64,
+    /// The device time in ns: time_ns of the microcode-level model; 1000 ns for each instruction of ks10-core-soft. The device times of the console and the devices in a checkpoint are in this time.
+    pub time_ns: u64,
+    /// The remainder of time_ns, in units of 1/ucycle_d ns. 0 from ks10-core-soft.
+    pub time_rem: u64,
+    /// The MSEC counter: 12 bits of 4.1 MHz. RDTIME reads its bits 24 to 33. ks10-core-soft gives the part of its millisecond since the last tick, rounded down.
+    pub msec: u16,
+    /// The remainder of the MSEC counter, in units of 1/(10000 ucycle_d) counts. 0 from ks10-core-soft.
+    pub msec_rem: u64,
+    /// ucycle_ns of the microcode-level model is ucycle_q + ucycle_r/ucycle_d ns: the increment of time_ns at each microcycle. All three are 0 from ks10-core-soft, which has no microcycles.
+    pub ucycle_q: u64,
+    /// The numerator of the fraction of ucycle_ns.
+    pub ucycle_r: u64,
+    /// The denominator of the fraction of ucycle_ns, 1 to 65535.
+    pub ucycle_d: u64,
+    /// A tick of the 1 ms clock that the processor has not taken yet: the 1 ms flag is set at the boundary. Always 0 from ks10-core-soft, which takes a tick at the boundary.
+    pub tick_due: bool,
 }
 
 impl Default for ProcState {
@@ -137,6 +161,14 @@ impl Default for ProcState {
             count: 0,
             last_tick: 0,
             per_ms: 0,
+            time_ns: 0,
+            time_rem: 0,
+            msec: 0,
+            msec_rem: 0,
+            ucycle_q: 0,
+            ucycle_r: 0,
+            ucycle_d: 0,
+            tick_due: false,
         }
     }
 }
@@ -169,6 +201,14 @@ impl ProcState {
         v.push(self.count);
         v.push(self.last_tick);
         v.push(self.per_ms);
+        v.push(self.time_ns);
+        v.push(self.time_rem);
+        v.push(u64::from(self.msec));
+        v.push(self.msec_rem);
+        v.push(self.ucycle_q);
+        v.push(self.ucycle_r);
+        v.push(self.ucycle_d);
+        v.push(u64::from(self.tick_due));
         v
     }
 
@@ -214,6 +254,9 @@ impl ProcState {
         }
         if self.time.len() != 2 {
             return Err("time: 2 values expected".into());
+        }
+        if [self.msec].iter().any(|&x| u64::from(x) > 4095) {
+            return Err("msec: a value above 4095".into());
         }
         Ok(())
     }

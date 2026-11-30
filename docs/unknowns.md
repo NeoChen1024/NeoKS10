@@ -7,8 +7,7 @@ one of these kinds:
   project gives it yet. When an item gets a source, move the value to its
   place and remove the item here.
 - **Approximated:** a manual gives the value, and the models use an
-  estimate in instructions in its place. [`time.md`](time.md) gives
-  device times in nanoseconds from step R2b.
+  estimate in its place.
 - **Implementation-defined:** the PRM and the DEC diagnostics do not
   define it, and no source decides what the KS10 does. Its case in
   `spec/impldef.toml` takes this item as its source and has the state
@@ -18,12 +17,14 @@ one of these kinds:
 
 - **Answer not found.** The instruction times of the KS10, for the
   virtual time of the emulator ([`emulator.md`](emulator.md), "Time").
-- **Approximated.** The device times in `emu/ks10-machine`, all
-  estimates in instructions at 1 µs each (the default rate of `run
-  --mips`): the RP06 seek and transfer time (`rh11.rs`, DELAY = 100),
-  the DZ11 character time (`dz11.rs`, 9600 baud), the CH11 transmission
-  time (`ch11.rs`), the TM03 command time and rewind time (`tm03.rs`,
-  DELAY = 100, REWIND_TIME = 1000).
+- **Approximated.** The device times in `emu/ks10-machine`, in ns of
+  device time: the estimates of the time base in instructions at 1000 ns
+  each ([`time.md`](time.md), "Units of the constants"). The RP06 seek
+  and transfer time (`rh11.rs`, DELAY = 100 µs), the DZ11 character
+  time (`dz11.rs`, 9600 baud), the CTY output and input times
+  (`console.rs`), the CH11 transmission time (`ch11.rs`), the TM03
+  command time and rewind time (`tm03.rs`, DELAY = 100 µs, REWIND_TIME
+  = 1 ms).
 - **Answer not found.** What the TM03 does at the end of the recorded data of a tape image. A
   real drive reads blank tape. `emu/ks10-machine` stops the command with
   "operation incomplete" (OPI) and attention.

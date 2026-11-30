@@ -34,8 +34,10 @@ impl Ks10 for Machine {
         Ok(self.memory.write(address as usize, value))
     }
 
+    /// The instructions and the events of the time base while the clock
+    /// was stopped: the unit of `QUIET`, which counts instructions.
     fn time(&self) -> Option<u64> {
-        Some(self.now())
+        Some(self.instructions + self.idle)
     }
 
     fn peek(&self, address: u32) -> Option<W36> {
@@ -57,13 +59,15 @@ impl Ks10 for Machine {
             .write_cycle(&mut self.memory, now, address, value.get(), byte))
     }
 
-    /// The device time of the board: the 8080 time at the rate of the
-    /// 1 ms clock of the model. One millisecond is 1638.4 states, the
-    /// 8080 clock of 14.7456 MHz / 9 **[manual]** (EK-OKS10-TM-002 5.8.1,
-    /// "14.746 MHz"), and `per_ms` units of device time.
+    /// The device time of the board while the KS10 clock is stopped: the
+    /// 8080 time in events of the time base of the model. One millisecond
+    /// is 1638.4 states, the 8080 clock of 14.7456 MHz / 9 **[manual]**
+    /// (EK-OKS10-TM-002 5.8.1, "14.746 MHz"), and 1 000 000 ns of device
+    /// time, each event `ucycle_ns`.
     fn idle_to(&mut self, stopped: u64) {
-        let target = u128::from(stopped) * u128::from(self.per_ms) * 5 / 8192;
-        let target = u64::try_from(target).unwrap_or(u64::MAX);
+        let ns = u128::from(stopped) * 1_000_000 * 5 / 8192;
+        let ns = u64::try_from(ns).unwrap_or(u64::MAX);
+        let target = self.time.inc.events_in(ns);
         if let Some(d) = target.checked_sub(self.idle) {
             self.idle(d);
         }
@@ -139,7 +143,6 @@ impl Ks10 for Machine {
 mod tests {
     use super::*;
     use ks10_core_uop::alu::W40;
-    use ks10_machine::INSTRUCTIONS_PER_MS;
 
     #[test]
     fn peek_gives_the_memory_word_without_a_cycle() {
@@ -152,25 +155,23 @@ mod tests {
     }
 
     #[test]
-    fn the_time_of_the_typist_is_the_device_time() {
+    fn the_time_of_the_typist_counts_the_stopped_time() {
         let mut m = Machine::its(W40::ZERO);
         m.idle_to(16384);
-        assert_eq!(m.time(), Some(10 * INSTRUCTIONS_PER_MS));
+        assert_eq!(m.time(), Some(250_000));
     }
 
     #[test]
     fn the_device_time_follows_the_8080_clock() {
-        // 1638.4 states in 1 ms: 16384 states are 10 ms.
+        // 1638.4 states in 1 ms: 16384 states are 10 ms, 250 000 events of
+        // 40 ns.
         let mut m = Machine::its(W40::ZERO);
         m.idle_to(16384);
-        assert_eq!(
-            (m.idle, m.now()),
-            (10 * INSTRUCTIONS_PER_MS, 10 * INSTRUCTIONS_PER_MS)
-        );
-        // The time does not go back, and a part of a unit waits.
+        assert_eq!((m.idle, m.now()), (250_000, 10_000_000));
+        // The time does not go back, and a part of an event waits.
         m.idle_to(100);
         m.idle_to(16385);
-        assert_eq!(m.idle, 10 * INSTRUCTIONS_PER_MS);
+        assert_eq!(m.idle, 250_015);
         assert_eq!(m.instructions, 0);
     }
 }

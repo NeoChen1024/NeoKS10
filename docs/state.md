@@ -29,9 +29,17 @@ only list of it.
 | `period` | word | 1 | The interval of the interval timer. | [microcode] ks10.47, WORK[PERIOD] (location 302) |
 | `ttg` | word | 1 | The time to go to the next interval interrupt. | [microcode] ks10.47, WORK[TTG] (location 303) |
 | `quantum` | word | 1 | The ITS quantum counter. | [microcode] ks10.47, WORK[QUAN] (location 304) |
-| `count` | count | 1 | The instructions done: the device time of the processor. | [estimate] the time base of the emulators (docs/emulator.md, "Time"), not a microcode value |
-| `last_tick` | count | 1 | The count of the last tick of the 1 ms clock. | [estimate] the time base of the emulators (docs/emulator.md, "Time") |
-| `per_ms` | count | 1 | Instructions in one millisecond of the 1 ms clock. | [estimate] the rate of virtual time (docs/emulator.md, "Time") |
+| `count` | count | 1 | The instructions done. The stamps of the inputs of a record and the waits of a script count them. | [estimate] the count of the emulators (docs/time.md, "Records and checkpoints"), not a microcode value |
+| `last_tick` | count | 1 | The instruction count of the last tick of the 1 ms clock. ks10-core-soft ticks again per_ms instructions after it. 0 from the microcode-level model, which ticks at the carry of the MSEC counter. | [estimate] the time base of ks10-core-soft (docs/time.md, "The software processor") |
+| `per_ms` | count | 1 | The rate of ks10-core-soft: instructions in one millisecond of its time base. 0 from the microcode-level model, which has no rate. | [estimate] the rate of ks10-core-soft (docs/time.md, "The software processor") |
+| `time_ns` | count | 1 | The device time in ns: time_ns of the microcode-level model; 1000 ns for each instruction of ks10-core-soft. The device times of the console and the devices in a checkpoint are in this time. | [estimate] the time base of the emulators (docs/time.md, "Two counters, one event") |
+| `time_rem` | count | 1 | The remainder of time_ns, in units of 1/ucycle_d ns. 0 from ks10-core-soft. | [estimate] the time base of the emulators (docs/time.md, "Two counters, one event") |
+| `msec` | bits (12) | 1 | The MSEC counter: 12 bits of 4.1 MHz. RDTIME reads its bits 24 to 33. ks10-core-soft gives the part of its millisecond since the last tick, rounded down. | [manual] M8621-0-DPMC rev D, E181, E189, E180; [its] ksdefs.194, RDTIM |
+| `msec_rem` | count | 1 | The remainder of the MSEC counter, in units of 1/(10000 ucycle_d) counts. 0 from ks10-core-soft. | [estimate] the time base of the emulators (docs/time.md, "Two counters, one event") |
+| `ucycle_q` | count | 1 | ucycle_ns of the microcode-level model is ucycle_q + ucycle_r/ucycle_d ns: the increment of time_ns at each microcycle. All three are 0 from ks10-core-soft, which has no microcycles. | [estimate] the setting of device time (docs/time.md, "Device time and the wall clock") |
+| `ucycle_r` | count | 1 | The numerator of the fraction of ucycle_ns. | [estimate] the setting of device time (docs/time.md, "Device time and the wall clock") |
+| `ucycle_d` | count | 1 | The denominator of the fraction of ucycle_ns, 1 to 65535. | [estimate] the setting of device time (docs/time.md, "Device time and the wall clock") |
+| `tick_due` | flag | 1 | A tick of the 1 ms clock that the processor has not taken yet: the 1 ms flag is set at the boundary. Always 0 from ks10-core-soft, which takes a tick at the boundary. | [manual] M8621-0-DPMC rev D, E1 (the 1 ms flag); [microcode] itspag.98, PF-INT |
 
 ## State hash
 

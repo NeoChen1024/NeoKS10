@@ -21,7 +21,7 @@ use ks10_machine::boot;
 use ks10_machine::console::Script;
 
 /// The longest run, in instructions.
-const LIMIT: u64 = 300_000_000;
+const LIMIT: u64 = 1_000_000_000;
 
 fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().collect();
@@ -60,7 +60,7 @@ fn main() -> Result<(), String> {
         }
         if m.instructions != last {
             last = m.instructions;
-            script.tick(m.now(), &mut m.cty);
+            script.tick(m.instructions, &mut m.cty);
             if m.cty.output.len() > seen {
                 seen = m.cty.output.len();
                 let text = String::from_utf8_lossy(&m.cty.output).into_owned();

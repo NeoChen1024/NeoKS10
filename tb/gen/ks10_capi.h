@@ -117,6 +117,16 @@ typedef struct ks10_ucycle {
     uint64_t latches;
     /* The register E603 of DPE5: bit 0 FUNC 01, 1 CARRY 02, 2 CARRY OUT, 3 FL 02, 4 QR 37. Each line is defined (docs/pl-core.md, decision 30), so bits 9 to 12 are 1. */
     uint64_t e603;
+    /* The device time after the microcycle: time_ns of the time base, in whole ns (docs/time.md, "Two counters, one event"). In device time each microcycle adds ucycle_ns. */
+    uint64_t time_ns;
+    /* The remainder of time_ns, in units of 1/D ns of ucycle_ns = Q + R/D (below D). */
+    uint64_t time_rem;
+    /* The MSEC counter after the microcycle: 12 bits of 4.1 MHz. DBM input 2 reads its bits 24 to 33 (bits 2 to 11 here). */
+    uint64_t msec;
+    /* The remainder of the MSEC counter, in units of 1/M counts with M = 10000 D (below M). */
+    uint64_t msec_rem;
+    /* 1 if the MSEC counter carried at the end of this microcycle: the 1 ms tick. The 1 ms flag took 1 MSEC EN after the copy and after CLR 1 MSEC of the word (docs/pl-core.md, decision 36). */
+    uint64_t tick;
 } ks10_ucycle;
 
 /* A model with the ITS microcode, at power on. The low 40 bits of fill are the content of the state that no reset defines. NULL after an error of the model. */
@@ -149,8 +159,10 @@ int ks10_uop_set_ram_file(ks10_uop *m, uint32_t address, uint64_t word);
 int ks10_uop_set_alu(ks10_uop *m, uint32_t index, uint64_t value);
 /* Set the program flags, as the left half of a PC word (the form of ks10_ucycle.flags). No microcycle runs. BAD_ARG if a bit other than the 11 flag bits is 1. */
 int ks10_uop_set_flags(ks10_uop *m, uint64_t flags);
-/* A tick of the 1 ms timer: the 1 ms flag takes 1 MSEC EN. The device time and the time of the last tick do not change. No microcycle runs. */
-int ks10_uop_millisecond(ks10_uop *m);
+/* Set ucycle_ns, the time of one microcycle in device time, to q + r/d ns (docs/time.md): the increment of time_ns at each microcycle; the model computes the increment of the MSEC counter from it. The default of a new model is 40 ns. The remainders keep their fractions, rounded down to the new denominators. No microcycle runs. BAD_ARG if d is not 1 to 65535, r is not below d, or the value is not 1/65535 ns to 999024 ns. */
+int ks10_uop_set_ucycle_ns(ks10_uop *m, uint64_t q, uint64_t r, uint64_t d);
+/* Set the counters of the time base, with the fields of ks10_ucycle of the same names: for example the MSEC counter just before a carry, for a tick in the next microcycle. No microcycle runs. BAD_ARG if time_rem is not below D, msec has more than 12 bits, or msec_rem is not below M. */
+int ks10_uop_set_time(ks10_uop *m, uint64_t time_ns, uint64_t time_rem, uint64_t msec, uint64_t msec_rem);
 /* Set the console inputs, with bits 0 to 6 of ks10_ucycle.csl. HALT LOOP does not change. No microcycle runs. BAD_ARG for other bits. */
 int ks10_uop_set_console(ks10_uop *m, uint64_t bits);
 

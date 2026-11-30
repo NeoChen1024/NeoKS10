@@ -573,13 +573,17 @@ request" and "The cycle in the registers".
 
 ### The time base
 
-[`time.md`](time.md), "Points decided", gives the decided change of the
-time base. Until it is made, this section gives the time base.
+The time base is that of [`time.md`](time.md): `time_ns` and the MSEC
+counter with their remainders (`ks10_machine::time::TimeBase`, one
+implementation for the model and the machine).
 
-- The devices run on the instruction count (`Machine::per_ms`, at
-  `SPEC/NICOND`). This time base is a convention of the emulators, not
-  of the hardware. With `Machine::wall_clock`, the host gives the 1 ms
-  ticks (`Machine::tick`, for `neoks10 run --pace normal`).
+- In device time, each microcycle is one event of `ucycle_ns`
+  (`Machine::set_ucycle_ns`, by default 40 ns). The `T` field and the
+  waits for memory do not count.
+- With `Machine::wall_clock` (`neoks10 run --pace normal`), the time
+  base takes the events that fit in the host time instead. The model
+  looks at the host clock at each instruction boundary, at most each
+  4096 microcycles, and at `Machine::tick`. This run is not repeatable.
 - The timing values of the I/O model are estimates
   ([`unknowns.md`](unknowns.md)).
 - The bus semantics come from the microcode and the schematics, and the
@@ -588,31 +592,40 @@ time base. Until it is made, this section gives the time base.
 
 #### Device time
 
-- Each `SPEC/NICOND` word counts one instruction. At that word, the
-  1 ms clock, the CTY service of the 8080 and the devices first run to
-  the count. Then the count increases.
-- This is the order of `emu/ks10-core-soft`, so a device event comes
-  before the same instruction in both.
-- One millisecond is `Machine::per_ms` instructions, by default
-  `INSTRUCTIONS_PER_MS` (`emu/ks10-machine`).
+- The device time (`Machine::now`) is `time_ns` in whole nanoseconds.
+  Each device event of `ks10-machine` has a time in it.
+- A carry out of the 12 bits of the MSEC counter is the 1 ms tick
+  (`Machine::time_event`). DPMC E1 takes 1 MSEC EN at the end of the
+  microcycle of the carry, after the copy E3 ← E1 and after `CLR 1
+  MSEC` of the word ([`pl-core.md`](pl-core.md), decision 36). A tick in
+  a word with `SPEC/CLRCLK` thus stays pending, and a tick can come
+  inside a long instruction, for example a BLT.
+- The timer clocks E1, not the DPE/M clock **[manual]**
+  (M8621-0-DPMC rev D, E1; [`data-path.md`](data-path.md), "1 ms
+  timer"). So the tick also sets E1 in a page fail and in a `MULTI
+  SHIFT` word with FE SIGN 0. In these words only the copy E3 holds
+  (decision 32 of [`pl-core.md`](pl-core.md) names the copy, not E1).
+- Each `SPEC/NICOND` word counts one instruction. At that word, the CTY
+  service of the 8080 and the devices first run to the device time.
+  Then the count increases. A device event thus runs at the first
+  instruction boundary at or after its time, as in
+  `emu/ks10-core-soft`.
 - An instruction that an interrupt stops and that starts again later
   (BLT: `CLEANUP AND TRAP`, itspag `PF-INT`) passes `SPEC/NICOND` again
   and counts twice. The 1 ms page fail does not: `PF-INT` updates the
   time and continues the instruction (`PAGE-CONTINUE`) **[microcode]**.
-- The device time (`Machine::now`) is the instruction count plus `idle`.
-  `Machine::idle` adds time while the processor clock is stopped. At
-  each unit, the 1 ms clock and the devices run as at an instruction
-  boundary, and no instruction counts.
-- The MSEC counter of DBM input 2 counts 2^12 units in each millisecond
-  of device time: `per_ms` units of device time since the last tick are
-  2^12 units of the counter, and it stays below 2^12 until the next tick
-  (`ks10_machine::msec_count`). `emu/ks10-core-soft` uses the same
-  function.
+- DBM input 2 reads bits 24–33 of the MSEC counter
+  ([`data-path.md`](data-path.md), "DBus and DBM").
+- `Machine::idle` adds events of the time base while the processor
+  clock is stopped. The 1 ms clock ticks, and the devices run at their
+  times, as at an instruction boundary; no instruction counts.
 - The model of the CSL board (`emu/ks10-csl`) calls `idle`, because the
   8080 starts the disk transfers of the boot before the KS10 clock runs
   ([`csl-model.md`](csl-model.md), decision 3). With `csl_model`,
   the 8080 program serves the CTY, and the CTY service of the model does
   not run.
+- The waits of a script, the stamps of a record and `QUIET` count
+  instructions ([`time.md`](time.md), "Records and checkpoints").
 
 #### Interrupt timing
 
@@ -656,10 +669,11 @@ does no passes at once.
   take the new AC, the instruction count, the microcycles and the
   ticks, and that it wrote no memory and printed nothing.
 - If so, it does the next passes at once: the same changes, as many
-  times as there are passes. It stops before the AC reaches
-  377777,,777777 or 777777,,777777, before the next device time at
-  which the 1 ms clock, the 8080 or a device can do something, and at
-  the limit of the caller.
+  times as there are passes, and the microcycles of the passes as
+  events of the time base. It stops before the AC reaches
+  377777,,777777 or 777777,,777777, before the microcycle of the next
+  1 ms tick, before the device time at which the 8080 or a device can
+  do something, and at the instruction limit of the caller.
 
 ### Loops at once
 
@@ -678,13 +692,16 @@ state as it is, the passes at once give the state of `step`.
   microsequencer, the latches, the APR, the PI system and the bus. It
   must write no other word, do no I/O cycle and print nothing.
 - Then each later pass is the same as pass B. The model adds their
-  instructions, microcycles and ticks up to the instruction
-  before the first device deadline (the 1 ms clock, the CTY, a device)
-  or the limit of the caller. The record is that of the end of pass B,
-  with the new counts.
-- Passes A and B are normal steps. If the deadline would come in them,
-  the model does a normal step and no try. After a failed try, it waits
-  256 instructions, twice as long after each next failure, up to 2^20.
+  instructions, microcycles, ticks and events of the time base. The
+  passes end before the microcycle of the next 1 ms tick, before the
+  device time of the first device deadline (the CTY, a device), and
+  before the instruction limit of the caller. The record is that of the
+  end of pass B, with the new counts.
+- Passes A and B are normal steps. If the limit of the caller would come
+  in them, the model does a normal step and no try. A tick or a device
+  event in them changes the state, and the try fails. After a failed
+  try, it waits 256 instructions, twice as long after each next failure,
+  up to 2^20.
 - Not with the CSL model, the trace, or a stop of the operator.
 
 The result is the run of `step` alone, at each instruction count
@@ -777,17 +794,24 @@ fetch. It starts as after a `NEXT INST` word without a fetch:
    fetches the instruction at PC.
 
 A 1 ms tick that the microcode has not taken (the 1 ms flag is set) is a
-tick that is due: `processor_state` gives the `last_tick` of the tick
-before. The load raises the tick again, as the `NICOND` word does.
+tick that is due (`tick_due`). The load sets the 1 ms flag again.
+
+The state has the time base: `time_ns`, the MSEC counter, their
+remainders and `ucycle_ns`. The load starts at `START`, without a fetch.
+If the saved model is at `XCTGO` with the fetch in progress (the
+dispatch `NICOND-FETCH`), the loader runs the word `START` more. The
+model then saves the time base of one event before, and the copy of the
+1 ms flag as the due tick. The `START` word of the loader runs that
+event, and the loader reaches `XCTGO` with the state of the saved model.
 
 **[measured]** 2026-11-29 (`emu/ks10-core-uop/tests/resume.rs`, `make
-microcode`): machine A boots ITS, logs in and lists `SYS;`. At 11 device
-times, from the boot loader to the listing, a machine B starts from the
+microcode`): machine A boots ITS, logs in and lists `SYS;`. At 11
+instruction counts, from the boot loader to the listing, a machine B starts from the
 state of A. Three of these boundaries have a 1 ms tick due. B has the
 other fill of the power-up state, and random values in the 2901
 registers HR, AR, ARX, BR, BRX, T0, T1 and Q, in SC, FE, MB and in the
 microcode stack. A and B then run 300 000 instructions each. In each
-case the PC, the flags and the ACs of each instruction, the device time
+case the PC, the flags and the ACs of each instruction, the time base
 and the CTY output agree, and so do the processor state and the memory
 at the end. Thus no register outside `spec/state.toml` has an effect on
 the run at these points.
@@ -884,15 +908,15 @@ the make targets that run them.
   build and starts it at 1000. The test gives "its" and ESC G at the
   DSKDMP prompt (`tests/its-boot/boot.script`), logs in, and passes when
   the listing of `:listf sys;` shows the free blocks. **[measured]**
-  2026-11-28, release: "IN OPERATION" comes after 11 110 654
-  instructions, the login after 137 351 964, and "FREE BLOCKS" after
-  137 519 408 instructions, 904 million microcycles. The cache answers
-  13 883 897 reads. **[measured]** 2026-11-29, the test alone, release,
-  three runs: 20.06 s to 21.66 s.
+  2026-11-30, at 40 ns for each microcycle: "IN OPERATION" comes after
+  15 886 585 instructions, the login after 520 466 227, and "FREE
+  BLOCKS" after 520 597 343 instructions, 3 203 042 453 microcycles.
+  ITS waits for times, so most of the instructions are passes of the
+  idle loop.
 - `idle.rs`: the boot of ITS to the listing of `SYS;`, once with `step`
   and once with `step_idle`, must end at the same instruction count with
-  the same state, memory and CTY output. **[measured]** 2026-11-29: both
-  ended at 137370648 instructions; 117929940 instructions were passes at
+  the same state, memory and CTY output. **[measured]** 2026-11-30: both
+  ended at 520597343 instructions; 500917519 instructions were passes at
   once.
 - `loop_idle.rs`: short loops go at once, or one by one if they change
   the state ("Loops at once"). Expected values: the run of `step` alone

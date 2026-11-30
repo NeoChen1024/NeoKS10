@@ -29,6 +29,22 @@ use crate::ops;
 use crate::pager::{self, Pager, pfw};
 use crate::timer::{self, Timer};
 
+/// The device time of one instruction, in ns: the delays of
+/// `ks10-machine` are in ns, and this processor counts 1000 ns for each
+/// instruction, so that its runs stay those of the time base in
+/// instructions (docs/time.md, "The software processor").
+pub const INSTRUCTION_NS: u64 = 1000;
+
+/// The first instruction count at or after the device time `t` (ns);
+/// `u64::MAX` stays.
+fn count_at(t: u64) -> u64 {
+    if t == u64::MAX {
+        u64::MAX
+    } else {
+        t.div_ceil(INSTRUCTION_NS)
+    }
+}
+
 /// Halt codes (ks10.47, HALT field).
 pub mod halt {
     pub const HALT: u32 = 0o1;
@@ -156,7 +172,8 @@ impl ks10_machine::boot::Processor for Machine {
     fn bus(&mut self) -> (&mut Memory, &mut Io, u64) {
         // The caller can change the state of the devices.
         self.wake();
-        (&mut self.mem, &mut self.io, self.count)
+        let now = self.now_ns();
+        (&mut self.mem, &mut self.io, now)
     }
 
     fn master_reset(&mut self) {
@@ -329,6 +346,17 @@ impl Machine {
             count: self.count,
             last_tick: t.last_tick,
             per_ms: t.per_ms,
+            // The device time and the part of the millisecond since the
+            // last tick, rounded down to a count of 4.1 MHz; no microcycles
+            // (spec/state.toml).
+            time_ns: self.now_ns(),
+            time_rem: 0,
+            msec: ks10_machine::msec_count(self.count, t.last_tick, t.per_ms) as u16,
+            msec_rem: 0,
+            ucycle_q: 0,
+            ucycle_r: 0,
+            ucycle_d: 0,
+            tick_due: false,
         }
     }
 
@@ -374,7 +402,14 @@ impl Machine {
         let t = &mut self.timer;
         (t.time0, t.time1) = (s.time[0], s.time[1]);
         (t.period, t.ttg, t.quan) = (s.period, s.ttg, s.quantum);
-        (t.last_tick, t.per_ms) = (s.last_tick, s.per_ms);
+        t.per_ms = s.per_ms;
+        // A tick that the other processor has not taken comes at the next
+        // instruction.
+        t.last_tick = if s.tick_due {
+            s.count.saturating_sub(s.per_ms)
+        } else {
+            s.last_tick
+        };
         self.count = s.count;
         self.pager.clear_all();
         self.wake();
@@ -400,6 +435,11 @@ impl Machine {
         }
         self.set_processor_state(s)?;
         self.mem.set_from(0, mem);
+        // The device times of the checkpoint are in its time_ns; this
+        // processor counts INSTRUCTION_NS for each instruction.
+        let (mut console, mut io) = (console, io);
+        console.shift_time(s.time_ns, self.now_ns());
+        io.shift_time(s.time_ns, self.now_ns());
         self.console = console;
         self.io = io;
         self.wake();
@@ -625,11 +665,18 @@ impl Machine {
     fn run_devices(&mut self) {
         timer::run(self);
         self.console();
-        self.io.poll(self.count);
+        let now = self.now_ns();
+        self.io.poll(now);
         if !self.io.events.is_empty() {
-            self.io.run_events(&mut self.mem, self.count);
+            self.io.run_events(&mut self.mem, now);
             self.device_reads();
         }
+    }
+
+    /// The device time of the devices of `ks10-machine`, in ns:
+    /// [`INSTRUCTION_NS`] for each instruction.
+    pub(crate) fn now_ns(&self) -> u64 {
+        self.count.wrapping_mul(INSTRUCTION_NS)
     }
 
     /// A device read with corrected data presets APR flag 29, as a read of
@@ -650,11 +697,11 @@ impl Machine {
         } else {
             self.timer.last_tick + self.timer.per_ms
         };
-        tick.min(
+        tick.min(count_at(
             self.console
                 .deadline(self.mem[ks10_machine::console::CTYIN as usize]),
-        )
-        .min(self.io.deadline())
+        ))
+        .min(count_at(self.io.deadline()))
     }
 
     /// The state of the timer, the 8080 or a device changed from outside
@@ -914,7 +961,8 @@ impl Machine {
 
     /// The 8080 console works between two instructions.
     fn console(&mut self) {
-        if self.console.run(self.count, &mut self.mem) {
+        let now = self.now_ns();
+        if self.console.run(now, self.count, &mut self.mem) {
             self.apr.flags |= flag::FROM_8080;
         }
     }
@@ -1242,6 +1290,17 @@ mod tests {
             count: 98765,
             last_tick: 98000,
             per_ms: 4321,
+            // The device time and the MSEC counter that this processor
+            // gives: 1000 ns for each instruction, and 765 of 4321
+            // instructions of the millisecond, 725 counts of 4096.
+            time_ns: 98_765_000,
+            time_rem: 0,
+            msec: 725,
+            msec_rem: 0,
+            ucycle_q: 0,
+            ucycle_r: 0,
+            ucycle_d: 0,
+            tick_due: false,
         }
     }
 

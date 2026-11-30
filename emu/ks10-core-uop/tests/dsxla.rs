@@ -107,7 +107,7 @@ fn smmag_runs_smcpu_from_the_tape() {
     while m.instructions < LIMIT && !(m.csl.halt_loop && !m.csl.cont) {
         if m.instructions != last.0 {
             last = (m.instructions, m.cycles);
-            script.tick(m.now(), &mut m.cty);
+            script.tick(m.instructions, &mut m.cty);
         }
         if m.cycles - last.1 >= STALL_CYCLES {
             break;

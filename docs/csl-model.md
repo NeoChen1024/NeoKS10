@@ -171,17 +171,20 @@ rev C.
 ### Device time with the KS10 clock stopped
 
 At power-up the 8080 starts the disk transfers of the boot and waits for
-them (`DSKSEQ`, `WAIT`), and the KS10 clock is stopped. The devices of
-`ks10-core-uop` count time in instructions. So they need time from the
-board while the clock is stopped (decision 3).
+them (`DSKSEQ`, `WAIT`), and the KS10 clock is stopped. The time base of
+`ks10-core-uop` advances with the microcycles ([`time.md`](time.md)).
+So the devices need time from the board while the clock is stopped
+(decision 3).
 
 - Before each access to a KS10 port, the board runs the devices to the
   8080 time of the stopped clock (`Ks10::idle_to`).
-- While the clock runs, the instructions give the time, as without the
+- While the clock runs, the microcycles give the time, as without the
   board.
 - One millisecond is 1638.4 states of the 8080 clock **[manual]**
-  (EK-OKS10-TM-002 5.8.1), and `Machine::per_ms` units of device time
-  (by default `INSTRUCTIONS_PER_MS`).
+  (EK-OKS10-TM-002 5.8.1), and 1 000 000 ns of device time: the events
+  of `ucycle_ns` that fit in it (`Machine::idle`).
+- The typist counts the quiet time of the KS10 (`Ks10::time`) in
+  instructions and in the events of the stopped clock.
 
 ### The typist
 

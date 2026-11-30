@@ -35,10 +35,12 @@ use pdp10::W36;
 use crate::devregs::{Instance, rh11 as r, rp06};
 use crate::unibus::{Event, Uba};
 
-/// The time of a positioning command or a data transfer, in instructions.
-/// **[estimate]**: about 0.1 ms at 1 µs for each instruction; the real
-/// seek and rotation times are longer (docs/unknowns.md).
-pub const DELAY: u64 = 100;
+/// The time of a positioning command or a data transfer, in ns of device
+/// time. **[estimate]**: about 0.1 ms, 100 instructions of the time base
+/// in instructions at 1000 ns each (docs/time.md, "Units of the
+/// constants"); the real seek and rotation times are longer
+/// (docs/unknowns.md).
+pub const DELAY: u64 = 100_000;
 
 /// The drive type word of an RP06: moving head (2.5) and type 22
 /// (rh11.defs48, %HRTYP).

@@ -24,11 +24,11 @@ use ks10_machine::boot;
 /// in tests/diag.rs).
 const STALL_CYCLES: u64 = 10_000_000;
 
-/// The model after `MT` from the tape, with `per_ms` instructions for
-/// each ms of the 1 ms clock.
-fn booted(tape: &std::ffi::OsStr, per_ms: u64) -> ks10_core_uop::machine::Machine {
+/// The model after `MT` from the tape, with `ucycle_ns` ns for each
+/// microcycle.
+fn booted(tape: &std::ffi::OsStr, ucycle_ns: u64) -> ks10_core_uop::machine::Machine {
     let mut m = machine(FILLS[0]);
-    m.per_ms = per_ms;
+    m.set_ucycle_ns(ks10_machine::time::Increment::ns(ucycle_ns).unwrap());
     let f = std::fs::File::open(tape).expect("the tape image");
     m.io.tape.attach(0, f, true);
     boot::boot_tape(&mut m, 0).expect("MT");
@@ -37,8 +37,8 @@ fn booted(tape: &std::ffi::OsStr, per_ms: u64) -> ks10_core_uop::machine::Machin
 
 /// The passes of short loops at once (`step_idle`) give the run of
 /// `step` alone. The run goes past the wait of the monitor for an answer
-/// to "Why reload:" (60 s; 100 instructions for each ms make it 6 million
-/// instructions) to the next question. Both runs end at the same
+/// to "Why reload:" (60 s; 2000 ns for each microcycle make it some
+/// million instructions) to the next question. Both runs end at the same
 /// instruction count with the same counts, registers, record, memory and
 /// CTY output. The script answers at the same instruction in both: its
 /// time is a limit of `step_idle`, as in `neoks10`.
@@ -50,7 +50,7 @@ fn the_loops_at_once_give_the_same_run() {
     };
     const END: u64 = 8_000_000;
     let run = |idle: bool| {
-        let mut m = booted(&tape, 100);
+        let mut m = booted(&tape, 2000);
         let mut script = ks10_machine::console::Script::default();
         script.answer("BOOT>", "/tm03\r");
         let (mut last, mut at_once) = (u64::MAX, 0);
@@ -60,7 +60,7 @@ fn the_loops_at_once_give_the_same_run() {
             if m.instructions != last {
                 last = m.instructions;
                 progress = m.cycles;
-                script.tick(m.now(), &mut m.cty);
+                script.tick(m.instructions, &mut m.cty);
             }
             assert!(
                 m.cycles - progress < STALL_CYCLES,
@@ -97,6 +97,7 @@ fn the_loops_at_once_give_the_same_run() {
         (a.instructions, a.cycles, a.ticks, a.record),
         (b.instructions, b.cycles, b.ticks, b.record)
     );
+    assert_eq!(a.time, b.time, "the time base");
     assert!(
         a.ram_file == b.ram_file && a.alu.reg == b.alu.reg,
         "registers"
@@ -144,7 +145,7 @@ fn mt_boots_the_tops10_tape() {
         if m.instructions != last {
             last = m.instructions;
             progress = m.cycles;
-            script.tick(m.now(), &mut m.cty);
+            script.tick(m.instructions, &mut m.cty);
             if m.cty.output.len() != seen {
                 seen = m.cty.output.len();
                 if text(&m).contains("Why reload") {

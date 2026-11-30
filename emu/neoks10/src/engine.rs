@@ -2299,8 +2299,9 @@ mod tests {
     // A new model has the reset of the 8080 at power up (hcore.m80,
     // PWRUP: MRINT): its 1 ms clock runs, as that of the software
     // processor. 3000 instructions at the default rate of 1000 for each
-    // ms give 2 or 3 ticks; TOCK adds 10000 (octal) to TIME1 for each
-    // (inout, TOCK: "2^12 UNITS PER MS").
+    // ms give 2 or 3 ticks, and so do 3 ms of the time base of the model
+    // (a tick each 999.024 µs, docs/time.md); TOCK adds 10000 (octal) to
+    // TIME1 for each (inout, TOCK: "2^12 UNITS PER MS").
     #[test]
     fn a_new_model_has_the_1ms_clock() {
         for kind in [cpu::Kind::Soft, cpu::Kind::Uop] {
@@ -2318,6 +2319,9 @@ mod tests {
             })
             .unwrap();
             for _ in 0..3000 {
+                e.m.step().unwrap();
+            }
+            while kind == cpu::Kind::Uop && e.m.machine_state().unwrap().0.time_ns < 3_000_000 {
                 e.m.step().unwrap();
             }
             let time = e.m.machine_state().unwrap().0.time[1].get();
@@ -2347,7 +2351,11 @@ mod tests {
     // `Input::Continue` as the halted processor does. The two processors
     // take a 1 ms tick at different instructions (docs/microcode-model.md,
     // "Time and the boot of ITS"), so a run from the other processor has
-    // the highest rate: no tick comes in it.
+    // the highest rate: no tick comes in it. Their device times differ by
+    // design: the model counts microcycles, the software processor 1000
+    // ns for each instruction (docs/time.md, "The software processor").
+    // From the other processor, the state and its hash are thus compared
+    // without the counters of the time base.
     #[test]
     fn checkpoints_load_into_each_processor() {
         use cpu::Kind::{Soft, Uop};
@@ -2355,15 +2363,25 @@ mod tests {
             let what = format!("{} to {}", from.name(), to.name());
             let dir = test_dir(&format!("ckpt-{}-{}", from.name(), to.name()));
             let rate = (from != to).then_some(MAX_PER_MS);
+            // The state, without the time base if the processors differ:
+            // the counters, the rate and the ucycle_ns.
+            let state = |e: &Engine| {
+                let (mut p, mem, _, _) = e.m.machine_state().unwrap();
+                if from != to {
+                    (p.time_ns, p.time_rem, p.msec, p.msec_rem) = (0, 0, 0, 0);
+                    (p.last_tick, p.per_ms) = (0, 0);
+                    (p.ucycle_q, p.ucycle_r, p.ucycle_d) = (0, 0, 0);
+                }
+                let h = p.hash(mem.data());
+                (p, h)
+            };
             let mut a = saved_run_on(&dir, from, rate);
             let mut b = loaded_on(&dir.join("a.ckpt"), to, None).unwrap();
             assert_eq!(b.m.kind(), to);
-            assert_eq!(
-                a.m.machine_state().unwrap().0,
-                b.m.machine_state().unwrap().0,
-                "{what}: at the load"
-            );
-            assert_eq!(state_hash(&a), state_hash(&b), "{what}: at the load");
+            assert_eq!(state(&a), state(&b), "{what}: at the load");
+            if from == to {
+                assert_eq!(state_hash(&a), state_hash(&b), "{what}: at the load");
+            }
             assert_eq!(
                 b.m.console().output,
                 a.m.console().output,
@@ -2371,7 +2389,10 @@ mod tests {
             );
             run_on(&mut a, 2500);
             run_on(&mut b, 2500);
-            assert_eq!(state_hash(&a), state_hash(&b), "{what}: after the run");
+            assert_eq!(state(&a).1, state(&b).1, "{what}: after the run");
+            if from == to {
+                assert_eq!(state_hash(&a), state_hash(&b), "{what}: after the run");
+            }
             assert_ne!(b.m.phys_read(0o32), Some(W36::ZERO), "{what}: a key");
             assert_eq!(b.m.io().tape.slaves[1].pos, 8, "{what}");
             // Halted.
@@ -2384,12 +2405,12 @@ mod tests {
             if to == Uop {
                 assert!(c.m.uop_ref().csl.halt_loop, "{what}: in the halt loop");
             }
-            assert_eq!(state_hash(&a), state_hash(&c), "{what}: halted");
+            assert_eq!(state(&a).1, state(&c).1, "{what}: halted");
             for e in [&mut a, &mut c] {
                 e.input(Input::Continue).unwrap();
                 run_on(e, 1000);
             }
-            assert_eq!(state_hash(&a), state_hash(&c), "{what}: after CO");
+            assert_eq!(state(&a).1, state(&c).1, "{what}: after CO");
             std::fs::remove_dir_all(&dir).unwrap();
         }
     }

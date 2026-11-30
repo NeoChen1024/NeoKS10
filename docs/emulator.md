@@ -124,29 +124,32 @@ processor of its run. A run with `pl` records its inputs with the
 instruction count of the core. A replay of that record on `uop` then
 repeats the run in software, microcycle by microcycle.
 
-**[measured]** 2026-11-29, x86-64 host, release build: `neoks10 run
---cpu uop` with `tests/its-boot/boot.script` listed SYS; in 25.9 s of
-wall time. 19452720 instructions ran one by one, at 0.78 MIPS, and
-117917928 were idle passes at once. The replay of its record gave the
-same CTY output and the same number of instructions, 137370648.
+**[measured]** 2026-11-30, x86-64 host, release build: `neoks10 run
+--cpu uop` with `tests/its-boot/boot.script` listed SYS; in 17.9 s of
+wall time. 19731039 instructions ran one by one, at 1.10 MIPS, and
+500866436 were idle passes at once. The replay of its record gave the
+same CTY output and the same number of instructions, 520597475.
 
 ### Time
 
-[`time.md`](time.md) gives a new time base in nanoseconds (decided,
-built in step R2b of [`pl-core.md`](pl-core.md)), and
-[`unified-core.md`](unified-core.md) proposes one processor in software
-in place of two, with some points decided. `ks10-core-soft` keeps the instruction count as its time
-(decision 29). This section gives the present design.
+[`time.md`](time.md) gives the time base in nanoseconds (step R2b of
+[`pl-core.md`](pl-core.md)). The microcode-level model and
+`ks10-machine` have it; the settings of `neoks10` and `ks10-csl` follow
+in the same step. [`unified-core.md`](unified-core.md) proposes one
+processor in software in place of two, with some points decided.
+`ks10-core-soft` keeps the instruction count as its time (decision 29).
 
-- The count of instructions is the device time of both processors.
+- The device time of `ks10-core-soft` is its instruction count, 1000 ns
+  for each instruction. The device time of `ks10-core-uop` is `time_ns`:
+  each microcycle adds `ucycle_ns` ([`time.md`](time.md)).
+- Both processors count instructions. The stamps of a record and the
+  waits of a script are instruction counts.
   - In `ks10-core-soft`, the count goes up by 1 at each step
     (`Machine::step`): an instruction with its `XCT` chain, the
     instruction of a trap cycle, an interrupt, a one-proceed trap, or a
     page fail at the fetch.
   - In `ks10-core-uop`, the count goes up by 1 at each microword with
-    `SPEC/NICOND` (`instruction_boundary`). Its device time adds the time
-    while the processor clock is stopped
-    ([`microcode-model.md`](microcode-model.md), "I/O cycles").
+    `SPEC/NICOND` (`instruction_boundary`).
   - Thus the two counts can differ at an interrupt, a trap and a page
     fail. Each pass of a loop that `step_idle` does at once counts as one
     instruction in both.
@@ -159,9 +162,9 @@ in place of two, with some points decided. `ks10-core-soft` keeps the instructio
   same rate in the configuration file. The rate sets the length of a
   millisecond for `RDTIME`, for the interval timer and for `--pace`. It
   is an input of the record (`rate`, in instructions for each
-  millisecond), so a replay uses the rate of its run. The
-  microcode-level model has the same setting (`Machine::per_ms` of
-  `ks10-core-uop`).
+  millisecond), so a replay uses the rate of its run. For the
+  microcode-level model, `neoks10` converts the rate to a `ucycle_ns` of
+  40 000 / rate ns, until it takes `ucycle_ns` (step R2b).
 - The programs keep the rate in one unit, instructions for each
   millisecond (decision 27). The command line keeps MIPS.
 - The rate is a setting (decision 20). Guest programs measure their CPU
@@ -171,9 +174,10 @@ in place of two, with some points decided. `ks10-core-soft` keeps the instructio
   about 30 times those of `--pace normal`, and the build stopped in
   MUDDLE. The cause is an **[estimate]**: a compiler job reached its
   limit of CPU time ("You have about 8 cpu minutes").
-- Device delays (seek, tape motion, line speed of the DZ11) are counts of
-  instructions. At a higher rate, they are thus shorter in virtual time.
-  They do not change the results of the guest program, only its timing.
+- Device delays (seek, tape motion, line speed of the DZ11) are in ns of
+  device time. In `ks10-core-soft` they are thus counts of instructions,
+  and at a higher rate they are shorter in its virtual time. They do not
+  change the results of the guest program, only its timing.
 - `--pace` selects how the run follows the wall clock. In `fast` and
   `realtime`, the wait does not change the result of a run, only its
   speed. While the machine thread waits, a command from the terminal or
@@ -642,15 +646,43 @@ stops"), the record, a script, and the connections of the host.
 `tests/its-boot/checkpoint.sh`) boots ITS on each processor and saves a
 checkpoint when ITS is up. Each checkpoint loads into each processor,
 the run does the same steps, and a replay repeats that run. Each run
-must list `SYS;` with the CTY output of the first run. If the processor
-is the same, the state hash and the disk image at the end must also be
-those of the first run.
+must list `SYS;`. If the processor is the same, the run must give the
+CTY output of the first run. If both processors are
+`ks10-core-soft`, the state hash and the disk image at the end must
+also be those of the first run.
 
-**[measured]** 2026-11-29, `make its-checkpoint`: the four pairs list
-`SYS;` with the CTY output of the first runs. The runs on the software
-processor end at instruction 137369699 and those on the model at
-137370648. A likely reason is the tick: the CTY output that a step of the
-script waits for comes at another instruction **[estimate]**.
+- The two processors have different device times
+  ([`time.md`](time.md), "The software processor"). ITS prints a value
+  of time after the login ("Fair share"). From a checkpoint of
+  `ks10-core-soft`, the model printed 78 % where the first run printed
+  77 % **[measured]** 2026-11-30 (`make its-checkpoint`, pair
+  `soft-uop`).
+- A load clears the page table of the model
+  ([`checkpoint.md`](checkpoint.md)). The refills after the load add
+  microcycles of device time, so the ticks come at other instructions
+  than in the first run, and the state at the end differs **[measured]**
+  2026-11-30 (`make its-checkpoint`, pair `uop-uop`).
+
+**[measured]** 2026-11-30, `make its-checkpoint`: the four pairs list
+`SYS;`, and the pairs of one processor give the CTY output of the first
+runs. The runs end at these instructions:
+
+| Run | Last instruction |
+|---|---|
+| First run, `ks10-core-soft` | 137369699 |
+| First run, model | 520597475 |
+| `soft-soft` | 137369699 |
+| `uop-uop` | 520597467 |
+| `soft-uop` | 141536649 |
+| `uop-soft` | 519216086 |
+
+The model runs about 3.8 times more instructions, because ITS waits for
+times. At 40 ns for each microcycle, an instruction of the model is
+about 246 ns of device time, against 1000 ns in `ks10-core-soft`
+([`time.md`](time.md)): the boot of `tests/its_boot.rs` takes
+3 203 042 453 microcycles for 520 597 343 instructions **[measured]**
+2026-11-30. The pair
+`uop-soft` printed "Fair share = 88%", the first run on the model 90 %.
 
 ### Scripts
 

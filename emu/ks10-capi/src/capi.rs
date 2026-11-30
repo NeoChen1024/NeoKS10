@@ -116,6 +116,16 @@ pub struct Ks10Ucycle {
     pub latches: u64,
     /// The register E603 of DPE5: bit 0 FUNC 01, 1 CARRY 02, 2 CARRY OUT, 3 FL 02, 4 QR 37. Each line is defined (docs/pl-core.md, decision 30), so bits 9 to 12 are 1.
     pub e603: u64,
+    /// The device time after the microcycle: time_ns of the time base, in whole ns (docs/time.md, "Two counters, one event"). In device time each microcycle adds ucycle_ns.
+    pub time_ns: u64,
+    /// The remainder of time_ns, in units of 1/D ns of ucycle_ns = Q + R/D (below D).
+    pub time_rem: u64,
+    /// The MSEC counter after the microcycle: 12 bits of 4.1 MHz. DBM input 2 reads its bits 24 to 33 (bits 2 to 11 here).
+    pub msec: u64,
+    /// The remainder of the MSEC counter, in units of 1/M counts with M = 10000 D (below M).
+    pub msec_rem: u64,
+    /// 1 if the MSEC counter carried at the end of this microcycle: the 1 ms tick. The 1 ms flag took 1 MSEC EN after the copy and after CLR 1 MSEC of the word (docs/pl-core.md, decision 36).
+    pub tick: u64,
 }
 
 /// `ks10_uop_new`.
@@ -148,7 +158,9 @@ pub type UopSetRamFile = unsafe extern "C" fn(*mut Ks10Uop, u32, u64) -> c_int;
 pub type UopSetAlu = unsafe extern "C" fn(*mut Ks10Uop, u32, u64) -> c_int;
 /// `ks10_uop_set_flags`.
 pub type UopSetFlags = unsafe extern "C" fn(*mut Ks10Uop, u64) -> c_int;
-/// `ks10_uop_millisecond`.
-pub type UopMillisecond = unsafe extern "C" fn(*mut Ks10Uop) -> c_int;
+/// `ks10_uop_set_ucycle_ns`.
+pub type UopSetUcycleNs = unsafe extern "C" fn(*mut Ks10Uop, u64, u64, u64) -> c_int;
+/// `ks10_uop_set_time`.
+pub type UopSetTime = unsafe extern "C" fn(*mut Ks10Uop, u64, u64, u64, u64) -> c_int;
 /// `ks10_uop_set_console`.
 pub type UopSetConsole = unsafe extern "C" fn(*mut Ks10Uop, u64) -> c_int;

@@ -34,6 +34,7 @@ use ks10_core_uop::machine::Machine;
 use ks10_machine::boot::Processor;
 use ks10_machine::console::Script;
 use ks10_machine::diag::{How, dir, how, load, run_file};
+use ks10_machine::time::{DEFAULT_UCYCLE_NS, Increment};
 
 // DSKEB tells cache hits from misses by time: RDTIME before and after a
 // page of JFCLs (DSKEBM.MAC, PHYCHK, CACCHK). The processor has no cache
@@ -76,7 +77,7 @@ fn run(
             if m.instructions >= limit {
                 return End::Limit;
             }
-            script.tick(m.now(), &mut m.cty);
+            script.tick(m.instructions, &mut m.cty);
         } else if m.csl.halt_loop && haltlp.map_or(!m.csl.cont, |h| m.upc == h) {
             return End::Halt {
                 code: m.memory[0].get(),
@@ -100,13 +101,15 @@ enum Ucode<'a> {
     Dec(&'a [Microword]),
 }
 
-/// A model after the power-up sequence and the master reset, with the
-/// programs loaded and started at 30000.
-fn started(u: Ucode, d: &Path, programs: &[&str]) -> Machine {
+/// A model with `ucycle_ns` ns for each microcycle, after the power-up
+/// sequence and the master reset, with the programs loaded and started at
+/// 30000.
+fn started(u: Ucode, ucycle_ns: u64, d: &Path, programs: &[&str]) -> Machine {
     let mut m = match u {
         Ucode::Its => machine(FILLS[0]),
         Ucode::Dec(c) => Machine::with_microcode(c.to_vec(), FILLS[0]),
     };
+    m.set_ucycle_ns(Increment::ns(ucycle_ns).expect("ucycle_ns"));
     m.master_reset();
     for p in programs {
         load(&mut m, d, p);
@@ -117,6 +120,7 @@ fn started(u: Ucode, d: &Path, programs: &[&str]) -> Machine {
 
 fn one(
     u: Ucode,
+    ucycle_ns: u64,
     d: &Path,
     name: &str,
     how: &How,
@@ -134,7 +138,7 @@ fn one(
     match how {
         How::Skip(why) => Ok(format!("{name}: not run, it tests {why}")),
         How::Alone => {
-            let mut m = started(u, d, &[&lower]);
+            let mut m = started(u, ucycle_ns, d, &[&lower]);
             let pascnt = |m: &Machine| m.memory[0o30047];
             let end = run(&mut m, haltlp, 200_000_000, &mut Script::default(), |m| {
                 pascnt(m).get() >= iterations && !pascnt(m).bit(0)
@@ -152,7 +156,7 @@ fn one(
             // The fixture and the end of `emu/ks10-core-soft/tests/diag.rs`
             // (`How::Dskcg`): the ITS form of the UBR of SUBSM at 7103, and
             // the run ends at the first PAGSET (35223), after tests 1 to 8.
-            let mut m = started(u, d, &["subsm", &lower]);
+            let mut m = started(u, ucycle_ns, d, &["subsm", &lower]);
             m.memory.set(0o7103, pdp10::W36::wrap(0o100000_000000));
             let pc = symbol("A", "PC");
             let mut script = subsm_script("000100", rh);
@@ -173,7 +177,7 @@ fn one(
         }
         How::Subsm(lh) => {
             let want = format!("END PASS {iterations}.");
-            let mut m = started(u, d, &["subsm", &lower]);
+            let mut m = started(u, ucycle_ns, d, &["subsm", &lower]);
             let mut script = subsm_script(lh, rh);
             // The text comes one character at a time: look at the end.
             let end = run(&mut m, haltlp, 1_000_000_000, &mut script, |m| {
@@ -240,10 +244,15 @@ fn smcpu_run_file() {
 /// Run the jobs, each in its own thread, print the results, and fail if
 /// a program failed.
 fn run_jobs(u: Ucode, d: &Path, jobs: &[(String, How, String, u64)]) {
+    run_jobs_at(u, DEFAULT_UCYCLE_NS, d, jobs);
+}
+
+/// [`run_jobs`] with `ucycle_ns` ns for each microcycle.
+fn run_jobs_at(u: Ucode, ucycle_ns: u64, d: &Path, jobs: &[(String, How, String, u64)]) {
     let results: Vec<Result<String, String>> = std::thread::scope(|s| {
         let hs: Vec<_> = jobs
             .iter()
-            .map(|(n, h, rh, i)| s.spawn(move || one(u, d, n, h, rh, *i)))
+            .map(|(n, h, rh, i)| s.spawn(move || one(u, ucycle_ns, d, n, h, rh, *i)))
             .collect();
         hs.into_iter()
             .map(|h| h.join().expect("a thread"))
@@ -412,8 +421,8 @@ fn dec_microcodes_give_no_warning() {
 /// of the KLAD sources, 3.2 and 3.3). It is not in SMCPU.CMD. The right
 /// half switches are INHBLT (010000, DSKDAT.MAC): the BLT test waits for
 /// a tick of the 1 ms clock, then expects the next tick in a BLT of 2001
-/// (octal) words (DSKDAM.MAC, BLTTST). The device time of the model
-/// counts instructions, so no tick comes in an instruction.
+/// (octal) words (DSKDAM.MAC, BLTTST). At the default ucycle_ns of 40 ns
+/// the BLT is shorter than a tick (docs/time.md, "DSKDA").
 #[test]
 fn dskda_dec_v117() {
     let cram = dir()
@@ -459,4 +468,177 @@ fn dsmmb_dsmmc_dec_v117() {
     let jobs =
         ["DSMMB", "DSMMC"].map(|n| (n.to_string(), How::Subsm("000000"), "0".to_string(), 1));
     run_jobs(Ucode::Dec(&cram), &d, &jobs);
+}
+
+/// V117 from the diagnostic tape, or `None` (SKIPPED) without
+/// `KS10_DIAG_DIR`.
+fn v117() -> Option<(PathBuf, Vec<Microword>)> {
+    let d = dir()?;
+    let cram = dec_cram(
+        &d.join("diagnostics..ks10.ram"),
+        &d.join("diagnostics..ks10.uld"),
+    )
+    .ok()?;
+    Some((d, cram))
+}
+
+/// DSKDA as [`dskda_dec_v117`], with all switches 0: the BLT test runs
+/// (DSKDAM.MAC, BLTTST). At 250 ns for each microcycle, the BLT of 2001
+/// (octal) words takes longer than a tick, and the tick comes inside it:
+/// the 1 ms tick does not wait for an instruction boundary (docs/time.md,
+/// "DSKDA"). The regression test of the time base in microcycles: the
+/// model with the time base in instructions fails it with "INTERRUPT DID
+/// NOT OCCUR DURING BLT". A model that holds the tick until the NICOND
+/// word passes it; the unit tests of `Machine` test the tick inside an
+/// instruction.
+#[test]
+fn dskda_all_switches_0_at_250_ns() {
+    let Some((d, cram)) = v117() else {
+        println!("SKIPPED: DSKDA at 250 ns: KS10_DIAG_DIR is not set");
+        return;
+    };
+    let jobs = [(
+        "DSKDA".to_string(),
+        How::Subsm("000000"),
+        "0".to_string(),
+        1,
+    )];
+    run_jobs_at(Ucode::Dec(&cram), 250, &d, &jobs);
+}
+
+/// The limit of ucycle_ns for DSKDA with all switches 0 (docs/time.md,
+/// "DSKDA"): each value in its own thread; the result of each is printed,
+/// and none fails the test. Run it with `--ignored`.
+#[test]
+#[ignore]
+fn dskda_limit_of_ucycle_ns() {
+    let Some((d, cram)) = v117() else {
+        println!("SKIPPED: DSKDA limit: KS10_DIAG_DIR is not set");
+        return;
+    };
+    let values: Vec<u64> = std::env::var("KS10_DSKDA_UCYCLE_NS")
+        .ok()
+        .map(|v| v.split(',').filter_map(|x| x.trim().parse().ok()).collect())
+        .unwrap_or_else(|| vec![150, 155, 159, 160, 162, 165, 170, 250]);
+    let results: Vec<(u64, Result<String, String>)> = std::thread::scope(|s| {
+        let hs: Vec<_> = values
+            .iter()
+            .map(|&ns| {
+                let (d, cram) = (&d, &cram);
+                s.spawn(move || {
+                    let r = one(
+                        Ucode::Dec(cram),
+                        ns,
+                        d,
+                        "DSKDA",
+                        &How::Subsm("000000"),
+                        "0",
+                        1,
+                    );
+                    (ns, r)
+                })
+            })
+            .collect();
+        hs.into_iter()
+            .map(|h| h.join().expect("a thread"))
+            .collect()
+    });
+    for (ns, r) in results {
+        match r {
+            Ok(t) => println!("{ns} ns: PASS {t}"),
+            Err(e) => println!(
+                "{ns} ns: FAIL {}",
+                e.lines()
+                    .filter(|l| l.contains("ERROR") || l.contains("DID NOT"))
+                    .collect::<Vec<_>>()
+                    .join(" / ")
+            ),
+        }
+    }
+}
+
+/// DSKEC on the DEC microcodes reaches the path of the 1 ms tick in a page
+/// fail at the default ucycle_ns of 40 ns (docs/time.md, "DSKDA"): the
+/// refill of an indirect pointer tests the tick (`PTRIND`, `SKIP/-1 MS`)
+/// and goes to `PFTICK` (`SPEC/CLRCLK`, `CALL [TOCK]`) **[microcode]**
+/// (KS10.MCR of V117 and V130, PAGEF, `PTRIND`, `PFTICK`). The test counts
+/// the microcycles at `PFTICK`: the target of the skip of `PTRIND` (1133),
+/// 2574 in V117 and 2600 in V130 (the listings). A microcode whose file
+/// is missing is SKIPPED.
+#[test]
+fn dskec_takes_the_tick_in_a_page_fail() {
+    let Some(d) = dir() else {
+        println!("SKIPPED: DSKEC and PFTICK: KS10_DIAG_DIR is not set");
+        return;
+    };
+    let rh = run_file(&d)
+        .into_iter()
+        .find(|(n, ..)| n == "DSKEC")
+        .map(|(_, rh, _)| rh)
+        .expect("DSKEC in SMCPU.CMD");
+    let files = [
+        (
+            "V117",
+            Ok((
+                d.join("diagnostics..ks10.ram"),
+                d.join("diagnostics..ks10.uld"),
+            )),
+            Some(0o2574),
+        ),
+        ("V123", env_file("KS10_UCODE_V123", "ks10.uld"), None),
+        (
+            "V130",
+            env_file("KS10_UCODE_V130", "ks10.uld"),
+            Some(0o2600),
+        ),
+    ];
+    for (what, f, listed) in files {
+        let cram = match f.and_then(|(p, u)| dec_cram(&p, &u)) {
+            Ok(c) => c,
+            Err(e) => {
+                println!("SKIPPED: DSKEC on {what}: {e}");
+                continue;
+            }
+        };
+        let j = |a: usize| cram[a].get(ks10_core_uop::fields::u::J) as usize;
+        let pftick = j(j(0o1133) & !1);
+        if let Some(l) = listed {
+            assert_eq!(pftick, l, "{what}: PFTICK");
+        }
+        let want = "END PASS 1.";
+        let mut m = started(
+            Ucode::Dec(&cram),
+            DEFAULT_UCYCLE_NS,
+            &d,
+            &["subsm", "dskec"],
+        );
+        let mut script = subsm_script("000000", &rh);
+        let mut at_pftick = 0u64;
+        let mut last = u64::MAX;
+        while m.instructions < 50_000_000 {
+            if m.instructions != last {
+                last = m.instructions;
+                script.tick(m.instructions, &mut m.cty);
+                let o = &m.cty.output;
+                if o[o.len().saturating_sub(2 * want.len())..]
+                    .windows(want.len())
+                    .any(|w| w == want.as_bytes())
+                {
+                    break;
+                }
+            }
+            at_pftick += u64::from(usize::from(m.upc) == pftick);
+            m.step().expect("a step");
+        }
+        let out = String::from_utf8_lossy(&m.cty.output).replace('\r', "");
+        assert!(
+            out.contains(want) && !has_error(&out),
+            "{what}: DSKEC\n{out}"
+        );
+        println!(
+            "DSKEC on {what}: \"{want}\" after {} instructions, {at_pftick} microcycles at PFTICK ({pftick:04o})",
+            m.instructions
+        );
+        assert!(at_pftick > 0, "{what}: no tick in a page fail");
+    }
 }

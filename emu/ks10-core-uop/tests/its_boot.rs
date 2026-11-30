@@ -26,9 +26,11 @@ use ks10_machine::console::Script;
 /// million microcycles.
 const STALL_CYCLES: u64 = 10_000_000;
 
-/// The longest run, in instructions. `ks10-core-soft` lists SYS; after
-/// about 138 million.
-const LIMIT: u64 = 300_000_000;
+/// The longest run, in instructions. The model lists SYS; after about 521
+/// million at the default ucycle_ns of 40 ns **[measured]** (2026-11-30):
+/// ITS waits about 128 s of device time, which is about 3.2 thousand
+/// million microcycles.
+const LIMIT: u64 = 1_000_000_000;
 
 fn copy_image(src: &Path, name: &str) -> (PathBuf, std::fs::File) {
     let copy = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -66,7 +68,7 @@ fn boot_its_from_disk() {
     while m.instructions < LIMIT {
         if m.instructions != last_progress.0 {
             last_progress = (m.instructions, m.cycles);
-            script.tick(m.now(), &mut m.cty);
+            script.tick(m.instructions, &mut m.cty);
             if m.cty.output.len() > cty.len() {
                 cty.extend_from_slice(&m.cty.output[cty.len()..]);
                 let out = String::from_utf8_lossy(&cty);
