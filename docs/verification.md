@@ -352,10 +352,14 @@ PENDING: it is neither a pass nor a failure.
   DSKAI to DSKAM and DSKCA to DSKCF **[measured]** 2026-11-30 (for
   example DSKAI: 7 858 756 against 2 425 010), and DSKBA 1.7 million
   more (86 471 588 against 84 802 341). A probable cause is the
-  CTY output delay of 1 ms of device time: at 40 ns for each microcycle
-  it is about 3800 instructions of the model, against 1000 of
-  `emu/ks10-core-soft`, and the programs wait for each character
-  **[estimate]**.
+  CTY output delay of 1 ms of device time, because the programs wait for
+  each character **[estimate]**. At 40 ns for each microcycle, the wait
+  for one character is about 5300 instructions of the model, against
+  1000 of `emu/ks10-core-soft` **[measured]** 2026-12-01: DSKAI under
+  SUBSM, 355 gaps of 1.0 ms to 1.1 ms between two characters of the CTY
+  output, median 5326 instructions, 4.69 microcycles for each
+  instruction (a program outside the repository that counts the
+  instructions and the device time between two characters).
 - DSKCG runs tests 1 to 8 without an error, with the fixture of
   `emu/ks10-core-soft`, to the start of test 9 (035223). With the time
   base in instructions, the model counted 1 483 955 instructions and

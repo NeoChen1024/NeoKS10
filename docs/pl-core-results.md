@@ -817,8 +817,10 @@ times, so they run more instructions, most of them in wait loops:
 - The DEC diagnostics: [`verification.md`](verification.md), "DEC
   diagnostics on the model" and "DEC diagnostics on the DEC microcode".
   All programs still pass. The CTY output delay of 1 ms is now about
-  3800 instructions of the model, against 1000, and the programs wait
-  for each character **[estimate]**.
+  5300 instructions of the model, against 1000 **[measured]**
+  2026-12-01 (DSKAI, [`verification.md`](verification.md), "DEC
+  diagnostics on the model"). The programs wait for each character, so
+  this is a probable cause of the larger counts **[estimate]**.
 - The ITS boot of the model prints "Fair share = 90%", against 77 %
   before the step and on `ks10-core-soft`.
 - The limits of the ITS boot tests are 10^9 instructions, and the forks

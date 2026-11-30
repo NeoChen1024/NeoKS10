@@ -140,9 +140,12 @@ Examples:
 DSKDA waits for a tick of the 1 ms clock, enables its interrupt, and
 expects the next tick inside a BLT of 2001 (octal) words
 ([`verification.md`](verification.md), "DEC diagnostics on the DEC
-microcode"). The BLT takes 6166 microcycles. The next tick comes inside
-the BLT only if the BLT ends more than 999 024 ns after the first tick.
-So the test passes only above a limit of `ucycle_ns`.
+microcode"). The BLT takes 6166 microcycles **[measured]** 2026-12-01:
+DSKDA on V117 with all switches 0 at 40 ns, the `BLT` at 034273, from
+its start to the next instruction (a program outside the repository
+that counts the microcycles of each instruction). The next tick comes
+inside the BLT only if the BLT ends more than 999 024 ns after the
+first tick. So the test passes only above a limit of `ucycle_ns`.
 
 **[measured]** 2026-11-30, DSKDA on V117 with all switches 0, one run
 for each value (`emu/ks10-core-uop/tests/diag.rs`,

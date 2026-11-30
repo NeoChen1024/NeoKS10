@@ -1419,7 +1419,11 @@ same sessions against the files `sys-c3_fa5a5a5a5a5-*.txt`.
   register block and removes `DONT_TOUCH`. The PS changes the
   increments only with `TICK_MODE` off, or in device time while the
   core is stopped: in wall clock, a new increment takes effect in the
-  next clock.
+  next clock. The core keeps the two remainders in the units of the old
+  increment. The model scales them to the new denominators
+  (`TimeBase::set_increment`). So after a change of Q, R or D, the PS
+  also writes the four counters, with the remainders scaled as the model
+  scales them. If both remainders are 0, the write is not necessary.
 - The command `TICK` of the PS (`CTRL`) sets E1 at once, as
   `Machine::millisecond` of the model. It is not part of the time base.
   The sessions of `ks10-pl` use it before each case. Step R2f keeps it,
