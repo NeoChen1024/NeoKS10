@@ -15,7 +15,8 @@ keeps one line for each under the same number.
     - VMA, the APR enables and PI keep 36 bits, as in the model. The
       co-simulation then compares them without masks.
     - The I/O bus state stays at its power-on value 0, and the
-      diagnostic address of the CRA is 0. Step R2 adds both.
+      diagnostic address of the CRA is 0. Step R2 adds the I/O bus
+      state; the core has no diagnostic address (decision 37).
     - The output `o_scope` shows a microcycle that leaves the scope of R1.
       Since step R1c it is a synthesized output: the register block stops
       a run on it (decision 24).
@@ -359,3 +360,183 @@ gave exit status 0, and its standard output was equal to the text of
   and not the file of `$readmemh`, while Verilator took the file. Commit
   b403f66 removes the initializer, and `build.tcl` now stops a build
   whose control RAM has no 1 bit.
+
+## Step R2a
+
+Step R2a changes the model and the core together to the simplest
+definitions of decision 28. Commit 5323ab9 changes the model, and commit
+14153bf changes the core:
+
+- No cache of the KS10 (decision 29). The RAM file takes a write only at
+  the end of an AC write, and bit 3 of the writes of `ks10_ucycle` is
+  always 0. CACHE EN still loads and gives no hit.
+- DP before the clock is Y with D = 0 in each word (decision 30). The
+  model loses the stops of DP on the DBus, of the undriven E603 lines and
+  of the byte loop, and the test with D of all ones. The core loses
+  `early_ok` and the gate of the byte insertion. The lines of E603 are
+  0 at power on, and the comparison and the signature take all 5 bits.
+- `RAMADR` 7 and `SPEC/FLAGS` take the number field for each DBM
+  (decision 31). The long form keeps only its first case (decision 26).
+- The values before the clock (decision 32): VMA takes USER and PCU
+  before the flag load, TRAP CYCLE takes NICOND before the clock, and a
+  `MULTI SHIFT` word with FE SIGN 0 holds the copy of the 1 ms flag,
+  PAGE WRITE EN and the page table write. The core has one clock enable
+  for all parts: not a page fail, and not `MULTI SHIFT` with FE SIGN 0.
+- DIAG ADR reads 0 outside the cleared word of the model (decision 37).
+  `load_cram` no longer sets the diagnostic address.
+- The core does not count the ticks (decision 38). Version 3 of the
+  register map removes `TICKS_LO` and `TICKS_HI`; the other offsets stay.
+  Word 2 of the trace holds E603 bits 1 to 4 in bits 29 to 26.
+  `ks10-pl` no longer prints the ticks, so the expected texts of
+  `make cosim-sys` changed.
+- `RAMADR` 1 is always AC + ACN (decision 40). `cram::warnings` is the
+  check of decision 40, without the class of the E603 lines.
+- The random words of `tb_ks10` lose their bias away from D sources, and
+  the biases that only avoided the stops of the old model (ACALU, DIVIDE
+  and MULTI PREC in word 0, DISP/MUL). The runs of odd seeds set TRAP EN
+  and 1 MSEC EN, and give both sides a tick of the 1 ms timer before 1
+  in 16 microcycles.
+
+**The model** **[measured]** 2026-11-30, commit 5323ab9:
+
+- `make check`: pass, 408 tests, no SKIPPED; SIMH 1935 and KLH10 2001
+  cases with 0 differences. `make microcode`, `make diag`, `make
+  its-boot` and `make csl` with the disk: pass.
+- The ITS boot of the model has the same 137 370 648 instructions and
+  903 022 444 microcycles as the parent commit. The instruction counts of
+  `make diag-uop` (ITS, V117, V123, V130), of DSXLA under SMMAG
+  (17 494 651) and of `tops10_tape` are equal to those of the parent
+  commit. Only the count of the cache hits (13 882 333 in the ITS boot)
+  is gone.
+- `make mips MIPS_CPU=uop`, three runs: before, 0.97 MIPS (24.42 s,
+  24.46 s, 24.54 s); after, 1.33 to 1.34 MIPS (17.72 s, 17.80 s,
+  17.84 s). Each run has 23 715 098 instructions and 118 045 268 more as
+  idle passes at once.
+- `make cosim` failed as expected before the core changed: at
+  microcycle 639 (upc 3563), writes model 2, core 13.
+- `cram::warnings` gives no warning for ITS 262, V117, V123 and V130.
+
+**The core** **[measured]** 2026-11-30, commit 14153bf:
+
+- `make check`: pass, as for the model.
+- `make cosim` (`CYCLE_CLOCKS` 1 to 4, both fills): pass. The
+  single-instruction cases: 416 equal in each build and seed (1 to 3),
+  with and without the load of the control RAM, 322 899 microcycles in
+  each run, 1049 of them of the long form. The directed cases: 16 of 16
+  in each build, 757 microcycles, 8 of the long form. IORDI and WRHSB
+  end with their scope bit. `make cosim-sys-quick`: pass.
+- Random microwords: 800 runs in each of the 8 builds and 2 sets (seeds
+  1 to 800 with an empty control RAM, 801 to 1600 with the ITS
+  microcode), 12 800 runs, none differs. 29 994 600 microcycles agree,
+  7 279 820 of them (24.3 %) of the long form. In step R1c, the runs of
+  seeds 1 to 800 with the fill 0 had 1 461 433 microcycles, 79 435 of
+  the long form; now they have 2 176 261, 504 055 of the long form. The
+  stops that decision 30 removed ended many runs early.
+- `make cosim-sys`: pass, each session equal: 830 cases in the full
+  sessions, 104 in the quick and scope sessions.
+- `make formal MODULE=ks10_regs`: cover PASS, prove PASS.
+
+The ends of the runs of seeds 1 to 800, `CYCLE_CLOCKS` 1, empty control
+RAM:
+
+| End of the run | Fill 0 | Fill `a5a5a5a5a5` |
+|---|---|---|
+| The limit of 5000 microcycles | 404 | 300 |
+| Scope bit 0, paging | 3 | 32 |
+| Scope bit 1, I/O | 4 | 83 |
+| Scope bit 2, a nonexistent address | 58 | 3 |
+| Scope bit 3, the doorbell | 125 | 7 |
+| Scope bit 4, PF DISP with paging | 4 | 8 |
+| The model has I/O or device events | 77 | 9 |
+| The 1 ms clock of the device time | 21 | 22 |
+| Stop: an I/O read that no controller answers | 53 | 4 |
+| Stop: an I/O read of controller n other than the console and memory status registers | 1 | 0 |
+| Stop: a WRU or vector cycle with no PI level in progress | 8 | 5 |
+| Stop: a page table entry that nothing wrote | 23 | 250 |
+| Stop: a page fail dispatch with an entry that nothing wrote | 4 | 12 |
+| Stop: a virtual I/O cycle with PAGE EN | 1 | 40 |
+| Stop: a page fail in a word with SPEC/NICOND | 14 | 25 |
+
+In the same runs, TRAP CYCLE is 1 after 13 518 microcycles with the
+fill 0 and after 1 363 023 with the fill `a5a5a5a5a5`. The 1 ms flag is
+1 while its copy is 0 in 889 and 1356 microcycles
+(`tb_ks10 --fuzz 1 --runs 800 --coverage`).
+
+**The tests find the old forms** (commit 14153bf). The testbench of step
+R2a with the core of step R1 fails each new directed case, with the fill
+0. The first differences: the byte insertion with D OR A, the RAM file
+(the model has ones in one half, the core 0); `RAMADR` 7 and
+`SPEC/FLAGS` with DBM 6, `r[5]`; VMA USER and TRAP CYCLE, the flags;
+the page write in `MULTI SHIFT`, the writes (model 0, core 4); the copy
+of the 1 ms flag in `MULTI SHIFT`, the latches (model 2, core 6); the
+long form, the clock of the load. Mutants of single rules on the new
+core are each killed by their own directed case with both fills:
+TRAP CYCLE after the clock, the copy of the 1 ms flag or PAGE WRITE EN
+outside the clock enable, the page write without the clock enable, the
+VMA flags after the clock, `SPEC/FLAGS` from MB with DBM 6, and a
+changed `RAMADR` 7 address. `RAMADR` 1 = ACN is killed with the fill
+`a5a5a5a5a5` and by the random words with both fills; with the fill 0,
+AC is 0 in that case.
+
+**Long form** **[measured]** 2026-11-30 (`tb_ks10 --long-words`, the
+rule of decision 26 with one case):
+
+| Control RAM | Words that are not 0 | Words of the long form |
+|---|---|---|
+| ITS, `rtl/gen/ks10_cram.mem` | 1980 | 92 |
+| V117 | 2010 | 92 |
+| V123 | 2023 | 92 |
+| V130 | 2024 | 92 |
+
+The counts are those of the rule with two cases: the second case
+selected no word of these control RAMs.
+
+**Mutants** **[measured]** 2026-11-30 (`make mutate`, `--match` on the
+changed lines; for `ks10_ramfile` the whole module, because the changed
+lines have no operator to mutate):
+
+| Module | Mutants | Killed | Surviving |
+|---|---|---|---|
+| `ks10_alu` | 20 | 20 | 0 |
+| `ks10_mem` | 18 | 18 | 0 |
+| `ks10_apr` | 4 | 4 | 0 |
+| `ks10_flags` | 2 | 2 | 0 |
+| `ks10_dbus` | 9 | 9 | 0 |
+| `ks10_cra` | 10 | 10 | 0 |
+| `ks10_ramfile` | 2 | 2 | 0 |
+| `ks10_core` | 20 | 18 | 2 |
+
+The two survivors of `ks10_core` set the power-on value of the register
+of the long form (`dp_q`, `scad_q`) to ones. The D input takes the
+register only in a word of the long form, and the register loads in
+that word before the read.
+
+**Timing** **[measured]** 2026-11-30. Method: `make synth-ks10` with
+`KS10_SYNTH_CLOCKS` 3, Vivado 2025.2.1, `xc7z020clg400-1`, routed, the
+RTL of commit 14153bf. The builds ran before the commit, so `BUILD` is
+5323ab9c and does not identify them.
+
+| CYCLE_CLOCKS, fill | Setup slack | Hold slack | Worst path | LUTs (as memory) | Registers | Block RAM tiles |
+|---|---|---|---|---|---|---|
+| 3, 0 | +0.923 ns | +0.035 ns | `regs/wa_q` to a RAM file write enable, one clock | 5497 (1636) | 1398 | 28.5 |
+| 3, a5a5a5a5a5 | +0.490 ns | +0.034 ns | `regs/ra` to `regs/rmux`, one clock | 5346 (1636) | 1399 | 28.5 |
+
+- The bitstream of step R1c on the board (fill 0, `BUILD` b403f668)
+  had a setup slack of +0.605 ns, and the record of step R1c gives 5574
+  LUTs for 3 clocks and the fill 0. With the fill 0, step R2a gains
+  0.32 ns and 77 LUTs.
+- No path of the 20 worst is a multicycle path of the core. The timing
+  exceptions are only those of decision 13.
+- The builds with 2 clocks did not run in this step.
+
+**Workload and Part A again** **[measured]** 2026-11-30. On the model
+without the cache of the KS10, the ITS boot has 1.43 and 1.39 main
+memory reads for each active instruction (to `IN OPERATION`, and to the
+listing of `SYS;`), the values that "Workload" of
+[`pl-core.md`](pl-core.md) estimated. 83 % of the reads complete in the
+microcycle after the start. `make mem-trace` gives 26 891 139 reads, and
+0.56 % misses for the PL cache of decision 11, about the same number of
+misses as with the cache of the KS10 ([`mem-path-experiment.md`](mem-path-experiment.md),
+A1). The estimate of "Speed" stays.
+
+Not done in this step: a run on the board, the builds with 2 clocks.

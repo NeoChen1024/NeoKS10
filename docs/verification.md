@@ -305,9 +305,9 @@ that date, `make diag` ran the programs on the software processor only):
   `PHYCHK`, `CACCHK`, `HOALIT`, `UECHEK` and `EUCHEK` tell a hit from a
   miss with `RDTIME` against a threshold (DSKEBM.MAC). The design has no
   cache of the KS10 ([`pl-core.md`](pl-core.md), decision 29), so these
-  tests do not apply. Until step R2, the model has the cache, but its
-  time base counts instructions, so a page takes the same time with and
-  without hits ([DEC diagnostics on the model](#dec-diagnostics-on-the-model)).
+  tests do not apply. The time base of the model also counts
+  instructions, so a page takes the same time in each case
+  ([DEC diagnostics on the model](#dec-diagnostics-on-the-model)).
   `LOALIT` checks only the data and the write-through, without
   `RDTIME` (DSKEBM.MAC, `LOALIT`).
 - `DSKFA` prints the times of instructions and has no expected values.
@@ -354,11 +354,12 @@ PENDING: it is neither a pass nor a failure.
 - Not run: DSKEB ("Which programs apply"). Five of its cache tests
   tell a hit from a miss by time: RDTIME before and after a page of
   JFCLs, against a threshold in ticks of the 4 MHz clock (DSKEBM.MAC,
-  `PHYCHK`, `CACCHK`). The time base of the model counts instructions,
-  so a page takes the same time with and without hits. **[measured]**
-  2026-11-28: under SUBSM with the switches 000100, the model fails the
+  `PHYCHK`, `CACCHK`). The model has no cache of the KS10, and its time
+  base counts instructions. **[measured]** 2026-11-28, with the cache in
+  the model: under SUBSM with the switches 000100, the model fails the
   first cache test, "PHYSICAL EXEC CACHE CHECK, CACHE HITS WHEN MISSES
-  EXPECTED".
+  EXPECTED". Without the cache, `SMMAG` stops at the same message
+  **[measured]** 2026-11-30 (`tests/dsxla.rs`).
 
 ### DEC diagnostics on the DEC microcode
 
@@ -479,9 +480,9 @@ from the files of `ks_diag_gs.tap.bz2`:
   loads `SUBSM`, then each program of the list in order, from DSKAA to
   DSKEA, with no error message, in 17494651 instructions in total.
   DSKEB fails its first cache test, "CACHE HITS WHEN MISSES EXPECTED",
-  for the reason of the run of 2026-11-28 in
-  [DEC diagnostics on the model](#dec-diagnostics-on-the-model): the
-  time base counts instructions. `SMMAG` halts.
+  as in [DEC diagnostics on the model](#dec-diagnostics-on-the-model):
+  the model has no cache, and the time base counts instructions. `SMMAG`
+  halts.
 - A test of the test: without the check of the user bit of a page table
   entry (`page_fails`), the microcode did no instruction for 10 million
   microcycles in DSKEA, and the test failed. The test stops a run after

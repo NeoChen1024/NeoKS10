@@ -59,8 +59,8 @@ with the value that the microcode leaves:
   ARX, BR, BRX, T0, T1) **[microcode]**. The table is a comment; the
   analysis below gives the real list.
 - The program flags, VMA and its flags, the cycle type, MB, SC, FE, the
-  APR, PI and the page table. The model has no cache of the KS10 from
-  step R2 ([`pl-core.md`](pl-core.md), decision 29).
+  APR, PI and the page table. The model has no cache of the KS10 since
+  step R2a ([`pl-core.md`](pl-core.md), decision 29).
 - Main memory, and the counts: instructions and microcycles.
 
 A part that each instruction writes before it reads it (for example a

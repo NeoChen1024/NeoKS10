@@ -90,9 +90,10 @@ recipes, which do not exist yet.
 
 Not in a checkpoint:
 
-- The cache of the memory bridge, the page table of the pager, and the
-  cache directory of the KS10. A processor that loads a checkpoint clears
-  them. The run fills them again.
+- The cache of the memory bridge and the page table of the pager. A
+  processor that loads a checkpoint clears them. The run fills them
+  again. No processor of this project has the cache of the KS10
+  ([`pl-core.md`](pl-core.md), decision 29).
 - The internal state of the microcode (level C of
   [`conformance.md`](conformance.md)).
 - The state of the front panel and of the watch registers.

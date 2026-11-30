@@ -7,9 +7,10 @@
 //! to TRACE: one entry of 8 bytes, least significant byte first, for each
 //! entry of `Machine::trace` (`ks10_core_uop::machine::trace_entry`).
 //!
-//! The trace has the cycles on the bus: a read that the cache of the KS10
-//! answers, or an AC reference, is not in it. The passes of the idle loop
-//! that `Machine::step_idle` does at once are not in it either.
+//! The trace has the cycles on the bus: an AC reference is not in it. The
+//! model has no cache of the KS10 (docs/pl-core.md, decision 29), so each
+//! other read is in it. The passes of the idle loop that
+//! `Machine::step_idle` does at once are not in it.
 
 use std::io::Write;
 use std::path::Path;

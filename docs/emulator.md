@@ -535,8 +535,7 @@ once and is then removed. `cpu show` lists the conditions.
 - **A breakpoint stops once.** After a stop at a breakpoint, the
   instruction runs when the processor continues.
 - **The references that a watch address sees** are those of the
-  program: data reads and writes, also with a cache hit in the
-  microcode-level model. The fetch, an accumulator (0 to 17), and the
+  program: data reads and writes. The fetch, an accumulator (0 to 17), and the
   references of the processor or of the microcode to the page tables,
   the interrupt vectors and the process tables (VMA PHYSICAL) do not
   match. A device write matches if it changes the word: the processor

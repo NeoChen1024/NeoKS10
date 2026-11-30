@@ -614,9 +614,9 @@ mod tests {
     //   the read gives PIH and PIL back (spec/devices.toml, `STA`), with
     //   the times of `ks10_machine::bus`.
     // - MOVEM writes 501 at 33 by the processor.
-    // - A memory cycle writes the cache directory, and WRUBR ends with a
-    //   sweep, which writes the page table (EK-OKS10-TM-002 5.6.3; inout,
-    //   `WRUBR`, `SWEEP`).
+    // - WRUBR ends with a sweep, which writes the page table
+    //   (EK-OKS10-TM-002 5.6.3; inout, `WRUBR`, `SWEEP`). No microcycle
+    //   writes a cache directory (docs/pl-core.md, decision 29).
     // - After 80INT the 8080 takes the character, clears word 33 with a
     //   device write and interrupts the KS10 (INT 10) (ksdefs, "8080
     //   communication area"; cmds.m80, the CTY output).

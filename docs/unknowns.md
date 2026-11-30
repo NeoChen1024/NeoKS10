@@ -86,9 +86,9 @@ microcode does not have.
   rest; the power-up sequence sets the state that the microcode uses.
   Elsewhere the model treats CRAM RESET as a microword of all 0 bits that
   dispatches on the diagnostic address **[manual]** (EK-OKS10-TM-002
-  5.4.6). Both forms give the address 0. From step R2c, the model and
-  the core take one master reset, and DIAG ADR reads 0 outside the
-  cleared word ([`pl-core.md`](pl-core.md), decision 37).
+  5.4.6). Both forms give the address 0. Since step R2a, DIAG ADR reads
+  0 outside the cleared word. From step R2c, the model and the core take
+  one master reset ([`pl-core.md`](pl-core.md), decision 37).
 - **Answer not found.** The inputs 0 of DBM bits 33–35 have no
   connection on the drawing **[manual]** (MP00540 DPM2 E187, E165, E188,
   pin 12). The model takes them as 1, as an open
@@ -149,56 +149,42 @@ microcode does not have.
 
 - **Answer not found.** The content of the page table and the cache
   directory at power on, and its parity (DPM6, DPM7, DPM9). The model
-  keeps no parity bits and marks an entry that nothing wrote. The ITS
-  boot loader sweeps both tables with `WRUBR` at 1004, its fifth
-  instruction **[measured]** 2026-11-27
-  (`emu/ks10-core-uop/tests/its_boot.rs`). From step R2, the cache
-  directory goes away, and each entry of the page table is invalid at
-  power on, with no parity and no mark ([`pl-core.md`](pl-core.md),
-  decisions 29 and 33).
+  keeps no parity bits and marks an entry of the page table that nothing
+  wrote. The ITS boot loader sweeps both tables with `WRUBR` at 1004,
+  its fifth instruction **[measured]** 2026-11-27
+  (`emu/ks10-core-uop/tests/its_boot.rs`). Since step R2a, the model has
+  no cache directory ([`pl-core.md`](pl-core.md), decision 29). From
+  step R2c, each entry of the page table is invalid at power on, with no
+  parity and no mark (decision 33).
 - **Answer not found.** Three orders of effects in one microcycle that
   the drawings do not decide. No word of ITS 262, V117, V123 or V130 can
   show a difference **[measured]** 2026-11-30 (a static scan;
-  [`pl-core.md`](pl-core.md), decision 32). Until step R2a, the model
-  does this:
-  - `load_vma` takes USER and PCU of the program flags after the flag
-    load of the same word. The flip-flops of DPE9 change at the clock, so
-    the hardware probably takes the old flags **[estimate]**. No word
-    loads the flags and VMA together. The core of step R1 follows the
-    model.
-  - `spec` computes TRAP CYCLE after the loads of the APR enables and the
-    flags in the same word. No word combines those functions. The core
-    of step R1 takes the value before the clock (`ks10_apr.sv`); no test
-    sets TRAP EN, so no test shows the difference.
-  - In a `MULTI SHIFT` word with FE SIGN 0, the DPE/M clock is off, but
-    the model still loads the copy of the 1 ms flag for `SKIP/-1 MS`,
-    PAGE WRITE EN and the strobes of the page table and the cache
-    directory. Its page fail path holds them. DPMC E3 is in the DPM
-    group, so one of the two paths is probably wrong **[estimate]**.
-  From step R2a, the model and the core take the values before the clock
-  in all three, and a `MULTI SHIFT` word with FE SIGN 0 holds the same
-  state as a page fail (decision 32).
-- **Answer not found.** Two results of the model in words where DP
-  depends on D and the DBus takes DP. No supported microcode has such a
-  word **[measured]** 2026-11-30 (a static scan of ITS 262, V117, V123
-  and V130); random microwords reach both, and the core of step R1b
-  follows the model ([`pl-core-results.md`](pl-core-results.md), "Step
-  R1b"). From step R2a, DP before the clock is Y with D = 0 in each word,
+  [`pl-core.md`](pl-core.md), decision 32). The model and the core take
+  the values before the clock in each of them (decision 32):
+  - A VMA load in a word that also loads the program flags. VMA takes
+    USER and PCU before the flag load. The flip-flops of DPE9 change at
+    the clock, so the hardware probably takes the old flags
+    **[estimate]**. No word loads the flags and VMA together.
+  - TRAP CYCLE in a `SPEC/NICOND` word that also loads the APR enables
+    or the flags. TRAP CYCLE takes the NICOND value of the dispatch of
+    the word. No word combines those functions.
+  - The copy of the 1 ms flag for `SKIP/-1 MS`, PAGE WRITE EN and the
+    write of the page table in a `MULTI SHIFT` word with FE SIGN 0. The
+    DPE/M clock is off, and the model and the core hold them, as in a
+    page fail. DPMC E3 is in the DPM group, so this is probably the
+    behaviour of the hardware **[estimate]**.
+- **Answer not found.** The result of a word where DP depends on D and
+  the DBus takes DP. On the KS10 such a word closes a loop through DP,
+  DBM, the DBus and D; its result is not known. With `RAMADR` 7 and a
+  DBM input of DP, the loop goes through the RAM file address and the
+  RAM file. No supported microcode has such a word, except the bits
+  outside the byte in the words of the macro `[]_FE` (`ks10.47`:1637;
+  ITS 0121 and 3320), which the next word masks **[measured]**
+  2026-11-30 (a static scan of ITS 262, V117, V123 and V130). The model
+  and the core take Y with D = 0 for DP before the clock in each word,
   and `RAMADR` 7 takes the number field ([`pl-core.md`](pl-core.md),
-  decisions 30 and 31). The words of the macro `[]_FE` (`ks10.47`:1637;
-  ITS 0121 and 3320) reach the byte loop of DBM; both definitions give
-  them 0. The two results:
-  - DBM inputs 1 (DP 35) and 2 (DP 09–17) take a bit of DP if it is the
-    same for D = 0 and for D of all ones (`Machine::dp_bit`,
-    `Machine::dbm_exp`, `Alu::early`). For a sum or a difference, a bit
-    can be the same for these two values of D and differ for the D of
-    the word. On the KS10 these words close a loop through DP, DBM, the
-    DBus and D; its result is not known **[estimate]**.
-  - With `RAMADR` 7, DBM 3 and SPEC 1 to 5, and DBUS 2 (the RAM file),
-    `Machine::ram_address` marks the byte loop of DBM, and
-    `Machine::step_word` then checks it with the RAM file word as D. On
-    the KS10 the loop goes through the RAM file address and the RAM file,
-    not through DBM into D **[estimate]**.
+  decisions 30 and 31). The PS check warns on such a word, but not for
+  the bits outside an inserted byte (decision 40).
 
 ## CSL board
 

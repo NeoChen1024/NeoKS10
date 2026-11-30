@@ -35,15 +35,17 @@ drawing, the text gives the board sheet only, for example "DPE5 E603".
 One microinstruction takes one processor cycle of 2 to 5 clock ticks
 (`T` field: ticks minus 2) **[manual]** (EK-OKS10-TM-002, 5.4.1, bits
 70–71). The model counts cycles and ticks; it does not model the ticks
-inside a cycle.
+inside a cycle. The first core counts only the cycles
+([`pl-core.md`](pl-core.md), decision 38).
 
 - If `MULTI SHIFT` is 1, the microinstruction repeats until FE bit 0 is
   0. If FE bit 0 is already 0, the microinstruction is a no-op
   **[manual]** (5.4.1, bit 79). The CRA clock stops while `MULTI SHIFT`
   and FE SIGN are both 1 (M8616-0-CSL5 rev D, E52, E33). Thus the word
   repeats with the same address and stack. If FE SIGN is 0, the DPE/M
-  clock is off (E52, E45, E54). If FE SIGN is 1, the DPE/M clock also
-  needs FS (1) (E53), which is not traced
+  clock is off (E52, E45, E54); the model and the core then hold what a
+  page fail holds ([`pl-core.md`](pl-core.md), decision 32). If FE SIGN
+  is 1, the DPE/M clock also needs FS (1) (E53), which is not traced
   ([`unknowns.md`](unknowns.md)). The model stops on some of these
   words ([`microcode-model.md`](microcode-model.md), "Stops").
 - A memory function needs two microinstructions: the first sets up and
@@ -141,7 +143,9 @@ A priority encoder (CRA2 E216) gives NICOND 09–11, the number of its
 first active input: 0 EA1, 1 TRAP 3, 2 TRAP 2, 3 TRAP 1, 4 EF1, 5 not
 RUN, 6 EK1, 7 always. Bit 08 is MEMORY CYCLE (DPM6) **[manual]** (CRA2
 E216; CRA1 E120). TRAP CYCLE is NOT NICOND 09. `SPEC/NICOND` latches it
-(CRA2 E108, E159).
+(CRA2 E108, E159). The model and the core latch the NICOND value from
+before the clock, the value of the dispatch of the word
+([`pl-core.md`](pl-core.md), decision 32).
 
 TRAP 1, 2 and 3 come from a decoder of the trap flags **[manual]**. It
 is enabled only if CSL4 TRAP EN AND DPEB TRAP EN (M8620-0-DPE9 rev B,
@@ -276,7 +280,10 @@ E503, E602):
 The 2901 drives FL 02 only in a shift. MULTI SHIFT reaches only F 37 of
 a left shift of F with the shift style 0. In another word with `MULTI
 PREC`, such as `[AR]_-[AR]-.25, MULTI PREC/1` of DFSB (flt), the value of
-FL 02 has no effect, and the model does not need it.
+FL 02 has no effect, and the model does not need it. The model and the
+core give a line that the word does not drive a value: FL 02 is F 02 in
+a word that shifts left, and QR 37 is Q 37 in the other words
+([`pl-core.md`](pl-core.md), decision 30).
 
 The flag Q 37 is the input of the MUL dispatch (CRA1 E121).
 
@@ -286,7 +293,8 @@ The DBus mixer (`DBUS`) selects the PC flags with the PI level and the
 right 10 VMA bits (0), DP (1), the RAM file (2), or DBM (3). If `DBUS`
 selects DBM with MB, and the reference is an AC or a cache hit, the RAM
 file is selected instead **[manual]** (5.5.2) **[microcode]** (ks10,
-`DBUS`).
+`DBUS`). The model and the core have no cache, so only an AC reference
+does this ([`pl-core.md`](pl-core.md), decision 29).
 
 The DBM mixer (`DBM`) selects: APR flags and the page fail dispatch (0),
 five copies of SCAD bits 1–7 (1), the exponent and the 1 ms counter (2),
@@ -326,10 +334,10 @@ The inputs in detail **[manual]** (MP00540):
   input 1.
 - **Byte loop.** If DP depends on D, DP and the DBus form a loop with
   byte insertion: only the inserted byte is defined (`[]_FE`: simple,
-  JFFO; extend, `EDNOP1`). The model computes the word twice, with the
-  other bits 0 and 1. It stops unless DP passes D through, the word has
-  no other use of DP, and the next word gives the same registers and
-  outputs from both. In both uses the next word masks the bits.
+  JFFO; extend, `EDNOP1`). In both uses the next word masks the other
+  bits. The model and the core take Y with D = 0 for DP before the clock
+  in each word, so these bits are 0 in `[]_FE` ([`pl-core.md`](pl-core.md),
+  decision 30).
 
 ## RAM file
 
@@ -360,7 +368,10 @@ and E13 through E3. Bits 06–09 come from E22, E23, E24 and E21.
 
 `RAMADR/#` takes the address through DBM. Of the 173 words that use the
 RAM file with `RAMADR/#`, all have `DBM/#` **[measured]** 2026-11-27 (a
-scan of the ITS listing 262).
+scan of the ITS listing 262). The model and the core take the number
+field bits 08–17 for each value of DBM ([`pl-core.md`](pl-core.md),
+decision 31). For `RAMADR` 1, they take AC + ACN, the function `ACALU`
+62 of each such word of the supported microcodes (decision 40).
 
 ## 10-bit logic
 
@@ -410,8 +421,9 @@ The microcode agrees: `FE_S+2` uses `S#/20` **[microcode]** (ks10,
 The flags read the left half of the DBM mixer, not the microword.
 `CHANGE FLAGS` is `SPEC/FLAGS` only, and `DBM` defaults to `#`, so DBM
 bit n is bit n of the number field **[microcode]** (ks10, `DBM` "D,7" and
-the macro `CHANGE FLAGS`). With LOAD = DBM 15, CARRY = DBM 17, JFCL EN =
-DBM 14, each with `SPEC/FLAGS`, the registers load at the clock
+the macro `CHANGE FLAGS`). The model and the core take the number field
+for each value of DBM ([`pl-core.md`](pl-core.md), decision 31). With
+LOAD = DBM 15, CARRY = DBM 17, JFCL EN = DBM 14, each with `SPEC/FLAGS`, the registers load at the clock
 **[manual]** (M8620-0-DPE9 rev A1, PDF page 133):
 
 | Flag | New value | Register enabled by |
@@ -491,7 +503,8 @@ and 145) **[manual]**:
   `WAIT`, or `MEM` with `BWRITE` and the DROM `COND FUNC` bit (E118).
 - **Stop.** STOP MAIN MEMORY is AC REF OR PAGE FAIL OR CACHE HIT (E47):
   then no bus cycle takes place. For a read, FORCE RAMFILE makes the
-  DBus take the RAM file in place of DBM MEM (E14).
+  DBus take the RAM file in place of DBM MEM (E14). The model and the
+  core have no cache: CACHE HIT is 0 ("The cache").
 
 The microcode uses two microinstructions for each cycle: `START READ`
 or `START WRITE` set up the cycle, and `MEM WAIT` (`MEM/1, WAIT/1`)
@@ -512,7 +525,7 @@ REF) does not use the page table.
 
 PAGE EN is DP 23 at `SPEC/APR EN` (M8621-0-DPMB rev B, E123), and TRAP
 EN is DP 22 there. A cache hit also needs PAGE EN (M8621-0-DPM7 rev B,
-E114). The power-up sequence gives `SPEC/APR EN` with DP 0 (`[FLG]_0,
+E114; "The cache"). The power-up sequence gives `SPEC/APR EN` with DP 0 (`[FLG]_0,
 SET APR ENABLES`), so after power-up there is no paging, no cache and no
 trap **[manual]** **[microcode]** (simple, "POWER UP SEQUENCE"). The
 address then is VMA: bits 18–35, and bits 14–17 only with VMA EXTENDED
@@ -521,9 +534,40 @@ address then is VMA: bits 18–35, and bits 14–17 only with VMA EXTENDED
 With PAGE EN 1, a page fail jumps to 3777 (`PAGE-FAIL`), and the ITS
 microcode fills the entry from the page tables in memory that
 `WORK[DBR1]` to `WORK[DBR4]` point to **[microcode]** (itspag,
-`PAGE-FAIL`, `PFMAP`, `GOTDBR`). The page table and the cache directory
-are in [`microcode-model.md`](microcode-model.md), "The page table and the cache
-directory".
+`PAGE-FAIL`, `PFMAP`, `GOTDBR`). The page table of the model is in
+[`microcode-model.md`](microcode-model.md), "The page table".
+
+### The cache
+
+The KS10 has a cache of 512 words in the RAM file at 1000 to 1777, with
+a directory on DPM7 **[manual]** (M8621-0-DPM7 rev B, M8621-0-DPMA rev
+B). The model and the first core do not have it
+([`pl-core.md`](pl-core.md), decision 29). The readings stay here as a
+reference of the data path.
+
+- **Cache directory** (DPM7). It has 512 entries, by VMA 27–35, in two
+  halves by VMA 27, or both halves with VMA SWEEP. An entry takes VALID
+  from NOT VMA PHYSICAL, USER from VMA USER, and the page from VMA
+  18–26.
+- **Cache write** (DPMA E22, E110, E134). The directory writes at the
+  end of a memory cycle that is not an AC reference and that main memory
+  does not stop, and at each word while VMA SWEEP is set.
+- **Cache hit** (DPM7 E114, E41, E163, E177, E185). A read without CACHE
+  INH of a valid, cacheable page that does not page-fail hits if CSL3
+  CACHE EN is 1 and the tag holds VALID, VMA USER and VMA 18–26, with
+  equal parity (E155, E163 A4). A hit stops main memory and sets FORCE
+  RAMFILE (DPM5 E14): the DBus takes the word from the RAM file at
+  1000 + VMA 27–35. VMA JUST LOADED (DPMC E10) is also in CACHE HIT
+  (DPM7 E41).
+- **Writes of the devices and of the 8080** are not memory cycles of the
+  processor. They change main memory only, so the cache directory and
+  the cached words do not see them. A read that hits then gives the old
+  word until a sweep. A hit also gives no memory error, because main
+  memory does not take part. ITS clears the cache with `CLRCSH` before
+  and after each disk read, and before each tape read **[its]**
+  (disk.1228, `QDE1`, `QINTA1`; nmtape.30, `MGRD1`). The microcode
+  sweeps the cache at `WRUBR`, `WREBR` and `LDBR1` to `LDBR4`, and at
+  the instruction `CLRCSH` **[microcode]** (inout, `SWEEP`, `CLRCSH`).
 
 ### The cycle in the registers
 
@@ -550,11 +594,14 @@ starting word loaded **[manual]**:
   and sends nothing.
 - FORCE RAMFILE is (CACHE HIT EN OR AC REF) AND MEMORY DELAY AND MEM
   READ (DPM5 E14). It changes the DBus select DBM (3) into the RAM file
-  (2) in both halves (M8620-0-DPE3 rev B, E70).
+  (2) in both halves (M8620-0-DPE3 rev B, E70). The model and the core
+  have only the term AC REF.
 - RAMFILE WRITE is MEMORY CYCLE AND MEM WAIT AND (AC REF AND NOT MEM READ,
   or NOT AC REF AND NOT STOP MAIN MEMORY) (M8621-0-DPMA rev B, E22, E54).
   The second term writes the cache data: the RAM file gets the DBus at
-  each memory cycle. The address comes from `RAMADR` of the word.
+  each memory cycle. The address comes from `RAMADR` of the word. The
+  model and the core have only the first term (decision 29 of
+  [`pl-core.md`](pl-core.md)).
 - INT OR ERR is (MEMORY CYCLE AND NOT VMA PHYSICAL AND NOT MEM WRITE AND
   (INT OR 1MS)) OR NXM ERR OR BAD DATA EN (DPM6 E15, E9). E16 latches INT
   (DPEB INTERRUPT REQ) and 1MS (DPMC 1 MSEC) at MEM WAIT. INT OR ERR

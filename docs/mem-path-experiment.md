@@ -36,10 +36,9 @@ Parts A and B.
 - Part A needs a model that boots ITS, with a hook that writes a memory
   trace. The microcode-level model has it (`Machine::trace`,
   `emu/ks10-core-uop/examples/mem_trace.rs`). Its trace has the cycles on
-  the bus: a hit of the KS10 cache in the RAM file and an AC reference
-  are not in it. The design has no cache of the KS10
-  ([`pl-core.md`](pl-core.md), decision 29), so the PL cache also gets
-  the reads that were hits of that cache.
+  the bus: an AC reference is not in it. The model and the design have
+  no cache of the KS10 ([`pl-core.md`](pl-core.md), decision 29), so the
+  trace has each other read.
 - Part B needs the PS/PL interface of the board repository: the reserved
   memory region, the UIO node and the PL clocks. See `docs/pl-interface.md`
   in <https://github.com/NeoChen1024/PYNQ-Z2>.
@@ -330,7 +329,9 @@ repository.
 
 ### A1: the ITS boot on the microcode-level model
 
-**[measured]** 2026-11-29, commit 75b4f2f, x86-64 host. Method: `make mem-trace` (the boot of
+**[measured]** 2026-11-30, commit 14153bf (step R2a of
+[`pl-core.md`](pl-core.md): the model without the cache of the KS10),
+x86-64 host. Method: `make mem-trace` (the boot of
 `emu/ks10-core-uop/tests/its_boot.rs`: BT, `its` ESC G, a login,
 `:listf sys;`, fill 0, `step_idle`, 1000 instructions for each
 millisecond), then `tb/cachesim`. The trace starts after BT and ends at
@@ -340,7 +341,7 @@ the listing.
 |---|---|
 | Instructions | 137 370 648, of which 117 929 940 passes of the idle loop at once |
 | Active instructions | 19 440 708 |
-| Reads on the bus (data, fetch) | 5 488 039, 7 520 767: 0.67 for each active instruction |
+| Reads on the bus (data, fetch) | 7 945 315, 18 945 824: 1.38 for each active instruction |
 | Writes of the processor | 3 684 021: 0.19 for each active instruction |
 | Writes of devices (DMA, the 8080) | 1 438 533 |
 | Longest run of writes without a read | 261 055 (a BLT that clears memory) |
@@ -351,14 +352,14 @@ The model loads a line on a read miss, writes through without
 allocation, invalidates a line at a write of a device, and replaces the
 least recently used way. Some rows:
 
-| Size (words) | Line (words) | Direct-mapped | 2-way |
-|---|---|---|---|
-| 4 Ki | 1 | 15.4 % | 12.4 % |
-| 4 Ki | 8 | 5.7 % | 3.7 % |
-| 16 Ki | 4 | 2.8 % | 2.0 % |
-| 16 Ki | 8 | 2.0 % | 1.2 % |
-| 16 Ki | 16 | 2.0 % | 0.75 % |
-| 64 Ki | 8 | 0.7 % | 0.6 % |
+| Size (words) | Line (words) | Direct-mapped | 2-way | Misses, 2-way |
+|---|---|---|---|---|
+| 4 Ki | 1 | 7.5 % | 6.0 % | 1 616 088 |
+| 4 Ki | 8 | 2.8 % | 1.8 % | 485 900 |
+| 16 Ki | 4 | 1.4 % | 0.95 % | 255 284 |
+| 16 Ki | 8 | 1.0 % | 0.56 % | 150 070 |
+| 16 Ki | 16 | 1.0 % | 0.37 % | 98 884 |
+| 64 Ki | 8 | 0.32 % | 0.27 % | 72 849 |
 
 Limits:
 
@@ -370,12 +371,14 @@ Limits:
 - The windows of the program count all instructions, also the idle
   passes. Their numbers of different words and pages are thus not per
   active instruction; the output of `make mem-trace` has them.
-- The trace has no reads that the cache of the KS10 answered: 13 882 333
-  in the same boot ([`data/uop-bus-counts.csv`](data/uop-bus-counts.csv),
-  `cache_hits`). Without that cache, the PL cache gets about twice the
-  reads. If the misses stay about the same, its miss rate is about half
-  of the table: about 0.6 % for 16 Ki words, lines of 8 words, 2-way
-  **[estimate]**. A run of `make mem-trace` after step R2 measures it.
+- The first record of A1 (2026-11-29, commit 75b4f2f) had the cache of
+  the KS10 in the model. Its trace had 5 488 039 data reads and
+  7 520 767 fetches, 0.67 for each active instruction; the cache of the
+  KS10 answered the other 13 882 333 reads. The misses of the PL cache
+  model were about the same: 149 245 against 150 070 for 16 Ki words,
+  lines of 8 words, 2-way (1.2 % then, 0.56 % now). The estimate of
+  that record, about 0.6 %, holds. The writes, the device writes and
+  the longest run of writes were equal.
 
 ### M1: first version of the test design, 100 MHz, PS idle
 
