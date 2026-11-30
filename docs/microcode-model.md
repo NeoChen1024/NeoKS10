@@ -3,7 +3,8 @@
 State (2026-11-30): built. On the ITS microcode, the model boots ITS to
 a login. On the DEC microcode, it boots TOPS-10 7.04 to "Why reload:".
 It runs the DEC diagnostics on both ([`verification.md`](verification.md),
-"Diagnostics").
+"Diagnostics"). Step R2 removes the cache of the KS10 from the model and
+from the first core ([`pl-core.md`](pl-core.md), decision 29).
 
 `emu/ks10-core-uop` is a model of the KS10 at the level of the microcode. A
 model of the data path runs the microcode that the ITS build assembles.
@@ -289,7 +290,10 @@ devices behind them, and main memory. The uop `Machine` implements
 run on it.
 
 A function is either modelled or a stop with "unmodelled". The model
-does not guess a value. A shift line that nothing drives is undefined; a
+does not guess a value. Where the hardware is undefined, or no supported
+microcode can see a difference, the model and the first core change
+together to the simplest definition ([`pl-core.md`](pl-core.md),
+decision 28). A shift line that nothing drives is undefined; a
 step that reads one stops.
 
 ### The initial state
@@ -506,6 +510,10 @@ address is in [`data-path.md`](data-path.md), "Paging".
 - **VMA JUST LOADED** is also in CACHE HIT (DPM7 E41). The model takes it
   as 0 in the word that completes the cycle ([`unknowns.md`](unknowns.md)).
 
+Step R2 removes the cache directory, the cache data in the RAM file and
+the cache hits from the model ([`pl-core.md`](pl-core.md), decision 29).
+CACHE EN then gives no hit.
+
 ### The APR, interrupts and page fails
 
 All come from the schematics **[manual]** (MP00540); the drawing and the
@@ -611,10 +619,10 @@ time base. Until it is made, this section gives the time base.
 
 The microcode takes a request some clocks after it comes, at the page
 fail of the next instruction fetch **[microcode]** (itspag, `PAGE-FAIL`,
-`PF-INT`) **[manual]** (DPEB E167; [`data-path.md`](data-path.md), "Interrupt request"). The
-instruction at which it takes the interrupt thus depends on the
-microcycles of the instructions. `emu/ks10-core-soft` takes a request at
-the next instruction boundary.
+`PF-INT`) **[manual]** (DPEB E167; [`data-path.md`](data-path.md),
+"Interrupt request"). The instruction at which it takes the interrupt
+thus depends on the microcycles of the instructions.
+`emu/ks10-core-soft` takes a request at the next instruction boundary.
 
 More values of the microcode depend on the microcycle of a tick or a
 request:

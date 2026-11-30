@@ -657,7 +657,7 @@ reads in bits 6/7 and 4/5 (section 2.5). The 8080 uses them for the
   `CSL1 R CLK H` clocks.
 - So the T field of a microinstruction sets its length in 150 ns master
   periods. The manual gives 2 + T periods for T = 0 to 3 **[manual]**
-  (EK-OKS10-TM-002 5.2.1; [`time.md`](time.md)).
+  (EK-OKS10-TM-002 5.2.1).
 - The 8080 crystal (14.746 MHz, CSL2) and the KS10 oscillator
   (26.666 MHz, CSL1) are separate. No drawing shows a phase or frequency
   relation between them.

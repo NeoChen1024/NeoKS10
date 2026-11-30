@@ -59,9 +59,9 @@ with the value that the microcode leaves:
   ARX, BR, BRX, T0, T1) **[microcode]**. The table is a comment; the
   analysis below gives the real list.
 - The program flags, VMA and its flags, the cycle type, MB, SC, FE, the
-  APR, PI, the cache directory, the cache data in the RAM file (1000 to
-  1777) and the page table.
-- Main memory, and the counts: instructions, microcycles, ticks.
+  APR, PI and the page table. The model has no cache of the KS10 from
+  step R2 ([`pl-core.md`](pl-core.md), decision 29).
+- Main memory, and the counts: instructions and microcycles.
 
 A part that each instruction writes before it reads it (for example a
 2901 register that the microcode uses as a temporary) is "dead" at the
@@ -74,28 +74,28 @@ microcode differ.
 
 ### The time of a fast instruction
 
-The time of [`time.md`](time.md) needs the microcycles and the ticks of
-the path of the microcode. For a simple instruction, the path depends
-only on a few conditions: the opcode, the AC reference of E, the
-indirect and index bits, a cache hit, and the result of a test (for
-example a skip). The fast path keeps a table:
+The time of [`time.md`](time.md) needs the microcycles of the path of
+the microcode: each microcycle adds `ucycle_ns`. For a simple
+instruction, the path depends only on a few conditions: the opcode, the
+AC reference of E, the indirect and index bits, and the result of a test
+(for example a skip). The fast path keeps a table:
 
 - The key: the microcode version, the opcode and these conditions.
-- The value: the microcycles, the ticks and the memory cycles of that
-  path, as the microcode ran it once.
+- The value: the microcycles and the memory cycles of that path, as the
+  microcode ran it once.
 
 If the table has no entry for the key, the instruction runs in the
 microcode, and the run fills the entry. So the fast path does not guess
 a time.
 
-### The cache and the page table
+### The page table
 
-The fast path changes the cache directory, the cache data and the page
-table as the microcode and the hardware do. It calls the functions of
-the model (`write_cache_dir`, the translation through the page table)
-in place of a second copy. If the page table has no valid entry for E,
-or the reference fails, the instruction runs in the microcode from its
-start: the fast path checks all conditions before it changes the state.
+The fast path changes the page table as the microcode and the hardware
+do. It calls the functions of the model (the translation through the
+page table) in place of a second copy. If the page table has no valid
+entry for E, or the reference fails, the instruction runs in the
+microcode from its start: the fast path checks all conditions before it
+changes the state.
 
 ### When the fast path does not run
 

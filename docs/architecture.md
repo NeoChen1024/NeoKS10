@@ -71,6 +71,14 @@ PS to the region").
 1. 2026-11-29: systems other than ITS are not excluded. The reason: the
    KS10 data path runs any KS10 microcode, and the microcode-level model
    already runs the DEC microcode.
+2. 2026-11-30: the design goal is the fastest KS10. No part reproduces
+   the speed or the timing of a real KS10. The reasons: the ITS build
+   needs a fast machine ([`emulator.md`](emulator.md), decision 20), and
+   the instruction times of the KS10 have no source
+   ([`unknowns.md`](unknowns.md)). Where the hardware is undefined, or no
+   supported microcode can see a difference, the model and the first
+   core take the simplest definition ([`pl-core.md`](pl-core.md),
+   decision 28).
 
 ## Components
 
@@ -158,10 +166,9 @@ test runs.
 
 Goals for the speed (not measurements):
 
-- Each core is faster than a real KS10. A real KS10 runs about 0.33
-  million instructions in each second in the ITS boot **[estimate]**
-  ([`pl-core.md`](pl-core.md), "Workload"). The exact instruction times
-  of the KS10 have no source yet ([`unknowns.md`](unknowns.md)).
+- Each core is as fast as its design permits ("Design decisions",
+  decision 2). [`pl-core.md`](pl-core.md), "Speed" in "Microcycle",
+  estimates the speed of the first core.
 - The pipelined core runs at more than 4.5 MIPS on a workload of this
   project, for example an assembly of a fixed source with MIDAS under
   ITS. 4.5 MIPS is the figure of the English Wikipedia article "Foonly"

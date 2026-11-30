@@ -126,13 +126,10 @@ microcode does not have.
 - **Answer not found.** The I/O cycles of the model in microcycles
   ([`microcode-model.md`](microcode-model.md), "I/O cycles"): how long a
   Unibus adapter asserts I/O BUSY before its data cycle, and after a
-  write. The model uses 4 microcycles **[estimate]**. This value and the
-  other timing estimates here are verification targets: the DEC
-  diagnostics and a test on a real KS10 can check them. The
-  co-simulation with `rtl/` cannot, because the core copies the model,
-  and a comparison with `emu/ks10-core-soft` cannot
-  ([`microcode-model.md`](microcode-model.md), "Time and the boot of
-  ITS").
+  write. The model uses 4 microcycles **[estimate]**. The model and the
+  core can change this value and the other timing estimates here
+  together to the simplest values ([`pl-core.md`](pl-core.md),
+  decision 28).
 - **Answer not found.** What a Unibus adapter does on a read or a write of an address with no
   device. The model gives no I/O BUSY and no data cycle, so IOWAIT ends
   in the page fail "nonexistent I/O register" (inout, IOW5; ksdefs,
