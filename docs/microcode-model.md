@@ -353,11 +353,12 @@ The hardware has the same dependence on its state at power on.
 - IR, AC, XR with XR PREV; the program flags with `SPEC/FLAGS`,
   `SPEC/ASHOV` and `SPEC/EXPTST`; the other special functions, except
   those of "Stops".
-- Memory cycles on 512 Ki words of main memory: VMA and the VMA flags,
-  the cycle type, MEMORY CYCLE, AC references, MB. NXM ERR for a cycle
-  to a word at the size of main memory or above, and the memory errors
-  of the ECC. The co-simulation sets the size to `MEM_WORDS` of the
-  system in the PL (`Machine::set_memory_words`).
+- Memory cycles on main memory of 512 Ki words
+  (`ks10_machine::MEMORY_WORDS`): VMA and the VMA flags, the cycle type,
+  MEMORY CYCLE, AC references, MB. NXM ERR for a cycle to a word at the
+  size of main memory or above, and the memory errors of the ECC. The
+  co-simulation and `ks10-pl` set the size to `MEM_WORDS` of the system
+  in the PL (`Machine::set_memory_words`, `ks10_uop_set_memory_words`).
 - The page table and the translation ("The page table"). The model has
   no cache of the KS10: CACHE EN gives no hit, and each read goes to
   main memory ([`pl-core.md`](pl-core.md), decision 29).
@@ -453,8 +454,9 @@ register (8080 registers 102 to 112) and the data cycle bit of register
   with one control, `Machine::ctrl_master_reset`, as the core does
   (`CTRL.MASTER_RESET`, [`pl-core.md`](pl-core.md), decision 37): the
   CRAM address 0, RUN, CONTINUE, EXECUTE, 1 MSEC EN, CACHE EN and HALT
-  LOOP 0, DP RESET, the bus RESET, and PAGE WRITE EN 0. SM1 deposits
-  all ones in location 0, sets the CRAM address to 0, and waits for HALT
+  LOOP 0, DP RESET, the bus RESET, and PAGE WRITE EN 0. TRAP EN, the
+  APR enables and the page table keep their values. SM1 deposits all
+  ones in location 0, sets the CRAM address to 0, and waits for HALT
   LOOP.
   BT.GO then sets 1 MSEC EN, CACHE EN and TRAP EN **[its]** (`hcore.m80`
   MRCMD, MRINT; `cmds.m80` SM1, BT.GO; `condef.m80` DEFLTE, TRPDEF).
@@ -499,7 +501,11 @@ does not have it ([`pl-core.md`](pl-core.md), decision 29).
   WRITEABLE from DP 21, USER from VMA USER, and the physical page 16–26
   from DP 25–35: 14 bits. It has no CACHEABLE bit and no parity, and
   each entry is invalid at power on, for each fill
-  ([`pl-core.md`](pl-core.md), decision 33).
+  ([`pl-core.md`](pl-core.md), decision 33). The master reset does not
+  clear it. `ks10_uop_page_table` and `ks10_uop_set_page_table` read and
+  write an entry in the form of `uop_page_table` of
+  [`state.md`](state.md): bit 13 VALID, 12 WRITEABLE, 11 USER, 10–0 the
+  page.
 - **Page write.** `SPEC/PAGE WRITE` (group 10 code 4) sets PAGE WRITE
   EN (DPMC E3). The write takes place in the next word, with the DP of
   that word and the VMA before it loads (DPMA E119, E134). The microcode
@@ -553,7 +559,11 @@ request" and "The cycle in the registers".
   E54). RESET A gives MEM WAIT (DPM5 E8). NXM ERR presets APR flag 27
   (DPMB E139). The microcode reaches `HARD` with code 5 and clears NXM
   ERR with `ABORT MEM CYCLE` (itspag, `PFD`, `HARD`). The model takes
-  no time for the three bus cycles ([`unknowns.md`](unknowns.md)).
+  no time for the three bus cycles ([`unknowns.md`](unknowns.md)). A
+  memory cycle to a word at the size of main memory or above sets NXM
+  ERR and page-fails in the same word (`Machine::nonexistent_memory`),
+  as the core does at `MEM_WORDS` ([`pl-core.md`](pl-core.md),
+  "Memory").
 - **Memory errors** (M8621-0-DPMC rev D, E37, E4, E10, E23). Main memory
   gives each word with the result of its check bits
   ([`memory-word.md`](memory-word.md)). A corrected word presets APR
@@ -879,6 +889,14 @@ differs does not compile.
   memory). `ks10_uop_take_record` gives the instruction record of the
   last step, and `ks10_uop_device_writes` the words of the device
   writes. The model keeps the log in `Machine::log` (`CycleLog`).
+- `ks10_uop_ctrl_master_reset` does the clears of `CTRL.MASTER_RESET`
+  without a microcycle ([`pl-core.md`](pl-core.md), decision 37). The
+  caller then deposits all ones in word 0 and runs to HALT LOOP; that
+  reaches the microcycle and the address of `ks10_uop_master_reset`.
+- `ks10_uop_set_memory_words` makes the words at a size and above
+  nonexistent; it cannot make main memory larger.
+  `ks10_uop_page_table` and `ks10_uop_set_page_table` read and write an
+  entry of the page table, as the port `PAGE_TABLE` of the core does.
 - `ks10_uop_set_ucycle_ns` sets `ucycle_ns` as Q + R/D ns, and
   `ks10_uop_set_time` sets `time_ns`, the MSEC counter and their
   remainders. Each refuses a value outside the range of
@@ -918,7 +936,7 @@ the make targets that run them.
     gives the ACs of the register formats.
   - A read of the memory status register.
   - `WRUBR` of a zero word ends with `SWEEP` (inout, `WRUBR`). It leaves
-    all 512 entries of both tables written and not valid.
+    all 512 entries of the page table not valid.
   - An APR interrupt on level 1 with a return by `JRST 12,@`. The ACs,
     the halt PC and the RDAPR and RDPI words have the values of the
     KSDEFS formats. The model takes the interrupt one instruction later
@@ -977,6 +995,15 @@ the make targets that run them.
 - `nxm.rs`: a reference above 512 Ki words page-fails with code 5, and
   `HARD` makes the page fail word. Expected values: itspag (`PFD`,
   `HARD`) and KSDEFS.
+- `programs.rs`: the program cases of the co-simulation
+  (`cases::programs`, [`pl-core.md`](pl-core.md), "Verification") on the
+  model, with both fills. A user program of ITS with page refills reads
+  word 2000 (physical 4000), writes 124 at 2001 and traps at the write
+  of 1777, a page that is read only. The page fail word has USER and the
+  address 1777, and the PC is 103. A HALT with the halt status block at
+  2000000 gives a page fail word with the bit NONEXISTENT MEMORY.
+  Expected values: the ITS microcode sources (itspag, `PFMAP`,
+  `PFTRAP1`, `HARD`; inout, `WRHSB`, `HALTED`).
 - `ecc.rs`: bad data gives the page fail code 3; one wrong bit is
   corrected and sets APR flag 29; a write makes the word correct; the
   force check bits apply to the writes of the program. Expected values:
@@ -1005,7 +1032,14 @@ the make targets that run them.
   words (a write, a cycle with READ and WRITE, and RPW CYCLE); the page
   fail dispatch gives the codes of `PFD`, and the byte dispatch the codes
   of `LDB1`; a read with CACHE EN goes to main memory; a device read of
-  corrected data is in the log. The tick sets E1 at the end of the
+  corrected data is in the log. An entry that nothing wrote page-fails
+  with code 12 for both fills
+  (`an_entry_that_nothing_wrote_page_fails`), a page write with VMA
+  SWEEP writes both halves, DISP 03, 23, 43 and 63 take their inputs as
+  0, NXM comes at the size of main memory and not below it, and the
+  master reset clears its list, PAGE WRITE EN included
+  (`ctrl_master_reset_clears_its_list`,
+  `the_master_reset_clears_page_write_en`). The tick sets E1 at the end of the
   microcycle in which the MSEC counter carries
   (`the_carry_of_the_msec_counter_is_the_tick`), a tick in a
   `SPEC/CLRCLK` word stays pending

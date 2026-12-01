@@ -7,19 +7,23 @@ reference is the microcode-level model
 `emu/ks10-core-uop` ([`microcode-model.md`](microcode-model.md)): the two
 are compared at each microcycle, exactly.
 
-State (2026-12-01): steps R1, R1b, R1c, R2a and R2b are done. The core
-in `rtl/ks10/` has the data path, the microsequencer and the time base,
-without paging and I/O. The PS can load its control RAM. It agrees with
-the model at each microcycle in the single-instruction programs, also
-after a load of the control RAM, and with random microwords. The system
-of step R1c puts the core behind the register block of the PS, with a
-guest memory in block RAM. Its Verilator model and its bitstream on the
+State (2026-12-01): steps R1, R1b, R1c, R2a, R2b and R2c are done in
+co-simulation. The core in `rtl/ks10/` has the data path, the
+microsequencer, the time base, paging, nonexistent memory and the master
+reset, without I/O. The PS can load its control RAM and the page table.
+The core agrees with the model at each microcycle in the
+single-instruction programs, also after a load of the control RAM, in
+two paging programs, in the DEC diagnostics DSKAA to DSKAG, and with
+random microwords. The system of step R1c puts the core behind the
+register block of the PS, with a guest memory in block RAM (64 Ki words
+since step R2c). Its Verilator model and the bitstream of step R1c on the
 board pass the check program `ks10-pl`. Step R2a removes the cache of
 the KS10 from the model and the core, and builds decisions 30, 31, 32,
 38 and 40 and a part of decision 37. Step R2b builds the time base of
-decision 36 in the model, the emulator and the core. The cores of steps
-R2a and R2b pass the co-simulation and meet timing with 3 clocks; they
-have not run on the board.
+decision 36 in the model, the emulator and the core. Step R2c builds
+decisions 33 and 37 and NXM at `MEM_WORDS`. The cores of steps R2a to
+R2c pass the co-simulation and meet timing with 3 clocks; they have not
+run on the board.
 [`pl-core-results.md`](pl-core-results.md) has the results of each step.
 The sections "Decisions" and "Interface to `neoks10`" give the plan of
 the other steps. The section "Plan" gives their order. Decisions 30 to 40
@@ -36,7 +40,7 @@ the other steps. The section "Plan" gives their order. Decisions 30 to 40
 | R1c | The R1 core on the board: the register block (version 2), a guest memory in block RAM, the signature and the trace, the program `ks10-pl` (decisions 20 to 27). Done ([`pl-core-results.md`](pl-core-results.md), "Step R1c") | The Verilator model of the system with `ks10-pl`, a formal proof of the register block, mutants, the timing report; then the same sessions on the board |
 | R2a | The changes of decision 28 inside the scope of R1: no cache of the KS10 in the model (decision 29), decisions 30, 31, 32, 38 and 40, and DIAG ADR of decision 37. Done ([`pl-core-results.md`](pl-core-results.md), "Step R2a") | `make verify`; `make cosim` with TRAP EN and 1 MSEC EN in part of the random runs, and without the bias of the random words away from D sources; directed cases; mutants; `make mips MIPS_CPU=uop` before and after; the counts of "Workload" and `make mem-trace` again |
 | R2b | The time base of decision 36 in the model, `ks10-machine`, `neoks10`, `ks10-csl` and the core. Done ([`pl-core-results.md`](pl-core-results.md), "Step R2b") | `make verify`, with the counts of `make diag-soft` and the CTY output of the soft ITS boot unchanged; DSKDA with all switches 0 at 250 ns fails before and passes after; DSKEC at 40 ns on V117, V123 and V130; `make its-checkpoint`; random `ucycle_ns` and directed ticks in the co-simulation |
-| R2c | Paging and memory control: the page table of decision 33, the page fail, NXM against `MEM_WORDS`, `PAGE_TABLE`, the master reset of decision 37, a guest memory of 64 Ki words | Paging cases on ITS and on V117 (`--load-cram`); directed words; random words with paging; DSKAA to DSKAH in co-simulation; the paging cases of `ks10-pl` on the board |
+| R2c | Paging and memory control: the page table of decision 33, the page fail, NXM against `MEM_WORDS`, `PAGE_TABLE`, the master reset of decision 37, a guest memory of 64 Ki words. Done in co-simulation ([`pl-core-results.md`](pl-core-results.md), "Step R2c"). The sessions on the board and the paging cases on V117 are open ("Open items") | Paging cases on ITS and on V117 (`--load-cram`); directed words; random words with paging; DSKAA to DSKAH in co-simulation; the paging cases of `ks10-pl` on the board |
 | R2d | The I/O cycles of decision 34 and the I/O mailbox; the memory status register on the PS (decision 39) | The I/O instructions on adapter registers, the console register, the memory status register and an address with no device; WRU and vector cycles; `make its-boot`; `make its-build` once; I/O sessions on the board |
 | R2e | The deadline, `BUS_REQ`, INT 10, the doorbell, `CTY_WATCH`; a lockstep mode of `ks10-pl`; `make cosim-long` | In co-simulation: SMCPU on ITS and on the DEC microcode, DSKDA, the ITS boot to IN OPERATION; lockstep diagnostic sessions on the board |
 | R2f | The registers of steps R2b to R2e in a new version of the register map, the formal proof of `ks10_regs`, mutants of the new modules, `make synth` with 3 clocks (2 clocks for the record) | Timing report; the sessions on the board |
@@ -374,8 +378,8 @@ Design decisions of 2026-11-29.
     registers and the counts.
 20. **Step R1c checks the R1 core on the board before step R2.** The
     system has the core, the register block on M_AXI_GP0, and a guest
-    memory of 16 Ki words in block RAM; version 2 of the register map
-    describes it. Reason: otherwise steps R4 and R5 meet the silicon for
+    memory in block RAM ("Step R1c"); the register map describes it.
+    Reason: otherwise steps R4 and R5 meet the silicon for
     the first time with paging, I/O and the memory bridge in the design.
 21. **The board runs the cases in sequence from one power on.** The core
     has no reset (decision 14 stays): a master reset runs the microcode
@@ -389,7 +393,7 @@ Design decisions of 2026-11-29.
     - A difference or a NOT RUN ends the session; the next session needs a
       new load of the bitstream.
     - `ks10-pl dry-run` runs the whole session on the model: no case
-      leaves the scope of R1 in the sequence
+      leaves the scope of the core in the sequence
       ([`pl-core-results.md`](pl-core-results.md), "Step R1c").
 22. **The PS reads the core through read ports.** They replace the
     parallel outputs of the 2901 registers and of the stack:
@@ -419,8 +423,10 @@ Design decisions of 2026-11-29.
     - `ks10-pl` drives the block through the trait `plio::Regs`. On the
       host, the same code drives the Verilator model of `ks10_sys`.
     - `o_scope` is a synthesized output (revises decision 16). `STATUS.SCOPE`
-      shows it, and a microcycle outside the scope of R1 stops a run with
-      CAUSE SCOPE.
+      shows it, and a microcycle outside the scope of the core stops a
+      run with CAUSE SCOPE. Since step R2c, the scope bits are an I/O
+      cycle (bit 0) and the doorbell (bit 1); steps R2d and R2e remove
+      them.
     - The halt rule of a run is "HALT LOOP goes from 0 to 1 in the
       microcycle". The register block and the program use the same rule.
 25. **The board build of step R1c uses 3 clocks for each microcycle**
@@ -622,20 +628,30 @@ scan scripts are not in the repository.
     The case of `MULTI SHIFT` with FE SIGN 1 stays an item of
     [`unknowns.md`](unknowns.md).
 33. **The page table keeps its halves; its other details take the
-    simplest definition** (built in step R2c).
-    - The page table has 512 entries in two halves of 256. A page write
-      with VMA SWEEP writes both halves.
-    - An entry has VALID, WRITEABLE, USER and the page 16–26: 14 bits. It
-      has no CACHEABLE bit and no parity.
+    simplest definition** (built in step R2c). The model
+    (`PageEntry`, `Machine::page_table`) and the core (`ks10_mem.sv`)
+    have the same table:
+    - The page table has 512 entries in two halves of 256. VMA 18
+      selects the half, and VMA 19–26 the entry. A page write with VMA
+      SWEEP writes both halves.
+    - An entry has VALID (DP 18), WRITEABLE (DP 21), USER (VMA USER) and
+      the page 16–26 (DP 25–35): 14 bits. It has no CACHEABLE bit and no
+      parity. DP 22 goes nowhere.
     - At power on each entry is invalid, for each `FILL` (an exception to
       decision 14). The model has no stop for an entry that nothing
-      wrote.
+      wrote. The master reset does not clear the table (decision 37).
     - VMA JUST LOADED does not delay a page fail.
     - In a dispatch on the page fail (DISP 03, 23, 43, 63), the inputs
       EU1, FE2, FL2 and FS2 are 0.
-    - The halves are distributed RAM, 2 × 256 × 14, with a read port for
-      VMA and one for the PS (`PAGE_TABLE`, read and write). The page
-      fail loads into a register at the step, as decision 27 does.
+    - In the core, the halves are distributed RAM, 2 × 256 × 14 bits
+      (`pt_left`, `pt_right`). One read port takes the entry of VMA, and
+      one is the port of the PS (`PAGE_TABLE`, read and write while the
+      core is stopped). `ks10_mem` gives the page fail of the word from
+      the state before the clock, and `ks10_seq` loads it into the
+      register `page_fail` at the step, as decision 27 does.
+    - The checkpoint of the model keeps each entry in the same 14 bits
+      (`uop_page_table` of [`state.md`](state.md)), and so does
+      `PAGE_TABLE`.
     Reasons:
     - The halves are visible. The sweep loops of all four microcodes keep
       VMA 18 at 0 and clear pages 400 to 777 only through VMA SWEEP. With
@@ -654,8 +670,9 @@ scan scripts are not in the repository.
       **[measured]**.
     - No word of the four control RAMs has DISP 03, 23, 43 or 63.
     - Distributed RAM reads in the same clock, so the page fail needs no
-      bypass. At a checkpoint load, the PS clears the table through its
-      port: 512 writes, about 61 µs **[estimate]**.
+      bypass. At a checkpoint load, the PS writes the table through its
+      port: 512 writes, about 61 µs **[estimate]** (basis: 120 ns for
+      each register write, "Stop cost").
 34. **An answered I/O cycle sets I/O LATCH at once** (built in step
     R2d). This replaces the times of the answer of decision 6.
     - I/O LATCH sets at the clock of the microcycle that sends the
@@ -743,11 +760,19 @@ scan scripts are not in the repository.
     core is stopped, `CTRL.MASTER_RESET` sets the microcode address to 0
     and clears RUN, CONTINUE, EXECUTE, 1 MSEC EN, CACHE EN, HALT LOOP,
     the APR flags, NXM ERR, BAD DATA ERR, the bus state of the PL and
-    PAGE WRITE EN. The PS then runs to HALT LOOP, as `console_reset` of
-    the model does. The core has no CRAM RESET, no DP RESET and no
-    diagnostic address. Outside the cleared word of the microinstruction
-    register, DIAG ADR reads 0 in the model (step R2a). The model keeps
-    the cleared word and the diagnostic address for `ks10-csl`. Reasons:
+    PAGE WRITE EN. No microcycle runs. TRAP EN, I/O DATA CYCLE, the APR
+    enables and the page table keep their values. The PS then deposits
+    all ones in word 0 and runs to HALT LOOP, as `console_reset` of the
+    model does. `Machine::ctrl_master_reset` and
+    `ks10_uop_ctrl_master_reset` of the model do the same clears; the
+    model also resets its devices. The core has no bus state before step
+    R2d. In the core, the microcode address goes to 0 as the synchronous
+    reset of its register (`ks10_cra.sv`), and the settle time of
+    decision 22 starts again. The core has no CRAM RESET, no DP RESET
+    and no diagnostic address. Outside the cleared word of the
+    microinstruction register, DIAG ADR reads 0 in the model (step R2a).
+    The model keeps the cleared word and the diagnostic address for
+    `ks10-csl`. Reasons:
     - No assembled word of the four control RAMs selects DIAG ADR. DISP
       00 is only in words of all 0 bits that no word reaches.
     - Only `ks10-csl` uses the CRAM reset, the diagnostic address and the
@@ -756,7 +781,10 @@ scan scripts are not in the repository.
       not visible to a supported microcode, so the reset clears PAGE
       WRITE EN and the core needs no diagnostic address.
     - A control bit adds no multiplexer on the address path of the CRA.
-      The timing report of step R2 checks it.
+      In the routed design of step R2c, each bit of the microcode
+      address is a flip-flop with the master reset at its synchronous
+      reset input **[measured]** 2026-12-01 (a Tcl query of the routed
+      design, [`pl-core-results.md`](pl-core-results.md), "Step R2c").
 38. **The core does not count the ticks (2 + `T`)** (a revision of
     decision 2; built in step R2a). `TICKS_LO` and `TICKS_HI`, the
     comparison of the ticks and their report in `ks10-pl` go away. The
@@ -825,9 +853,10 @@ the core avoid an extra clock for this:
   reads at that address (`Machine::step_cycle`).
 - The dispatch ROM is a block RAM. Its address is the value that loads
   into IR, at the same edge.
-- The page table is a block RAM. Its address is the value that loads
-  into VMA, at the same edge. A write in the same edge needs a bypass,
-  because the model writes the table with the VMA before the load.
+- The page table is distributed RAM (decision 33). It reads the entry of
+  VMA without a clock, and a page write takes the VMA before the load at
+  the edge, as in the model. So it needs no address at the VMA edge and
+  no bypass.
 - The RAM file and the 2901 registers are distributed RAM (LUTRAM). They
   read without a clock and write at the edge. The model has the same
   order: a microcycle reads the old word, and the new word loads at its
@@ -920,10 +949,10 @@ checks the order.
 
 ## Parts of the core
 
-The files are in `rtl/ks10/`, as `rtl/memprobe/` is for its design. Step
-R1 has the files from `ks10_core_pkg.sv` to `ks10_core.sv`, except
-`ks10_pag.sv` and `ks10_bus.sv`. In R1, `ks10_mem.sv` also has INT OR ERR
-and the page fail, and `ks10_cra.sv` has the dispatch ROM inputs of DPEA.
+The files are in `rtl/ks10/`, as `rtl/memprobe/` is for its design. The
+core has the files from `ks10_core_pkg.sv` to `ks10_core.sv`, except
+`ks10_bus.sv` (step R2d). `ks10_mem.sv` also has INT OR ERR, and
+`ks10_cra.sv` has the dispatch ROM inputs of DPEA.
 
 | File | Contents | Drawings |
 |---|---|---|
@@ -935,16 +964,15 @@ and the page fail, and `ks10_cra.sv` has the dispatch ROM inputs of DPEA.
 | `ks10_ramfile.sv` | RAM file, its address (AC blocks, XR, VMA, the 74181) | DPE6 |
 | `ks10_scad.sv` | SCAD, SC, FE | DPM3, DPM4 |
 | `ks10_flags.sv` | Program flags, JFCL, overflow | DPE9 |
-| `ks10_mem.sv` | VMA, VMA flags, cycle type, MEM EN and MEM WAIT, PXCT, AC REF | DPM4, DPM5, DPMA |
-| `ks10_pag.sv` | Page table, page fail, NXM | DPM6, DPMC |
+| `ks10_mem.sv` | VMA, VMA flags, cycle type, MEM EN and MEM WAIT, PXCT, AC REF, the page table and its port for the PS, the page fail, PF DISP, NXM at `MEM_WORDS` (decision 33) | DPM4, DPM5, DPM6, DPMA, DPMC |
 | `ks10_apr.sv` | APR flags and enables, PI, the 1 ms clock, the console inputs | DPMB, DPEB, DPMC, CSL4 |
 | `ks10_bus.sv` | I/O bus timing, I/O LATCH, the mailbox to the PS | CRA2 |
 | `ks10_time.sv` | The time base: `TIME`, the MSEC counter, their remainders, the 1 ms tick (decision 36) | DPMC |
-| `ks10_seq.sv` | The clock enable of the core, wait clocks, stops, deadline, the counts | |
+| `ks10_seq.sv` | The clock enable of the core, wait clocks, stops, deadline, the counts, the decisions of a word at the step (decision 27): the read, the write, the long form, the page fail and NXM | |
 | `ks10_core.sv` | The core without AXI | |
 | `ks10_bridge.sv` | PL cache, write queue, AXI3 master on HP0 | |
-| `ks10_regs.sv` | Register block on M_AXI_GP0, from `spec/regmap.toml` (version 3 since step R2a): the run control, the ports of the PS, the stop causes, the interrupt | |
-| `ks10_gmem.sv` | Step R1c: the guest memory of 16 Ki words in block RAM. Step R3 replaces it with the memory bridge | |
+| `ks10_regs.sv` | Register block on M_AXI_GP0, from `spec/regmap.toml` (version 4 since step R2c): the run control, the master reset, the ports of the PS, the stop causes, the interrupt | |
+| `ks10_gmem.sv` | Step R1c: the guest memory of `MEM_WORDS` words in block RAM (64 Ki words since step R2c). Step R3 replaces it with the memory bridge | |
 | `ks10_sig.sv` | Step R1c: the signature of each microcycle and the trace (decision 23) | |
 | `ks10_sys.sv` | Step R1c: the register block, the core, the guest memory and the signature; the top of the Verilator model | |
 | `ks10_top.sv` | PS7, GP0 (and HP0 from step R3), the interrupt | |
@@ -970,16 +998,19 @@ for the testbench, from the same assembly.
 | Control RAM | 2048 × 108 bits (93 bits carried, `CRAM_CARRIED`) | Block RAM, 6 RAMB36 (2 Ki × 18 each) | Port B for the PS |
 | Dispatch ROM | 512 × 36 bits | 1 RAMB18 | Contents in the bitstream |
 | RAM file | 1024 × 36 bits | Distributed RAM, one write port and two read ports | One read port is for the core, one for the PS (decision 22). The read address and the write address of the core differ only for `RAMADR` 7 (decision 26) |
-| Page table | 512 × 15 bits | 1 RAMB18 | Read address at the VMA load |
+| Page table | 512 × 14 bits | Distributed RAM, two halves of 256 × 14 bits, 320 LUTs | A read port by VMA and a port for the PS (decision 33) |
 | 2901 registers | 16 × 40 bits | Distributed RAM (RAM32M), 3 read ports | A, B and a port for the PS |
 | Stack | 16 × 12 bits | Flip-flops | |
 | PL cache | 16 Ki words, lines of 8 words, 2 ways (decision 11) | Block RAM, 16 RAMB36 for 16 Ki × 36 bits; tags of 2 Ki lines | |
 | Trace | 1 Ki microcycles × 128 bits | Block RAM, 4 RAMB36 | The last microcycles, for a fault on the board (decision 23) |
-| Guest memory of step R1c | 16 Ki words × 36 bits | Block RAM, 16 RAMB36 | Only in step R1c; step R3 has the memory bridge |
+| Guest memory of the system | 64 Ki words × 36 bits (`MEM_WORDS`) | Block RAM, 72 RAMB36 | Steps R1c to R2f; step R3 has the memory bridge |
 
 The part has 140 RAMB36 **[manual]** (630 KB of block RAM,
-`3rdparty/PYNQ-Z2/docs/fpga.md`; 630 KB / 4.5 KB). The table uses fewer than 30
-of them **[estimate]** (basis: the sizes above). 1024 × 36 bits of
+`3rdparty/PYNQ-Z2/docs/fpga.md`; 630 KB / 4.5 KB). Without the guest
+memory of the system, the table uses fewer than 30 of them
+**[estimate]** (basis: the sizes above). The system of step R2c uses
+82.5 of them, 72 for the guest memory **[measured]** 2026-12-01
+([`pl-core-results.md`](pl-core-results.md), "Step R2c", "Timing"). 1024 × 36 bits of
 distributed RAM are 36 × 4 RAM256X1S cells of 4 LUTs each, 576 LUTs
 **[estimate]** (basis: the RAM256X1S cell of the 7 series). The logic of
 the data path is not estimated yet; the first synthesis gives it.
@@ -1030,15 +1061,18 @@ The processor is the core in the PL. The loop of the machine thread:
 ### Registers
 
 The block `ks10` of `spec/regmap.toml` is the only definition of the
-interface; [`regmap.md`](regmap.md) shows it. Version 3 (step R2a) is the
-block that the logic has: the identification, the run control, STATUS,
-the console register, the counts, the state after the last microcycle
-(`S_*`), the signature and the memories. It is version 2 of step R1c
-without `TICKS_LO` and `TICKS_HI` (decision 38), and it keeps the other
-offsets. In the trace, word 2 bits 29 to 26 now hold E603 bits 1 to 4.
-This list gives the groups of the plan for the later steps; the second
-table gives the step that adds each register that version 3 does not
-have.
+interface; [`regmap.md`](regmap.md) shows it. Version 4 (step R2c) is the
+block that the logic has: the identification, the run control with
+`CTRL.MASTER_RESET` (decision 37), STATUS, the console register, the
+counts, `MEM_WORDS`, the state after the last microcycle (`S_*`), the
+signature and the memories, with `PAGE_TABLE` (decision 33) and a
+`GUEST` memory of 64 Ki words. It keeps the offsets of version 2 of step
+R1c, without `TICKS_LO` and `TICKS_HI` (decision 38). `STATUS.SCOPE` has
+2 bits (an I/O cycle, the doorbell), and `STATUS` has no NXM bit: a word
+at `MEM_WORDS` or above is a nonexistent memory of the core ("Memory").
+In the trace, word 2 bits 29 to 26 hold E603 bits 1 to 4. This list
+gives the groups of the plan for the later steps; the second table gives
+the step that adds each register that version 4 does not have.
 
 | Group | Registers |
 |---|---|
@@ -1050,14 +1084,14 @@ have.
 | Bus | `BUS_REQ` (7 levels). `IO_REQUEST`: address, I/O BYTE, read or write, WRU, vector, PI level. `IO_DATA` (the word of a write). `IO_REPLY`: the word, and the bit that sets I/O LATCH (decision 34) |
 | Watch | `CTY_WATCH`: an address with an enable bit, for the CTY service (word 32). It is not a stop of the operator |
 | Stops | Breakpoint, watch address, stop count and hit ([`memory-word.md`](memory-word.md), "Watch registers") |
-| Memory bridge | `MEM_WORDS` (larger addresses are nonexistent memory), `BRIDGE_CTRL` (invalidate all, invalidate a range), counters of hits, misses and wait clocks |
+| Memory bridge | `MEM_WORDS` (a word at `MEM_WORDS` or above is a nonexistent memory: NXM ERR and a page fail), `BRIDGE_CTRL` (invalidate all, invalidate a range), counters of hits, misses and wait clocks |
 | Memory controller | The ECC event of a stop: the address and the code (decision 39). The ECC counters and the latch of the operator ([`memory-word.md`](memory-word.md), "Errors"). The memory status register of the KS10 is on the PS |
 | Record | The last instruction record: the fields of `ks10_record` of `spec/capi.toml` |
 | Memories | Control RAM (4 words of 32 bits for each microword), dispatch ROM, RAM file, page table, 2901 registers, trace. Writes only while the core is stopped |
 
-| Step | Registers that version 3 does not have |
+| Step | Registers that version 4 does not have |
 |---|---|
-| R2 | CTRL.MASTER_RESET, TICK_MODE, TIME, the MSEC counter, the increments of decision 36, IO_REQUEST, IO_DATA, IO_REPLY, BUS_REQ, INT10, CSL_DATA, DEADLINE, PAGE_TABLE, the ECC event, CTY_WATCH |
+| R2 | TICK_MODE, TIME, the MSEC counter, the increments of decision 36, IO_REQUEST, IO_DATA, IO_REPLY, BUS_REQ, INT10, CSL_DATA, DEADLINE, the ECC event, CTY_WATCH |
 | R3 | The HP memory, BRIDGE_CTRL, INVALIDATE_FIRST, INVALIDATE_COUNT, CACHE_HITS, CACHE_MISSES, WAIT_CLOCKS, the ECC registers |
 | R5 | BREAKPOINT, WATCH, STOP_AT, HIT, HIT_PC, the instruction record (REC_*) |
 
@@ -1076,9 +1110,9 @@ the reads of a stop take 0.45 to 1.2 µs **[estimate]**.
 **Open item: the state of a checkpoint.** A checkpoint needs a path that
 reads and loads each item of the processor state
 ([`checkpoint.md`](checkpoint.md), "What a core in the PL must have").
-The RAM file, the 2901 registers, the console inputs and the program
-flags have registers in version 3; the page table and the memory
-controller get them in steps R2 and R3.
+The RAM file, the 2901 registers, the console inputs, the program flags
+and the page table (`PAGE_TABLE`) have registers in version 4; the
+memory controller gets them in step R3.
 The copies in the hardware (APR enables and flags, the PI registers, the
 current and previous AC block, the microcode address and the stack, SC
 and FE) do not. Two ways are possible: registers for each of them, as the
@@ -1106,6 +1140,20 @@ invalidates the lines that the PS wrote. This section adds:
   has its response. Thus a read does not pass a queued write to the same
   address ([`AGENTS.md`](../AGENTS.md), "Rules for the logic"), and the
   design does not rely on the order that B6 observed.
+- `MEM_WORDS` gives the words of main memory. A memory cycle of the core
+  to a word at `MEM_WORDS` or above is a nonexistent memory. It sets NXM
+  ERR, which presets APR flag 27, and page-fails in the same word. No
+  memory request goes out for it (`nxm_d` of `ks10_mem`, loaded at the
+  step as `nxm` of `ks10_seq`). The model gives the same result in the
+  same microcycle (`Machine::nonexistent_memory`). Neither takes the time
+  of the three bus cycles of the KS10 ([`unknowns.md`](unknowns.md)).
+- The model in the co-simulation and in `ks10-pl` gets the size of the
+  system: `ks10_uop_set_memory_words` of the C interface
+  (`Machine::set_memory_words`). `neoks10` and the tests of the model
+  keep 512 Ki words (`ks10_machine::MEMORY_WORDS`).
+- Until step R3, the guest memory of the system is 64 Ki words of block
+  RAM (`ks10_gmem`, `MEM_WORDS` 0x10000 in `spec/regmap.toml`). The
+  core asks it only for words below `MEM_WORDS`.
 
 ### Determinism
 
@@ -1218,7 +1266,32 @@ Results for the design **[estimate]**:
   `tests/ks10-fuzz-seeds.txt`, which `make cosim` runs again.
 - **Directed cases.** `tb_ks10 --directed` runs small control RAMs for
   words that random words reach seldom. Each must be equal for 50
-  microcycles, or end the scope of R1 with an expected scope bit.
+  microcycles, or end the scope of the core with an expected scope bit.
+  With `--coverage`, it prints the counts of each case, for example the
+  page fails by kind.
+- **Paging.** After each microcycle with a page write, at the start of a
+  run with entries from the port and at the end of each run, the
+  testbench compares all 512 entries of the page table: the port of the
+  PS of the core against `ks10_uop_page_table` of the model. One random
+  run in two first writes all 512 entries in random order on both sides
+  (the port of the core, `ks10_uop_set_page_table` of the model): three
+  in four valid, and three in four with a page below `MEM_WORDS`. The random words have more `SPEC/APR EN` words and the
+  dispatches DISP 03, 23, 43 and 63. With `--fuzz --coverage`, the
+  testbench counts the page writes (left, right, sweep), the page fails
+  by kind, NXM and the reads of PF DISP with PAGING OK.
+- **Program cases.** The `prog` lines of the case file
+  (`cases::programs` of `ks10-core-uop`) are programs that run with
+  CONTINUE and RUN from the halt loop to their HALT. Then the testbench
+  compares the memory words and the page table. The first is a user
+  program of ITS with page refills and a page fail trap; the second
+  writes a halt status block to a nonexistent address.
+  `emu/ks10-core-uop/tests/programs.rs` checks the same programs on the
+  model against values from the ITS microcode sources.
+- **DEC diagnostics.** `make cosim-diag` runs DSKAA to DSKAG at each
+  microcycle against the model (`tb_ks10 --diag IMAGE`, the images of
+  `examples/diag_image.rs`), with 3 clocks and the fill 0. They read
+  memory that they do not load as 0, as in `tests/diag.rs`. DSKAH must
+  end at its first I/O cycle as NOT RUN until step R2d.
 - **The time base.** After each microcycle, the testbench compares
   `TIME`, the MSEC counter, their remainders and the tick with the
   microcycle record of the model. The single-instruction cases set the
@@ -1234,14 +1307,11 @@ Results for the design **[estimate]**:
   the counter carried since the previous microcycle. The model has no
   wall clock that the core can follow at each clock, so this check has
   no model.
-- **The edge of the scope.** A second case file has cases that must
-  leave the scope of R1: an I/O read (IORDI), and a halt status block at
-  the nonexistent address 2000000 (WRHSB). Each build must end the first
-  with scope bit 1 and the second with scope bit 2
-  (`tb_ks10 --expect-scope`). The model must have the same event in the
-  same microcycle: an I/O cycle for bit 1, and NXM ERR going to 1 for
-  bit 2. A run of IORDI without that option must fail. If the core asks
-  for a nonexistent address without scope bit 2, the run differs.
+- **The edge of the scope.** A second case file has the case that must
+  leave the scope of the core: an I/O read (IORDI). Each build must end
+  it with scope bit 0 (`tb_ks10 --expect-scope 1`). The model must have
+  an I/O cycle in the same microcycle. A run of IORDI without that
+  option must fail.
 - **On the board.** `neoks10 run --cpu pl` records a run; the replay on
   `uop` must give the same CTY output and the same instruction count.
 
@@ -1256,23 +1326,23 @@ checks on the host come before the run on the board. The results are in
 **The design.** `ks10_top` has the PS7 cell and `ks10_sys`:
 
 - `ks10_regs`: the register block on M_AXI_GP0, block `ks10` of
-  `spec/regmap.toml`, version 2 (version 3 since step R2a). It takes one request at a time and
-  answers each one. It has the run control (CTRL.RUN, STEP, STOP,
-  HALT_NOW, TICK, RUN_LIMIT), the stop causes, the ports of the state, the
-  reads of the state after the last microcycle (`S_*`), and the interrupt.
+  `spec/regmap.toml`, version 2 (version 4 since step R2c). It takes one
+  request at a time and answers each one. It has the run control
+  (CTRL.RUN, STEP, STOP, HALT_NOW, TICK, MASTER_RESET, RUN_LIMIT), the
+  stop causes, the ports of the state, the reads of the state after the
+  last microcycle (`S_*`), and the interrupt.
   The PL reset clears the run control, and it does not end a request
   (2026-11-30). While the reset is 1, the block takes no read address,
   write address or write beat; a request in progress gets its answer.
   Reason: the master of M_AXI_GP0 does not reset with the PL, and a
   request without an answer stops the PS.
 - `ks10_core`: the core of step R1, with the read ports of decision 22.
-- `ks10_gmem`: 16 Ki words of guest memory in block RAM, with the fill
-  word in each word at power on. It answers a read 4 clocks after the
-  request and a write 1 clock after it, each from a register, plus
-  `MEM_WAIT` clocks. A word from 40000 to 1777777 (octal) gets an answer
-  without data and `STATUS.SCOPE` bit 5; a word at 2000000 or above gets
-  `STATUS.NXM`. An answer without data comes 1 clock after the request,
-  plus `MEM_WAIT` clocks, with data 0, and a write to such a word is lost.
+- `ks10_gmem`: `MEM_WORDS` words of guest memory in block RAM (64 Ki
+  words since step R2c), with the fill word in each word at power on. It
+  answers a read 4 clocks after the request and a write 1 clock after
+  it, each from a register, plus `MEM_WAIT` clocks. The core asks only
+  for words below `MEM_WORDS`; a larger word is a nonexistent memory of
+  the core ("Memory").
 - `ks10_sig`: the signature and the trace (decision 23).
 
 FCLK0 at 100 MHz clocks all of it (decision 1). The design has no HP port.
@@ -1280,8 +1350,8 @@ FCLK0 at 100 MHz clocks all of it (decision 1). The design has no HP port.
 **The run control.** A microcycle starts only while the core is stopped
 and no microcycle is in progress. The first microcycle of a run waits for
 `settled` (decision 22). In a run, the clock after the end of each
-microcycle checks the stop conditions, from registers only: a scope bit or
-an answer without data (CAUSE SCOPE), the halt rule (HALT), RUN_LIMIT
+microcycle checks the stop conditions, from registers only: a scope bit
+(CAUSE SCOPE), the halt rule (HALT), RUN_LIMIT
 (LIMIT), and HALT_NOW or CTRL.STOP at a SPEC/NICOND word or in the halt
 loop (OPERATOR). Without a condition, the next microcycle starts in that
 clock. So a microcycle of a run takes CYCLE_CLOCKS + 1 clocks plus the
@@ -1301,11 +1371,15 @@ memory clocks, and a word of the long form 2 × CYCLE_CLOCKS + 1 clocks
   signature differs, the trace gives the first microcycle that differs.
   After each pass, it compares the whole RAM file and the guest memory.
   The console actions of a case are those of `tb/ks10/tb_ks10.cpp`.
-  With `--scope-case IORDI` or `WRHSB`, that case runs last and must end
-  with its scope bit (1 or 2). The model must have the same event in the
-  same microcycle, as in `tb_ks10 --expect-scope`. In pass `fast`, the
-  entry of the trace of the microcycle before the stop must also be
-  equal.
+  After the cases of each pass, the program cases (`cases::programs`)
+  run. Before each program and after the last one, both sides get the
+  master reset (CTRL.MASTER_RESET and `Machine::ctrl_master_reset`), all
+  ones in word 0 and the run to HALT LOOP. `--no-programs` leaves the
+  programs out. A session also compares the 512 entries of the page
+  table. With `--scope-case IORDI`, that case runs last and must end
+  with scope bit 0. The model must have an I/O cycle in the same
+  microcycle, as in `tb_ks10 --expect-scope`. In pass `fast`, the entry
+  of the trace of the microcycle before the stop must also be equal.
 - `dry-run`: the session on a model of the block (`FakeKs10`), without the
   PL.
 
@@ -1350,7 +1424,6 @@ The procedure:
 | `ks10-pl cases --build B --mem-wait 5` | `sys-c3_f0000000000-w5.txt` |
 | `ks10-pl cases --build B --load-cram` | `sys-c3_f0000000000-load.txt` |
 | `ks10-pl cases --build B --quick --scope-case IORDI` | `sys-c3_f0000000000-iordi.txt` |
-| `ks10-pl cases --build B --quick --scope-case WRHSB` | `sys-c3_f0000000000-wrhsb.txt` |
 
 `info` has no expected text: its exit status checks `BUILD`, and it must
 show FRESH 1. The bitstream
@@ -1406,12 +1479,21 @@ same sessions against the files `sys-c3_fa5a5a5a5a5-*.txt`.
 - The memory that DSKBA, DSKDA, DSKEA and DSMMB need, for the guest
   memory of 64 Ki words in block RAM of step R2c. The ITS boot on the
   board waits for step R3: 512 Ki words do not fit in block RAM.
+- The sessions of `ks10-pl` on the board for step R2c ("Step R1c", the
+  procedure), with the bitstreams of a commit of step R2c. They have
+  not run.
+- The paging cases on the DEC microcode V117 with `--load-cram` of the
+  Plan row R2c. They are not built: the program cases of `tb_ks10` and
+  `ks10-pl` start at the `HALTLP` of the ITS microcode.
+- DSKAH in co-simulation needs the I/O cycles of step R2d. Step R2d
+  moves it from `KS10_DIAG_COSIM_IO` to `KS10_DIAG_COSIM` of the
+  `Makefile`.
 - The path of the state of a checkpoint to the copies in the hardware
   ("Registers", the open item there). A run from a checkpoint of the
   model repeats the saving run only with the page table and the copy of
   the 1 ms flag of the checkpoint
-  ([`checkpoint.md`](checkpoint.md), decision 4). The register map has
-  no port for that copy yet.
+  ([`checkpoint.md`](checkpoint.md), decision 4). The page table has the
+  port `PAGE_TABLE`; the register map has no port for that copy yet.
 - The registers of the time base in step R2f: `TICK_MODE`, Q, R, D, A,
   B, M and the write of the four counters. The ports exist on the core.
   `ks10_sys` drives them from registers with `DONT_TOUCH` that its reset

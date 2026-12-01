@@ -77,19 +77,19 @@ microcode does not have.
   block (60–77) has its words at 61, 62, 63, 65, 67, 71, 72, 73, 75 and
   77, and the assembler put other words at 60, 64, 66, 70, 74 and 76;
   every `DISP/MUL` word has `J` bit 10 set; no word uses `DISP/PAGE
-  FAIL`. The model takes EA1, EF1 and EK1 as inactive. From step R2c,
+  FAIL`. The model takes EA1, EF1 and EK1 as inactive. Since step R2c,
   the model and the core take EU1, FE2, FL2 and FS2 as 0
   ([`pl-core.md`](pl-core.md), decision 33).
 - **Answer not found.** Which registers DP RESET and CRAM RESET clear
   **[its]** (hcore.m80, MRINT). DP RESET clears the APR flags
   **[manual]** (MP00540 DPMA E23, E87; DPMB). At a master reset
-  (`console_reset`), the model sets the CRAM address to 0 and leaves the
-  rest; the power-up sequence sets the state that the microcode uses.
-  Elsewhere the model treats CRAM RESET as a microword of all 0 bits that
-  dispatches on the diagnostic address **[manual]** (EK-OKS10-TM-002
-  5.4.6). Both forms give the address 0. Since step R2a, DIAG ADR reads
-  0 outside the cleared word. From step R2c, the model and the core take
-  one master reset ([`pl-core.md`](pl-core.md), decision 37).
+  (`console_reset`), the model and the core set the CRAM address to 0
+  and clear the list of decision 37 of [`pl-core.md`](pl-core.md) with
+  one control. The power-up sequence sets the rest of the state that
+  the microcode uses. For `ks10-csl`, the model treats CRAM RESET as a
+  microword of all 0 bits that dispatches on the diagnostic address
+  **[manual]** (EK-OKS10-TM-002 5.4.6). Both forms give the address 0.
+  Since step R2a, DIAG ADR reads 0 outside the cleared word.
 - **Answer not found.** The inputs 0 of DBM bits 33–35 have no
   connection on the drawing **[manual]** (MP00540 DPM2 E187, E165, E188,
   pin 12). The model takes them as 1, as an open
@@ -125,7 +125,9 @@ microcode does not have.
 
 - **Answer not found.** The time of a reference to nonexistent memory. NXM ERR sets three
   bus cycles after COM/ADR **[manual]** (EK-OKS10-TM-002 5.6.5;
-  M8621-0-DPMC rev D, E4). The microcode-level model adds no time for the wait.
+  M8621-0-DPMC rev D, E4). The microcode-level model adds no time for the
+  wait, and the core in the PL does the same since step R2c
+  ([`pl-core.md`](pl-core.md), "Memory").
 - **Answer not found.** The I/O cycles of the model in microcycles
   ([`microcode-model.md`](microcode-model.md), "I/O cycles"): how long a
   Unibus adapter asserts I/O BUSY before its data cycle, and after a

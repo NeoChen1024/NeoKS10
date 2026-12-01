@@ -541,6 +541,14 @@ microcode fills the entry from the page tables in memory that
 `PAGE-FAIL`, `PFMAP`, `GOTDBR`). The page table of the model is in
 [`microcode-model.md`](microcode-model.md), "The page table".
 
+The model and the core keep the two halves of the table, and take the
+simplest definition for the rest ([`pl-core.md`](pl-core.md), decision
+33): an entry has VALID, WRITEABLE, USER and the page (14 bits), with
+no CACHEABLE bit and no parity, and each entry is invalid at power on.
+A memory cycle to a word at the size of main memory or above sets NXM
+ERR and page-fails in the same word. The core takes the size from
+`MEM_WORDS` ([`pl-core.md`](pl-core.md), "Memory").
+
 ### The cache
 
 The KS10 has a cache of 512 words in the RAM file at 1000 to 1777, with
@@ -613,7 +621,9 @@ starting word loaded **[manual]**:
   through `PAGE-FAIL`.
 - DPM5 E21 gives PAGE FAIL DELAY in the word that completes the cycle:
   MEMORY DELAY AND PAGE FAIL EN AND NOT VMA JUST LOADED (M8621-0-DPM5
-  rev B).
+  rev B). The model and the core take VMA JUST LOADED as 0 there, so it
+  does not delay a page fail ([`pl-core.md`](pl-core.md), decision 33;
+  [`unknowns.md`](unknowns.md)).
 
 ### PXCT
 

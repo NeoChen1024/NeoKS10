@@ -207,6 +207,11 @@ fails.
   runs from the seed `KS10_FUZZ_SEED` in each build with an empty control
   RAM. Its output gives the microcycles compared and the ends of the runs
   by kind.
+- `make cosim-diag` runs the DEC diagnostics that run alone (DSKAA to
+  DSKAH) on the Verilator model of the core against the model at each
+  microcycle (`tb_ks10 --diag`). The programs of `KS10_DIAG_COSIM` must
+  pass; those of `KS10_DIAG_COSIM_IO` must end at an I/O cycle until the
+  core has I/O.
 - `make formal MODULE=<name>` runs `tb/memprobe/<name>.sby` or
   `tb/ks10/<name>.sby`, for example `gen`, `regs` or `ks10_regs`. `make
   mutate MODULE=<file>` mutates `rtl/memprobe/<file>.sv` or

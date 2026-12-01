@@ -379,6 +379,21 @@ PENDING: it is neither a pass nor a failure.
   EXPECTED". This run on the ITS microcode has not run again since the
   model lost its cache (step R2a).
 
+### DEC diagnostics on the core in the PL
+
+`make cosim-diag` runs the programs that run alone, DSKAA to DSKAH, on
+the Verilator model of the core of [`pl-core.md`](pl-core.md). The model
+runs beside it, and the two are compared at each microcycle
+([`pl-core.md`](pl-core.md), "Verification"). The build has 3 clocks for
+each microcycle and the fill 0, as `tests/diag.rs` has.
+
+**[measured]** 2026-12-01, the core of step R2c: DSKAA to DSKAG pass
+(PASCNT 100), with 3 428 249 microcycles compared and no difference.
+DSKAH ends at its first I/O cycle as NOT RUN, because the core has no
+I/O cycles before step R2d.
+[`pl-core-results.md`](pl-core-results.md), "Step R2c", gives the count
+of each program.
+
 ### DEC diagnostics on the DEC microcode
 
 `emu/ks10-core-uop/tests/diag.rs` runs SMCPU.CMD on V117, V123 and V130, with

@@ -852,3 +852,244 @@ times, so they run more instructions, most of them in wait loops:
 
 Not done in this step: the registers of the time base in the register
 map (step R2f), a run on the board, the builds with 2 clocks.
+
+## Step R2c
+
+Step R2c builds the page table of decision 33, the nonexistent memory at
+`MEM_WORDS` and the master reset of decision 37 in the model and in the
+core. Two commits:
+
+- 755ecd3, the model. An entry of the page table has 14 bits (VALID,
+  WRITEABLE, USER, the page), with no CACHEABLE bit and no mark for an
+  entry that nothing wrote. Each entry is invalid at power on for each
+  fill, so the two stops for an entry that nothing wrote go away. DISP
+  03, 23, 43 and 63 take EU1, FE2, FL2 and FS2 as 0, and their stop goes
+  away. VMA JUST LOADED already did not delay a page fail.
+  `Machine::ctrl_master_reset` does the clears of `CTRL.MASTER_RESET`,
+  now with PAGE WRITE EN, and `console_reset` uses it.
+  `Machine::set_memory_words` sets the size of main memory. The C
+  interface gets `ks10_uop_ctrl_master_reset` and
+  `ks10_uop_set_memory_words`. `uop_page_table` of `spec/state.toml` has
+  14 bits ([`checkpoint.md`](checkpoint.md), decision 4).
+- 0272297, the core, the system and the checks. `ks10_mem` has the page
+  table in distributed RAM with a port for the PS, the page fail, PF DISP
+  and NXM at `MEM_WORDS`. `ks10_seq` loads the page fail and NXM at the
+  step (decision 27), and DISP group 10 input 3 gives 0. CTRL.MASTER_RESET
+  clears the list of decision 37. Version 4 of the register map has
+  `PAGE_TABLE`, `CTRL.MASTER_RESET`, `MEM_WORDS` of 64 Ki words and a
+  `GUEST` memory of 64 Ki words. The scope bits of paging, of a
+  nonexistent address, of PF DISP with paging and of a word above
+  `MEM_WORDS` go away, and so does `STATUS.NXM`; `STATUS.SCOPE` keeps an
+  I/O cycle (bit 0) and the doorbell (bit 1). The C interface gets
+  `ks10_uop_page_table` and `ks10_uop_set_page_table`. `tb_ks10` gets the
+  compare of the page table, random entries, the program cases and
+  `--diag` (`make cosim-diag`). `ks10-pl` runs the program cases after
+  master resets, and WRHSB is no longer a scope case.
+
+**The model** **[measured]** 2026-12-01, commit 755ecd3:
+
+- `make gen` writes `state.rs`, `state.md`, `capi.rs` and
+  `ks10_capi.h`. `make check`: pass, no SKIPPED. `make -j verify` with
+  the disk: pass, no SKIPPED. `make csl` with the disk: pass, no
+  SKIPPED.
+- These new tests fail on the parent commit and pass on 755ecd3:
+  `an_entry_that_nothing_wrote_page_fails` (both fills: a page fail at
+  7777, code 12), `the_page_fail_dispatch_inputs_are_0`,
+  `the_master_reset_clears_page_write_en` and
+  `a_page_table_value_has_14_bits` (`tests/resume.rs`). The tests of new
+  functions (`nxm_at_the_size_of_main_memory`,
+  `ctrl_master_reset_clears_its_list`,
+  `a_page_write_with_vma_sweep_writes_both_halves`) fail with a mutant
+  of their code.
+- Each count of `make diag-uop` is that of the parent commit, line for
+  line: ITS, V117, V123 and V130, with DSKAA to DSKAH, DSKEC, DSKDA and
+  DSMMB. No program is PENDING. The ITS boot of the model is also the
+  same: 520 597 343 instructions and 3 203 042 453 microcycles to `FREE
+  BLOCKS`, `IN OPERATION` after 15 886 585. Before the step, these runs
+  never stopped for an entry that nothing wrote, so they read only
+  written entries, and the power-on value cannot change them. After
+  decision 29, nothing reads CACHEABLE, and no word of the four control
+  RAMs has DISP 03, 23, 43 or 63 (decision 33).
+- `make cosim` with the core of step R1: pass. That core ends a run at
+  its scope (paging, a nonexistent address) before the new behaviour of
+  the model can show.
+
+**Speed** (`make mips MIPS_CPU=uop`, three runs each, x86-64 host,
+2026-12-01):
+
+| Tree | Instructions | Idle passes at once | Rate |
+|---|---|---|---|
+| Before the step (2cccd05) | 23 975 785 | 502 143 016 | 1.20 to 1.22 MIPS (19.58 to 20.02 s) |
+| 755ecd3 | 23 975 785 | 502 143 016 | 1.21 to 1.22 MIPS (19.64 to 19.81 s) |
+
+The two ranges overlap, so the change has no measurable effect on the
+speed of the model.
+
+**The core** **[measured]** 2026-12-01, commit 0272297:
+
+- `make gen` writes the files of the register map version 4 and of the
+  C interface. `make check`: pass, no SKIPPED. `make -j verify` with the
+  disk: pass, no SKIPPED, with the counts of the model above.
+- `make cosim` (`CYCLE_CLOCKS` 1 to 4, both fills): pass. The cases:
+  418 equal in each build and seed (1 to 3), with and without the load
+  of the control RAM: the 416 single-instruction cases and the 2 program
+  cases. Each run compares 325 487 microcycles with the fill 0 and
+  325 551 with the fill `a5a5a5a5a5`; 1074 and 1080 of them have the
+  long form, and 415 a tick. The directed cases: 28 of 28 in each build,
+  1400 microcycles. IORDI ends with scope bit 0 in each build.
+  `tb_ks10_gmem` with 64 Ki words: 3 seeds of 20 000 requests, pass.
+  The selftest of `tb_ks10_sys`: 307 checks in each build. `make
+  cosim-sys-quick`: pass.
+- Random microwords: 800 runs in each of the 8 builds and 2 sets, 12 800
+  runs, none differs. 44 888 164 microcycles agree, 10 936 680 of them
+  of the long form and 10 745 092 with a tick. In each build, seeds 1
+  to 800 with an empty control RAM compare 2 859 413 microcycles with
+  the fill 0 and 2 819 101 with the fill `a5a5a5a5a5`; seeds 801 to
+  1600 with the ITS microcode compare 2 861 367 and 2 682 160. In step
+  R2b the 16 builds compared 30 954 976 microcycles: the stops for an
+  entry that nothing wrote and the scope of paging ended many runs
+  early.
+- `make cosim-sys`: pass, 24 sessions, each equal, none NOT RUN: 836
+  cases in each full session (both passes over all cases and the
+  programs), 110 in each session of IORDI.
+- `make formal MODULE=ks10_regs`: prove PASS, cover PASS. The cover
+  reaches the master reset and a write of the page table. A new
+  property: `STATUS.SCOPE` is 0 from a start to the first step.
+
+The ends of the random runs, all 16 builds of `make cosim` together:
+
+| End of the run | Runs |
+|---|---|
+| The limit of 5000 microcycles | 8868 |
+| Scope bit 1, the doorbell | 924 |
+| Scope bit 0, I/O | 880 |
+| The model has I/O or device events | 624 |
+| Stop: a page fail in a word with SPEC/NICOND | 596 |
+| Stop: a virtual I/O cycle with PAGE EN | 552 |
+| Stop: an I/O read that no controller answers | 264 |
+| Stop: a WRU or vector cycle with no PI level in progress | 88 |
+| Stop: an I/O read of controller n other than the console and memory status registers | 4 |
+
+In step R2b, 5988 runs reached the limit. The ends of paging, of a
+nonexistent address and of an entry that nothing wrote are gone.
+
+**Paging in the random runs** **[measured]** 2026-12-01 (`tb_ks10
+--fuzz 1 --runs 800 --limit 5000 --seeds tests/ks10-fuzz-seeds.txt
+--coverage x`, 3 clocks, the fill 0, empty control RAM), in
+microcycles:
+
+| Event | Microcycles |
+|---|---|
+| A page write | 47 958 |
+| A page write of the left half only | 17 457 |
+| A page write of the right half only | 6 533 |
+| A page write with VMA SWEEP (both halves) | 23 968 |
+| A page fail with paging, code 12 (not valid) | 10 758 |
+| A page fail with paging, code 13 (USER differs) | 1 600 |
+| A page fail with paging, code 10 (write test) | 760 |
+| A page fail of NXM | 2 319 |
+| A page fail of INT OR ERR | 356 865 |
+| DBM 0 (PF DISP) with PAGING OK | 127 |
+| DISP 03, 23, 43 or 63 | 104 462 |
+
+**DEC diagnostics in co-simulation** **[measured]** 2026-12-01 (`make
+cosim-diag`: `tb_ks10 --diag`, 3 clocks, the fill 0, about 27 s). Each
+program starts with its PC set and CONTINUE and RUN, not with ST, so
+its instruction count differs a little from `tests/diag.rs`:
+
+| Program | Result | Instructions | Microcycles compared |
+|---|---|---|---|
+| DSKAA | Pass, PASCNT 100 | 109 129 | 628 575 |
+| DSKAB | Pass, PASCNT 100 | 121 481 | 694 303 |
+| DSKAC | Pass, PASCNT 100 | 81 289 | 457 855 |
+| DSKAD | Pass, PASCNT 100 | 96 905 | 526 751 |
+| DSKAE | Pass, PASCNT 100 | 65 801 | 376 543 |
+| DSKAF | Pass, PASCNT 100 | 85 449 | 492 383 |
+| DSKAG | Pass, PASCNT 100 | 34 761 | 251 839 |
+| DSKAH | NOT RUN at its first I/O cycle (upc 3553, microcycle 101 116) | 15 824 | 101 115 |
+
+DSKAH needs the I/O cycles of step R2d. With the fill `a5a5a5a5a5`,
+these programs halt early on the model too, because they read memory
+that they do not load as 0; so the target uses the fill 0 only.
+
+**The tests find the old forms** **[measured]** 2026-12-01
+(`tb_ks10 --directed`, 3 clocks, both fills). The core of step R2b
+cannot run in the new testbench: it has no `PAGE_TABLE` port and no
+master reset. Changed copies of the new core stand for the old forms.
+Each new directed case fails on at least one copy:
+
+| Directed case | Copy of the core | First difference |
+|---|---|---|
+| An entry that nothing wrote page-fails, in the word after the VMA load | The fill in the page table at power on | Page table entry 0 at the power-on compare (fill `a5a5a5a5a5` only) |
+| The same | VALID ignored | upc: model 7777, core 10 |
+| A page write with VMA SWEEP writes both halves | No sweep in the write enable | Page table entry 401: model 34005, core 0 |
+| The same | No paged address | upc: model 14, core 7777 |
+| Entries from the port of the PS: a paged read and a write test | The write of the port lost | Page table entry 1: model 34003, core 0 |
+| The same | The write test ignored | upc: model 7777, core 15 |
+| NXM at `MEM_WORDS`, and the word below it | `>` in place of `>=` | The core asks for the word 200000 |
+| The same | PF DISP without NXM ERR | The RAM file (an AC) |
+| The master reset clears PAGE WRITE EN with a page write pending | The reset keeps PAGE WRITE EN | Writes: model 0, core 4 |
+| The same | The reset keeps HALT LOOP | `CSL`: model 110, core 310 |
+| DISP 63 gives the page fail inputs 0 | An input that is not 0 | upc: model 100, core 101 |
+
+The case "DBM APR with paging" ended at scope bit 4 in step R2b. It now
+runs to its limit.
+
+**Mutants** **[measured]** 2026-12-01 (`make mutate`, `--match` on the
+new lines):
+
+| Module | Mutants | Killed | Surviving |
+|---|---|---|---|
+| `ks10_mem` | 30 | 30 (27 by the cases, 3 only by the directed cases or the random words) | 0 |
+| `ks10_apr` | 8 | 8 (3 by the cases, 5 only by the directed cases or the random words) | 0 |
+| `ks10_seq` | 2 | 2 (by the directed case of the master reset) | 0 |
+| `ks10_regs` | 20 | 17 by `tb_ks10_sys`, 2 more by the formal proof | 1 |
+| `ks10_gmem` | 9 | 5 | 4 |
+
+- `ks10_seq`: the 2 mutants survived until `tb_ks10` checked the settle
+  time after the master reset: `settled` must come after
+  `CYCLE_CLOCKS` − 1 clocks.
+- `ks10_cra`: no line with `master_reset` has an operator to mutate.
+  The directed case of the master reset and the routed design check
+  the reset of the microcode address (below).
+- `ks10_regs`: the formal proof fails with each of the 2 mutants (a
+  start that sets `scope_st` to ones, and `running || ce_q` at the load
+  of `scope_st`) at the new property. The survivor sets the power-on
+  value of the read register of `PAGE_TABLE`, which loads in each clock.
+- `ks10_gmem`: the 4 survivors set the power-on values of the address,
+  the counter, the write enable and the write data of port A. A request
+  loads each of them before its use.
+
+**Timing** **[measured]** 2026-12-01. Method: `make synth-ks10` with
+`KS10_SYNTH_CLOCKS` 3, Vivado 2025.2.1, `xc7z020clg400-1`, routed. The
+builds ran before the commit, so `BUILD` is 755ecd3c and does not
+identify them. The files of `rtl/ks10/` and `fpga/ks10/` did not change
+after the builds started, so the builds are of the RTL of commit
+0272297.
+
+| CYCLE_CLOCKS, fill | Setup slack | Hold slack | Worst path | LUTs (as memory) | Registers | Block RAM tiles |
+|---|---|---|---|---|---|---|
+| 3, 0 | +0.735 ns | +0.057 ns | `i_cra/cram_reg_0` to `i_seq/wq_reg`, one clock, 8.899 ns, 4 levels | 6170 (1956) | 1676 | 82.5 |
+| 3, a5a5a5a5a5 | +0.419 ns | +0.034 ns | `regs/ra` to `regs/rmux`, one clock | 6093 (1956) | 1677 | 82.5 |
+
+- Step R2b: +0.513 ns and +0.383 ns, 5749 and 5599 LUTs (1636 as
+  memory), 1625 and 1626 registers, 28.5 block RAM tiles.
+- The page table is 80 RAM64M cells: 320 LUTs as memory in `ks10_mem`.
+  The guest memory of 64 Ki words takes 72 RAMB36 (16 in step R2b).
+- With the fill 0, the paths into the registers of the step have one
+  clock: `nxm` +1.234 ns and `page_fail` +1.809 ns from the control
+  RAM, and +2.874 ns from the page table into `i_seq` (+2.578 ns with
+  the fill `a5a5a5a5a5`).
+- Each of the 12 flip-flops of the microcode address is an FDRE with
+  the master reset at R and the next address at D (a Tcl query of the
+  routed design, both fills): the master reset adds no multiplexer to
+  the address path (decision 37). The path from
+  the register block to R has +3.190 ns (+2.516 ns with the fill
+  `a5a5a5a5a5`).
+- `paths_ps.rpt`: +1.500 ns and +1.756 ns.
+- `exceptions.rpt` has only the sets of decision 13 (STATE 2546 and
+  2547 cells). The registers `page_fail` and `nxm` are outside STATE,
+  so each path into them has one clock.
+
+Not done in this step: the sessions of `ks10-pl` on the board, the
+paging cases on V117 with `--load-cram`, the builds with 2 clocks.

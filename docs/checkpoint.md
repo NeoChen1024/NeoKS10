@@ -36,7 +36,10 @@ no boot and no work before the point.
    and the copy of the 1 ms flag (DPMC E3). They are the state of that
    implementation in `spec/state.toml`. `ks10-core-soft` gives 0 for
    them and ignores them on a load. A model that loads a checkpoint of
-   `ks10-core-soft` clears its page table, as before. Reasons:
+   `ks10-core-soft` clears its page table, as before. Since step R2c,
+   each entry of `uop_page_table` has 14 bits: bit 13 VALID, 12
+   WRITEABLE, 11 USER, 10–0 the page, as the port `PAGE_TABLE` of the
+   core ([`pl-core.md`](pl-core.md), decision 33). Reasons:
    - In device time each microcycle adds to the time
      ([`time.md`](time.md)). Without the page table, the refills after a
      load take microcycles, and the ticks come at other instructions.
@@ -96,7 +99,7 @@ repeat the run that saved it (decision 4).
 
 | Part | Contents |
 |---|---|
-| Header | The format version (3 since step R2b), the SHA-256 of `spec/state.toml`, the processor that made it, the state hash. Later: the recipe |
+| Header | The format version (3 since step R2b), the SHA-256 of `spec/state.toml`, the processor that made it, the state hash. Later: the recipe. A change of `spec/state.toml` changes the SHA-256, not the format version: the 14-bit entries of step R2c thus make a checkpoint of an earlier list fail to load, and its recipe makes it again |
 | Processor | The accumulators of each block, PC, the flags, the paging registers, the PI and APR state, the timers, the one-proceed state. The time: the instruction count, `time_ns` and the MSEC counter with their remainders, the increment of `ucycle_ns`, the tick that is due, and the rate of `ks10-core-soft` ([`time.md`](time.md), "Records and checkpoints"). From the model also its page table and the copy of the 1 ms flag |
 | Memory | Each word as 36 bits of data. A word whose check bits are not those of its data also has its correction code ([`memory-word.md`](memory-word.md)) |
 | Devices | The state of each device model and of the console, and the list of events that are due |
@@ -171,7 +174,9 @@ These are requirements for the register block of each core:
    with that count. This uses the stop of the watch registers
    ([`memory-word.md`](memory-word.md)).
 4. A command that clears the cache, the page table and the cache
-   directory.
+   directory. The first core has no cache of the KS10, and its page
+   table has the port `PAGE_TABLE` (step R2c): the PS writes the 512
+   entries.
 5. For a record on the board: each input from the PS gets the device
    time of the stop ([`pl-core.md`](pl-core.md), decision 7, and
    "Determinism").
@@ -179,7 +184,7 @@ These are requirements for the register block of each core:
    their remainders and the increments ([`pl-core.md`](pl-core.md),
    decision 36). A run from a checkpoint of the model repeats the saving
    run only if the core also takes the page table and the copy of the
-   1 ms flag (decision 4).
+   1 ms flag (decision 4). The page table has its port since step R2c.
 
 With items 2 and 5, a run on the board has a record. A software model can
 then repeat the run to any point.
@@ -207,9 +212,9 @@ that segment with a record at each instruction gives the instruction.
 2. **The distance between checkpoints** of a long run, and the two item
    lengths.
 3. **The copy of the 1 ms flag in the PL.** The core counts the device
-   time of the model at each microcycle (step R2b), but its register map
-   has no port for the copy of the 1 ms flag (item 6 of "What a core in
-   the PL must have").
+   time of the model at each microcycle (step R2b), and the PS can load
+   its page table (step R2c). Its register map has no port for the copy
+   of the 1 ms flag (item 6 of "What a core in the PL must have").
 4. **The same builds of ITS.** A recipe gives the same checkpoint on a
    second computer only if the build of the images can be repeated. The
    date that the build types into ITS must then be a fixed value.
