@@ -385,12 +385,25 @@ PENDING: it is neither a pass nor a failure.
 the Verilator model of the core of [`pl-core.md`](pl-core.md). The model
 runs beside it, and the two are compared at each microcycle
 ([`pl-core.md`](pl-core.md), "Verification"). The build has 3 clocks for
-each microcycle and the fill 0, as `tests/diag.rs` has.
+each microcycle and the fill 0, as `tests/diag.rs` has. The programs run
+on the ITS microcode of the build. They run again on the DEC microcodes
+V117, V123 and V130 of "DEC diagnostics on the DEC microcode" (the
+variable `KS10_DIAG_COSIM_UCODES`). The testbench loads each through the
+port of the PS into a build with an empty control RAM, and the model
+gets the same words (`tb_ks10 --load-cram`).
 
-**[measured]** 2026-12-01, the core of step R2c: DSKAA to DSKAG pass
-(PASCNT 100), with 3 428 249 microcycles compared and no difference.
-DSKAH ends at its first I/O cycle as NOT RUN, because the core has no
-I/O cycles before step R2d.
+**[measured]** 2026-12-01, the core of step R2c:
+
+| Microcode | DSKAA to DSKAG | Microcycles compared | DSKAH |
+|---|---|---|---|
+| ITS | Pass (PASCNT 100) | 3 428 249 | NOT RUN at upc 3553, microcycle 101 116 |
+| V117 | Pass (PASCNT 100) | 3 425 626 | NOT RUN at upc 3652, microcycle 101 100 |
+| V123 | Pass (PASCNT 100) | 3 425 626 | NOT RUN at upc 3667, microcycle 101 100 |
+| V130 | Pass (PASCNT 100) | 3 425 626 | NOT RUN at upc 3666, microcycle 101 100 |
+
+No microcycle differs. DSKAH ends at its first I/O cycle as NOT RUN,
+because the core has no I/O cycles before step R2d. These programs write
+no page table entry, so they do not test paging.
 [`pl-core-results.md`](pl-core-results.md), "Step R2c", gives the count
 of each program.
 

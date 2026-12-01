@@ -209,9 +209,10 @@ fails.
   by kind.
 - `make cosim-diag` runs the DEC diagnostics that run alone (DSKAA to
   DSKAH) on the Verilator model of the core against the model at each
-  microcycle (`tb_ks10 --diag`). The programs of `KS10_DIAG_COSIM` must
-  pass; those of `KS10_DIAG_COSIM_IO` must end at an I/O cycle until the
-  core has I/O.
+  microcycle (`tb_ks10 --diag`), on the ITS microcode and on each DEC
+  microcode of `KS10_DIAG_COSIM_UCODES` (loaded with `--load-cram`). The
+  programs of `KS10_DIAG_COSIM` must pass; those of `KS10_DIAG_COSIM_IO`
+  must end at an I/O cycle until the core has I/O.
 - `make formal MODULE=<name>` runs `tb/memprobe/<name>.sby` or
   `tb/ks10/<name>.sby`, for example `gen`, `regs` or `ks10_regs`. `make
   mutate MODULE=<file>` mutates `rtl/memprobe/<file>.sv` or

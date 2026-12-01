@@ -1143,5 +1143,56 @@ The rows on the head of the step, a108be5:
   `exceptions.rpt` has the same sets of decision 13 (STATE 2546 and
   2547 cells).
 
+**DEC diagnostics on the DEC microcodes in co-simulation**
+**[measured]** 2026-12-01. `make cosim-diag` also runs the programs on
+the DEC microcodes V117, V123 and V130, in the build with an empty
+control RAM (3 clocks, the fill 0). `tb_ks10 --diag IMAGE --load-cram
+CRAM` writes the control RAM of the core through the port of the PS,
+and the model gets the same words (`ks10_uop_new_cram`). The files are
+those of `make diag-uop`: KS10.RAM of the diagnostic tape (V117), KS10.RAM
+of the microcode tape BB-M917A-BK (V123), and the listing of V130 in
+KS10FPGA. `examples/cram_mem.rs` writes the control RAM files.
+
+The start is the same as on the ITS microcode: the PC in 2901 register
+1, then CONTINUE and RUN from the halt loop at 0005. V117 and V130 have
+`HALTLP` at 0005 and `A/PC=1` **[microcode]** (KS10.MCR of the
+diagnostic tape and of KS10FPGA, the tag `HALTLP` and the field `A/`).
+The tape of V123 has no listing. Word 0005 is the same in the control
+RAM files of ITS, V117, V123 and V130 **[measured]**.
+
+| Program | Microcode | Result | Instructions | Microcycles compared | Run time |
+|---|---|---|---|---|---|
+| DSKAA | V117, V123, V130 | Pass, PASCNT 100 | 109 129 | 628 474 | 4.3 s |
+| DSKAB | V117, V123, V130 | Pass, PASCNT 100 | 121 481 | 694 194 | 4.8 to 4.9 s |
+| DSKAC | V117, V123, V130 | Pass, PASCNT 100 | 81 289 | 457 782 | 3.2 s |
+| DSKAD | V117, V123, V130 | Pass, PASCNT 100 | 96 905 | 524 462 | 3.6 s |
+| DSKAE | V117, V123 | Pass, PASCNT 100 | 64 457 | 374 946 | 2.6 s |
+| DSKAE | V130 | Pass, PASCNT 100 | 65 801 | 374 946 | 2.6 s |
+| DSKAF | V117, V123, V130 | Pass, PASCNT 100 | 85 449 | 492 306 | 3.4 s |
+| DSKAG | V117, V123, V130 | Pass, PASCNT 100 | 34 761 | 253 462 | 1.7 s |
+| DSKAH | V117 | NOT RUN at its first I/O cycle (upc 3652, microcycle 101 100) | 15 816 | 101 099 | 0.7 s |
+| DSKAH | V123 | NOT RUN at its first I/O cycle (upc 3667, microcycle 101 100) | 15 816 | 101 099 | 0.7 s |
+| DSKAH | V130 | NOT RUN at its first I/O cycle (upc 3666, microcycle 101 100) | 15 824 | 101 099 | 0.7 s |
+
+- The run time is the host time of one run of `tb_ks10`, with the
+  power-up and the load of the control RAM, on an x86-64 host. The
+  target `cosim-diag` takes about 100 s with the build of the testbench.
+- The 21 passes compare 10 276 878 microcycles with no difference. The
+  core and the model differ in no microcycle, so the step needs no fix.
+- The instructions are the count of the model. On DSKAE, V130 counts
+  1344 more than V117 and V123 in the same microcycles. The cause is
+  not examined.
+- These programs do not use paging: no microcycle of the 24 runs, and
+  none of the runs on the ITS microcode, writes the page table. Each
+  run has page fail words (upc 7777): 10 to 27 in a run that passes,
+  5 in DSKAH.
+  Their count is that of the 1 ms ticks in the run time of the guest
+  (628 474 microcycles at 40 ns is 25 ms in DSKAA, which has 25)
+  **[estimate]**. So the paging cases on a DEC microcode stay open.
+- The rows of the change (the testbench and the `Makefile` only): `make
+  check`: pass, no SKIPPED. `make cosim-diag`: pass, the table above and
+  the table of the ITS microcode, line for line. `make cosim`: pass,
+  with the numbers of a108be5.
+
 Not done in this step: the sessions of `ks10-pl` on the board, the
 paging cases on V117 with `--load-cram`, the builds with 2 clocks.

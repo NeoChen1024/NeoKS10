@@ -13,8 +13,9 @@ microsequencer, the time base, paging, nonexistent memory and the master
 reset, without I/O. The PS can load its control RAM and the page table.
 The core agrees with the model at each microcycle in the
 single-instruction programs, also after a load of the control RAM, in
-two paging programs, in the DEC diagnostics DSKAA to DSKAG, and with
-random microwords. The system of step R1c puts the core behind the
+two paging programs, in the DEC diagnostics DSKAA to DSKAG on the ITS
+microcode and on the DEC microcodes V117, V123 and V130, and with random
+microwords. The system of step R1c puts the core behind the
 register block of the PS, with a guest memory in block RAM (64 Ki words
 since step R2c). Its Verilator model and the bitstream of step R1c on the
 board pass the check program `ks10-pl`. Step R2a removes the cache of
@@ -40,7 +41,7 @@ the other steps. The section "Plan" gives their order. Decisions 30 to 40
 | R1c | The R1 core on the board: the register block (version 2), a guest memory in block RAM, the signature and the trace, the program `ks10-pl` (decisions 20 to 27). Done ([`pl-core-results.md`](pl-core-results.md), "Step R1c") | The Verilator model of the system with `ks10-pl`, a formal proof of the register block, mutants, the timing report; then the same sessions on the board |
 | R2a | The changes of decision 28 inside the scope of R1: no cache of the KS10 in the model (decision 29), decisions 30, 31, 32, 38 and 40, and DIAG ADR of decision 37. Done ([`pl-core-results.md`](pl-core-results.md), "Step R2a") | `make verify`; `make cosim` with TRAP EN and 1 MSEC EN in part of the random runs, and without the bias of the random words away from D sources; directed cases; mutants; `make mips MIPS_CPU=uop` before and after; the counts of "Workload" and `make mem-trace` again |
 | R2b | The time base of decision 36 in the model, `ks10-machine`, `neoks10`, `ks10-csl` and the core. Done ([`pl-core-results.md`](pl-core-results.md), "Step R2b") | `make verify`, with the counts of `make diag-soft` and the CTY output of the soft ITS boot unchanged; DSKDA with all switches 0 at 250 ns fails before and passes after; DSKEC at 40 ns on V117, V123 and V130; `make its-checkpoint`; random `ucycle_ns` and directed ticks in the co-simulation |
-| R2c | Paging and memory control: the page table of decision 33, the page fail, NXM against `MEM_WORDS`, `PAGE_TABLE`, the master reset of decision 37, a guest memory of 64 Ki words. Done in co-simulation ([`pl-core-results.md`](pl-core-results.md), "Step R2c"). The sessions on the board and the paging cases on V117 are open ("Open items") | Paging cases on ITS and on V117 (`--load-cram`); directed words; random words with paging; DSKAA to DSKAH in co-simulation; the paging cases of `ks10-pl` on the board |
+| R2c | Paging and memory control: the page table of decision 33, the page fail, NXM against `MEM_WORDS`, `PAGE_TABLE`, the master reset of decision 37, a guest memory of 64 Ki words. Done in co-simulation ([`pl-core-results.md`](pl-core-results.md), "Step R2c"): DSKAA to DSKAG pass on ITS, and on V117, V123 and V130 through `--load-cram`. The sessions on the board and the paging cases on V117 are open ("Open items") | Paging cases on ITS and on V117 (`--load-cram`); directed words; random words with paging; DSKAA to DSKAH in co-simulation; the paging cases of `ks10-pl` on the board |
 | R2d | The I/O cycles of decision 34 and the I/O mailbox; the memory status register on the PS (decision 39) | The I/O instructions on adapter registers, the console register, the memory status register and an address with no device; WRU and vector cycles; `make its-boot`; `make its-build` once; I/O sessions on the board |
 | R2e | The deadline, `BUS_REQ`, INT 10, the doorbell, `CTY_WATCH`; a lockstep mode of `ks10-pl`; `make cosim-long` | In co-simulation: SMCPU on ITS and on the DEC microcode, DSKDA, the ITS boot to IN OPERATION; lockstep diagnostic sessions on the board |
 | R2f | The registers of steps R2b to R2e in a new version of the register map, the formal proof of `ks10_regs`, mutants of the new modules, `make synth` with 3 clocks (2 clocks for the record) | Timing report; the sessions on the board |
@@ -1293,8 +1294,10 @@ Results for the design **[estimate]**:
 - **DEC diagnostics.** `make cosim-diag` runs DSKAA to DSKAG at each
   microcycle against the model (`tb_ks10 --diag IMAGE`, the images of
   `examples/diag_image.rs`), with 3 clocks and the fill 0. They read
-  memory that they do not load as 0, as in `tests/diag.rs`. DSKAH must
-  end at its first I/O cycle as NOT RUN until step R2d.
+  memory that they do not load as 0, as in `tests/diag.rs`. They run on
+  the ITS microcode, and on the DEC microcodes V117, V123 and V130
+  through the port of the PS (`--load-cram`). DSKAH must end at its
+  first I/O cycle as NOT RUN until step R2d.
 - **The time base.** After each microcycle, the testbench compares
   `TIME`, the MSEC counter, their remainders and the tick with the
   microcycle record of the model. The single-instruction cases set the
@@ -1486,8 +1489,12 @@ same sessions against the files `sys-c3_fa5a5a5a5a5-*.txt`.
   procedure), with the bitstreams of a commit of step R2c. They have
   not run.
 - The paging cases on the DEC microcode V117 with `--load-cram` of the
-  Plan row R2c. They are not built: the program cases of `tb_ks10` and
-  `ks10-pl` start at the `HALTLP` of the ITS microcode.
+  Plan row R2c. They are not built: the paging program of `tb_ks10` and
+  `ks10-pl` uses ITS paging (LDBR and the page map of ITS). V117 has
+  `HALTLP` at 0005 and the PC in 2901 register 1, as the ITS microcode
+  ([`pl-core-results.md`](pl-core-results.md), "Step R2c"). DSKAA to
+  DSKAG run on V117 in co-simulation, but they write no page table
+  entry.
 - DSKAH in co-simulation needs the I/O cycles of step R2d. Step R2d
   moves it from `KS10_DIAG_COSIM_IO` to `KS10_DIAG_COSIM` of the
   `Makefile`.

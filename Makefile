@@ -627,25 +627,44 @@ diag-uop: $(DIAG_STAMP) $(UCODE_V123_STAMP) $(TOPS10_TAPE)
 # emu/ks10-core-uop/tests/diag.rs: the programs read memory that they do
 # not load as 0. KS10_DIAG_COSIM must pass; KS10_DIAG_COSIM_IO must end
 # at an I/O cycle as NOT RUN (the I/O cycles are step R2d), and fails the
-# target if it passes or ends in another way.
+# target if it passes or ends in another way. The programs run on the ITS
+# microcode of the build, and on each DEC microcode of
+# KS10_DIAG_COSIM_UCODES in the build with an empty control RAM: the
+# testbench loads it through the port of the PS (--load-cram), and the
+# model gets the same words. The files are those of `make diag-uop`;
+# examples/cram_mem.rs writes their control RAM files.
 KS10_DIAG_COSIM ?= DSKAA DSKAB DSKAC DSKAD DSKAE DSKAF DSKAG
 KS10_DIAG_COSIM_IO ?= DSKAH
+KS10_DIAG_COSIM_UCODES ?= V117 V123 V130
+KS10_DIAG_UCODE_V117 = $(DIAG_DIR)/files/diagnostics..ks10.ram
+KS10_DIAG_UCODE_V123 = $(UCODE_V123_DIR)/files/ks10.ram
+KS10_DIAG_UCODE_V130 = $(UCODE_V130)
 KS10_DIAG_COSIM_TB = $(BUILD_DIR)/tb/ks10/tb_ks10_c3_f0000000000
-cosim-diag: $(DIAG_STAMP) $(KS10_DIAG_COSIM_TB) $(KS10_CASES)
-	mkdir -p $(BUILD_DIR)/tb/ks10/diag
+KS10_DIAG_COSIM_TB_LOAD = $(BUILD_DIR)/tb/ks10/tb_ks10_load_c3_f0000000000
+KS10_DIAG_COSIM_DIR = $(BUILD_DIR)/tb/ks10/diag
+cosim-diag: $(DIAG_STAMP) $(UCODE_V123_STAMP) $(KS10_DIAG_COSIM_TB) $(KS10_DIAG_COSIM_TB_LOAD) $(KS10_CASES)
+	mkdir -p $(KS10_DIAG_COSIM_DIR)
 	for d in $(KS10_DIAG_COSIM) $(KS10_DIAG_COSIM_IO); do \
 	    (cd emu && $(CARGO) run -q --locked --release -p ks10-core-uop --example diag_image -- \
-	        $(DIAG_DIR)/files $$d) > $(BUILD_DIR)/tb/ks10/diag/$$d.txt || exit 1; \
+	        $(DIAG_DIR)/files $$d) > $(KS10_DIAG_COSIM_DIR)/$$d.txt || exit 1; \
 	done
-	for d in $(KS10_DIAG_COSIM); do \
-	    $(NICE) $(KS10_DIAG_COSIM_TB) --diag $(BUILD_DIR)/tb/ks10/diag/$$d.txt --cases $(KS10_CASES) || exit 1; \
-	done
-	for d in $(KS10_DIAG_COSIM_IO); do \
-	    if $(NICE) $(KS10_DIAG_COSIM_TB) --diag $(BUILD_DIR)/tb/ks10/diag/$$d.txt --cases $(KS10_CASES) \
-	        > $(BUILD_DIR)/tb/ks10/diag/$$d.log; then \
-	        echo "cosim-diag: $$d passes; move it to KS10_DIAG_COSIM" >&2; exit 1; fi; \
-	    cat $(BUILD_DIR)/tb/ks10/diag/$$d.log; \
-	    grep -q "NOT RUN.*the model has I/O" $(BUILD_DIR)/tb/ks10/diag/$$d.log || exit 1; \
+	$(foreach v,$(KS10_DIAG_COSIM_UCODES), \
+	    test -f "$(KS10_DIAG_UCODE_$(v))" || { echo "cosim-diag: $(v): no file $(KS10_DIAG_UCODE_$(v))" >&2; exit 2; }; \
+	    (cd emu && $(CARGO) run -q --locked --release -p ks10-core-uop --example cram_mem -- \
+	        "$(KS10_DIAG_UCODE_$(v))") > $(KS10_DIAG_COSIM_DIR)/$(v).mem || exit 1;)
+	for u in its $(KS10_DIAG_COSIM_UCODES); do \
+	    if [ $$u = its ]; then t="$(KS10_DIAG_COSIM_TB)"; l=""; \
+	    else t="$(KS10_DIAG_COSIM_TB_LOAD)"; l="--load-cram $(KS10_DIAG_COSIM_DIR)/$$u.mem"; fi; \
+	    for d in $(KS10_DIAG_COSIM); do \
+	        $(NICE) $$t --diag $(KS10_DIAG_COSIM_DIR)/$$d.txt --cases $(KS10_CASES) $$l || exit 1; \
+	    done; \
+	    for d in $(KS10_DIAG_COSIM_IO); do \
+	        if $(NICE) $$t --diag $(KS10_DIAG_COSIM_DIR)/$$d.txt --cases $(KS10_CASES) $$l \
+	            > $(KS10_DIAG_COSIM_DIR)/$$u-$$d.log; then \
+	            echo "cosim-diag: $$d passes on $$u; move it to KS10_DIAG_COSIM" >&2; exit 1; fi; \
+	        cat $(KS10_DIAG_COSIM_DIR)/$$u-$$d.log; \
+	        grep -q "NOT RUN.*the model has I/O" $(KS10_DIAG_COSIM_DIR)/$$u-$$d.log || exit 1; \
+	    done; \
 	done
 
 # The DEC 8080 console program for the model of the CSL board

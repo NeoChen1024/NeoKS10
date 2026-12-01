@@ -70,7 +70,7 @@
 //        tb_ks10 --directed [--limit N] [--coverage X]
 //        tb_ks10 --wall [--seed N]
 //        tb_ks10 --long-words CRAM
-//        tb_ks10 --diag IMAGE --cases FILE [--limit N]
+//        tb_ks10 --diag IMAGE --cases FILE [--limit N] [--load-cram CRAM]
 //   --quick         only the power-up and every eighth case
 //   --case          only the cases whose name contains TEXT
 //   --coverage      print the values of the dispatch, skip, special, RAM
@@ -86,7 +86,8 @@
 //                   for bit 0 (I/O), the model must have the same event in
 //                   that microcycle
 //   --load-cram     load the control RAM file CRAM (the form of
-//                   rtl/gen/ks10_cram.mem) through the port before each run
+//                   rtl/gen/ks10_cram.mem) through the port before each run;
+//                   with --diag, for example a DEC microcode
 //   --fuzz          random microwords: runs SEED to SEED + N - 1 (--runs,
 //                   default 100), each at most --limit microcycles (default
 //                   20000); --seeds adds the seeds of a file (one decimal
@@ -105,7 +106,9 @@
 //   --diag          a DEC diagnostic that runs alone, from the image IMAGE
 //                   of emu/ks10-core-uop/examples/diag_image.rs (`Run::diag`;
 //                   FILE gives HALTLP and the 2901 register A/PC), at most
-//                   --limit microcycles (default 50 000 000)
+//                   --limit microcycles (default 50 000 000); with
+//                   --load-cram, on that microcode: its HALTLP and the
+//                   register of the PC must be those of FILE
 // In each run, each microcycle must take CYCLE_CLOCKS clocks without the
 // memory clocks, or 2 * CYCLE_CLOCKS for a word of the long form.
 // Exit status 0 if each run is equal at each microcycle (with
@@ -518,6 +521,7 @@ struct Run {
     uint64_t last_upc = 0;  // the address of the word of the last microcycle
     uint64_t fe_before = 0;  // FE before the last microcycle
     uint64_t compared = 0;  // microcycles compared
+    uint64_t page_writes = 0, page_fails = 0;  // microcycles compared with a page write, at upc 7777
     uint64_t reads = 0, writes = 0, waits = 0;  // memory requests and their wait clocks
     std::string reason;
     std::string kind;  // the kind of the end, for the counts of --fuzz
@@ -934,6 +938,8 @@ struct Run {
         }
         if (!compare(u)) return End::Differ;
         compared++;
+        if (u.writes & 4) page_writes++;
+        if ((last_upc & 07777) == 07777) page_fails++;
         now = Time{u.time_ns, u.time_rem, u.msec, u.msec_rem};
         if (u.tick) ticks++;
         if (long_word) g_long++;
@@ -2031,7 +2037,8 @@ int fuzz_main(const std::vector<uint64_t>& seeds, uint64_t limit, uint64_t min_c
 
 // --diag: a DEC diagnostic from the image of examples/diag_image.rs, on
 // both sides at each microcycle (`Run::diag`).
-int diag_main(const char* path, const char* cases_path, uint32_t max_wait, uint64_t limit) {
+int diag_main(const char* path, const char* cases_path, const char* load_path, uint32_t max_wait,
+              uint64_t limit) {
     std::ifstream in(path);
     if (!in) {
         std::fprintf(stderr, "FATAL: cannot read %s\n", path);
@@ -2059,13 +2066,17 @@ int diag_main(const char* path, const char* cases_path, uint32_t max_wait, uint6
     CaseFile cf = read_cases(cases_path);
     Coverage cov;
     Rng rng(1);
-    Run r(cf, rng, max_wait, name, cov);
+    Cram loaded;
+    if (load_path) loaded = read_cram(load_path);
+    Run r(cf, rng, max_wait, name, cov, load_path ? &loaded : nullptr);
     End e = r.diag(words, start, 030047, iterations, limit);
     const char* what = e == End::Pass ? "pass" : e == End::Differ || e == End::Limit ? "FAIL" : "NOT RUN";
-    std::printf("tb_ks10 diag %s fill %" PRIo64 " CYCLE_CLOCKS %d: %s; PASCNT %" PRIo64
-                " of %" PRIo64 ", %" PRIu64 " instructions, %" PRIu64 " microcycles compared%s%s\n",
-                name.c_str(), FILL, KS10_CYCLE_CLOCKS, what, r.mem[030047], iterations,
-                r.diag_instructions, r.compared, e == End::Pass ? "" : ": ", e == End::Pass ? "" : r.reason.c_str());
+    std::printf("tb_ks10 diag %s fill %" PRIo64 " CYCLE_CLOCKS %d%s%s: %s; PASCNT %" PRIo64
+                " of %" PRIo64 ", %" PRIu64 " instructions, %" PRIu64 " microcycles compared (%" PRIu64
+                " page writes, %" PRIu64 " page fail words)%s%s\n",
+                name.c_str(), FILL, KS10_CYCLE_CLOCKS, load_path ? ", control RAM " : "",
+                load_path ? load_path : "", what, r.mem[030047], iterations, r.diag_instructions, r.compared,
+                r.page_writes, r.page_fails, e == End::Pass ? "" : ": ", e == End::Pass ? "" : r.reason.c_str());
     return e == End::Pass ? 0 : 1;
 }
 
@@ -2172,7 +2183,7 @@ int main(int argc, char** argv) {
                                  "       tb_ks10 --directed [--limit N] [--coverage X]\n"
                                  "       tb_ks10 --wall [--seed N]\n"
                                  "       tb_ks10 --long-words CRAM\n"
-                                 "       tb_ks10 --diag IMAGE --cases FILE [--limit N]\n");
+                                 "       tb_ks10 --diag IMAGE --cases FILE [--limit N] [--load-cram CRAM]\n");
             return 2;
         }
     }
@@ -2194,7 +2205,7 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "tb_ks10: --diag needs --cases\n");
             return 2;
         }
-        return diag_main(diag_path, cases_path, max_wait, limit == 20000 ? 50000000 : limit);
+        return diag_main(diag_path, cases_path, load_path, max_wait, limit == 20000 ? 50000000 : limit);
     }
     if (directed) return directed_main(limit == 20000 ? 50 : limit, max_wait, coverage != nullptr);
     if (wall) return wall_main(seed, max_wait);
