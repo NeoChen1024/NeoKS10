@@ -282,7 +282,7 @@ cosim: $(TB_CORE) $(TB_HIST4) $(TB_HIST1) $(TB_KS10) $(TB_KS10_LOAD) $(KS10_CASE
 	for s in $(KS10_SEEDS); do for t in $(TB_KS10_LOAD); do \
 	    $(NICE) $$t --cases $(KS10_CASES) --seed $$s --load-cram rtl/gen/ks10_cram.mem \
 	        > $(BUILD_DIR)/tb/ks10/run.log; rc=$$?; \
-	    tail -n 1 $(BUILD_DIR)/tb/ks10/run.log; test $$rc -eq 0 || { tail -n 40 $(BUILD_DIR)/tb/ks10/run.log; exit 1; }; \
+	    tail -n 2 $(BUILD_DIR)/tb/ks10/run.log; test $$rc -eq 0 || { tail -n 40 $(BUILD_DIR)/tb/ks10/run.log; exit 1; }; \
 	done; done
 	for t in $(TB_KS10_LOAD); do \
 	    $(NICE) $$t --directed || exit 1; \
