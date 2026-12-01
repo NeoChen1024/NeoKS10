@@ -53,6 +53,8 @@ const _: UopSetFlags = ks10_uop_set_flags;
 const _: UopSetUcycleNs = ks10_uop_set_ucycle_ns;
 const _: UopSetTime = ks10_uop_set_time;
 const _: UopSetConsole = ks10_uop_set_console;
+const _: UopCtrlMasterReset = ks10_uop_ctrl_master_reset;
+const _: UopSetMemoryWords = ks10_uop_set_memory_words;
 
 impl From<&UCycle> for Ks10Ucycle {
     /// The record of the C interface: each field of the record of the model.
@@ -536,6 +538,43 @@ pub unsafe extern "C" fn ks10_uop_set_console(m: *mut Ks10Uop, bits: u64) -> c_i
     }
 }
 
+/// `ks10_uop_ctrl_master_reset` (spec/capi.toml).
+///
+/// # Safety
+/// Each pointer is NULL or valid: `m` from `ks10_uop_new` and not freed,
+/// and not used by another thread at the same time.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ks10_uop_ctrl_master_reset(m: *mut Ks10Uop) -> c_int {
+    // SAFETY: the contract of this function.
+    unsafe {
+        with_mut(m, |u| {
+            u.s.machine_mut().ctrl_master_reset();
+            u.s.clear_stop();
+            KS10_OK
+        })
+    }
+}
+
+/// `ks10_uop_set_memory_words` (spec/capi.toml).
+///
+/// # Safety
+/// Each pointer is NULL or valid: `m` from `ks10_uop_new` and not freed,
+/// and not used by another thread at the same time.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ks10_uop_set_memory_words(m: *mut Ks10Uop, words: u32) -> c_int {
+    // SAFETY: the contract of this function.
+    unsafe {
+        with_mut(m, |u| {
+            let words = words as usize;
+            if words == 0 || words > u.s.machine().memory.len() {
+                return KS10_BAD_ARG;
+            }
+            u.s.machine_mut().set_memory_words(words);
+            KS10_OK
+        })
+    }
+}
+
 /// `ks10_uop_stop_text` (spec/capi.toml).
 ///
 /// # Safety
@@ -1001,6 +1040,68 @@ mod tests {
                 ks10_uop_free(b);
             }
         }
+    }
+
+    // CTRL.MASTER_RESET through the C interface (docs/pl-core.md,
+    // decision 37): with the deposit of all ones in word 0 and the
+    // microcycles to the halt loop, the model reaches the halt loop at the
+    // same microcycle and address as ks10_uop_master_reset. A pending page
+    // write of a word before the reset does not take place.
+    #[test]
+    fn ctrl_master_reset_and_the_halt_loop_equal_master_reset() {
+        let halted = |u: &Ks10Ucycle| u.csl & 1 << 7 != 0;
+        let null = std::ptr::null_mut();
+        assert_eq!(unsafe { ks10_uop_ctrl_master_reset(null) }, KS10_NULL);
+        let a = ks10_uop_new(0);
+        let b = ks10_uop_new(0);
+        for m in [a, b] {
+            step_until(m, 100_000, halted);
+            assert_eq!(unsafe { ks10_uop_set_console(m, 0o67) }, KS10_OK);
+            // SAFETY: from ks10_uop_new, not freed, one thread.
+            unsafe { (*m).s.machine_mut().page_write_en = true };
+        }
+        assert_eq!(unsafe { ks10_uop_master_reset(a) }, KS10_OK);
+        assert_eq!(unsafe { ks10_uop_ctrl_master_reset(b) }, KS10_OK);
+        // SAFETY: from ks10_uop_new, not freed, one thread.
+        let mb = unsafe { &(*b).s };
+        assert_eq!(mb.machine().upc, 0);
+        assert!(!mb.machine().csl.run);
+        assert!(!mb.machine().page_write_en);
+        assert_eq!(unsafe { ks10_uop_deposit(b, 0, (1 << 36) - 1) }, KS10_OK);
+        let u = step_until(b, 100_000, |u| halted(u) || u.writes & 4 != 0);
+        assert!(halted(&u), "no page write before the halt loop");
+        // SAFETY: from ks10_uop_new, not freed, one thread.
+        let ma = unsafe { (*a).s.machine() };
+        assert_eq!((u.cycles, u.upc), (ma.cycles, u64::from(ma.upc)));
+        // SAFETY: from ks10_uop_new, freed once.
+        unsafe {
+            ks10_uop_free(a);
+            ks10_uop_free(b);
+        }
+    }
+
+    // ks10_uop_set_memory_words: words at the new size and above are
+    // outside memory for the functions of the interface; the size cannot
+    // grow, and 0 is refused.
+    #[test]
+    fn set_memory_words_limits_the_memory() {
+        let null = std::ptr::null_mut();
+        assert_eq!(unsafe { ks10_uop_set_memory_words(null, 1) }, KS10_NULL);
+        let m = ks10_uop_new(0);
+        let words = 0o200000;
+        assert_eq!(unsafe { ks10_uop_deposit(m, words, 5) }, KS10_OK);
+        assert_eq!(unsafe { ks10_uop_set_memory_words(m, words) }, KS10_OK);
+        assert_eq!(unsafe { ks10_uop_deposit(m, words - 1, 5) }, KS10_OK);
+        assert_eq!(unsafe { ks10_uop_deposit(m, words, 5) }, KS10_BAD_ARG);
+        assert_eq!(unsafe { ks10_uop_examine(m, words, &mut 0) }, KS10_BAD_ARG);
+        assert_eq!(unsafe { ks10_uop_start(m, words) }, KS10_BAD_ARG);
+        assert_eq!(
+            unsafe { ks10_uop_set_memory_words(m, words + 1) },
+            KS10_BAD_ARG
+        );
+        assert_eq!(unsafe { ks10_uop_set_memory_words(m, 0) }, KS10_BAD_ARG);
+        // SAFETY: from ks10_uop_new, freed once.
+        unsafe { ks10_uop_free(m) };
     }
 
     // The stop text is cut to the buffer and ends with 0.

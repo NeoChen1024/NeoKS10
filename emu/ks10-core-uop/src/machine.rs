@@ -165,46 +165,39 @@ pub struct Pxct {
 }
 
 /// An entry of the page table **[manual]** (M8621-0-DPM6 rev C, E130 to
-/// E192). The model keeps no parity bits: a written entry has correct
-/// parity. An entry that nothing wrote is `None` (docs/unknowns.md, "The
-/// microcode-level model").
+/// E192): 14 bits, with no CACHEABLE bit and no parity
+/// (docs/pl-core.md, decision 33). The default is the entry at power on:
+/// not valid, for each fill.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PageEntry {
     pub valid: bool,
     pub writeable: bool,
-    pub cacheable: bool,
     pub user: bool,
     /// Physical page bits 16–26.
     pub page: u16,
 }
 
-/// Bit 15 of an entry of `uop_page_table` (spec/state.toml): the entry
-/// was written since power-on.
-const PAGE_WRITTEN: u16 = 1 << 15;
+impl PageEntry {
+    /// The entry as a value of `uop_page_table` of the processor state
+    /// (spec/state.toml): bits 0–10 the page, bit 11 USER, bit 12
+    /// writeable, bit 13 valid.
+    pub fn value(self) -> u16 {
+        u16::from(self.valid) << 13
+            | u16::from(self.writeable) << 12
+            | u16::from(self.user) << 11
+            | (self.page & 0o3777)
+    }
 
-/// An entry of the page table as a value of `uop_page_table` of the
-/// processor state (spec/state.toml): bits 0–10 the page, bit 11 USER,
-/// bit 12 cacheable, bit 13 writeable, bit 14 valid, bit 15 written.
-fn page_value(e: Option<PageEntry>) -> u16 {
-    e.map_or(0, |e| {
-        PAGE_WRITTEN
-            | u16::from(e.valid) << 14
-            | u16::from(e.writeable) << 13
-            | u16::from(e.cacheable) << 12
-            | u16::from(e.user) << 11
-            | (e.page & 0o3777)
-    })
-}
-
-/// An entry of the page table from its value ([`page_value`]).
-fn page_of_value(v: u16) -> Option<PageEntry> {
-    (v & PAGE_WRITTEN != 0).then_some(PageEntry {
-        valid: v & 1 << 14 != 0,
-        writeable: v & 1 << 13 != 0,
-        cacheable: v & 1 << 12 != 0,
-        user: v & 1 << 11 != 0,
-        page: v & 0o3777,
-    })
+    /// The entry of a value of 14 bits ([`PageEntry::value`]). The bits
+    /// above bit 13 are ignored; `ProcState::check` refuses them.
+    pub fn of_value(v: u16) -> Self {
+        PageEntry {
+            valid: v & 1 << 13 != 0,
+            writeable: v & 1 << 12 != 0,
+            user: v & 1 << 11 != 0,
+            page: v & 0o3777,
+        }
+    }
 }
 
 /// The console board: its inputs to the processor and the HALT LOOP flag
@@ -358,10 +351,10 @@ pub struct Machine {
     /// VMA SWEEP **[manual]** (DPM4 E189 R1): SET SWEEP of the word that
     /// loaded VMA.
     pub vma_sweep: bool,
-    /// The page table by VMA 18–26; `None` for an entry that nothing has
-    /// written since power on. The processor has no cache directory
-    /// (docs/pl-core.md, decision 29).
-    pub page_table: Vec<Option<PageEntry>>,
+    /// The page table by VMA 18–26: two halves of 256 entries by VMA 18.
+    /// Each entry is invalid at power on (docs/pl-core.md, decision 33).
+    /// The processor has no cache directory (decision 29).
+    pub page_table: Vec<PageEntry>,
     /// PAGE WRITE EN **[manual]** (DPMC E3 R0): `SPEC/PAGE WRITE` of the
     /// last word.
     pub page_write_en: bool,
@@ -721,7 +714,7 @@ impl Machine {
             vma: pw,
             vma_flags,
             vma_sweep: p,
-            page_table: vec![None; 512],
+            page_table: vec![PageEntry::default(); 512],
             page_write_en: p,
             vma_ram: if p { 0o1777 } else { 0 },
             cycle: Cycle {
@@ -1389,7 +1382,7 @@ impl Machine {
         }
         let int_or_err = self.int_or_err();
         let entry = if virtual_cycle && !ac_ref {
-            Some(self.page_entry()?)
+            Some(self.page_entry())
         } else {
             None
         };
@@ -1682,20 +1675,20 @@ impl Machine {
     }
 
     /// PAGE WRITE **[manual]** (DPMA E119, E134): the entry by VMA 18–26
-    /// takes DP 18, 21, 22, VMA USER and DP 25–35 (DPM6). The write takes
-    /// place in the next word **[microcode]** (itspag: "Load page table on
-    /// next instruction").
+    /// takes DP 18, 21, VMA USER and DP 25–35 (DPM6). The entry has no
+    /// CACHEABLE bit, so DP 22 goes nowhere (docs/pl-core.md, decision
+    /// 33). The write takes place in the next word **[microcode]**
+    /// (itspag: "Load page table on next instruction").
     fn write_page_table(&mut self, dp: W36) {
         let e = PageEntry {
             valid: dp.bit(18),
             writeable: dp.bit(21),
-            cacheable: dp.bit(22),
             user: self.vma_flags.user,
             page: dp.field(25, 35) as u16,
         };
         let index = self.vma.field(19, 26) as usize;
         for k in self.halves(self.vma.bit(18), index).into_iter().flatten() {
-            self.page_table[k] = Some(e);
+            self.page_table[k] = e;
         }
     }
 
@@ -1801,7 +1794,7 @@ impl Machine {
     fn dbm(&self, mw: Microword, dp: W36) -> Result<W36, Stop> {
         let dbm = get(mw, u::DBM);
         match dbm {
-            0 => self.dbm_apr(mw, dp),
+            0 => Ok(self.dbm_apr(mw, dp)),
             1 => {
                 let b = bytes(self.scad(mw, dp)).get();
                 Ok(W36::wrap(b | u64::from(dp.bit(35))))
@@ -1873,26 +1866,23 @@ impl Machine {
     /// 22 TRAP EN, 23 PAGE EN, 24–31 the APR flags, 32 APR INT REQ. The
     /// inputs of bits 33–35 are open: the model takes them as 1
     /// **[estimate]** (docs/unknowns.md).
-    fn dbm_apr(&self, mw: Microword, dp: W36) -> Result<W36, Stop> {
+    fn dbm_apr(&self, mw: Microword, dp: W36) -> W36 {
         let scad = self.scad(mw, dp);
         let mut left = bytes(scad).lh().get() & !1;
         left |= u64::from((scad >> 9) & 1);
         let e = self.apr_enables;
-        let right = u64::from(self.pf_disp()?) << 14
+        let right = u64::from(self.pf_disp()) << 14
             | u64::from(e.bit(22)) << 13
             | u64::from(e.bit(23)) << 12
             | u64::from(self.apr_flags) << 4
             | u64::from(self.apr_int_req()) << 3
             | 0o7;
-        Ok(W36::wrap(left << 18 | right))
+        W36::wrap(left << 18 | right)
     }
 
-    /// The page table entry of VMA 18–26 (DPM6), or a stop if nothing
-    /// wrote it since power on.
-    fn page_entry(&self) -> Result<PageEntry, Stop> {
-        let index = self.vma.field(19, 26) as usize;
-        let k = if self.vma.bit(18) { 256 | index } else { index };
-        self.page_table[k].ok_or_else(|| self.unmodelled("a page table entry that nothing wrote"))
+    /// The page table entry of VMA 18–26 (DPM6).
+    fn page_entry(&self) -> PageEntry {
+        self.page_table[self.vma.field(18, 26) as usize]
     }
 
     /// The page fail conditions of DPM6 E116 for an entry: not valid,
@@ -1959,9 +1949,10 @@ impl Machine {
     /// address (M8622-0-CRA2 rev B; CRA1). The microcode returns to the
     /// word with `RETURN [0]` (itspag, `PAGE-CONTINUE`).
     ///
-    /// The model has no wait cycles. It takes VMA JUST LOADED as 0 in the
-    /// word that completes the cycle, as after a wait for the memory
-    /// **[estimate]** (docs/unknowns.md).
+    /// The model has no wait cycles. VMA JUST LOADED does not delay a
+    /// page fail: it is 0 in the word that completes the cycle, as after a
+    /// wait for the memory **[estimate]** (docs/unknowns.md;
+    /// docs/pl-core.md, decision 33).
     fn page_fail(&mut self, mw: Microword) {
         self.sp = (self.sp + 1) & 15;
         self.stack[usize::from(self.sp)] = self.upc;
@@ -1984,18 +1975,14 @@ impl Machine {
     /// 1 in PF DISP 02 (E115). With INT OR ERR, PAGING OK is 0 and E116
     /// is off, so NXM alone gives code 5 (itspag, `PFD`: "(5) NXM"), and
     /// BAD DATA ERR alone code 3 ("(3) Parity").
-    fn pf_disp(&self) -> Result<u8, Stop> {
+    fn pf_disp(&self) -> u8 {
         let f = self.vma_flags;
         let int_or_err = self.int_or_err();
         let paging_ok = !self.ac_ref() && self.apr_enables.bit(23) && !f.physical && !int_or_err;
         // The highest active input of E116, if it is enabled.
         let mut input = None;
         if paging_ok {
-            let index = self.vma.field(19, 26) as usize;
-            let k = if self.vma.bit(18) { 256 | index } else { index };
-            let e = self.page_table[k].ok_or_else(|| {
-                self.unmodelled("page fail dispatch: an entry that nothing wrote")
-            })?;
+            let e = self.page_entry();
             input = [
                 (3, !e.valid),
                 (2, e.user != f.user),
@@ -2011,7 +1998,7 @@ impl Machine {
         let d02 = u8::from(a & 2 == 0 || self.bad_data_err);
         let d04 = u8::from(a & 4 == 0 || self.nxm_err);
         let d10 = u8::from(!int_or_err);
-        Ok(d10 << 3 | d04 << 2 | d02 << 1 | d01)
+        d10 << 3 | d04 << 2 | d02 << 1 | d01
     }
 
     /// JFCL 09–12 (DPE9 E107, E109): a flag, its AC bit, and JFCL EN (DBM
@@ -2376,7 +2363,7 @@ impl Machine {
             ucycle_d,
             tick_due,
             uop_state: true,
-            uop_page_table: self.page_table.iter().map(|e| page_value(*e)).collect(),
+            uop_page_table: self.page_table.iter().map(|e| e.value()).collect(),
             uop_one_ms_copy: one_ms_copy,
         })
     }
@@ -2387,7 +2374,7 @@ impl Machine {
     pub fn clear_page_table(&mut self) {
         self.page_table
             .iter_mut()
-            .for_each(|e| *e = Some(PageEntry::default()));
+            .for_each(|e| *e = PageEntry::default());
     }
 
     /// Set the processor state of a checkpoint, and start the processor
@@ -2492,7 +2479,7 @@ impl Machine {
         self.one_ms = s.tick_due;
         if s.uop_state {
             for (e, v) in self.page_table.iter_mut().zip(&s.uop_page_table) {
-                *e = page_of_value(*v);
+                *e = PageEntry::of_value(*v);
             }
             self.one_ms_sync = s.uop_one_ms_copy;
         } else {
@@ -2657,20 +2644,17 @@ impl Machine {
     /// (docs/unknowns.md); the power-up sequence sets the state that the
     /// microcode uses.
     ///
+    /// The clears of MRINT are one control, [`Machine::ctrl_master_reset`]
+    /// (docs/pl-core.md, decision 37).
+    ///
     /// While SM1 runs, register 100 has only the parity bits (PARBT AND
     /// 140), so 1 MSEC EN and CACHE EN are 0. The wait in HLTCM (DELAY.
     /// with 255 loops of DCR, PUSH, POP and JNZ: 9180 8080 states) takes
     /// more than 1 ms **[estimate]**: the 8080A runs at 3 MHz or less. So
     /// the 1 ms flag (DPMC E1) takes 0 at least once.
     fn console_reset(&mut self) -> Result<(), Stop> {
-        let c = &mut self.csl;
-        (c.run, c.cont, c.execute) = (false, false, false);
-        (c.one_ms_en, c.cache_en) = (false, false);
-        c.halt_loop = false;
-        self.bus_reset();
-        self.dp_reset();
+        self.ctrl_master_reset();
         self.memory.set(0, W36::ONES);
-        self.upc = 0;
         if !self.run_until(CONSOLE_WAIT_CYCLES, |m| m.csl.halt_loop)? {
             return Err(self.unmodelled("the microcode does not reach the halt loop"));
         }
@@ -2913,6 +2897,36 @@ impl Machine {
         Ok(())
     }
 
+    /// The master reset of the core in the PL, `CTRL.MASTER_RESET`
+    /// (docs/pl-core.md, decision 37): the microcode address 0; RUN,
+    /// CONTINUE, EXECUTE, 1 MSEC EN, CACHE EN and HALT LOOP 0; DP RESET
+    /// (the APR flags, NXM ERR, BAD DATA ERR); the bus RESET (the bus
+    /// state, and the devices of the model, which are on the PS for the
+    /// core); and PAGE WRITE EN 0. The cleared word of the
+    /// microinstruction register could do a page write that a word before
+    /// the reset asked for; no supported microcode sees it, so the reset
+    /// clears PAGE WRITE EN. No microcycle runs. The console then runs
+    /// the microcode to the halt loop (`console_reset`).
+    pub fn ctrl_master_reset(&mut self) {
+        let c = &mut self.csl;
+        (c.run, c.cont, c.execute) = (false, false, false);
+        (c.one_ms_en, c.cache_en) = (false, false);
+        c.halt_loop = false;
+        self.bus_reset();
+        self.dp_reset();
+        self.page_write_en = false;
+        self.upc = 0;
+    }
+
+    /// Set the size of main memory to `words`: a memory cycle to a word
+    /// at `words` or above is a nonexistent memory (NXM ERR). The words
+    /// below keep their data. The guest memory of the system in the PL
+    /// has `MEM_WORDS` words (spec/regmap.toml), fewer than
+    /// [`MEMORY_WORDS`]. A larger `words` changes nothing.
+    pub fn set_memory_words(&mut self, words: usize) {
+        self.memory.truncate(words);
+    }
+
     /// The bus RESET of the console (register 100 bit 7): the Unibus
     /// adapters and the bus state.
     pub fn bus_reset(&mut self) {
@@ -3127,6 +3141,9 @@ impl Machine {
                     }
                     u16::from(self.e603.qr_37) << 2
                 }
+                // PAGE FAIL: the backplane inputs EU1, FE2, FL2 and FS2
+                // are 0 (docs/pl-core.md, decision 33).
+                3 => 0,
                 // NICOND: MEMORY CYCLE and NICOND 09–11.
                 4 => (u16::from(self.memory_cycle) << 3) | self.nicond(),
                 5 => byte_disp(y),
@@ -3136,11 +3153,11 @@ impl Machine {
                         | (u16::from(self.indirect) << 2)
                         | (u16::from(self.xr == 0) << 1)
                 }
-                7 => {
+                // SCAD 0 (sel is 3 bits).
+                _ => {
                     let s = scad.expect("SCAD for DISP/SCAD0");
                     u16::from(s & 0o1000 != 0) << 1
                 }
-                _ => return Err(self.unmodelled(format!("DISP group 10, input {sel}"))),
             };
         }
         let next = (get(mw, u::J) as u16 | (high << 4) | low | u16::from(skip_bit)) & 0o7777;
@@ -3600,20 +3617,17 @@ mod tests {
         m.apr_enables = W36::wrap(1 << (35 - 23)); // PAGE EN
         m.vma = W36::wrap(0o001000); // page 1, not an AC
         m.vma_flags = VmaFlags::default();
-        let entry = |valid, writeable, user| {
-            Some(PageEntry {
-                valid,
-                writeable,
-                cacheable: false,
-                user,
-                page: 0,
-            })
+        let entry = |valid, writeable, user| PageEntry {
+            valid,
+            writeable,
+            user,
+            page: 0,
         };
-        let mut code = |e: Option<PageEntry>, user: bool, write_test: bool| {
+        let mut code = |e: PageEntry, user: bool, write_test: bool| {
             m.page_table[1] = e;
             m.vma_flags.user = user;
             m.cycle.write_test = write_test;
-            m.pf_disp().unwrap()
+            m.pf_disp()
         };
         assert_eq!(code(entry(false, true, false), false, false), 0o12);
         assert_eq!(code(entry(true, true, true), false, false), 0o13);
@@ -3623,7 +3637,7 @@ mod tests {
         m.memory_cycle = true;
         m.int_latched = true;
         m.cycle.write = false;
-        assert_eq!(m.pf_disp().unwrap(), 0o1);
+        assert_eq!(m.pf_disp(), 0o1);
     }
 
     // The 7-bit bytes of the dispatch table of the microcode (simple,
@@ -3669,7 +3683,7 @@ mod tests {
     }
 
     // The processor has no cache of the KS10 (docs/pl-core.md, decision
-    // 29): with CACHE EN and a valid, cacheable page, each read goes to
+    // 29): with CACHE EN and a valid page, each read goes to
     // main memory. A device write between two reads of the same word is
     // seen at the second read, and the RAM file at 1000 to 1777 takes no
     // cache data.
@@ -3695,13 +3709,12 @@ mod tests {
         let mut m = machine_of(&[start, done], W40::ZERO);
         m.alu.reg[1] = alu::d_input(W36::wrap(0o100));
         m.apr_enables = W36::wrap(1 << (35 - 23)); // PAGE EN
-        m.page_table[0] = Some(PageEntry {
+        m.page_table[0] = PageEntry {
             valid: true,
             writeable: true,
-            cacheable: true,
             user: false,
             page: 0,
-        });
+        };
         m.csl.cache_en = true;
         m.memory.set(0o100, W36::wrap(7));
         let before: Vec<W36> = m.ram_file[0o1000..].to_vec();
@@ -3940,10 +3953,179 @@ mod tests {
         assert_eq!((m.alu.clone(), m.e603), (alu, e603));
         assert_eq!((m.sc, m.fe), (0o12, 0o0777));
         assert!(!m.one_ms_sync && m.page_write_en);
-        assert_eq!(m.page_table[1], None);
+        assert_eq!(m.page_table[1], PageEntry::default());
         assert!(!m.log.page_write);
         assert_eq!((m.interrupt_req, m.bus_requests), (false, 0));
         assert_eq!((m.upc, m.cycles), (0o44, 1));
+    }
+
+    // Each entry of the page table is invalid at power on, for each fill
+    // (docs/pl-core.md, decision 33): a virtual read with PAGE EN of an
+    // entry that nothing wrote page-fails in the word that completes it,
+    // and the model does not stop.
+    #[test]
+    fn an_entry_that_nothing_wrote_page_fails() {
+        // Word 0: MEM, READ CYCLE (# 03), LDVMA (# 14), WAIT (# 16); VMA
+        // from register 1. Word 1: MEM, WAIT.
+        let start = plain(1)
+            .with(u::MEM, 1)
+            .with(u::NUM, num(&[3, 14, 16]))
+            .with(u::A, 1);
+        let done = plain(2).with(u::MEM, 1).with(u::NUM, num(&[16]));
+        for fill in [W40::ZERO, W40::ONES] {
+            let mut m = machine_of(&[start, done], fill);
+            m.alu.reg[1] = alu::d_input(W36::wrap(0o1100));
+            m.apr_enables = W36::wrap(1 << (35 - 23)); // PAGE EN
+            m.flags = PcFlags::default();
+            (m.nxm_err, m.bad_data_err) = (false, false);
+            (m.interrupt_req, m.one_ms, m.one_ms_sync) = (false, false, false);
+            (m.memory_cycle, m.cycle) = (false, Cycle::default());
+            m.step().unwrap();
+            m.step().unwrap();
+            assert_eq!(m.upc, 0o7777, "fill {:o}: a page fail", fill.get());
+            assert_eq!(m.stack[usize::from(m.sp)], 1, "fill {:o}", fill.get());
+            assert!(!m.nxm_err);
+            // itspag, `PFD`: 12 nonexistent page.
+            assert_eq!(m.pf_disp(), 0o12, "fill {:o}", fill.get());
+        }
+    }
+
+    // A page write with VMA SWEEP writes the entry of VMA 19-26 in both
+    // halves; without it, VMA 18 selects the half (docs/pl-core.md,
+    // decision 33). The entry takes VALID, WRITEABLE, VMA USER and the
+    // page, and not DP 22 (no CACHEABLE).
+    #[test]
+    fn a_page_write_with_vma_sweep_writes_both_halves() {
+        let dp = W36::wrap(1 << (35 - 18) | 1 << (35 - 21) | 1 << (35 - 22) | 0o123);
+        let e = PageEntry {
+            valid: true,
+            writeable: true,
+            user: true,
+            page: 0o123,
+        };
+        let written = |m: &Machine| -> Vec<usize> {
+            (0..512)
+                .filter(|&k| m.page_table[k] != PageEntry::default())
+                .collect()
+        };
+        for (vma, sweep, want) in [
+            (0o3000, true, vec![3, 0o403]),
+            (0o3000, false, vec![3]),
+            (0o403000, false, vec![0o403]),
+            (0o403000, true, vec![0o403]),
+        ] {
+            let mut m = machine_of(&[], W40::ONES);
+            m.vma = W36::wrap(vma);
+            m.vma_sweep = sweep;
+            m.vma_flags.user = true;
+            m.write_page_table(dp);
+            assert_eq!(written(&m), want, "VMA {vma:o}, sweep {sweep}");
+            assert!(want.iter().all(|&k| m.page_table[k] == e));
+            assert_eq!(m.page_table[want[0]].value(), 0o34123);
+        }
+    }
+
+    // A memory cycle to a word at the size of main memory or above is a
+    // nonexistent memory (NXM ERR, APR flag 27, a page fail with code 5);
+    // the size is that of `set_memory_words` (the guest memory of the
+    // system in the PL, MEM_WORDS of spec/regmap.toml).
+    #[test]
+    fn nxm_at_the_size_of_main_memory() {
+        // Word 0: MEM, READ CYCLE (# 03), PHYSICAL (# 08), LDVMA (# 14),
+        // WAIT (# 16); VMA from register 1. Word 1: MEM, WAIT.
+        let start = plain(1)
+            .with(u::MEM, 1)
+            .with(u::NUM, num(&[3, 8, 14, 16]))
+            .with(u::A, 1);
+        let done = plain(2).with(u::MEM, 1).with(u::NUM, num(&[16]));
+        let words = 0o200000;
+        for (address, nxm) in [(words - 1, false), (words, true), (MEMORY_WORDS - 1, true)] {
+            let mut m = machine_of(&[start, done], W40::ZERO);
+            m.memory.set(words - 1, W36::wrap(0o4711));
+            m.set_memory_words(words);
+            assert_eq!(m.memory.len(), words);
+            m.alu.reg[1] = alu::d_input(W36::wrap(address as u64));
+            m.step().unwrap();
+            m.step().unwrap();
+            assert_eq!(m.nxm_err, nxm, "{address:o}");
+            assert_eq!(m.apr_flags & APR_NXM != 0, nxm, "{address:o}");
+            assert_eq!(m.upc, if nxm { 0o7777 } else { 2 }, "{address:o}");
+            if nxm {
+                assert_eq!(m.pf_disp(), 0o5, "itspag, PFD: (5) NXM");
+            } else {
+                assert_eq!(m.mb, W36::wrap(0o4711));
+            }
+        }
+    }
+
+    // In a dispatch on the page fail (DISP 03, 23, 43, 63), the inputs
+    // EU1, FE2, FL2 and FS2 are 0 (docs/pl-core.md, decision 33). With a
+    // dispatch ROM of 0, AREAD 08-11 is 0 and AREAD 04-07 is 0010 (data
+    // path, "The next address").
+    #[test]
+    fn the_page_fail_dispatch_inputs_are_0() {
+        for (disp, want) in [
+            (0o03, 0o1040),
+            (0o23, 0o1000),
+            (0o43, 0o1040),
+            (0o63, 0o1000),
+        ] {
+            let w = plain(0o1000).with(u::DISP, disp);
+            for fill in [W40::ZERO, W40::ONES] {
+                let mut m = machine_of(&[w], fill);
+                m.step().unwrap();
+                assert_eq!(m.upc, want, "DISP {disp:02o}, fill {:o}", fill.get());
+            }
+        }
+    }
+
+    // The master reset clears PAGE WRITE EN (docs/pl-core.md, decision
+    // 37): the first word after the reset does no page write that a word
+    // before the reset asked for.
+    #[test]
+    fn the_master_reset_clears_page_write_en() {
+        use ks10_machine::boot::Processor;
+        let mut m = Machine::its(W40::ZERO);
+        m.master_reset();
+        assert!(m.csl.halt_loop);
+        m.page_write_en = true;
+        m.vma = W36::wrap(0o1000);
+        m.log = CycleLog::default();
+        m.master_reset();
+        assert!(m.csl.halt_loop);
+        assert!(!m.log.page_write, "a page write in the master reset");
+        assert!(!m.page_write_en);
+    }
+
+    // CTRL.MASTER_RESET of the core (decision 37) alone: no microcycle
+    // runs; the microcode address is 0, and RUN, CONTINUE, EXECUTE, 1
+    // MSEC EN, CACHE EN, HALT LOOP, the APR flags, NXM ERR, BAD DATA ERR,
+    // the bus state and PAGE WRITE EN are 0. TRAP EN and the page table
+    // stay.
+    #[test]
+    fn ctrl_master_reset_clears_its_list() {
+        let mut m = machine_of(&[], W40::ONES);
+        m.csl.trap_en = true;
+        m.page_table[5].valid = true;
+        m.bus.io_busy = 3;
+        let cycles = m.cycles;
+        m.ctrl_master_reset();
+        let c = m.csl;
+        assert_eq!(
+            [
+                c.run,
+                c.cont,
+                c.execute,
+                c.one_ms_en,
+                c.cache_en,
+                c.halt_loop
+            ],
+            [false; 6]
+        );
+        assert_eq!((m.upc, m.apr_flags, m.cycles), (0, 0, cycles));
+        assert!(!m.nxm_err && !m.bad_data_err && !m.page_write_en);
+        assert_eq!(m.bus, Bus::default());
+        assert!(c.trap_en && m.page_table[5].valid);
     }
 
     // RAMADR 1 is AC + ACN for each ACALU (decision 40).

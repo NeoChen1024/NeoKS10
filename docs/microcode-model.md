@@ -355,7 +355,9 @@ The hardware has the same dependence on its state at power on.
   those of "Stops".
 - Memory cycles on 512 Ki words of main memory: VMA and the VMA flags,
   the cycle type, MEMORY CYCLE, AC references, MB. NXM ERR for a cycle
-  above 512 Ki words, and the memory errors of the ECC.
+  to a word at the size of main memory or above, and the memory errors
+  of the ECC. The co-simulation sets the size to `MEM_WORDS` of the
+  system in the PL (`Machine::set_memory_words`).
 - The page table and the translation ("The page table"). The model has
   no cache of the KS10: CACHE EN gives no hit, and each read goes to
   main memory ([`pl-core.md`](pl-core.md), decision 29).
@@ -387,15 +389,12 @@ The model stops with "unmodelled" in these cases (the calls of
 
 - `RAMADR` 3 and 5.
 - `SPEC` group 40 code 2, and group 20 code 2 (it has no name in ks10).
-- `DISP/PAGE FAIL` (group 10 code 3: EU1, FE2, FL2, FS2), and `DISP/MUL`
-  with `J` bit 10 clear (FK2).
+- `DISP/MUL` with `J` bit 10 clear (FK2).
 - `CALL` and a return in one word.
 - `MULTI SHIFT` with a memory function, `FMWRITE` or a special function
   of group 10, 20 or 40.
 - A virtual I/O cycle with PAGE EN.
 - A page fail in a word with `SPEC/NICOND`.
-- A page table entry or a page fail dispatch that needs an entry that
-  nothing wrote.
 - A WRU or vector cycle with no PI level in progress.
 - An I/O read of controller 0 other than the console instruction
   register and the memory status register, and an I/O read that no
@@ -450,8 +449,13 @@ register (8080 registers 102 to 112) and the data cycle bit of register
 
 - **Master reset** (`master_reset`) does what the 8080 does at the start
   of a boot command: MRINT clears RUN, EXECUTE and CONTINUE, and gives
-  CRAM RESET, DP RESET and the bus RESET. SM1 deposits all ones in
-  location 0, sets the CRAM address to 0, and waits for HALT LOOP.
+  CRAM RESET, DP RESET and the bus RESET. The model does these clears
+  with one control, `Machine::ctrl_master_reset`, as the core does
+  (`CTRL.MASTER_RESET`, [`pl-core.md`](pl-core.md), decision 37): the
+  CRAM address 0, RUN, CONTINUE, EXECUTE, 1 MSEC EN, CACHE EN and HALT
+  LOOP 0, DP RESET, the bus RESET, and PAGE WRITE EN 0. SM1 deposits
+  all ones in location 0, sets the CRAM address to 0, and waits for HALT
+  LOOP.
   BT.GO then sets 1 MSEC EN, CACHE EN and TRAP EN **[its]** (`hcore.m80`
   MRCMD, MRINT; `cmds.m80` SM1, BT.GO; `condef.m80` DEFLTE, TRPDEF).
   While SM1 runs, 1 MSEC EN is 0, and the wait of the 8080 is longer
@@ -492,8 +496,10 @@ does not have it ([`pl-core.md`](pl-core.md), decision 29).
 - **Page table** (DPM6). It has 512 entries, by VMA 18–26. Each RAM pair
   has the address VMA 19–26. NOT VMA 18 enables the left half, and VMA
   18 OR VMA SWEEP the right half. An entry takes VALID from DP 18,
-  WRITEABLE from DP 21, CACHEABLE from DP 22, USER from VMA USER, and
-  the physical page 16–26 from DP 25–35.
+  WRITEABLE from DP 21, USER from VMA USER, and the physical page 16–26
+  from DP 25–35: 14 bits. It has no CACHEABLE bit and no parity, and
+  each entry is invalid at power on, for each fill
+  ([`pl-core.md`](pl-core.md), decision 33).
 - **Page write.** `SPEC/PAGE WRITE` (group 10 code 4) sets PAGE WRITE
   EN (DPMC E3). The write takes place in the next word, with the DP of
   that word and the VMA before it loads (DPMA E119, E134). The microcode
@@ -564,8 +570,9 @@ request" and "The cycle in the registers".
   `PAGE-CONTINUE`).
 - **VMA JUST LOADED** (DPMC E10) loads VMA EN AND SYNC at each T CLK J
   (M8621-0-DPMC rev D). It is 1 for one tick after a word that loads
-  VMA. The model takes it as 0 in the word that completes a cycle
-  ([`unknowns.md`](unknowns.md)).
+  VMA. The model takes it as 0 in the word that completes a cycle: it
+  does not delay a page fail ([`unknowns.md`](unknowns.md);
+  [`pl-core.md`](pl-core.md), decision 33).
 - **Page fail dispatch.** DBM input 0 gives the dispatch in bits 18–21
   (DPM6 E116, E115, E9, E47, E124, E41). PAGING OK enables the 74148
   E116. Its inputs are page not valid, USER of the page and of VMA

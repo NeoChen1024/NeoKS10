@@ -135,7 +135,7 @@ ks10_uop *ks10_uop_new(uint64_t fill);
 ks10_uop *ks10_uop_new_cram(uint64_t fill, const uint64_t *words, size_t count);
 /* Free a model. NULL is allowed. */
 void ks10_uop_free(ks10_uop *m);
-/* The master reset of the 8080 (MRCMD): the power-up sequence of the microcode, to the halt loop. */
+/* The master reset of the 8080 (MRCMD): the clears of ks10_uop_ctrl_master_reset, all ones in word 0 of main memory, the power-up sequence of the microcode to the halt loop, then a 1 ms tick and the console inputs TRAP EN, 1 MSEC EN and CACHE EN. */
 int ks10_uop_master_reset(ks10_uop *m);
 /* Write a word of main memory. */
 int ks10_uop_deposit(ks10_uop *m, uint32_t address, uint64_t word);
@@ -165,6 +165,10 @@ int ks10_uop_set_ucycle_ns(ks10_uop *m, uint64_t q, uint64_t r, uint64_t d);
 int ks10_uop_set_time(ks10_uop *m, uint64_t time_ns, uint64_t time_rem, uint64_t msec, uint64_t msec_rem);
 /* Set the console inputs, with bits 0 to 6 of ks10_ucycle.csl. HALT LOOP does not change. No microcycle runs. BAD_ARG for other bits. */
 int ks10_uop_set_console(ks10_uop *m, uint64_t bits);
+/* The control CTRL.MASTER_RESET of the core (docs/pl-core.md, decision 37): the microcode address 0; RUN, CONTINUE, EXECUTE, 1 MSEC EN, CACHE EN, HALT LOOP, the APR flags, NXM ERR, BAD DATA ERR, the bus state and PAGE WRITE EN 0; and the bus RESET of the devices of the model. It ends a STOP, as ks10_uop_master_reset does. No microcycle runs. The caller then runs the microcode to the halt loop, as ks10_uop_master_reset does. */
+int ks10_uop_ctrl_master_reset(ks10_uop *m);
+/* Set the size of main memory to words: a memory cycle of the processor to a word at words or above is a nonexistent memory (NXM ERR), and ks10_uop_deposit, ks10_uop_examine and ks10_uop_start give BAD_ARG there. The words below keep their values. A new model has 2000000 (octal) words (ks10_machine::MEMORY_WORDS); the system in the PL has MEM_WORDS (spec/regmap.toml). No microcycle runs. BAD_ARG if words is 0 or more than the size now. */
+int ks10_uop_set_memory_words(ks10_uop *m, uint32_t words);
 
 #ifdef __cplusplus
 }

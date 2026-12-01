@@ -182,9 +182,7 @@ fn wrubr_invalidates_the_page_table() {
             fill.get()
         );
         assert_eq!(m.memory[0], W36::wrap(1), "halt code");
-        let pages: Vec<usize> = (0..512)
-            .filter(|&k| m.page_table[k].is_none_or(|e| e.valid))
-            .collect();
+        let pages: Vec<usize> = (0..512).filter(|&k| m.page_table[k].valid).collect();
         assert_eq!(pages, Vec::<usize>::new(), "fill {:o}", fill.get());
     }
 }

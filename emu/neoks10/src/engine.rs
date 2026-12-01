@@ -2614,6 +2614,23 @@ mod tests {
         *big.last_mut().unwrap() = 0x10;
         std::fs::write(&damaged, &big).unwrap();
         assert!(loaded(&damaged, None).err().unwrap().contains("36 bits"));
+        // A checkpoint of another list of the processor state: format 3
+        // with the SHA-256 of spec/state.toml before step R2c, whose page
+        // table entries had a written bit and a cacheable bit
+        // (docs/pl-core.md, decision 33).
+        let text = String::from_utf8_lossy(&before[..start]).replace(
+            ks10_machine::state::SOURCE_SHA256,
+            "1c6fc684efab38ed1a16db532d4e6b302bc76d1d0c418fc8e38b4064bf117a4a",
+        );
+        let mut old = text.into_bytes();
+        old.extend_from_slice(&before[start..]);
+        std::fs::write(&damaged, &old).unwrap();
+        assert!(
+            loaded(&damaged, None)
+                .err()
+                .unwrap()
+                .contains("spec/state.toml")
+        );
         // A checkpoint of a halted machine loads halted.
         a.input(Input::Halt).unwrap();
         let halted = dir.join("h.ckpt");

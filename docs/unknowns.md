@@ -149,14 +149,13 @@ microcode does not have.
 ### Effects that no ITS word shows
 
 - **Answer not found.** The content of the page table and the cache
-  directory at power on, and its parity (DPM6, DPM7, DPM9). The model
-  keeps no parity bits and marks an entry of the page table that nothing
-  wrote. The ITS boot loader sweeps both tables with `WRUBR` at 1004,
-  its fifth instruction **[measured]** 2026-11-27
+  directory at power on, and its parity (DPM6, DPM7, DPM9). The ITS
+  boot loader sweeps both tables with `WRUBR` at 1004, its fifth
+  instruction **[measured]** 2026-11-27
   (`emu/ks10-core-uop/tests/its_boot.rs`). Since step R2a, the model has
-  no cache directory ([`pl-core.md`](pl-core.md), decision 29). From
+  no cache directory ([`pl-core.md`](pl-core.md), decision 29). Since
   step R2c, each entry of the page table is invalid at power on, with no
-  parity and no mark (decision 33).
+  parity (decision 33).
 - **Answer not found.** Three orders of effects in one microcycle that
   the drawings do not decide. No word of ITS 262, V117, V123 or V130 can
   show a difference **[measured]** 2026-11-30 (a static scan;

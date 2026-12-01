@@ -53,7 +53,7 @@ fn the_fields_of_an_implementation_can_be_left_out() {
         uop_state: true,
         ..ProcState::default()
     };
-    s.uop_page_table[7] = 0o100001;
+    s.uop_page_table[7] = 0o20001;
     s.uop_one_ms_copy = true;
     let t = s.without_implementation();
     assert_eq!(t.pc, s.pc);

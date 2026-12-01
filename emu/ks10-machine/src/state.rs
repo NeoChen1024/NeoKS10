@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 /// The SHA-256 of spec/state.toml: a checkpoint names the list of
 /// the state that it has.
-pub const SOURCE_SHA256: &str = "1c6fc684efab38ed1a16db532d4e6b302bc76d1d0c418fc8e38b4064bf117a4a";
+pub const SOURCE_SHA256: &str = "493fd5e8134980ffb4088212ccf0ac905de49586a1ebc06eef87be94597891d0";
 
 /// The offset basis of the state hash (FNV-1a 64).
 pub const HASH_OFFSET: u64 = 0xcbf29ce484222325;
@@ -145,7 +145,7 @@ pub struct ProcState {
     pub tick_due: bool,
     /// The fields of ks10-core-uop below have values: the checkpoint comes from the microcode-level model. If 0, the model clears its page table on a load and takes the copy of the 1 ms flag from tick_due.
     pub uop_state: bool,
-    /// The page table of the pager by VMA 18 to 26: bits 0 to 10 the physical page (DP 25 to 35), bit 11 USER, bit 12 cacheable (DP 22), bit 13 writeable (DP 21), bit 14 valid (DP 18). Bit 15 is 1 if the entry was written since power-on: the model has no value for an entry that nothing wrote.
+    /// The page table of the pager by VMA 18 to 26: bits 0 to 10 the physical page (DP 25 to 35), bit 11 USER, bit 12 writeable (DP 21), bit 13 valid (DP 18). The entry has no cacheable bit and no parity, and each entry is 0 (not valid) at power on (docs/pl-core.md, decision 33).
     pub uop_page_table: Vec<u16>,
     /// The copy of the 1 ms flag (DPMC E3) before the first word of the loaded model. If the model stopped with the fetch of its NICOND word in progress, the loaded model runs START first: then the field is the 1 ms flag that DPM6 E16 latched for that fetch, and tick_due is the copy.
     pub uop_one_ms_copy: bool,
@@ -295,8 +295,8 @@ impl ProcState {
         if self.uop_page_table.len() != 512 {
             return Err("uop_page_table: 512 values expected".into());
         }
-        if self.uop_page_table.iter().any(|&x| u64::from(x) > 65535) {
-            return Err("uop_page_table: a value above 65535".into());
+        if self.uop_page_table.iter().any(|&x| u64::from(x) > 16383) {
+            return Err("uop_page_table: a value above 16383".into());
         }
         Ok(())
     }

@@ -261,6 +261,14 @@ impl Memory {
         self.words.is_empty()
     }
 
+    /// Keep only the words below `n`: the words at `n` and above are
+    /// nonexistent memory. A larger `n` changes nothing.
+    pub fn truncate(&mut self, n: usize) {
+        self.words.truncate(n);
+        self.wrong.retain(|&a, _| a < n);
+        self.update_plain();
+    }
+
     /// The data of each word, as stored.
     pub fn data(&self) -> &[W36] {
         &self.words
@@ -680,5 +688,22 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    // A truncated memory has no word at the new size and above, also no
+    // word with wrong check bits there; the words below keep their data.
+    #[test]
+    fn truncate_drops_the_words_above() {
+        let mut m = Memory::new(8);
+        m.set(3, bit(35));
+        m.inject(6, bit(9), 0o3);
+        m.truncate(5);
+        assert_eq!(m.len(), 5);
+        assert_eq!(m.get(3), Some(bit(35)));
+        assert_eq!(m.get(5), None);
+        assert_eq!(m.wrong_words().count(), 0);
+        assert!(!m.set(5, bit(0)));
+        m.truncate(8);
+        assert_eq!(m.len(), 5);
     }
 }

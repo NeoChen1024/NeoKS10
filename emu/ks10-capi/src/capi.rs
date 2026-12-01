@@ -164,3 +164,7 @@ pub type UopSetUcycleNs = unsafe extern "C" fn(*mut Ks10Uop, u64, u64, u64) -> c
 pub type UopSetTime = unsafe extern "C" fn(*mut Ks10Uop, u64, u64, u64, u64) -> c_int;
 /// `ks10_uop_set_console`.
 pub type UopSetConsole = unsafe extern "C" fn(*mut Ks10Uop, u64) -> c_int;
+/// `ks10_uop_ctrl_master_reset`.
+pub type UopCtrlMasterReset = unsafe extern "C" fn(*mut Ks10Uop) -> c_int;
+/// `ks10_uop_set_memory_words`.
+pub type UopSetMemoryWords = unsafe extern "C" fn(*mut Ks10Uop, u32) -> c_int;

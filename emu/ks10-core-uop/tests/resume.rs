@@ -302,13 +302,12 @@ fn odd_state() -> ks10_machine::state::ProcState {
         ucycle_d: 3,
         tick_due: true,
         uop_state: true,
-        // Entries that nothing wrote, cleared entries, and entries with
-        // each bit.
+        // Entries of 0 (as at power on and after a sweep), and entries
+        // with each bit of 14.
         uop_page_table: (0..512u16)
             .map(|i| match i % 4 {
-                0 => 0,
-                1 => 0o100000,
-                _ => 0o100000 | (i * 0o161) & 0o77777,
+                0 | 1 => 0,
+                _ => (i * 0o161) & 0o37777,
             })
             .collect(),
         // Not the copy that the tick gives without the state of the model.
@@ -333,8 +332,8 @@ fn the_processor_state_of_the_model_comes_back() {
     assert_eq!((m.cur_block, m.prev_block), (2, 4));
     assert!(m.one_ms, "the tick is due");
     assert!(!m.one_ms_sync, "the copy of the state");
-    assert_eq!(m.page_table[0], None);
-    assert_eq!(m.page_table[1], Some(Default::default()));
+    assert_eq!(m.page_table[0], Default::default());
+    assert_eq!(m.page_table[2].value(), 2 * 0o161);
     assert_eq!(m.processor_state().unwrap(), s);
     // LOADPI (inout): .NOT. (PI.RH AND PI.LH ,, PI.RH) with PI =
     // 2 ,, 40 * 400 + 200 + 101.
@@ -358,13 +357,35 @@ fn the_processor_state_of_the_model_comes_back() {
 fn a_state_without_the_model_part_clears_the_page_table() {
     let s = odd_state().without_implementation();
     let mut m = reset_machine();
+    m.page_table[3].valid = true;
     m.set_processor_state(&s, true).unwrap();
     assert!(m.one_ms && m.one_ms_sync);
-    assert!(m.page_table.iter().all(|e| *e == Some(Default::default())));
+    assert!(m.page_table.iter().all(|e| *e == Default::default()));
     let back = m.processor_state().unwrap();
     assert!(back.uop_state && back.uop_one_ms_copy);
-    assert!(back.uop_page_table.iter().all(|&v| v == 0o100000));
+    assert!(back.uop_page_table.iter().all(|&v| v == 0));
     assert_eq!(back.without_implementation(), s);
+}
+
+// An entry of the page table has 14 bits (docs/pl-core.md, decision 33):
+// each value of 14 bits comes back the same through the state, and a
+// value with a higher bit is refused.
+#[test]
+fn a_page_table_value_has_14_bits() {
+    let mut s = odd_state();
+    s.uop_page_table = (0..512u16).map(|i| (i * 0o161) & 0o37777).collect();
+    s.uop_page_table[3] = 0o37777;
+    let mut m = reset_machine();
+    m.set_processor_state(&s, true).unwrap();
+    assert_eq!(m.processor_state().unwrap(), s);
+    for bit in 14..16 {
+        let mut bad = s.clone();
+        bad.uop_page_table[5] = 1 << bit;
+        assert!(
+            reset_machine().set_processor_state(&bad, true).is_err(),
+            "bit {bit}"
+        );
+    }
 }
 
 // The microcode continues at the NICOND dispatch (simple, NICOND): a trap
