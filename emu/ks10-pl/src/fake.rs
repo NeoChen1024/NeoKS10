@@ -1,4 +1,4 @@
-//! A model of block `ks10` (spec/regmap.toml, version 4) over a second
+//! A model of block `ks10` (spec/regmap.toml, version 5) over a second
 //! microcode-level model, for the unit tests of the driver and for
 //! `ks10-pl dry-run`. It can flip one bit of one value at one microcycle,
 //! so that a test shows that the check finds each kind of difference.
@@ -6,10 +6,17 @@
 //! Limits: the fake shares `plio::regmap` with the driver, so it cannot
 //! find an error of the register map that both have; the Verilator model
 //! of `ks10_sys` can. It runs a CTRL.RUN or CTRL.STEP at the write of CTRL,
-//! so STATUS.RUNNING is always 0 when the driver reads it. Its scope bits
-//! come from the record of the model: bit 0 for an I/O cycle or a device
-//! event; a fault can add a scope bit. The model has MEM_WORDS words of
-//! main memory, as the core (`session::new_model`).
+//! so STATUS.RUNNING is always 0 when the driver reads it. Its scope bit 1
+//! comes from the record of the model (the doorbell); a fault can add a
+//! scope bit. The model has MEM_WORDS words of main memory, as the core
+//! (`session::new_model`).
+//!
+//! The I/O cycles: the model of the fake answers them with its own
+//! devices in the microcycle. The fake then stops for each of them (the
+//! write first) with the request of the record, and the write of
+//! IO_REPLY_HI ends each stop; the answer of the driver does not change the
+//! model, so the fake counts the answers that differ from those of its
+//! model (`replies_differ`).
 
 use ks10_core_uop::alu::W40;
 use ks10_core_uop::cram::{Microword, ram_mask};
@@ -36,6 +43,8 @@ pub enum Target {
     PageTable(usize),
     /// A scope bit of the core that no event of the model gives.
     Scope,
+    /// IO_REQUEST, at the I/O stops of the microcycle `at`.
+    IoRequest,
 }
 
 /// One bit of `target`, flipped in what the fake reports: at microcycle
@@ -69,6 +78,7 @@ pub const FIELDS: &[&str] = &[
     "apr_enables",
     "apr_flags",
     "pi",
+    "bus",
     "writes",
     "ram_address",
     "mem_address",
@@ -101,6 +111,7 @@ fn flip(u: &mut UCycle, name: &str, bit: u32) {
         "apr_enables" => u.apr_enables = W36::wrap(u.apr_enables.get() ^ b64),
         "apr_flags" => u.apr_flags ^= b32,
         "pi" => u.pi = W36::wrap(u.pi.get() ^ b64),
+        "bus" => u.bus ^= b32,
         "writes" => u.writes ^= b32,
         "ram_address" => u.ram_address ^= b32,
         "mem_address" => u.mem_address ^= b32,
@@ -110,6 +121,17 @@ fn flip(u: &mut UCycle, name: &str, bit: u32) {
         "e603" => u.e603 ^= b32,
         _ => {}
     }
+}
+
+/// An I/O cycle that waits for IO_REPLY: the cause, IO_REQUEST, IO_DATA,
+/// and the answer of the model (the word and LATCH).
+#[derive(Clone, Copy, Debug)]
+struct IoStop {
+    cause: u32,
+    request: u32,
+    data: W36,
+    word: W36,
+    latch: bool,
 }
 
 /// The model of the register block.
@@ -135,6 +157,16 @@ pub struct FakeKs10 {
     fault: Option<Fault>,
     /// The microcycles of the model so far, for a fault.
     cycles: u64,
+    /// The I/O cycles of the last microcycle that wait for IO_REPLY.
+    io_stops: std::collections::VecDeque<IoStop>,
+    /// The cause of a stop condition of that microcycle, after its I/O.
+    after_io: Option<u32>,
+    /// The run of the I/O stops: the microcycles of a CTRL.RUN so far, or
+    /// `None` in a CTRL.STEP.
+    io_run: Option<u64>,
+    reply_lo: u32,
+    /// The answers of IO_REPLY that differ from those of the model.
+    pub replies_differ: u64,
 }
 
 const MEM_WORDS: usize = rm::MEM_WORDS.reset as usize;
@@ -169,6 +201,11 @@ impl FakeKs10 {
             run_clocks: 0,
             fault: None,
             cycles: 0,
+            io_stops: Default::default(),
+            after_io: None,
+            io_run: None,
+            reply_lo: 0,
+            replies_differ: 0,
         }
     }
 
@@ -193,6 +230,15 @@ impl FakeKs10 {
     /// of the last microcycle, and the fault.
     fn reported(&self) -> UCycle {
         let mut u = UCycle::of(self.s.machine(), &self.log, 0);
+        // A write waits before the edge of its microcycle: the count does
+        // not have that microcycle yet. (The other state is that after it.)
+        if self
+            .io_stops
+            .front()
+            .is_some_and(|s| s.cause == rm::status::cause::IO_WRITE)
+        {
+            u.cycles -= 1;
+        }
         for name in FIELDS {
             if let Some(b) = self.active(Target::Field(name)) {
                 flip(&mut u, name, b);
@@ -216,10 +262,12 @@ impl FakeKs10 {
         }
     }
 
-    /// One microcycle. The cause of a stop condition of it, if any.
+    /// One microcycle. The cause of a stop condition of it, if any; an I/O
+    /// cycle first (`io_stops`, `after_io`).
     fn step_one(&mut self) -> Option<u32> {
         use rm::status::cause;
         let halt_before = self.s.machine().csl.halt_loop;
+        let flags_before = self.s.machine().apr_flags;
         let u = match self.s.step() {
             Ok(u) => u,
             Err(_) => {
@@ -239,19 +287,75 @@ impl FakeKs10 {
             self.signature,
         ];
         self.ptr = (self.ptr + 1) % 1024;
-        if u.io != 0 || u.events != 0 || u.bus_req != 0 || u.device_writes != 0 {
-            self.scope |= 1;
+        // The doorbell: SPEC/APR FLAGS sets APR flag 25.
+        if u.apr_flags as u8 & !flags_before & 0o100 != 0 {
+            self.scope |= 2;
         }
         if let Some(b) = self.active(Target::Scope) {
             self.scope |= 1 << b;
         }
-        if self.scope != 0 {
+        let end = if self.scope != 0 {
             Some(cause::SCOPE)
         } else if u.csl & 0o200 != 0 && !halt_before {
             Some(cause::HALT)
         } else {
             None
+        };
+        self.io_stops = io_stops(&u);
+        match self.io_stops.front() {
+            Some(s) => {
+                self.after_io = end;
+                Some(s.cause)
+            }
+            None => end,
         }
+    }
+
+    /// The microcycles of a CTRL.RUN from `n` on: the cause of its stop.
+    fn run_from(&mut self, mut n: u64) -> u32 {
+        use rm::status::cause;
+        loop {
+            if self.run_limit != 0 && n >= u64::from(self.run_limit) {
+                return cause::LIMIT;
+            }
+            let c = self.step_one();
+            n += 1;
+            if !self.io_stops.is_empty() {
+                self.io_run = Some(n);
+            }
+            if let Some(c) = c {
+                return c;
+            }
+        }
+    }
+
+    /// The write of IO_REPLY_HI: the end of the I/O stop, and the next
+    /// stop or the run after it.
+    fn reply(&mut self, hi: u32) {
+        use rm::status::cause;
+        let Some(s) = self.io_stops.pop_front() else {
+            self.bad_write = true;
+            return;
+        };
+        let latch = rm::io_reply_hi::LATCH.get(hi) != 0;
+        let word = join36(self.reply_lo, hi);
+        if latch != s.latch || (s.cause != cause::IO_WRITE && word != s.word) {
+            self.replies_differ += 1;
+        }
+        self.status_cause = match (
+            self.io_stops.front(),
+            self.after_io.take(),
+            self.io_run.take(),
+        ) {
+            (Some(next), after, run) => {
+                self.after_io = after;
+                self.io_run = run;
+                next.cause
+            }
+            (None, Some(c), _) => c,
+            (None, None, None) => cause::STEP,
+            (None, None, Some(n)) => self.run_from(n),
+        };
     }
 
     fn start(&mut self) {
@@ -271,21 +375,17 @@ impl FakeKs10 {
             self.s.machine_mut().ctrl_master_reset();
             self.s.clear_stop();
         }
-        if rm::ctrl::STEP.get(v) != 0 {
+        let run = rm::ctrl::STEP.get(v) != 0 || rm::ctrl::RUN.get(v) != 0;
+        if run && !self.io_stops.is_empty() {
+            // CTRL.RUN and CTRL.STEP are lost while an I/O cycle waits.
+            self.bad_write = true;
+        } else if rm::ctrl::STEP.get(v) != 0 {
             self.start();
+            self.io_run = None;
             self.status_cause = self.step_one().unwrap_or(cause::STEP);
         } else if rm::ctrl::RUN.get(v) != 0 {
             self.start();
-            let mut n = 0u64;
-            self.status_cause = loop {
-                if let Some(c) = self.step_one() {
-                    break c;
-                }
-                n += 1;
-                if self.run_limit != 0 && n >= u64::from(self.run_limit) {
-                    break cause::LIMIT;
-                }
-            };
+            self.status_cause = self.run_from(0);
         }
     }
 
@@ -298,6 +398,7 @@ impl FakeKs10 {
         put(s::QUEUE_EMPTY, 1);
         put(s::BAD_WRITE, u32::from(self.bad_write));
         put(s::FRESH, u32::from(self.fresh));
+        put(s::IO_WAIT, u32::from(!self.io_stops.is_empty()));
         put(s::CAUSE, self.status_cause);
         put(s::SCOPE, self.scope);
         v
@@ -409,6 +510,17 @@ impl FakeKs10 {
             o if o == rm::S_RAM_WORD_LO.offset => pair(r.ram_word, false),
             o if o == rm::S_RAM_WORD_HI.offset => pair(r.ram_word, true),
             o if o == rm::S_LATCHES.offset => r.latches,
+            o if o == rm::S_BUS.offset => r.bus,
+            o if o == rm::IO_REQUEST.offset => {
+                let v = self.io_stops.front().map_or(0, |s| s.request);
+                v ^ self.active(Target::IoRequest).map_or(0, |b| 1 << b)
+            }
+            o if o == rm::IO_DATA_LO.offset => {
+                pair(self.io_stops.front().map_or(W36::ZERO, |s| s.data), false)
+            }
+            o if o == rm::IO_DATA_HI.offset => {
+                pair(self.io_stops.front().map_or(W36::ZERO, |s| s.data), true)
+            }
             _ => 0,
         }
     }
@@ -452,6 +564,10 @@ impl FakeKs10 {
             }
         } else if off == rm::CTRL.offset {
             self.ctrl(v);
+        } else if off == rm::IO_REPLY_LO.offset {
+            self.reply_lo = v;
+        } else if off == rm::IO_REPLY_HI.offset {
+            self.reply(v);
         } else if off == rm::IRQ_EN.offset {
             self.irq_en = v & 1;
         } else if off == rm::RUN_LIMIT.offset {
@@ -468,6 +584,50 @@ impl FakeKs10 {
             self.s.set_console(v & 0o177);
         }
     }
+}
+
+/// The I/O stops of the record `u`: the write first, then a read, WRU or
+/// vector cycle (`ks10_ucycle.io`).
+fn io_stops(u: &UCycle) -> std::collections::VecDeque<IoStop> {
+    use rm::io_request as f;
+    use rm::status::cause;
+    let bit = |n: u32| u.io >> n & 1;
+    let put = |v: u32, fd: plio::Field, x: u32| fd.put(v, x).unwrap_or(v);
+    let mut v = std::collections::VecDeque::new();
+    if bit(16) != 0 {
+        let mut r = put(0, f::ADDRESS, u.io_write_address);
+        r = put(r, f::BYTE, bit(17));
+        r = put(r, f::WRITE, 1);
+        v.push_back(IoStop {
+            cause: cause::IO_WRITE,
+            request: r,
+            data: u.io_data,
+            word: W36::ZERO,
+            latch: bit(18) != 0,
+        });
+    }
+    if bit(0) != 0 {
+        let mut r = put(0, f::ADDRESS, u.io_address);
+        r = put(r, f::BYTE, bit(3));
+        r = put(r, f::LEVEL, u.io >> 4 & 7);
+        r = put(r, f::WRU, bit(1));
+        r = put(r, f::VECTOR, bit(2));
+        let c = if bit(1) != 0 {
+            cause::WRU
+        } else if bit(2) != 0 {
+            cause::VECTOR
+        } else {
+            cause::IO_READ
+        };
+        v.push_back(IoStop {
+            cause: c,
+            request: r,
+            data: W36::ZERO,
+            word: u.io_word,
+            latch: bit(8) != 0,
+        });
+    }
+    v
 }
 
 impl Regs for FakeKs10 {

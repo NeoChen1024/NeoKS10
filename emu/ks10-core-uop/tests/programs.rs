@@ -1,8 +1,8 @@
 //! The program cases of `cases::programs` on the model (docs/pl-core.md,
-//! step R2c): each runs from the halt loop with CONTINUE and RUN to its
-//! HALT. The expected words come from the ITS microcode sources and the
-//! instructions of each program (the comments of `cases::programs`), not
-//! from a run of the model.
+//! steps R2c and R2d): each runs from the halt loop with CONTINUE and RUN
+//! to its HALT. The expected words come from the ITS microcode sources and
+//! the instructions of each program (the comments of `cases::programs`),
+//! not from a run of the model.
 
 mod common;
 
@@ -85,5 +85,69 @@ fn nxm_in_the_halt_status_block_traps() {
             0,
             "NONEXISTENT MEMORY in the page fail word {pfw:o}"
         );
+    }
+}
+
+// The ITS I/O instructions store ACs 1 to 13 at 1121 to 1133:
+// - UBASTA reads back PIH and PIL (13): the write clears PWR, and no device
+//   requests (spec/devices.toml, `STA`).
+// - WC of the disk RH11 is a 16-bit register: the word reads back; the byte
+//   write changes the high byte, and the byte reads give one byte
+//   (inout.50, "ITS IO INSTRUCTIONS": IOWRBQ, IORDBQ).
+// - KSECCS (EK-OKS10-TM-002 figure 5-30; bits from the left: 3 PAR ERR, 4
+//   ECC ON, 12 POWER FAIL, 14-35 the error address). After power on ECC is
+//   on, POWER FAIL is set and the error address is that of the read. The
+//   write of 040000,,000001 sets PAR ERR and ECC OFF (bit 35); a read gives
+//   ECC OFF as ECC ON 0.
+#[test]
+fn its_io_instructions_store_the_answers() {
+    let p = &programs()[2];
+    let want: [u64; 11] = [
+        0o13,
+        0o13,
+        0o123456,
+        0o123456,
+        0o201,
+        0o201 << 8 | 0o056,
+        0o201,
+        0o056,
+        0o020_040_100_000,
+        0o040_000_000_001,
+        0o040_040_100_000,
+    ];
+    for fill in FILLS {
+        let m = run(p, fill);
+        for (k, w) in want.iter().enumerate() {
+            assert_eq!(word(&m, 0o1121 + k), *w, "AC {:o}", k + 1);
+        }
+    }
+}
+
+// The page fail word of an I/O cycle that no controller answers: %PFNXI
+// (bit 2.8 of the left half, 200000), %PFPHY (001000) and %PFIO (000200)
+// (ksdefs; ks10, PHYSICAL/1, IO CYCLE/1), and the bus address in bits 3.4
+// to 1.1 (itspag, `HARD`): 3,,100 for IORDI and IOWRI, 0,,200000 for the
+// console register without I/O DATA CYCLE.
+#[test]
+fn io_cycles_without_an_answer_page_fail_with_pfnxi() {
+    let (no_device, console) = (&programs()[3], &programs()[4]);
+    for fill in FILLS {
+        let m = run(no_device, fill);
+        assert_eq!(word(&m, 0o1100), 0o201203_000100, "IORDI 1,100");
+        assert_eq!(word(&m, 0o440), 0o201203_000100, "IOWRI 1,100");
+        let m = run(console, fill);
+        assert_eq!(word(&m, 0o440), 0o201200_200000, "IORD of 200000");
+    }
+}
+
+// The program interrupt of level 1: the WRU cycle finds no adapter, so the
+// interrupt instruction comes from EBR + 40 + 2 = 42 (inout, `PI10`), JSR
+// 1200. It stores the PC of the JRST . loop at 1002 with the flags 0.
+#[test]
+fn a_program_interrupt_takes_a_wru_cycle() {
+    let p = &programs()[5];
+    for fill in FILLS {
+        let m = run(p, fill);
+        assert_eq!(word(&m, 0o1200), 0o1002);
     }
 }

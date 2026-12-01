@@ -1,4 +1,4 @@
-// Verilator testbench of the system of steps R1c and R2c
+// Verilator testbench of the system of steps R1c to R2d
 // (rtl/ks10/ks10_sys.sv, docs/pl-core.md): the register block, the core,
 // the guest memory and the signature, without the PS7. An AXI3 master in the testbench takes the
 // place of M_AXI_GP0. Its VALID and READY delays and the idle clocks
@@ -455,6 +455,97 @@ struct Selftest {
                     " in one run, %" PRIu64 " in steps\n", n, run, steps);
     }
 
+    // The I/O stops of step R2d (spec/regmap.toml, note "I/O cycles"). An
+    // IORDI 1,763100 (the status register of adapter 3, ITS) in place of the
+    // JRST . stops a run with CAUSE IO_READ and IO_WAIT; IO_REQUEST has the
+    // address 3,,763100 and no WRITE. CTRL.RUN and CTRL.STEP are lost while
+    // the core waits. The answer of IO_REPLY goes to AC 1 (the RAM file of
+    // the current block, 0), and the run goes on to the JRST . after it:
+    // CAUSE LIMIT. An IOWRI 1,763100 in place of that JRST ., with a JRST .
+    // after it, stops with CAUSE IO_WRITE, IO_REQUEST has WRITE, and
+    // IO_DATA has AC 1. A write of IO_REPLY_HI while no
+    // cycle waits is lost and sets BAD_WRITE. In steps, the microcycle of
+    // the read stops with CAUSE IO_READ, and its answer ends the step with
+    // CAUSE STEP. Each I/O cycle of the ITS microcode then waits in IOWAIT
+    // for I/O LATCH: the answers set it.
+    void io_stops(const CaseFile& cf, uint64_t pc) {
+        uint32_t v;
+        const uint64_t word = 0123456701234ull;
+        auto reply = [&](uint64_t w, bool latch) {
+            m.write(R(IO_REPLY_LO), {uint32_t(w), uint32_t(w >> 32 & 0xF) | (latch ? 1u << 4 : 0u)});
+        };
+        // The instruction at code + n, in place of the JRST . there, and a
+        // JRST . after it.
+        auto at_code = [&](uint32_t n, uint64_t inst) {
+            const uint32_t a = uint32_t(cf.code) + n;
+            wr_word(KS10_GUEST_OFFSET, a + 1, (0254ull << 27) | (a + 1));
+            wr_word(KS10_GUEST_OFFSET, a, inst);
+        };
+        m.write(KS10_ALU_REGS_OFFSET + 8 * uint32_t(cf.pc), {uint32_t(pc), uint32_t(pc >> 32)});
+        at_code(0, (0710ull << 27) | (1ull << 23) | 0763100);
+        m.wr(R(RUN_LIMIT), 20000);
+        m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+        v = wait_stop();
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_IO_READ, "IORDI: CAUSE IO_READ");
+        expect(FIELD(STATUS, IO_WAIT) == 1, "IORDI: IO_WAIT");
+        expect(FIELD(STATUS, SCOPE) == 0, "IORDI: no scope bit");
+        expect(m.d->irq, "IORDI: the interrupt of the stop");
+        v = m.rd(R(IO_REQUEST));
+        expect(FIELD(IO_REQUEST, ADDRESS) == 03763100, "IORDI: the address 3,,763100");
+        expect(!FIELD(IO_REQUEST, WRITE) && !FIELD(IO_REQUEST, WRU) && !FIELD(IO_REQUEST, VECTOR),
+               "IORDI: a read");
+        const uint64_t c0 = rd64(R(MICROCYCLES_LO));
+        m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+        m.wr(R(CTRL), KS10_CTRL_STEP_MASK);
+        v = status();
+        expect(!(v & KS10_STATUS_RUNNING_MASK) && FIELD(STATUS, BAD_WRITE) && FIELD(STATUS, IO_WAIT) &&
+                   rd64(R(MICROCYCLES_LO)) == c0,
+               "IORDI: RUN and STEP are lost while the core waits");
+        reply(word, true);
+        v = wait_stop();
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_LIMIT && !FIELD(STATUS, IO_WAIT),
+               "IORDI: the answer, then CAUSE LIMIT");
+        expect(rd_word(KS10_RAM_FILE_OFFSET, 1) == word, "IORDI: AC 1 has the answer");
+        reply(0, false);
+        v = status();
+        expect(FIELD(STATUS, BAD_WRITE) == 1 && !(v & KS10_STATUS_RUNNING_MASK),
+               "IO_REPLY_HI without a wait is lost and sets BAD_WRITE");
+        // IOWRI 1,763100.
+        at_code(1, (0714ull << 27) | (1ull << 23) | 0763100);
+        m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+        v = wait_stop();
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_IO_WRITE && FIELD(STATUS, IO_WAIT),
+               "IOWRI: CAUSE IO_WRITE");
+        v = m.rd(R(IO_REQUEST));
+        expect(FIELD(IO_REQUEST, ADDRESS) == 03763100 && FIELD(IO_REQUEST, WRITE), "IOWRI: the request");
+        expect(rd_word(R(IO_DATA_LO), 0) == word, "IOWRI: IO_DATA is AC 1");
+        reply(0, true);
+        v = wait_stop();
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_LIMIT, "IOWRI: the answer, then CAUSE LIMIT");
+        // IORDI in steps.
+        at_code(2, (0710ull << 27) | (2ull << 23) | 0763100);
+        int k = 0;
+        for (; k < 2000; k++) {
+            m.wr(R(CTRL), KS10_CTRL_STEP_MASK);
+            v = wait_stop();
+            if (FIELD(STATUS, CAUSE) != KS10_STATUS_CAUSE_STEP) break;
+        }
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_IO_READ, "IORDI in steps: CAUSE IO_READ");
+        v = m.rd(R(S_BUS));
+        expect(FIELD(S_BUS, BUS) == 4, "IORDI in steps: the read is pending, I/O LATCH 0");
+        reply(word ^ 0777, true);
+        v = wait_stop();
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_STEP && !FIELD(STATUS, IO_WAIT),
+               "IORDI in steps: the answer ends the step");
+        v = m.rd(R(S_BUS));
+        expect(FIELD(S_BUS, BUS) == 5, "IORDI in steps: the answer sets I/O LATCH");
+        m.wr(R(RUN_LIMIT), 20000);
+        m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+        v = wait_stop();
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_LIMIT, "IORDI in steps: then CAUSE LIMIT");
+        expect(rd_word(KS10_RAM_FILE_OFFSET, 2) == (word ^ 0777), "IORDI in steps: AC 2 has the answer");
+    }
+
     // The time base of the system (decision 36 of docs/pl-core.md): device
     // time with the increments of the parameters of ks10_sys, ucycle_ns
     // 40 ns, from power on. The word at the address of the next microcycle
@@ -790,16 +881,7 @@ struct Selftest {
         v = wait_stop();
         expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_LIMIT, "JRST .: CAUSE LIMIT");
         expect(FIELD(STATUS, SCOPE) == 0, "JRST .: no scope bit");
-        // An I/O read leaves the scope of step R2c: IORDI 1,763100 (the scope
-        // case of tb_ks10) in place of the JRST . stops the run with CAUSE
-        // SCOPE and SCOPE bit 0.
-        wr_word(KS10_GUEST_OFFSET, uint32_t(cf.code), (0710ull << 27) | (1ull << 23) | 0763100);
-        m.write(KS10_ALU_REGS_OFFSET + 8 * uint32_t(cf.pc), {uint32_t(pc), uint32_t(pc >> 32)});
-        m.wr(R(RUN_LIMIT), 20000);
-        m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
-        v = wait_stop();
-        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_SCOPE, "IORDI: CAUSE SCOPE");
-        expect(FIELD(STATUS, SCOPE) == 1, "IORDI: SCOPE bit 0");
+        io_stops(cf, pc);
         time_base();
         std::printf("tb_ks10_sys selftest fill %" PRIo64 " CYCLE_CLOCKS %d: %d checks pass, %" PRIu64
                     " clocks\n",

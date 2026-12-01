@@ -1,6 +1,6 @@
 /* verilator lint_off PROCASSINIT */  // the power-on state is the initial values (ks10_core.sv)
 // The register block of the first core on M_AXI_GP0 (docs/pl-core.md, steps
-// R1c and R2c): block ks10, version 4, of spec/regmap.toml. One clock
+// R1c, R2c and R2d): block ks10, version 5, of spec/regmap.toml. One clock
 // (FCLK0).
 //
 // The AXI3 slave answers each request (docs/pl-interface.md of the board
@@ -28,6 +28,20 @@
 //     starts in the clock of a port write. CTRL.MASTER_RESET loads the
 //     microcode address; the core then starts its settle time again, so
 //     the next run waits for `settled`.
+//   - The I/O cycles (step R2d; note "I/O cycles" of the block). A read,
+//     WRU or vector cycle of the core sets `io_cmd` at the edge of its
+//     microcycle: the clock after it (`ce_q`) stops the run with the cause
+//     of the cycle, before the other stop conditions. A write sets
+//     `io_wwait` in the last clock of its microcycle, before the edge: the
+//     run stops in that clock, with the microcycle in progress. A write of
+//     IO_REPLY_HI while the core waits loads the word and LATCH into
+//     registers, and in the next clock gives `io_reply` for one clock, so
+//     that the core takes the new values; the run then goes on. For a write,
+//     the microcycle then ends. After a read, the next clock (`resume_q`)
+//     checks the stop conditions of the microcycle as a `ce_q` does; the
+//     next microcycle then waits for `settled`, as the first one of a run.
+//     So the paths from the answer into the core have one clock and are
+//     not in the multicycle set of the core (fpga/ks10/build.tcl).
 //
 // The core has no reset (decision 14 of docs/pl-core.md). The PL reset
 // `rst` clears the registers of the run control; it does not end a
@@ -114,6 +128,22 @@ module ks10_regs #(
     input  logic [27:0]  latches,
     input  logic [4:0]   e603,
     input  logic [1:0]   scope,
+    // The I/O cycles of the core (ks10_core, ks10_bus): a read, WRU or
+    // vector cycle waits for the answer, or a write waits before its edge;
+    // the request, the data of a write and the bus state.
+    input  logic         io_cmd,
+    input  logic         io_wwait,
+    input  logic [21:0]  req_address,
+    input  logic         req_byte,
+    input  logic         req_wru,
+    input  logic         req_vector,
+    input  logic [2:0]   req_level,
+    input  logic [35:0]  io_data,
+    input  logic [2:0]   bus,
+    // The answer of the PS (IO_REPLY): a pulse, the word and LATCH.
+    output logic         io_reply,
+    output logic [35:0]  io_reply_word = '0,
+    output logic         io_reply_latch = 1'b0,
     // The ports of the core.
     output logic         cram_we,
     output logic [10:0]  cram_addr,
@@ -153,11 +183,11 @@ module ks10_regs #(
     output logic [11:0]  trace_addr,
     input  logic [31:0]  trace_rdata,
     // Internal state for the formal proof (tb/ks10/ks10_regs_formal.sv):
-    // {ce_q, halt_now_req, wv_q, irq_en.STOPPED, scope_st, fresh,
+    // {resume_q, ce_q, halt_now_req, wv_q, irq_en.STOPPED, scope_st, fresh,
     // bad_write, cause, step_mode, start_pending, running},
     // and {hold of MICROCYCLES_HI, rmux, wa, ra, rleft, rwait, AXI state,
     // CTRL.HALT_NOW of the write beat}. The system leaves them open.
-    output logic [15:0]  dbg,
+    output logic [16:0]  dbg,
     output logic [114:0] dbg_axi
 );
     localparam logic [31:0] CAPS = (32'(CLK_MHZ)      << CAPS_CLK_MHZ_LSB)
@@ -308,13 +338,22 @@ module ks10_regs #(
     logic [1:0]  scope_st = '0;
     logic [31:0] irq_en = '0, run_limit = '0;
 
+    logic io_waiting;
+    assign io_waiting = io_cmd || io_wwait;
     wire [31:0] status = (32'(running)    << STATUS_RUNNING_LSB)
                        | (32'(csl[7])     << STATUS_HALT_LOOP_LSB)
                        | (32'd1           << STATUS_QUEUE_EMPTY_LSB)
                        | (32'(bad_write)  << STATUS_BAD_WRITE_LSB)
                        | (32'(fresh)      << STATUS_FRESH_LSB)
+                       | (32'(io_waiting) << STATUS_IO_WAIT_LSB)
                        | (32'(cause)      << STATUS_CAUSE_LSB)
                        | (32'(scope_st)   << STATUS_SCOPE_LSB);
+    wire [31:0] io_request = (32'(req_address) << IO_REQUEST_ADDRESS_LSB)
+                           | (32'(req_byte)    << IO_REQUEST_BYTE_LSB)
+                           | (32'(req_level)   << IO_REQUEST_LEVEL_LSB)
+                           | (32'(io_wwait)    << IO_REQUEST_WRITE_LSB)
+                           | (32'(req_wru && !io_wwait)    << IO_REQUEST_WRU_LSB)
+                           | (32'(req_vector && !io_wwait) << IO_REQUEST_VECTOR_LSB);
 
     logic [31:0] reg_read;
     always_comb begin
@@ -356,6 +395,10 @@ module ks10_regs #(
             S_RAM_WORD_LO_OFFSET:   reg_read = lo(ram_word);
             S_RAM_WORD_HI_OFFSET:   reg_read = hi(ram_word);
             S_LATCHES_OFFSET:       reg_read = {4'd0, latches};
+            S_BUS_OFFSET:           reg_read = {29'd0, bus};
+            IO_REQUEST_OFFSET:      reg_read = io_request;
+            IO_DATA_LO_OFFSET:      reg_read = lo(io_data);
+            IO_DATA_HI_OFFSET:      reg_read = hi(io_data);
             default:                reg_read = 32'd0;
         endcase
     end
@@ -427,14 +470,22 @@ module ks10_regs #(
     assign w_state_reg = wv_q && (32'(wa_q) == RUN_LIMIT_OFFSET || 32'(wa_q) == MEM_WAIT_OFFSET
                                   || 32'(wa_q) == FLAGS_OFFSET || 32'(wa_q) == CSL_OFFSET);
 
-    // The writes that need a stopped core, and those that it loses.
-    logic w_needs_stop, w_ok, w_lost;
+    // The writes that need a stopped core, and those that it loses. While
+    // an I/O cycle waits for its answer, CTRL.RUN and CTRL.STEP are lost,
+    // and IO_REPLY_HI ends the wait; at another time IO_REPLY_HI is lost.
+    logic w_needs_stop, w_ok, w_lost, w_reply_hi, io_reply_take, io_reply_lost;
+    logic io_reply_pend = 1'b0;
     assign w_needs_stop = w_mem || w_state_reg || cmd_run || cmd_step || cmd_tick
                           || cmd_master_reset;
     assign w_ok   = w_needs_stop && acc;
-    assign w_lost = w_needs_stop && !acc;
+    assign w_reply_hi = wv_q && 32'(wa_q) == IO_REPLY_HI_OFFSET;
+    assign io_reply_take = w_reply_hi && !running && io_waiting;
+    assign io_reply_lost = w_reply_hi && !io_reply_take;
+    assign io_reply = io_reply_pend;
+    assign w_lost = (w_needs_stop && !acc) || ((cmd_run || cmd_step) && acc && io_cmd)
+                    || io_reply_lost;
 
-    logic [31:0] stage_lo = '0;
+    logic [31:0] stage_lo = '0, reply_lo = '0;
     logic [31:0] cram_st0 = '0, cram_st1 = '0, cram_st2 = '0;
 
     // In a memory, the even word goes to the staging register and the odd
@@ -464,21 +515,29 @@ module ks10_regs #(
 
     // ---- The run control ------------------------------------------------------------
     logic start, step_mode = 1'b0, start_pending = 1'b0, stop_req = 1'b0, halt_now_req = 1'b0;
-    logic ce_q = 1'b0, hl_prev = 1'b0, limited = 1'b0;
+    logic ce_q = 1'b0, resume_q = 1'b0, hl_prev = 1'b0, limited = 1'b0;
     logic [31:0] limit_cnt = '0;
     // CTRL.STEP wins over CTRL.RUN if both are 1.
-    assign start = (cmd_run || cmd_step) && acc;
+    assign start = (cmd_run || cmd_step) && acc && !io_cmd;
 
-    // The stop conditions after a microcycle (in the clock of ce_q).
-    logic scope_stop, halt_stop, limit_stop, op_stop, stop_now, stop_here;
+    // The stop conditions after a microcycle (in the clock of ce_q, or of
+    // resume_q after the answer to a read, WRU or vector cycle). The I/O
+    // cycle comes first: the core waits for its answer.
+    logic after, io_stop, scope_stop, halt_stop, limit_stop, op_stop, stop_now, stop_here;
+    logic io_write_stop;
     logic [4:0] cause_now;
+    assign after      = ce_q || resume_q;
+    assign io_stop    = io_cmd;
     assign scope_stop = scope != 2'd0;
     assign halt_stop  = csl[7] && !hl_prev;
     assign limit_stop = !step_mode && limited && limit_cnt == 32'd0;
     assign op_stop    = halt_now_req || cmd_halt_now || (stop_req && (nicond || csl[7]));
-    assign stop_now   = scope_stop || halt_stop || limit_stop || op_stop;
+    assign stop_now   = io_stop || scope_stop || halt_stop || limit_stop || op_stop;
     always_comb begin
-        if (scope_stop) cause_now = STATUS_CAUSE_SCOPE;
+        if (io_stop && req_wru) cause_now = STATUS_CAUSE_WRU;
+        else if (io_stop && req_vector) cause_now = STATUS_CAUSE_VECTOR;
+        else if (io_stop) cause_now = STATUS_CAUSE_IO_READ;
+        else if (scope_stop) cause_now = STATUS_CAUSE_SCOPE;
         else if (halt_stop) cause_now = STATUS_CAUSE_HALT;
         else if (limit_stop) cause_now = STATUS_CAUSE_LIMIT;
         else if (op_stop) cause_now = STATUS_CAUSE_OPERATOR;
@@ -486,17 +545,26 @@ module ks10_regs #(
     end
     // The run ends in this clock: after a microcycle with a stop condition
     // or in step mode, or with HALT_NOW while no microcycle is in progress.
-    assign stop_here = running && !busy && (ce_q ? step_mode || stop_now : cmd_halt_now);
+    // An I/O write stops it inside its microcycle.
+    assign stop_here = running && !busy && (after ? step_mode || stop_now : cmd_halt_now);
+    assign io_write_stop = running && busy && io_wwait;
     assign step = running && !busy && !cmd_halt_now
                && (start_pending ? settled : ce_q && !step_mode && !stop_now);
 
     assign irq = irq_en[IRQ_EN_STOPPED_LSB] && !running;
     assign dbg_axi = {hold_cycles, rmux, wa, ra, rleft, rwait, st, cmd_halt_now};
-    assign dbg = {ce_q, halt_now_req, wv_q, irq_en[IRQ_EN_STOPPED_LSB], scope_st, fresh, bad_write,
-                  cause, step_mode, start_pending, running};
+    assign dbg = {resume_q, ce_q, halt_now_req, wv_q, irq_en[IRQ_EN_STOPPED_LSB], scope_st, fresh,
+                  bad_write, cause, step_mode, start_pending, running};
 
     always_ff @(posedge clk) begin
         ce_q <= ce;
+        resume_q <= 1'b0;
+        if (wv_q && 32'(wa_q) == IO_REPLY_LO_OFFSET) reply_lo <= wd_q;
+        io_reply_pend <= io_reply_take;
+        if (io_reply_take) begin
+            if (io_cmd) io_reply_word <= {wd_q[3:0], reply_lo};
+            io_reply_latch <= wd_q[IO_REPLY_HI_LATCH_LSB];
+        end
         if (ce) begin
             hl_prev <= csl[7];
             if (limit_cnt != 32'd0) limit_cnt <= limit_cnt - 32'd1;
@@ -526,9 +594,32 @@ module ks10_regs #(
             if (stop_here) begin
                 running       <= 1'b0;
                 start_pending <= 1'b0;
-                stop_req      <= 1'b0;
-                halt_now_req  <= 1'b0;
-                cause         <= ce_q ? cause_now : STATUS_CAUSE_OPERATOR;
+                cause         <= after ? cause_now : STATUS_CAUSE_OPERATOR;
+                // The other stop conditions of the microcycle hold until
+                // the I/O cycle has its answer.
+                if (!(after && io_stop)) begin
+                    stop_req     <= 1'b0;
+                    halt_now_req <= 1'b0;
+                end
+            end
+            if (io_write_stop) begin
+                running <= 1'b0;
+                cause   <= STATUS_CAUSE_IO_WRITE;
+            end
+            // The answer: the run goes on. After a read, WRU or vector
+            // cycle the stop conditions of its microcycle come in the next
+            // clock; a step ends there.
+            if (io_reply) begin
+                running  <= 1'b1;
+                cause    <= STATUS_CAUSE_NONE;
+                resume_q <= io_cmd;
+            end
+            if (resume_q && !stop_here) start_pending <= 1'b1;
+            // The master reset ends a wait for an answer (ks10_bus): the
+            // stop conditions that the I/O stop held go with it.
+            if (master_reset) begin
+                stop_req     <= 1'b0;
+                halt_now_req <= 1'b0;
             end
             if (running && busy && cmd_halt_now) halt_now_req <= 1'b1;
             if (running && cmd_stop) stop_req <= 1'b1;

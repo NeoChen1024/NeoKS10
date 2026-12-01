@@ -970,13 +970,19 @@ pub fn cosim_only_cases() -> Vec<Case> {
     }]
 }
 
-/// Cases that leave the scope of step R2c of docs/pl-core.md, for the
-/// check of the co-simulation that such a run fails: an I/O read
-/// **[microcode]** (inout.50, IORDI).
+/// Cases that leave the scope of step R2d of docs/pl-core.md, for the
+/// check of the co-simulation that such a run fails: the doorbell of the
+/// 8080 (step R2e), which the load of APR flag 25 gives when it rises.
+/// WRAPR (700200) with E 012000 sets the APR flags of E bits 24 to 31 (E
+/// bit 23, "SET ANY FLAGS"), here flag 25, the interrupt of the 8080
+/// **[microcode]** (inout.50, WRAPR, WRAPR2: "TURN OFF INTERRUPT 8080"
+/// after the load). The fill a5a5a5a5a5 sets the flag at power on, so the
+/// case runs after the master reset of docs/pl-core.md, decision 37, which
+/// clears the APR flags (`cosim_cases --scope` writes the line `reset`).
 pub fn scope_cases() -> Vec<Case> {
     vec![Case {
-        name: "IORDI".into(),
-        inst: i(0o710, 1, 0o763100),
+        name: "WRAPR doorbell".into(),
+        inst: i(0o700, 4, 0o012000),
         ac: acs(&[]),
         mem: [0, 0],
         flags: 0,
@@ -989,7 +995,8 @@ pub fn scope_cases() -> Vec<Case> {
 /// **[microcode]** ks10, `HALT=1`). `check` lists the words that the
 /// co-simulation and `ks10-pl` compare after the halt, with the halt code
 /// and PC at 0 and 1. The programs are for the co-simulation and for
-/// `ks10-pl` (docs/pl-core.md, step R2c): paging and nonexistent memory.
+/// `ks10-pl` (docs/pl-core.md, steps R2c and R2d): paging, nonexistent
+/// memory and the I/O instructions.
 #[derive(Clone)]
 pub struct Program {
     pub name: String,
@@ -1000,7 +1007,7 @@ pub struct Program {
     pub check: Vec<usize>,
 }
 
-/// The program cases of step R2c, for the ITS microcode.
+/// The program cases of steps R2c and R2d, for the ITS microcode.
 ///
 /// - "ITS paging": the ITS page refill of a user program. LDBR4 and LDBR1
 ///   load the pointers to the page maps of the exec low and the user low
@@ -1022,6 +1029,28 @@ pub struct Program {
 ///   HALT then writes the block there: NXM ERR and a page fail (inout,
 ///   `HALTED`, `DUMP`; itspag, `PFD`, code 5, `HARD`), which traps through
 ///   440 to 442 to a second WRHSB of 500 and a HALT.
+///
+/// The I/O programs of step R2d (docs/pl-core.md, decision 34) use the
+/// ITS I/O instructions (inout.50, "ITS IO INSTRUCTIONS": IORDI and IOWRI
+/// address adapter 3, IORDQ and IOWRQ adapter 1, IORD and IOWR take the
+/// address from E). Their results go to memory with MOVEM.
+/// - "ITS I/O instructions": the status register of adapter 3 (UBASTA), the
+///   word count register of the disk RH11 on adapter 1 with word and byte
+///   cycles, and the memory status register 0,,100000 (ksdefs, KSECCS): a
+///   read, a write and a read.
+/// - "I/O cycles with no device": IORDI and IOWRI of 3,,100. No controller
+///   answers, I/O LATCH stays 0, and IOWAIT goes to IOW5 and the page fail
+///   %PFNXI (inout, `IOW5`; itspag, `HARD`), through 440 to 442.
+/// - "a read of the console register": IORD of 0,,200000 (the console
+///   instruction register, M8616-0-CSL4 rev C, E90, E106). Without I/O DATA
+///   CYCLE of the 8080 (register 114) the answer does not set I/O LATCH,
+///   so IOWAIT also ends in %PFNXI.
+/// - "a program interrupt with a WRU cycle": WRPI requests level 1 with the
+///   level and the system on (ks10, `PI.REQ`, `PI.TCN`, `PI.TSN`). The
+///   interrupt reads the WRU bits; no adapter requests, so the instruction
+///   comes from EBR + 40 + 2n (inout, `PI10`), with EBR 0 (WREBR 0): JSR
+///   1200 at 42 stores the PC of the `JRST .` loop at 1002 and jumps to the
+///   HALT at 1201.
 pub fn programs() -> Vec<Program> {
     let user = u64::from(flag::USER) << 18;
     let half = |l: u64, r: u64| l << 18 | r;
@@ -1070,7 +1099,93 @@ pub fn programs() -> Vec<Program> {
         halt: 0o1004,
         check: (0o440..0o443).chain(0o500..0o520).collect(),
     };
-    vec![paging, nxm]
+    let sta = u64::from(ks10_machine::devregs::uba::STA);
+    let wc = u64::from(ks10_machine::devregs::DISK.base) + 0o2;
+    let mut io_words = vec![
+        (0o1000, i(0o201, 1, 0o13)),     // MOVEI 1,13
+        (0o1001, i(0o714, 1, sta)),      // IOWRI 1,UBASTA
+        (0o1002, i(0o710, 2, sta)),      // IORDI 2,UBASTA
+        (0o1003, i(0o201, 3, 0o123456)), // MOVEI 3,123456
+        (0o1004, i(0o715, 3, wc)),       // IOWRQ 3,WC
+        (0o1005, i(0o711, 4, wc)),       // IORDQ 4,WC
+        (0o1006, i(0o201, 5, 0o201)),    // MOVEI 5,201
+        (0o1007, i(0o725, 5, wc + 1)),   // IOWRBQ 5,WC+1
+        (0o1010, i(0o711, 6, wc)),       // IORDQ 6,WC
+        (0o1011, i(0o721, 7, wc + 1)),   // IORDBQ 7,WC+1
+        (0o1012, i(0o721, 8, wc)),       // IORDBQ 10,WC
+        (0o1013, i(0o712, 9, 0o1101)),   // IORD 11,1101: KSECCS
+        (0o1014, i(0o200, 10, 0o1102)),  // MOVE 12,1102
+        (0o1015, i(0o713, 10, 0o1101)),  // IOWR 12,1101
+        (0o1016, i(0o712, 11, 0o1101)),  // IORD 13,1101
+        (0o1101, 0o100000),
+        (0o1102, 0o040_000_000_001),
+    ];
+    // MOVEM n,1120+n for the ACs 1 to 13.
+    for n in 1..=11u64 {
+        io_words.push((0o1016 + n as usize, i(0o202, n, 0o1120 + n)));
+    }
+    io_words.push((0o1032, i(0o254, 4, 0o1032))); // HALT 1032
+    let io = Program {
+        name: "ITS I/O instructions: an adapter, the disk RH11, the memory status register".into(),
+        words: io_words,
+        start: 0o1000,
+        flags: 0,
+        halt: 0o1032,
+        check: (0o1121..0o1134).collect(),
+    };
+    let no_device = Program {
+        name: "I/O cycles with no device page-fail with %PFNXI".into(),
+        words: vec![
+            (0o1000, i(0o710, 1, 0o100)),  // IORDI 1,100
+            (0o1001, i(0o254, 4, 0o1001)), // HALT 1001
+            (0o1004, i(0o200, 2, 0o440)),  // MOVE 2,440
+            (0o1005, i(0o202, 2, 0o1100)), // MOVEM 2,1100
+            (0o1006, i(0o201, 3, 0o1012)), // MOVEI 3,1012
+            (0o1007, i(0o202, 3, 0o442)),  // MOVEM 3,442
+            (0o1010, i(0o714, 1, 0o100)),  // IOWRI 1,100
+            (0o1011, i(0o254, 4, 0o1011)), // HALT 1011
+            (0o1012, i(0o254, 4, 0o1012)), // HALT 1012
+            (0o440, 0),
+            (0o441, 0),
+            (0o442, 0o1004), // the new PC of a page fail
+        ],
+        start: 0o1000,
+        flags: 0,
+        halt: 0o1012,
+        check: vec![0o440, 0o441, 0o442, 0o1100],
+    };
+    let console = Program {
+        name: "a read of the console register without I/O DATA CYCLE".into(),
+        words: vec![
+            (0o1000, i(0o712, 1, 0o1100)), // IORD 1,1100
+            (0o1001, i(0o254, 4, 0o1001)), // HALT 1001
+            (0o1010, i(0o254, 4, 0o1010)), // HALT 1010
+            (0o1100, 0o200000),
+            (0o440, 0),
+            (0o441, 0),
+            (0o442, 0o1010), // the new PC of a page fail
+        ],
+        start: 0o1000,
+        flags: 0,
+        halt: 0o1010,
+        check: vec![0o440, 0o441],
+    };
+    let wru = Program {
+        name: "a program interrupt with a WRU cycle".into(),
+        words: vec![
+            (0o1000, i(0o701, 4, 0)),         // WREBR 0
+            (0o1001, i(0o700, 0o14, 0o6300)), // WRPI: REQ, TCN, TSN, level 1
+            (0o1002, i(0o254, 0, 0o1002)),    // JRST 1002
+            (0o42, i(0o264, 0, 0o1200)),      // JSR 1200
+            (0o1200, 0),
+            (0o1201, i(0o254, 4, 0o1201)), // HALT 1201
+        ],
+        start: 0o1000,
+        flags: 0,
+        halt: 0o1201,
+        check: vec![0o1200],
+    };
+    vec![paging, nxm, io, no_device, console, wru]
 }
 
 pub fn all_cases() -> Vec<Case> {

@@ -1,7 +1,8 @@
 //! The driver of the core in the PL through the registers of block `ks10`
-//! (spec/regmap.toml, version 4): identification, run control, the master
-//! reset, the ports of the state and of the page table, and the read of
-//! the state in the form of the record of the model (`UCycle`).
+//! (spec/regmap.toml, version 5): identification, run control, the master
+//! reset, the ports of the state and of the page table, the I/O mailbox
+//! (IO_REQUEST, IO_DATA, IO_REPLY), and the read of the state in the form
+//! of the record of the model (`UCycle`).
 
 use ks10_core_uop::alu::W40;
 use ks10_core_uop::ucycle::UCycle;
@@ -9,6 +10,7 @@ use pdp10::W36;
 use plio::Regs;
 use plio::regmap::ks10 as rm;
 
+use crate::psbus::Request;
 use crate::regs::{Status, join_cram, join36, join40, split_cram, split36, split40};
 
 /// The reads of STATUS before a stop counts as missing.
@@ -146,6 +148,38 @@ impl<R: Regs> PlCore<R> {
         self.wait_stop()
     }
 
+    /// The I/O cycle that waits for the PS (STATUS.IO_WAIT): IO_REQUEST,
+    /// and IO_DATA for a write. One burst of 3 reads, the end of the stop
+    /// record (docs/pl-core.md, "Registers").
+    pub fn io_request(&mut self) -> Request {
+        use rm::io_request as f;
+        let mut v = [0u32; 3];
+        self.regs.read_many(rm::IO_REQUEST.offset, &mut v);
+        let r = v[0];
+        let write = f::WRITE.get(r) != 0;
+        Request {
+            address: f::ADDRESS.get(r),
+            byte: f::BYTE.get(r) != 0,
+            level: f::LEVEL.get(r) as u8,
+            write,
+            wru: f::WRU.get(r) != 0,
+            vector: f::VECTOR.get(r) != 0,
+            // IO_DATA keeps the word of the last write.
+            data: if write { join36(v[1], v[2]) } else { W36::ZERO },
+        }
+    }
+
+    /// The answer to the I/O cycle that waits: the word and the bit that
+    /// sets I/O LATCH (IO_REPLY_LO, then IO_REPLY_HI, which ends the wait).
+    pub fn reply(&mut self, word: W36, latch: bool) {
+        let (lo, hi) = split36(word);
+        let hi = rm::io_reply_hi::LATCH
+            .put(hi, u32::from(latch))
+            .expect("LATCH is one bit");
+        self.regs.write32(rm::IO_REPLY_LO.offset, lo);
+        self.regs.write32(rm::IO_REPLY_HI.offset, hi);
+    }
+
     pub fn tick(&mut self) {
         self.ctrl(rm::ctrl::TICK.mask());
     }
@@ -268,11 +302,11 @@ impl<R: Regs> PlCore<R> {
     }
 
     /// The state after the last microcycle, in the form of the record of
-    /// the model. The fields of the log of the bus and the devices are 0:
-    /// the core of step R2c has none. The ticks are 0: the core does not count
-    /// them.
+    /// the model, with the bus state (S_BUS). The fields of the log of the
+    /// bus and the devices are 0: the session compares the I/O cycles
+    /// through IO_REQUEST. The ticks are 0: the core does not count them.
     pub fn read_state(&mut self) -> Result<UCycle, String> {
-        let mut s = [0u32; 20];
+        let mut s = [0u32; 21];
         self.regs.read_many(rm::S_UPC.offset, &mut s);
         let at = |r: plio::Reg| s[(r.offset - rm::S_UPC.offset) / 4];
         let w36 = |lo: plio::Reg| join36(at(lo), s[(lo.offset - rm::S_UPC.offset) / 4 + 1]);
@@ -323,6 +357,7 @@ impl<R: Regs> PlCore<R> {
             ram_word: w36(rm::S_RAM_WORD_LO),
             csl: (csl & 0o177) | u32::from(status.halt_loop) << 7,
             latches: rm::s_latches::LATCHES.get(at(rm::S_LATCHES)),
+            bus: rm::s_bus::BUS.get(at(rm::S_BUS)),
             e603: rm::s_apr::E603.get(apr),
             ..UCycle::default()
         })

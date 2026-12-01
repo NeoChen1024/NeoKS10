@@ -1,7 +1,8 @@
 /* verilator lint_off PROCASSINIT */  // the power-on state is the initial values (ks10_core.sv)
 // The first core without AXI (docs/pl-core.md, "Parts of the core"), steps
-// R1 to R2c: the data path, the microsequencer, the time base, paging and
-// memory control, without I/O, on a memory port of the testbench. The control RAM has the assembled ITS
+// R1 to R2d: the data path, the microsequencer, the time base, paging and
+// memory control, and the I/O cycles with their stops for the PS
+// (ks10_bus), on a memory port of the testbench. The control RAM has the assembled ITS
 // microcode at power on (rtl/gen/ks10_cram.mem), and the PS can load other
 // microwords (step R1b); the dispatch ROM is rtl/gen/ks10_drom.mem. The
 // reference is the microcode-level model emu/ks10-core-uop: tb/ks10 compares
@@ -17,7 +18,15 @@
 // The ports of the PS (the control RAM, the RAM file, the 2901 registers,
 // the page table, the program flags, the console register, the command
 // TICK, the master reset and the counters of the time base) work only
-// while `busy` is 0. The read ports of the PS (decision 22 of
+// while `busy` is 0.
+//
+// The I/O cycles (step R2d, decisions 6 and 34 of docs/pl-core.md): a
+// read, WRU or vector cycle sets `o_io_cmd` at the edge of the word that
+// starts it, and a word that completes an I/O write waits before its edge
+// with `o_io_wait`. Both present the request (`o_req_*`, `o_io_data`). The
+// caller must not start a microcycle while `o_io_cmd` is 1. It answers with
+// `io_reply` for one clock, with the word and the bit of IO_REPLY in
+// `io_reply_word` and `io_reply_latch`; these hold until the next answer. The read ports of the PS (decision 22 of
 // docs/pl-core.md) give the 2901 registers and Q, the stack, the RAM file
 // and the page table without a clock, and the control RAM and the dispatch ROM one clock
 // after the address. A microcycle starts at least one clock after the last
@@ -49,6 +58,11 @@ module ks10_core
     output logic [35:0]  mem_wdata,
     input  logic         mem_ack,
     input  logic [35:0]  mem_rdata,
+    // The answer of the PS to an I/O cycle (IO_REPLY): a pulse, the word
+    // and the bit that sets I/O LATCH.
+    input  logic         io_reply,
+    input  logic [35:0]  io_reply_word,
+    input  logic         io_reply_latch,
     // The ports of the PS.
     input  logic         cram_we,
     input  logic [10:0]  cram_addr,
@@ -131,8 +145,22 @@ module ks10_core
     output logic [11:0]  o_msec,
     output logic [29:0]  o_msec_rem,
     output logic         o_tick = 1'b0,
-    // The microcycle left the scope of step R2c (bit 0 I/O, bit 1 the
-    // doorbell).
+    // The bus state (ks10_ucycle.bus) and the request of an I/O cycle:
+    // a read, WRU or vector cycle waits for the answer (`o_io_cmd`), or a
+    // write waits before its edge (`o_io_wait`). `o_io_hold` marks the
+    // clocks of a microcycle that the I/O cycles add (the testbench).
+    output logic [2:0]   o_bus,
+    output logic         o_io_cmd,
+    output logic         o_io_wait,
+    output logic         o_io_hold,
+    output logic [21:0]  o_req_address,
+    output logic         o_req_byte,
+    output logic         o_req_wru,
+    output logic         o_req_vector,
+    output logic [2:0]   o_req_level,
+    output logic [35:0]  o_io_data,
+    // The microcycle left the scope of step R2d: bit 1 the doorbell. Bit 0
+    // (an I/O cycle) is 0 since step R2d.
     output logic [1:0]   o_scope = '0,
     // The load of the register of the long form (decision 26), for the
     // check of its clock in the co-simulation (tb/ks10/tb_ks10.cpp).
@@ -340,7 +368,7 @@ module ks10_core
   logic force_ramfile, ram_write, mem_read, mem_write, page_write, previous_en;
   logic int_latched, one_ms_latched, page_write_en, vma_sweep, pxct_on;
   logic [3:0] pxct_bits, pf_disp;
-  logic scope_io, mb_load, pf_d, nxm_d;
+  logic mb_load, mb_io, pf_d, nxm_d, io_read_d, io_write_d, io_cmd;
   logic interrupt_req, one_ms_sync, page_en, csl_execute;
   ks10_mem #(
       .P(P),
@@ -368,7 +396,9 @@ module ks10_core
       .page_en,
       .fmwrite(u_fmwrite(mir)),
       .mb_load,
+      .mb_io,
       .rdata(mem_rdata),
+      .io_reply(io_reply_word),
       .nxm,
       .master_reset,
       .pt_we,
@@ -402,7 +432,9 @@ module ks10_core
       .vma_sweep,
       .pxct_on,
       .pxct_bits,
-      .scope_io
+      .io_read_d,
+      .io_write_d,
+      .io_cmd
   );
   assign mem_wdata = dp_l;
 
@@ -535,8 +567,38 @@ module ks10_core
       .dbus_d
   );
 
-  // The microsequencer. The bus of the I/O cycles stays at its power-on
-  // state in R1: I/O LATCH is 0.
+  // The I/O bus: I/O LATCH, its copy and the request (step R2d).
+  logic io_latch_skip, iq, iwq, io_wait;
+  ks10_bus i_bus (
+      .clk,
+      .ce,
+      .page_fail,
+      .clock_en,
+      .clr_latch(spec_en[0] && spec_low == 3'd2),
+      .cmd(io_cmd),
+      .io_read(iq),
+      .io_write(iwq),
+      .io_wait,
+      .dp(dp_l),
+      .pi,
+      .vma(vma[21:0]),
+      .vma_flags(vma_flags[8:5]),
+      .master_reset,
+      .reply(io_reply),
+      .reply_latch(io_reply_latch),
+      .io_latch_skip,
+      .bus(o_bus),
+      .cmd_wait(o_io_cmd),
+      .req_address(o_req_address),
+      .req_byte(o_req_byte),
+      .req_wru(o_req_wru),
+      .req_vector(o_req_vector),
+      .req_level(o_req_level),
+      .io_data(o_io_data)
+  );
+  assign o_io_wait = io_wait;
+
+  // The microsequencer.
   logic [11:0] upc;
   logic [3:0] sp;
   ks10_cra #(
@@ -579,7 +641,7 @@ module ks10_core
       .sc_sign(sc[9]),
       .csl_execute,
       .csl_cont(csl[1]),
-      .io_latch_skip(1'b0),
+      .io_latch_skip,
       .one_ms_sync,
       .memory_cycle,
       .nicond,
@@ -598,6 +660,9 @@ module ks10_core
       .mem_read,
       .mem_write,
       .mem_ack,
+      .io_read(io_read_d),
+      .io_write(io_write_d),
+      .io_reply,
       .nicond(nicond_word & ~page_fail),
       .long_word,
       .pf_d,
@@ -611,6 +676,11 @@ module ks10_core
       .mem_req,
       .mem_we,
       .mb_load,
+      .mb_io,
+      .iq,
+      .iwq,
+      .io_wait,
+      .io_hold(o_io_hold),
       .page_fail,
       .nxm,
       .cycles(o_cycles),
@@ -637,9 +707,9 @@ module ks10_core
     end
   end
 
-  // ---- The scope of step R2c: an I/O cycle and the doorbell.
+  // ---- The scope of step R2d: the doorbell (step R2e builds it).
   logic [1:0] scope;
-  assign scope = {doorbell, scope_io};
+  assign scope = {doorbell, 1'b0};
 
   // ---- The log of the microcycle (CycleLog of the model). A page fail
   // writes nothing and gives DP 0. Bit 3 of the writes, the cache

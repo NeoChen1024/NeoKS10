@@ -7,15 +7,15 @@ reference is the microcode-level model
 `emu/ks10-core-uop` ([`microcode-model.md`](microcode-model.md)): the two
 are compared at each microcycle, exactly.
 
-State (2026-12-01): steps R1, R1b, R1c, R2a, R2b and R2c are done in
+State (2026-12-01): steps R1, R1b, R1c and R2a to R2d are done in
 co-simulation. The core in `rtl/ks10/` has the data path, the
-microsequencer, the time base, paging, nonexistent memory and the master
-reset, without I/O. The PS can load its control RAM and the page table.
-The core agrees with the model at each microcycle in the
-single-instruction programs, also after a load of the control RAM, in
-two paging programs, in the DEC diagnostics DSKAA to DSKAG on the ITS
-microcode and on the DEC microcodes V117, V123 and V130, and with random
-microwords. The system of step R1c puts the core behind the
+microsequencer, the time base, paging, nonexistent memory, the master
+reset, and the I/O cycles with a stop for the PS (step R2d). The PS can
+load its control RAM and the page table. The core agrees with the model
+at each microcycle in the single-instruction programs, also after a
+load of the control RAM, in the paging and I/O programs, in the DEC
+diagnostics DSKAA to DSKAH on the ITS microcode and on the DEC
+microcodes V117, V123 and V130, and with random microwords. The system of step R1c puts the core behind the
 register block of the PS, with a guest memory in block RAM (64 Ki words
 since step R2c). Its Verilator model and the bitstreams of steps R1c
 and R2c on the board pass the check program `ks10-pl`. Step R2a removes the cache of
@@ -425,9 +425,8 @@ Design decisions of 2026-11-29.
       host, the same code drives the Verilator model of `ks10_sys`.
     - `o_scope` is a synthesized output (revises decision 16). `STATUS.SCOPE`
       shows it, and a microcycle outside the scope of the core stops a
-      run with CAUSE SCOPE. Since step R2c, the scope bits are an I/O
-      cycle (bit 0) and the doorbell (bit 1); steps R2d and R2e remove
-      them.
+      run with CAUSE SCOPE. Since step R2d, the scope bit is the doorbell
+      (bit 1), and bit 0 is 0; step R2e removes it.
     - The halt rule of a run is "HALT LOOP goes from 0 to 1 in the
       microcycle". The register block and the program use the same rule.
 25. **The board build of step R1c uses 3 clocks for each microcycle**
@@ -954,9 +953,9 @@ checks the order.
 ## Parts of the core
 
 The files are in `rtl/ks10/`, as `rtl/memprobe/` is for its design. The
-core has the files from `ks10_core_pkg.sv` to `ks10_core.sv`, except
-`ks10_bus.sv` (step R2d). `ks10_mem.sv` also has INT OR ERR, and
-`ks10_cra.sv` has the dispatch ROM inputs of DPEA.
+core has the files from `ks10_core_pkg.sv` to `ks10_core.sv`.
+`ks10_mem.sv` also has INT OR ERR and the decisions of the I/O cycles of
+a word, and `ks10_cra.sv` has the dispatch ROM inputs of DPEA.
 
 | File | Contents | Drawings |
 |---|---|---|
@@ -970,12 +969,12 @@ core has the files from `ks10_core_pkg.sv` to `ks10_core.sv`, except
 | `ks10_flags.sv` | Program flags, JFCL, overflow | DPE9 |
 | `ks10_mem.sv` | VMA, VMA flags, cycle type, MEM EN and MEM WAIT, PXCT, AC REF, the page table and its port for the PS, the page fail, PF DISP, NXM at `MEM_WORDS` (decision 33) | DPM4, DPM5, DPM6, DPMA, DPMC |
 | `ks10_apr.sv` | APR flags and enables, PI, the 1 ms clock, the console inputs | DPMB, DPEB, DPMC, CSL4 |
-| `ks10_bus.sv` | I/O bus timing, I/O LATCH, the mailbox to the PS | CRA2 |
+| `ks10_bus.sv` | I/O LATCH and its copy for `SKIP/-IO BUSY`, the pending read, the request of an I/O cycle to the PS and the data of a write (decision 34) | CRA2 |
 | `ks10_time.sv` | The time base: `TIME`, the MSEC counter, their remainders, the 1 ms tick (decision 36) | DPMC |
-| `ks10_seq.sv` | The clock enable of the core, wait clocks, stops, deadline, the counts, the decisions of a word at the step (decision 27): the read, the write, the long form, the page fail and NXM | |
+| `ks10_seq.sv` | The clock enable of the core, wait clocks, stops, deadline, the counts, the decisions of a word at the step (decision 27): the read, the write, the long form, the page fail, NXM and the I/O read and write; the wait of an I/O write for the PS | |
 | `ks10_core.sv` | The core without AXI | |
 | `ks10_bridge.sv` | PL cache, write queue, AXI3 master on HP0 | |
-| `ks10_regs.sv` | Register block on M_AXI_GP0, from `spec/regmap.toml` (version 4 since step R2c): the run control, the master reset, the ports of the PS, the stop causes, the interrupt | |
+| `ks10_regs.sv` | Register block on M_AXI_GP0, from `spec/regmap.toml` (version 5 since step R2d): the run control, the master reset, the ports of the PS, the stop causes, the I/O mailbox, the interrupt | |
 | `ks10_gmem.sv` | Step R1c: the guest memory of `MEM_WORDS` words in block RAM (64 Ki words since step R2c). Step R3 replaces it with the memory bridge | |
 | `ks10_sig.sv` | Step R1c: the signature of each microcycle and the trace (decision 23) | |
 | `ks10_sys.sv` | Step R1c: the register block, the core, the guest memory and the signature; the top of the Verilator model | |
@@ -1065,18 +1064,21 @@ The processor is the core in the PL. The loop of the machine thread:
 ### Registers
 
 The block `ks10` of `spec/regmap.toml` is the only definition of the
-interface; [`regmap.md`](regmap.md) shows it. Version 4 (step R2c) is the
+interface; [`regmap.md`](regmap.md) shows it. Version 5 (step R2d) is the
 block that the logic has: the identification, the run control with
 `CTRL.MASTER_RESET` (decision 37), STATUS, the console register, the
-counts, `MEM_WORDS`, the state after the last microcycle (`S_*`), the
-signature and the memories, with `PAGE_TABLE` (decision 33) and a
-`GUEST` memory of 64 Ki words. It keeps the offsets of version 2 of step
-R1c, without `TICKS_LO` and `TICKS_HI` (decision 38). `STATUS.SCOPE` has
-2 bits (an I/O cycle, the doorbell), and `STATUS` has no NXM bit: a word
-at `MEM_WORDS` or above is a nonexistent memory of the core ("Memory").
-In the trace, word 2 bits 29 to 26 hold E603 bits 1 to 4. This list
-gives the groups of the plan for the later steps; the second table gives
-the step that adds each register that version 4 does not have.
+counts, `MEM_WORDS`, the I/O mailbox (`IO_REQUEST`, `IO_DATA`,
+`IO_REPLY`, `STATUS.IO_WAIT` and the causes of the I/O cycles; decision
+34), the state after the last microcycle (`S_*`, with the bus state
+`S_BUS`), the signature and the memories, with `PAGE_TABLE` (decision
+33) and a `GUEST` memory of 64 Ki words. It keeps the offsets of version
+2 of step R1c, without `TICKS_LO` and `TICKS_HI` (decision 38).
+`STATUS.SCOPE` bit 1 is the doorbell and bit 0 is 0, and `STATUS` has no
+NXM bit: a word at `MEM_WORDS` or above is a nonexistent memory of the
+core ("Memory"). In the trace, word 2 bits 29 to 26 hold E603 bits 1 to
+4. This list gives the groups of the plan for the later steps; the
+second table gives the step that adds each register that version 5 does
+not have.
 
 | Group | Registers |
 |---|---|
@@ -1093,9 +1095,9 @@ the step that adds each register that version 4 does not have.
 | Record | The last instruction record: the fields of `ks10_record` of `spec/capi.toml` |
 | Memories | Control RAM (4 words of 32 bits for each microword), dispatch ROM, RAM file, page table, 2901 registers, trace. Writes only while the core is stopped |
 
-| Step | Registers that version 4 does not have |
+| Step | Registers that version 5 does not have |
 |---|---|
-| R2 | TICK_MODE, TIME, the MSEC counter, the increments of decision 36, IO_REQUEST, IO_DATA, IO_REPLY, BUS_REQ, INT10, CSL_DATA, DEADLINE, the ECC event, CTY_WATCH |
+| R2 | TICK_MODE, TIME, the MSEC counter, the increments of decision 36, BUS_REQ, INT10, CSL_DATA, DEADLINE, the ECC event, CTY_WATCH |
 | R3 | The HP memory, BRIDGE_CTRL, INVALIDATE_FIRST, INVALIDATE_COUNT, CACHE_HITS, CACHE_MISSES, WAIT_CLOCKS, the ECC registers |
 | R5 | BREAKPOINT, WATCH, STOP_AT, HIT, HIT_PC, the instruction record (REC_*) |
 
@@ -1115,7 +1117,7 @@ the reads of a stop take 0.45 to 1.2 µs **[estimate]**.
 reads and loads each item of the processor state
 ([`checkpoint.md`](checkpoint.md), "What a core in the PL must have").
 The RAM file, the 2901 registers, the console inputs, the program flags
-and the page table (`PAGE_TABLE`) have registers in version 4; the
+and the page table (`PAGE_TABLE`) have registers in version 5; the
 memory controller gets them in step R3.
 The copies in the hardware (APR enables and flags, the PI registers, the
 current and previous AC block, the microcode address and the stack, SC
@@ -1296,11 +1298,11 @@ Results for the design **[estimate]**:
   `examples/diag_image.rs`), with 3 clocks and the fill 0. They read
   memory that they do not load as 0, as in `tests/diag.rs`. They run on
   the ITS microcode, and on the DEC microcodes V117, V123 and V130
-  through the port of the PS (`--load-cram`). DSKAH must end at its
-  first I/O cycle as NOT RUN until step R2d. DSKEC, the paging
-  diagnostic of the DEC microcode, runs under SUBSM on the DEC
-  microcodes. Its pass criterion is the text "END PASS 1." on the CTY,
-  so it must end at the first doorbell as NOT RUN until step R2d.
+  through the port of the PS (`--load-cram`). DSKAH runs too since step
+  R2d: its WRU cycles have their stops. DSKEC, the paging diagnostic of
+  the DEC microcode, runs under SUBSM on the DEC microcodes. Its pass
+  criterion is the text "END PASS 1." on the CTY, so it must end at the
+  first doorbell as NOT RUN until step R2e.
 - **The time base.** After each microcycle, the testbench compares
   `TIME`, the MSEC counter, their remainders and the tick with the
   microcycle record of the model. The single-instruction cases set the
@@ -1316,11 +1318,37 @@ Results for the design **[estimate]**:
   the counter carried since the previous microcycle. The model has no
   wall clock that the core can follow at each clock, so this check has
   no model.
+- **I/O cycles** (step R2d). At each stop of the core for an I/O cycle,
+  the testbench checks the request against the record of the model (the
+  fields `io` to `io_data` of `ks10_ucycle`), waits 0 to 19 clocks in
+  which the request must not change, and answers with the answer of the
+  model. A word that completes a write and starts a read has both
+  stops, the write first. The random control RAMs have words of I/O
+  cycles: one in 6 words builds a VMA with I/O flags and the address of
+  a register that answers, starts the cycle, completes it, skips on the
+  copy of the latch, or clears it. The odd seeds with bit 1 set the
+  console input I/O DATA CYCLE. A run that ends with BAD DATA ERR of the
+  model ends as a memory error: a write of the memory status register
+  can force check bits, and the core has none before step R3. With
+  `--coverage`, and at the end of each run, the testbench prints the I/O
+  cycles by kind, with and without an answer and with the latch, and the
+  words with `SKIP/-IO BUSY` by the copy that they read. The directed
+  cases cover the latch at the command, the copy, a cycle with no
+  answer, WRU and vector cycles, `CLR IO BUSY`, a write taken and not
+  taken, the console register with I/O DATA CYCLE 0 and 1, the memory
+  status register, the PI level before `SPEC/LOAD PI`, a write and a
+  read in one word, and the master reset. The program cases of
+  `cases::programs` run the ITS I/O instructions on an adapter, the disk
+  RH11, the memory status register, a register with no device (the page
+  fail %PFNXI), the console register and a program interrupt with a WRU
+  cycle.
 - **The edge of the scope.** A second case file has the case that must
-  leave the scope of the core: an I/O read (IORDI). Each build must end
-  it with scope bit 0 (`tb_ks10 --expect-scope 1`). The model must have
-  an I/O cycle in the same microcycle. A run of IORDI without that
-  option must fail.
+  leave the scope of the core: the doorbell (WRAPR 012000, which sets
+  APR flag 25). It runs after the master reset of decision 37, which
+  clears the APR flags: the fill a5a5a5a5a5 sets flag 25 at power on.
+  Each build must end it with scope bit 1 (`tb_ks10 --expect-scope
+  2`). The model must set APR flag 25 in the same
+  microcycle. A run of that case without the option must fail.
 - **On the board.** `neoks10 run --cpu pl` records a run; the replay on
   `uop` must give the same CTY output and the same instruction count.
 
@@ -1335,7 +1363,7 @@ checks on the host come before the run on the board. The results are in
 **The design.** `ks10_top` has the PS7 cell and `ks10_sys`:
 
 - `ks10_regs`: the register block on M_AXI_GP0, block `ks10` of
-  `spec/regmap.toml`, version 2 (version 4 since step R2c). It takes one
+  `spec/regmap.toml`, version 2 (version 5 since step R2d). It takes one
   request at a time and answers each one. It has the run control
   (CTRL.RUN, STEP, STOP, HALT_NOW, TICK, MASTER_RESET, RUN_LIMIT), the
   stop causes, the ports of the state, the reads of the state after the
@@ -1359,11 +1387,16 @@ FCLK0 at 100 MHz clocks all of it (decision 1). The design has no HP port.
 **The run control.** A microcycle starts only while the core is stopped
 and no microcycle is in progress. The first microcycle of a run waits for
 `settled` (decision 22). In a run, the clock after the end of each
-microcycle checks the stop conditions, from registers only: a scope bit
-(CAUSE SCOPE), the halt rule (HALT), RUN_LIMIT
+microcycle checks the stop conditions, from registers only: a read,
+WRU or vector cycle that waits for the PS (CAUSE IO_READ, WRU or
+VECTOR), a scope bit (CAUSE SCOPE), the halt rule (HALT), RUN_LIMIT
 (LIMIT), and HALT_NOW or CTRL.STOP at a SPEC/NICOND word or in the halt
 loop (OPERATOR). Without a condition, the next microcycle starts in that
-clock. So a microcycle of a run takes CYCLE_CLOCKS + 1 clocks plus the
+clock. An I/O write stops the run in the last clock of its microcycle
+(CAUSE IO_WRITE). The answer of the PS (`IO_REPLY_HI`) continues the
+run: after a read, the clock after the answer checks the other stop
+conditions of the microcycle, and the next microcycle waits for
+`settled`. So a microcycle of a run takes CYCLE_CLOCKS + 1 clocks plus the
 memory clocks, and a word of the long form 2 × CYCLE_CLOCKS + 1 clocks
 (decision 26).
 
@@ -1385,10 +1418,16 @@ memory clocks, and a word of the long form 2 × CYCLE_CLOCKS + 1 clocks
   master reset (CTRL.MASTER_RESET and `Machine::ctrl_master_reset`), all
   ones in word 0 and the run to HALT LOOP. `--no-programs` leaves the
   programs out. A session also compares the 512 entries of the page
-  table. With `--scope-case IORDI`, that case runs last and must end
-  with scope bit 0. The model must have an I/O cycle in the same
-  microcycle, as in `tb_ks10 --expect-scope`. In pass `fast`, the entry
-  of the trace of the microcycle before the stop must also be equal.
+  table. The PS answers each I/O stop of the core with its own devices
+  and memory status register (`ks10_machine::bus`, `psbus.rs`), as
+  `neoks10` will. In pass `step` each request and each answer must be
+  those of the record of the model; in pass `fast` the list of the I/O
+  cycles of a run must be that of the model. With `--scope-case
+  DOORBELL`, the doorbell case runs last, after a master reset, and must
+  end with scope bit 1.
+  The model must set APR flag 25 in the same microcycle, as in `tb_ks10
+  --expect-scope`. In pass `fast`, the entry of the trace of the
+  microcycle before the stop must also be equal.
 - `dry-run`: the session on a model of the block (`FakeKs10`), without the
   PL.
 
@@ -1432,7 +1471,7 @@ The procedure:
 | `ks10-pl info --build B`, then `ks10-pl cases --build B` | `sys-c3_f0000000000-w0.txt` (for `cases`) |
 | `ks10-pl cases --build B --mem-wait 5` | `sys-c3_f0000000000-w5.txt` |
 | `ks10-pl cases --build B --load-cram` | `sys-c3_f0000000000-load.txt` |
-| `ks10-pl cases --build B --quick --scope-case IORDI` | `sys-c3_f0000000000-iordi.txt` |
+| `ks10-pl cases --build B --quick --scope-case DOORBELL` | `sys-c3_f0000000000-doorbell.txt` |
 
 `info` has no expected text: its exit status checks `BUILD`, and it must
 show FRESH 1. The bitstream
@@ -1499,9 +1538,6 @@ same sessions against the files `sys-c3_fa5a5a5a5a5-*.txt`.
   ([`pl-core-results.md`](pl-core-results.md), "Step R2c"). DSKEC can
   pass in co-simulation when the core has the doorbell and the
   testbench has the CTY of the 8080 (step R2e).
-- DSKAH in co-simulation needs the I/O cycles of step R2d. Step R2d
-  moves it from `KS10_DIAG_COSIM_IO` to `KS10_DIAG_COSIM` of the
-  `Makefile`.
 - The path of the state of a checkpoint to the copies in the hardware
   ("Registers", the open item there). A run from a checkpoint of the
   model repeats the saving run only with the page table and the copy of

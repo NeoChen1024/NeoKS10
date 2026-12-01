@@ -1,4 +1,4 @@
-//! The forms of the values of block `ks10` (spec/regmap.toml, version 4):
+//! The forms of the values of block `ks10` (spec/regmap.toml, version 5):
 //! words of 36 and 40 bits in two registers, microwords in four, and the
 //! fields of STATUS. The offsets and fields come from `plio::regmap::ks10`.
 
@@ -52,8 +52,11 @@ pub struct Status {
     pub halt_loop: bool,
     pub bad_write: bool,
     pub fresh: bool,
+    /// An I/O cycle waits for the answer of the PS (IO_REPLY).
+    pub io_wait: bool,
     pub cause: u32,
-    /// The scope bits of the core: bit 0 an I/O cycle, bit 1 the doorbell.
+    /// The scope bits of the core: bit 1 the doorbell (bit 0 is 0 since
+    /// step R2d).
     pub scope: u32,
 }
 
@@ -66,10 +69,17 @@ impl Status {
             halt_loop: s::HALT_LOOP.get(v) != 0,
             bad_write: s::BAD_WRITE.get(v) != 0,
             fresh: s::FRESH.get(v) != 0,
+            io_wait: s::IO_WAIT.get(v) != 0,
             cause: s::CAUSE.get(v),
             scope: s::SCOPE.get(v),
         }
     }
+}
+
+/// A cause of STATUS.CAUSE that is an I/O cycle: it waits for IO_REPLY.
+pub fn io_cause(c: u32) -> bool {
+    use rm::status::cause as c_;
+    matches!(c, c_::IO_READ | c_::IO_WRITE | c_::WRU | c_::VECTOR)
 }
 
 /// The name of a value of STATUS.CAUSE.
@@ -77,6 +87,10 @@ pub fn cause_name(c: u32) -> &'static str {
     use rm::status::cause as c_;
     match c {
         c_::NONE => "NONE",
+        c_::IO_READ => "IO_READ",
+        c_::IO_WRITE => "IO_WRITE",
+        c_::WRU => "WRU",
+        c_::VECTOR => "VECTOR",
         c_::HALT => "HALT",
         c_::OPERATOR => "OPERATOR",
         c_::STEP => "STEP",
@@ -91,11 +105,11 @@ mod tests {
     use super::*;
 
     // The values are read by hand from spec/regmap.toml (block ks10,
-    // version 4) and from rtl/gen/ks10_cram.mem.
+    // version 5) and from rtl/gen/ks10_cram.mem.
     #[test]
     fn register_map() {
         assert_eq!(rm::ID_VALUE, 0x4B53_3130);
-        assert_eq!(rm::VERSION_VALUE, 4);
+        assert_eq!(rm::VERSION_VALUE, 5);
         assert_eq!(rm::CTRL.offset, 0x010);
         assert_eq!(rm::ctrl::STEP.mask(), 1 << 2);
         assert_eq!(rm::ctrl::MASTER_RESET.mask(), 1 << 3);
@@ -104,6 +118,16 @@ mod tests {
         assert_eq!(rm::STATUS.offset, 0x040);
         assert_eq!(rm::status::cause::LIMIT, 16);
         assert_eq!(rm::status::cause::SCOPE, 17);
+        assert_eq!(rm::status::cause::IO_READ, 1);
+        assert_eq!(rm::status::cause::VECTOR, 4);
+        assert_eq!(rm::status::IO_WAIT.mask(), 1 << 6);
+        assert_eq!(rm::IO_REQUEST.offset, 0x054);
+        assert_eq!(rm::IO_DATA_HI.offset, 0x05C);
+        assert_eq!(rm::IO_REPLY_LO.offset, 0x060);
+        assert_eq!(rm::IO_REPLY_HI.offset, 0x064);
+        assert_eq!(rm::io_reply_hi::LATCH.mask(), 1 << 4);
+        assert_eq!(rm::io_request::WRITE.mask(), 1 << 26);
+        assert_eq!(rm::S_BUS.offset, 0x350);
         assert_eq!(rm::S_UPC.offset, 0x300);
         assert_eq!(rm::S_LATCHES.offset, 0x34C);
         assert_eq!(rm::ALU_REGS.offset, 0x400);
@@ -119,7 +143,9 @@ mod tests {
     fn status_fields() {
         // RUNNING, FRESH, CAUSE HALT (11), SCOPE bits 0 and 1.
         let s = Status::decode(1 | 1 << 5 | 11 << 8 | 3 << 16);
-        assert!(s.running && s.fresh && !s.halt_loop && !s.bad_write);
+        assert!(s.running && s.fresh && !s.halt_loop && !s.bad_write && !s.io_wait);
+        assert!(Status::decode(1 << 6).io_wait);
+        assert!(io_cause(2) && io_cause(3) && !io_cause(11));
         assert_eq!((s.cause, s.scope), (11, 3));
         assert!(Status::decode(rm::STATUS.reset).fresh);
     }

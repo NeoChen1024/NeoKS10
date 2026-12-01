@@ -372,15 +372,16 @@ package memprobe_regmap_pkg;
   localparam [31:0] HIST_WR_RESP_WIDTH = 32'd32;
 endpackage : memprobe_regmap_pkg
 
-// The first processor core in the PL: the KS10 data path with the ITS microcode (docs/pl-core.md). Version 4: the core of step R2c, with paging, the page table (PAGE_TABLE), nonexistent memory at MEM_WORDS, the master reset (CTRL.MASTER_RESET) and a guest memory of 64 Ki words in block RAM (docs/pl-core.md, "Step R1c"). The core does not count the ticks (decision 38). The registers of the later steps are in docs/pl-core.md, "Registers".
+// The first processor core in the PL: the KS10 data path with the ITS microcode (docs/pl-core.md). Version 5: the core of step R2d, with paging, the page table (PAGE_TABLE), nonexistent memory at MEM_WORDS, the master reset (CTRL.MASTER_RESET), the I/O cycles with their stops for the PS (IO_REQUEST, IO_DATA, IO_REPLY; decisions 6 and 34) and a guest memory of 64 Ki words in block RAM (docs/pl-core.md, "Step R1c"). The core does not count the ticks (decision 38). The registers of the later steps are in docs/pl-core.md, "Registers".
 package ks10_regmap_pkg;
   localparam [31:0] WINDOW_BYTES = 32'h00100000;
   localparam [31:0] ID_VALUE = 32'h4B533130;
-  localparam [31:0] VERSION_VALUE = 32'h00000004;
+  localparam [31:0] VERSION_VALUE = 32'h00000005;
   // Words of 36 bits: A guest word takes two registers or two memory words. The register _LO (or the word 2n) has DEC bits 4 to 35 in bits 31:0; the register _HI (or the word 2n + 1) has DEC bits 0 to 3 in bits 3:0. A value of 40 bits (ALU_REGS) has bits 39:32 in bits 7:0 of the second word. For a write, the first word goes to a staging register, and the write of the second word stores the value. The registers of the state have no latch: the PS reads them only while STATUS.RUNNING is 0.
   // Values of 64 bits: A 64-bit value (MICROCYCLES, INSTRUCTIONS, RUN_CLOCKS) takes two registers: _LO with bits 31:0, _HI with bits 63:32. A read of _LO latches _HI into a hold register of that value, and a read of _HI gives the hold register. These values can be read while the core runs.
   // Writes while the core runs: A write of a register of the state, of a memory word, or of CTRL.RUN, STEP, TICK or MASTER_RESET while STATUS.RUNNING is 1 or a microcycle is in progress is lost and sets STATUS.BAD_WRITE. An accepted RUN or STEP clears BAD_WRITE. CTRL.STOP and CTRL.HALT_NOW are always accepted. A read while the core runs gets an answer; the value of a register of the state or of a memory word is then not defined.
   // Other offsets: An offset that this block does not name reads 0, and a write to it does nothing. The block answers each request (docs/pl-interface.md of the board repository, rule 3).
+  // I/O cycles: The devices and the memory status register are on the PS (docs/pl-core.md, decisions 6, 34 and 39). An I/O cycle stops the core with STATUS.IO_WAIT 1 and a CAUSE of the cycle. A read, WRU or vector cycle stops it after the edge of the microcycle that sends the command; a write stops it in the microcycle that sends the data, before its edge (docs/pl-core.md, "Stops inside a microcycle"). IO_REQUEST, and IO_DATA for a write, give the request. The PS answers with ks10_machine::bus: it writes IO_REPLY_LO, then IO_REPLY_HI, which ends the wait. For a read, WRU or vector cycle the word goes to MB in the microcycle that completes the cycle, and IO_REPLY_HI.LATCH sets I/O LATCH at once. For a write, only LATCH counts: a controller took the word, and the edge of the microcycle sets I/O LATCH. If the stop was in a CTRL.RUN, the run continues: the stop conditions of the microcycle apply first, then the next microcycle starts. In a CTRL.STEP, the answer to a write ends the microcycle, and the answer to a read ends the step with CAUSE STEP. While IO_WAIT is 1, CTRL.RUN and CTRL.STEP are lost and set BAD_WRITE.
   // Field forms: The fields of the state registers (S_*) have the forms of the fields of ks10_ucycle in spec/capi.toml. Each description names the field of ks10_ucycle.
 
   // ID (ro): Constant. Identifies the design. Read it before any other register.
@@ -390,7 +391,7 @@ package ks10_regmap_pkg;
 
   // VERSION (ro): Version of this register map.
   localparam [31:0] VERSION_OFFSET = 32'h00000004;
-  localparam [31:0] VERSION_RESET = 32'h00000004;
+  localparam [31:0] VERSION_RESET = 32'h00000005;
   localparam [31:0] VERSION_MASK = 32'hFFFFFFFF;
 
   // BUILD (ro): The first 8 hexadecimal digits of the git commit of the build.
@@ -497,7 +498,7 @@ package ks10_regmap_pkg;
   // STATUS (ro): The state of the core, and the cause of the last stop.
   localparam [31:0] STATUS_OFFSET = 32'h00000040;
   localparam [31:0] STATUS_RESET = 32'h00000024;
-  localparam [31:0] STATUS_MASK = 32'h00031F3F;
+  localparam [31:0] STATUS_MASK = 32'h00031F7F;
   localparam [31:0] STATUS_RUNNING_LSB = 32'd0;
   localparam [31:0] STATUS_RUNNING_WIDTH = 32'd1;
   localparam [31:0] STATUS_RUNNING_MASK = 32'h00000001;
@@ -516,6 +517,9 @@ package ks10_regmap_pkg;
   localparam [31:0] STATUS_FRESH_LSB = 32'd5;
   localparam [31:0] STATUS_FRESH_WIDTH = 32'd1;
   localparam [31:0] STATUS_FRESH_MASK = 32'h00000020;
+  localparam [31:0] STATUS_IO_WAIT_LSB = 32'd6;
+  localparam [31:0] STATUS_IO_WAIT_WIDTH = 32'd1;
+  localparam [31:0] STATUS_IO_WAIT_MASK = 32'h00000040;
   localparam [31:0] STATUS_CAUSE_LSB = 32'd8;
   localparam [31:0] STATUS_CAUSE_WIDTH = 32'd5;
   localparam [31:0] STATUS_CAUSE_MASK = 32'h00001F00;
@@ -550,6 +554,55 @@ package ks10_regmap_pkg;
   localparam [31:0] INSTRUCTIONS_HI_OFFSET = 32'h00000050;
   localparam [31:0] INSTRUCTIONS_HI_RESET = 32'h00000000;
   localparam [31:0] INSTRUCTIONS_HI_MASK = 32'hFFFFFFFF;
+
+  // IO_REQUEST (ro): The I/O cycle that waits for the PS (STATUS.IO_WAIT; note "I/O cycles"). The fields are those of the request in ks10_ucycle.io; the value is not defined while IO_WAIT is 0.
+  localparam [31:0] IO_REQUEST_OFFSET = 32'h00000054;
+  localparam [31:0] IO_REQUEST_RESET = 32'h00000000;
+  localparam [31:0] IO_REQUEST_MASK = 32'h1FFFFFFF;
+  localparam [31:0] IO_REQUEST_ADDRESS_LSB = 32'd0;
+  localparam [31:0] IO_REQUEST_ADDRESS_WIDTH = 32'd22;
+  localparam [31:0] IO_REQUEST_ADDRESS_MASK = 32'h003FFFFF;
+  localparam [31:0] IO_REQUEST_BYTE_LSB = 32'd22;
+  localparam [31:0] IO_REQUEST_BYTE_WIDTH = 32'd1;
+  localparam [31:0] IO_REQUEST_BYTE_MASK = 32'h00400000;
+  localparam [31:0] IO_REQUEST_LEVEL_LSB = 32'd23;
+  localparam [31:0] IO_REQUEST_LEVEL_WIDTH = 32'd3;
+  localparam [31:0] IO_REQUEST_LEVEL_MASK = 32'h03800000;
+  localparam [31:0] IO_REQUEST_WRITE_LSB = 32'd26;
+  localparam [31:0] IO_REQUEST_WRITE_WIDTH = 32'd1;
+  localparam [31:0] IO_REQUEST_WRITE_MASK = 32'h04000000;
+  localparam [31:0] IO_REQUEST_WRU_LSB = 32'd27;
+  localparam [31:0] IO_REQUEST_WRU_WIDTH = 32'd1;
+  localparam [31:0] IO_REQUEST_WRU_MASK = 32'h08000000;
+  localparam [31:0] IO_REQUEST_VECTOR_LSB = 32'd28;
+  localparam [31:0] IO_REQUEST_VECTOR_WIDTH = 32'd1;
+  localparam [31:0] IO_REQUEST_VECTOR_MASK = 32'h10000000;
+
+  // IO_DATA_LO (ro): The word of the I/O write that waits (DP of the microcycle, ks10_ucycle.io_data), DEC bits 4 to 35. It keeps the word of the last write.
+  localparam [31:0] IO_DATA_LO_OFFSET = 32'h00000058;
+  localparam [31:0] IO_DATA_LO_RESET = 32'h00000000;
+  localparam [31:0] IO_DATA_LO_MASK = 32'hFFFFFFFF;
+
+  // IO_DATA_HI (ro): The word of the I/O write, DEC bits 0 to 3.
+  localparam [31:0] IO_DATA_HI_OFFSET = 32'h0000005C;
+  localparam [31:0] IO_DATA_HI_RESET = 32'h00000000;
+  localparam [31:0] IO_DATA_HI_MASK = 32'hFFFFFFFF;
+
+  // IO_REPLY_LO (wo): The answer of the PS to a read, WRU or vector cycle (ks10_machine::bus::read): the word, DEC bits 4 to 35. It goes to a staging register; IO_REPLY_HI stores it.
+  localparam [31:0] IO_REPLY_LO_OFFSET = 32'h00000060;
+  localparam [31:0] IO_REPLY_LO_RESET = 32'h00000000;
+  localparam [31:0] IO_REPLY_LO_MASK = 32'hFFFFFFFF;
+
+  // IO_REPLY_HI (wo): The answer of the PS: a write ends STATUS.IO_WAIT (note "I/O cycles"). It is lost and sets STATUS.BAD_WRITE while IO_WAIT is 0.
+  localparam [31:0] IO_REPLY_HI_OFFSET = 32'h00000064;
+  localparam [31:0] IO_REPLY_HI_RESET = 32'h00000000;
+  localparam [31:0] IO_REPLY_HI_MASK = 32'h0000001F;
+  localparam [31:0] IO_REPLY_HI_WORD_HI_LSB = 32'd0;
+  localparam [31:0] IO_REPLY_HI_WORD_HI_WIDTH = 32'd4;
+  localparam [31:0] IO_REPLY_HI_WORD_HI_MASK = 32'h0000000F;
+  localparam [31:0] IO_REPLY_HI_LATCH_LSB = 32'd4;
+  localparam [31:0] IO_REPLY_HI_LATCH_WIDTH = 32'd1;
+  localparam [31:0] IO_REPLY_HI_LATCH_MASK = 32'h00000010;
 
   // CSL (rw): The inputs of the console board to the processor (docs/pl-core.md, decision 10; ks10_ucycle.csl bits 0 to 6).
   localparam [31:0] CSL_OFFSET = 32'h00000070;
@@ -746,6 +799,14 @@ package ks10_regmap_pkg;
   localparam [31:0] S_LATCHES_LATCHES_LSB = 32'd0;
   localparam [31:0] S_LATCHES_LATCHES_WIDTH = 32'd28;
   localparam [31:0] S_LATCHES_LATCHES_MASK = 32'h0FFFFFFF;
+
+  // S_BUS (ro): The bus state: I/O LATCH, its copy and a pending read (ks10_ucycle.bus). After the answer to a read, WRU or vector cycle it has the answer.
+  localparam [31:0] S_BUS_OFFSET = 32'h00000350;
+  localparam [31:0] S_BUS_RESET = 32'h00000000;
+  localparam [31:0] S_BUS_MASK = 32'h00000007;
+  localparam [31:0] S_BUS_BUS_LSB = 32'd0;
+  localparam [31:0] S_BUS_BUS_WIDTH = 32'd3;
+  localparam [31:0] S_BUS_BUS_MASK = 32'h00000007;
 
   // ALU_REGS (rw): The 2901 registers (ks10_ucycle.r) and Q: register n (0 to 15, Q 16, the index of ks10_uop_set_alu) in the words 2n (bits 31:0) and 2n + 1 (bits 39:32 in 7:0). A write of 2n + 1 stores the value. The words from 34 on read 0.
   localparam [31:0] ALU_REGS_OFFSET = 32'h00000400;

@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 ks10-core-uop = { path = "../ks10-core-uop" }
+ks10-machine = { path = "../ks10-machine" }
 pdp10 = { path = "../pdp10" }
 plio = { path = "../plio" }
 

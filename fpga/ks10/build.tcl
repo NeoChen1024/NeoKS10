@@ -39,6 +39,13 @@ read_xdc $xdc
 # at least CYCLE_CLOCKS clocks before the end (decision 15); a port of the PS
 # at least CYCLE_CLOCKS + 1 clocks before (decision 22); the microinstruction
 # register also at a reload CYCLE_CLOCKS clocks after the end (`settled`).
+# The I/O bus (sys/core/i_bus, step R2d): IO_DATA loads with DP in the last
+# clock of a microcycle, as the write data of the guest memory; I/O LATCH and
+# the wait of a read load also at the answer of the PS, while the core
+# waits between microcycles, at least CYCLE_CLOCKS + 1 clocks before the
+# next end. The answer comes from registers of sys/regs, outside STATE, so
+# its paths into the core keep one clock (MB takes the answer word at its
+# read, as a word of memory).
 # So the paths from STATE to STATE have CYCLE_CLOCKS clocks (decision 13).
 # The same holds for these paths from STATE:
 #   - to the counts and NICOND of the sequencer, which load only at the end;

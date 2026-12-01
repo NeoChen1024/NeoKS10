@@ -1,5 +1,5 @@
 /* verilator lint_off PROCASSINIT */  // the power-on state is the initial values (ks10_core.sv)
-// The system of steps R1c and R2c (docs/pl-core.md): the register block on
+// The system of steps R1c to R2d (docs/pl-core.md): the register block on
 // M_AXI_GP0 (ks10_regs), the core (ks10_core), the guest memory of
 // MEM_WORDS words in block RAM (ks10_gmem), and the signature and trace
 // (ks10_sig). It is the design
@@ -126,9 +126,15 @@ module ks10_sys
   logic [3:0] mem_wait;
   logic [31:0] signature, trace_rdata;
   logic [11:0] trace_addr;
+  // The I/O cycles: the request of the core and the answer of the PS.
+  logic io_cmd, io_wwait, req_byte, req_wru, req_vector, io_reply, io_reply_latch;
+  logic [21:0] req_address;
+  logic [2:0] req_level, bus;
+  logic [35:0] io_data, io_reply_word;
 
   /* verilator lint_off UNUSEDSIGNAL */
-  logic [15:0] regs_dbg;  // for the formal proof of ks10_regs only
+  logic [16:0] regs_dbg;  // for the formal proof of ks10_regs only
+  logic io_hold;  // for the co-simulation of the core only
   logic [114:0] regs_dbg_axi;
   logic early_load;  // for the co-simulation of the core only
   // The time base: no register of the PS reads it before step R2f.
@@ -204,6 +210,18 @@ module ks10_sys
       .latches,
       .e603,
       .scope,
+      .io_cmd,
+      .io_wwait,
+      .req_address,
+      .req_byte,
+      .req_wru,
+      .req_vector,
+      .req_level,
+      .io_data,
+      .bus,
+      .io_reply,
+      .io_reply_word,
+      .io_reply_latch,
       .cram_we,
       .cram_addr,
       .cram_wdata,
@@ -259,6 +277,9 @@ module ks10_sys
       .mem_wdata,
       .mem_ack,
       .mem_rdata,
+      .io_reply,
+      .io_reply_word,
+      .io_reply_latch,
       .cram_we,
       .cram_addr,
       .cram_wdata,
@@ -327,6 +348,16 @@ module ks10_sys
       .o_csl(csl),
       .o_latches(latches),
       .o_e603(e603),
+      .o_bus(bus),
+      .o_io_cmd(io_cmd),
+      .o_io_wait(io_wwait),
+      .o_io_hold(io_hold),
+      .o_req_address(req_address),
+      .o_req_byte(req_byte),
+      .o_req_wru(req_wru),
+      .o_req_vector(req_vector),
+      .o_req_level(req_level),
+      .o_io_data(io_data),
       .o_scope(scope),
       .o_time_ns(time_ns),
       .o_time_rem(time_rem),

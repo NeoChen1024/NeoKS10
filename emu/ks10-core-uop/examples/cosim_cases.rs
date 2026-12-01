@@ -25,7 +25,9 @@
 //! Without an argument, the cases are `all_cases` and `cosim_only_cases`,
 //! and the programs of `programs`.
 //! With `--scope`, they are `scope_cases`: each of them must leave the
-//! scope of step R2c, and the testbench checks that it reports this.
+//! scope of step R2d, and the testbench checks that it reports this. The
+//! line `reset` then says that each case runs after the master reset of
+//! decision 37 of docs/pl-core.md and the run to the halt loop.
 
 use ks10_core_uop::cases::{
     self, CODE, E, FILLS, all_cases, cosim_only_cases, programs, scope_cases,
@@ -77,6 +79,7 @@ fn main() {
         println!("{line}");
     }
     if scope {
+        println!("reset");
         return;
     }
     for p in programs() {

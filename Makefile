@@ -25,7 +25,8 @@ MEMPROBE_TOP = rtl/memprobe/memprobe_top.sv
 KS10_RTL = rtl/gen/regmap_pkg.sv rtl/gen/ks10_ucode_pkg.sv rtl/ks10/ks10_core_pkg.sv rtl/ks10/ks10_alu.sv \
            rtl/ks10/ks10_drom.sv rtl/ks10/ks10_cra.sv rtl/ks10/ks10_scad.sv \
            rtl/ks10/ks10_dbus.sv rtl/ks10/ks10_ramfile.sv rtl/ks10/ks10_flags.sv \
-           rtl/ks10/ks10_mem.sv rtl/ks10/ks10_time.sv rtl/ks10/ks10_apr.sv rtl/ks10/ks10_seq.sv \
+           rtl/ks10/ks10_mem.sv rtl/ks10/ks10_time.sv rtl/ks10/ks10_apr.sv rtl/ks10/ks10_bus.sv \
+           rtl/ks10/ks10_seq.sv \
            rtl/ks10/ks10_core.sv
 # The system of step R1c: the register block, the core, the guest memory and
 # the signature (ks10_sys), and the top with the PS7 (ks10_top).
@@ -168,7 +169,7 @@ $(TB_HIST1): $(HIST_SRC)
 # Rust side (emu/ks10-core-uop/examples/cosim_cases.rs); they are build
 # output. The model gives values in them (the address of HALTLP), so they
 # are written again at each run, and replaced only if they change.
-# KS10_SCOPE_CASES has the cases that must leave the scope of R1.
+# KS10_SCOPE_CASES has the cases that must leave the scope of the core.
 # The builds tb_ks10_load_* have an empty control RAM (CRAM_FILE ""): the
 # testbench loads it through the port of the PS (step R1b).
 KS10_FILLS = 0000000000 a5a5a5a5a5
@@ -254,8 +255,8 @@ $(BUILD_DIR)/tb/ks10/tb_ks10_sys_c%: $(KS10_SYS_RTL) rtl/gen/ks10_cram.mem rtl/g
 	    -CFLAGS -DKS10_CYCLE_CLOCKS=$(call ks10_c,$*) $(KS10_SYS_RTL) tb/ks10/tb_ks10_sys.cpp
 
 # A run that ends as NOT RUN fails. The check of the scope edge: in each
-# build, the I/O case must end with scope bit 0 (an I/O cycle), and a run of
-# it without --expect-scope must fail. The builds with an empty control RAM run the cases after a load of
+# build, the doorbell case must end with scope bit 1 (the doorbell, step
+# R2e), and a run of it without --expect-scope must fail. The builds with an empty control RAM run the cases after a load of
 # the ITS microcode through the port, the directed cases, the check of the
 # time base in wall clock (--wall) and the random microwords; the random
 # microwords also run on the other builds, where the load replaces the ITS
@@ -273,8 +274,8 @@ cosim: $(TB_CORE) $(TB_HIST4) $(TB_HIST1) $(TB_KS10) $(TB_KS10_LOAD) $(KS10_CASE
 	    tail -n 40 $(BUILD_DIR)/tb/ks10/run.log; test $$rc -eq 0 || exit 1; \
 	done; done
 	for t in $(TB_KS10); do \
-	    $(NICE) $$t --cases $(KS10_SCOPE_CASES) --case IORDI --expect-scope 1 || exit 1; \
-	    if $(NICE) $$t --cases $(KS10_SCOPE_CASES) --case IORDI > $(BUILD_DIR)/tb/ks10/scope.log; then \
+	    $(NICE) $$t --cases $(KS10_SCOPE_CASES) --case WRAPR --expect-scope 2 || exit 1; \
+	    if $(NICE) $$t --cases $(KS10_SCOPE_CASES) --case WRAPR > $(BUILD_DIR)/tb/ks10/scope.log; then \
 	        echo "cosim: $$t passes runs that end as NOT RUN" >&2; exit 1; \
 	    fi; \
 	done
@@ -303,9 +304,11 @@ cosim: $(TB_CORE) $(TB_HIST4) $(TB_HIST1) $(TB_KS10) $(TB_KS10_LOAD) $(KS10_CASE
 # selftest of the register block (2 seeds), then sessions of ks10-pl
 # (docs/pl-core.md, step R1c), each from a new power on: all cases at full
 # speed; every eighth case in step mode, also after a load of the control
-# RAM and with 5 wait clocks of the memory; the scope case; and the I/O
-# case as a normal case, which must fail. Each session also runs the
-# program cases (paging and NXM) after master resets.
+# RAM and with 5 wait clocks of the memory; the scope case; and the
+# doorbell case as a normal case, which must fail. Each session also runs
+# the program cases (paging, NXM and the I/O programs) after master
+# resets, and answers the I/O cycles of the core with the devices of the
+# PS (ks10_machine::bus).
 SYS_RUN = $(NICE) $(abspath $(KS10_PL)) cases --build $(KS10_SIM_BUILD) --sim
 SYS_LOG = $(BUILD_DIR)/tb/ks10/sys.log
 cosim-sys-quick: $(TB_KS10_SYS) $(KS10_PL) $(KS10_CASES)
@@ -319,21 +322,22 @@ cosim-sys-quick: $(TB_KS10_SYS) $(KS10_PL) $(KS10_CASES)
 	    tail -n 1 $(SYS_LOG); \
 	    $(SYS_RUN) $$t --quick --mem-wait 5 > $(SYS_LOG) || { tail -n 20 $(SYS_LOG); exit 1; }; \
 	    tail -n 1 $(SYS_LOG); \
-	    $(SYS_RUN) $$t --quick --scope-case IORDI > $(SYS_LOG) || { tail -n 20 $(SYS_LOG); exit 1; }; \
+	    $(SYS_RUN) $$t --quick --scope-case DOORBELL > $(SYS_LOG) || { tail -n 20 $(SYS_LOG); exit 1; }; \
 	    tail -n 1 $(SYS_LOG); \
-	    if $(SYS_RUN) $$t --passes fast --count 0 --scope-as-normal IORDI > $(SYS_LOG) 2>&1; then \
+	    if $(SYS_RUN) $$t --passes fast --count 0 --scope-as-normal DOORBELL > $(SYS_LOG) 2>&1; then \
 	        echo "cosim: ks10-pl passes a session that ends as NOT RUN"; exit 1; fi; \
-	    grep -q "^NOT RUN \[IORDI\]" $(SYS_LOG) || { tail -n 5 $(SYS_LOG); exit 1; }; \
+	    grep -q "^NOT RUN \[WRAPR doorbell\]" $(SYS_LOG) || { tail -n 5 $(SYS_LOG); exit 1; }; \
 	done
 
 # The sessions of ks10-pl on the Verilator model of each build of the
 # bitstreams: both passes over all cases, with 0 and 5 wait clocks of the
 # memory, and after a load of the control RAM; and the scope case after
 # every eighth case. Each session runs the program cases (paging and NXM,
-# step R2c) after master resets. The output of a session is the expected
-# text of the same session on the board (docs/pl-core.md, "Step R1c"):
+# step R2c; the I/O programs, step R2d) after master resets. The output of
+# a session is the expected text of the same session on the board
+# (docs/pl-core.md, "Step R1c"):
 # build/tb/ks10/sys-c<CYCLE_CLOCKS>_f<FILL>-w<WAIT>.txt, -load.txt and
-# -iordi.txt.
+# -doorbell.txt.
 cosim-sys: $(TB_KS10_SYS) $(KS10_PL)
 	for t in $(TB_KS10_SYS); do \
 	    b=$${t##*tb_ks10_sys_}; \
@@ -345,8 +349,8 @@ cosim-sys: $(TB_KS10_SYS) $(KS10_PL)
 	    o=$(BUILD_DIR)/tb/ks10/sys-$$b-load.txt; \
 	    $(SYS_RUN) $$t --load-cram > $$o || { tail -n 20 $$o; exit 1; }; \
 	    tail -n 1 $$o; \
-	    o=$(BUILD_DIR)/tb/ks10/sys-$$b-iordi.txt; \
-	    $(SYS_RUN) $$t --quick --scope-case IORDI > $$o || { tail -n 20 $$o; exit 1; }; \
+	    o=$(BUILD_DIR)/tb/ks10/sys-$$b-doorbell.txt; \
+	    $(SYS_RUN) $$t --quick --scope-case DOORBELL > $$o || { tail -n 20 $$o; exit 1; }; \
 	    tail -n 1 $$o; \
 	done
 
@@ -625,9 +629,7 @@ diag-uop: $(DIAG_STAMP) $(UCODE_V123_STAMP) $(TOPS10_TAPE)
 # microcycle against the model, from the images of
 # emu/ks10-core-uop/examples/diag_image.rs, with the fill 0 of
 # emu/ks10-core-uop/tests/diag.rs: the programs read memory that they do
-# not load as 0. KS10_DIAG_COSIM must pass; KS10_DIAG_COSIM_IO must end
-# at an I/O cycle as NOT RUN (the I/O cycles are step R2d), and fails the
-# target if it passes or ends in another way. The programs run on the ITS
+# not load as 0. KS10_DIAG_COSIM must pass. The programs run on the ITS
 # microcode of the build, and on each DEC microcode of
 # KS10_DIAG_COSIM_UCODES in the build with an empty control RAM: the
 # testbench loads it through the port of the PS (--load-cram), and the
@@ -637,9 +639,8 @@ diag-uop: $(DIAG_STAMP) $(UCODE_V123_STAMP) $(TOPS10_TAPE)
 # the left half switches 0 of tests/diag.rs (`how_dec`; on ITS it does not
 # apply). Its pass criterion is the text "END PASS n." on the CTY, so it
 # must end as NOT RUN at the first doorbell until the core has the
-# doorbell (step R2d), and fails the target if it ends in another way.
-KS10_DIAG_COSIM ?= DSKAA DSKAB DSKAC DSKAD DSKAE DSKAF DSKAG
-KS10_DIAG_COSIM_IO ?= DSKAH
+# doorbell (step R2e), and fails the target if it ends in another way.
+KS10_DIAG_COSIM ?= DSKAA DSKAB DSKAC DSKAD DSKAE DSKAF DSKAG DSKAH
 KS10_DIAG_COSIM_SUBSM ?= DSKEC
 KS10_DIAG_COSIM_UCODES ?= V117 V123 V130
 KS10_DIAG_UCODE_V117 = $(DIAG_DIR)/files/diagnostics..ks10.ram
@@ -651,7 +652,7 @@ KS10_DIAG_COSIM_DIR = $(BUILD_DIR)/tb/ks10/diag
 cosim-diag: $(DIAG_STAMP) $(if $(filter V123,$(KS10_DIAG_COSIM_UCODES)),$(UCODE_V123_STAMP)) \
 	    $(KS10_DIAG_COSIM_TB) $(KS10_DIAG_COSIM_TB_LOAD) $(KS10_CASES)
 	mkdir -p $(KS10_DIAG_COSIM_DIR)
-	for d in $(KS10_DIAG_COSIM) $(KS10_DIAG_COSIM_IO); do \
+	for d in $(KS10_DIAG_COSIM); do \
 	    (cd emu && $(CARGO) run -q --locked --release -p ks10-core-uop --example diag_image -- \
 	        $(DIAG_DIR)/files $$d) > $(KS10_DIAG_COSIM_DIR)/$$d.txt || exit 1; \
 	done
@@ -668,13 +669,6 @@ cosim-diag: $(DIAG_STAMP) $(if $(filter V123,$(KS10_DIAG_COSIM_UCODES)),$(UCODE_
 	    else t="$(KS10_DIAG_COSIM_TB_LOAD)"; l="--load-cram $(KS10_DIAG_COSIM_DIR)/$$u.mem"; fi; \
 	    for d in $(KS10_DIAG_COSIM); do \
 	        $(NICE) $$t --diag $(KS10_DIAG_COSIM_DIR)/$$d.txt --cases $(KS10_CASES) $$l || exit 1; \
-	    done; \
-	    for d in $(KS10_DIAG_COSIM_IO); do \
-	        if $(NICE) $$t --diag $(KS10_DIAG_COSIM_DIR)/$$d.txt --cases $(KS10_CASES) $$l \
-	            > $(KS10_DIAG_COSIM_DIR)/$$u-$$d.log; then \
-	            echo "cosim-diag: $$d passes on $$u; move it to KS10_DIAG_COSIM" >&2; exit 1; fi; \
-	        cat $(KS10_DIAG_COSIM_DIR)/$$u-$$d.log; \
-	        grep -q "NOT RUN.*the model has I/O" $(KS10_DIAG_COSIM_DIR)/$$u-$$d.log || exit 1; \
 	    done; \
 	    if [ $$u != its ]; then for d in $(KS10_DIAG_COSIM_SUBSM); do \
 	        if $(NICE) $$t --diag $(KS10_DIAG_COSIM_DIR)/$$d.txt --cases $(KS10_CASES) $$l \

@@ -98,7 +98,7 @@ fn a_core_that_does_not_stop() {
 }
 
 // The whole session on the model of the block, for both fills: each case
-// stays in the scope of step R2c in the sequence, and nothing differs. Each
+// stays in the scope of step R2d in the sequence, and nothing differs. Each
 // pass runs the cases, the programs of `cases::programs` (each after a
 // master reset) and a last master reset.
 #[test]
@@ -130,8 +130,8 @@ fn dry_run() {
 fn scope_cases() {
     use ks10_pl::session::ScopeCase;
     for (sc, pass) in [
-        (ScopeCase::Iordi, Pass::Fast),
-        (ScopeCase::Iordi, Pass::Step),
+        (ScopeCase::Doorbell, Pass::Fast),
+        (ScopeCase::Doorbell, Pass::Step),
     ] {
         let opts = Options {
             passes: vec![pass],
@@ -142,12 +142,12 @@ fn scope_cases() {
         let (o, out) = session(FakeKs10::new(FILLS[0]), &opts).unwrap();
         assert!(o.passed(true), "{sc:?} {pass:?}:\n{out}");
     }
-    // As a normal case, the I/O case ends the session as NOT RUN: not a
-    // pass. A session without a case is an error, not a pass.
+    // As a normal case, the doorbell case ends the session as NOT RUN: not
+    // a pass. A session without a case is an error, not a pass.
     let opts = Options {
         passes: vec![Pass::Fast],
         count: Some(0),
-        scope_as_normal: Some(ScopeCase::Iordi),
+        scope_as_normal: Some(ScopeCase::Doorbell),
         ..Options::default()
     };
     let (o, out) = session(FakeKs10::new(FILLS[0]), &opts).unwrap();
@@ -171,7 +171,9 @@ const AT: u64 = 647;
 fn faults() -> Vec<(Fault, String)> {
     let mut v = Vec::new();
     for &name in FIELDS {
-        let persistent = matches!(name, "cycles" | "instructions");
+        // The bus state is not in the signature: a run at full speed finds
+        // it in the state at the halt.
+        let persistent = matches!(name, "cycles" | "instructions" | "bus");
         v.push((
             Fault {
                 target: Target::Field(name),
@@ -285,6 +287,12 @@ fn fast_mode_finds_each_fault() {
             Target::Field("cycles" | "instructions") => {
                 assert!(p.contains("counts at the halt"), "{name}: {p}")
             }
+            Target::Field("bus") => {
+                assert!(
+                    p.contains("state at the halt") && p.contains(&own(&name)),
+                    "{name}: {p}"
+                )
+            }
             Target::Field(_) => assert!(
                 p.contains("SIGNATURE") && p.contains(&format!("at microcycle {AT}")),
                 "{name}: {p}"
@@ -299,7 +307,7 @@ fn fast_mode_finds_each_fault() {
             Target::RamFile(_) | Target::Guest(_) | Target::PageTable(_) => {
                 assert!(p.contains(&name), "{name}: {p}")
             }
-            Target::Scope => unreachable!("faults() has no scope fault"),
+            Target::Scope | Target::IoRequest => unreachable!("faults() has no such fault"),
         }
     }
 }
@@ -321,13 +329,13 @@ fn scope_stop(sc: session::ScopeCase, pass: Pass) -> u64 {
 }
 
 // A core that gives the expected scope bit of a scope case one microcycle
-// before the event of the model does not pass: the model must have the I/O
-// cycle (bit 0) in the same microcycle.
+// before the event of the model does not pass: the model must have the
+// doorbell (bit 1) in the same microcycle.
 #[test]
 fn an_early_scope_bit_does_not_pass() {
     use ks10_pl::session::ScopeCase;
     {
-        let (sc, bit) = (ScopeCase::Iordi, 0);
+        let (sc, bit) = (ScopeCase::Doorbell, 1);
         for pass in [Pass::Step, Pass::Fast] {
             let at = scope_stop(sc, pass) - 1;
             let fault = Fault {
@@ -361,7 +369,7 @@ fn an_early_scope_bit_does_not_pass() {
 fn fast_scope_checks_the_microcycle_before_the_stop() {
     use ks10_pl::session::ScopeCase;
     {
-        let sc = ScopeCase::Iordi;
+        let sc = ScopeCase::Doorbell;
         let at = scope_stop(sc, Pass::Fast) - 1;
         let fault = Fault {
             target: Target::Field("dp"),
@@ -438,5 +446,33 @@ fn a_program_finds_a_fault_of_the_page_table() {
             p.contains("[program: ITS paging") && p.contains("page table 1:"),
             "{p}"
         );
+    }
+}
+
+// The I/O cycles (step R2d): a request of the core that is not that of the
+// model differs, in pass `step` at the stop and in pass `fast` in the I/O
+// cycles of the run. The program of the ITS I/O instructions has them.
+#[test]
+fn an_io_request_that_differs_is_found() {
+    for pass in [Pass::Step, Pass::Fast] {
+        let fault = Fault {
+            target: Target::IoRequest,
+            at: 0,
+            bit: 2,
+            persistent: true,
+        };
+        let opts = Options {
+            passes: vec![pass],
+            only: Some("ITS I/O instructions".into()),
+            ..Options::default()
+        };
+        let (o, out) = session(FakeKs10::with_fault(FILLS[0], fault), &opts).unwrap();
+        let p = o.first_problem.clone().unwrap_or_default();
+        assert_eq!(o.differ, 1, "{pass:?}: not found:\n{out}");
+        assert!(p.contains("I/O cycle 0 of"), "{pass:?}: {p}");
+        // Without the fault the program is equal, and the answers of the PS
+        // are those of the model.
+        let (o, out) = session(FakeKs10::new(FILLS[0]), &opts).unwrap();
+        assert!(o.passed(false), "{pass:?}:\n{out}");
     }
 }

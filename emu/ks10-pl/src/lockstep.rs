@@ -1,12 +1,14 @@
 //! The comparison of the core with the model: each field of the record of
 //! a microcycle, as `tb/ks10/tb_ks10.cpp` compares them, and the check
-//! that a microcycle of the model stays in the scope of step R2c.
+//! that a microcycle of the model stays in the scope of step R2d.
 
 use ks10_core_uop::ucycle::UCycle;
 
 /// The compared fields of a record, with their names. The fields of the
-/// log of the bus and the devices are not here: [`in_scope`] requires them
-/// to be 0 in the model. The ticks are not here: the core does not count
+/// log of the I/O cycles are not here: the session compares the requests
+/// of the core and the answers of the PS with them. The fields of the log
+/// of the devices are not here either: [`in_scope`] requires them to be 0
+/// in the model. The ticks are not here: the core does not count
 /// them (docs/pl-core.md, decision 38). E603 has its bits 0 to 4; bits 9 to
 /// 12 of the record of the model are always 1 (decision 30).
 pub fn fields(u: &UCycle) -> Vec<(String, u64)> {
@@ -34,8 +36,6 @@ pub fn fields(u: &UCycle) -> Vec<(String, u64)> {
         ("apr_enables".to_string(), u.apr_enables.get()),
         ("apr_flags".to_string(), u.apr_flags.into()),
         ("pi".to_string(), u.pi.get()),
-        // The core has no I/O bus before step R2d: its state is the
-        // power-on value 0.
         ("bus".to_string(), u.bus.into()),
         ("writes".to_string(), u.writes.into()),
         ("ram_address".to_string(), u.ram_address.into()),
@@ -70,15 +70,15 @@ pub fn compare(model: &UCycle, core: &UCycle) -> Result<(), Difference> {
     Ok(())
 }
 
-/// The microcycle of the model stays in the scope of step R2c: no I/O cycle,
-/// no device event, no bus request and no device write. A tick of the time
-/// base of the model is not a device event (`UCycle::tick`).
+/// The microcycle of the model stays in the scope of step R2d: no device
+/// event, no bus request and no device write (step R2e). The I/O cycles
+/// are in the scope. A tick of the time base of the model is not a device
+/// event (`UCycle::tick`).
 pub fn in_scope(u: &UCycle) -> Result<(), String> {
-    if u.io != 0 || u.io_word.get() != 0 || u.events != 0 || u.bus_req != 0 || u.device_writes != 0
-    {
+    if u.events != 0 || u.bus_req != 0 || u.device_writes != 0 {
         return Err(format!(
-            "the model has I/O or device events (io {:o} events {:o} device writes {})",
-            u.io, u.events, u.device_writes
+            "the model has device events (events {:o} bus requests {:o} device writes {})",
+            u.events, u.bus_req, u.device_writes
         ));
     }
     Ok(())
@@ -124,7 +124,7 @@ mod tests {
         assert!(compare(&a, &b).is_ok());
     }
 
-    // The model has an I/O bus state; the core of step R2c has none (0).
+    // The bus state (I/O LATCH, its copy, a pending read) counts.
     #[test]
     fn the_bus_of_the_model_counts() {
         let core = UCycle::default();
@@ -139,5 +139,12 @@ mod tests {
         assert!(in_scope(&u).is_ok());
         u.events = 1;
         assert!(in_scope(&u).is_err());
+        // An I/O cycle is in the scope of step R2d.
+        let u = UCycle {
+            io: 0o601,
+            io_word: W36::wrap(5),
+            ..UCycle::default()
+        };
+        assert!(in_scope(&u).is_ok());
     }
 }

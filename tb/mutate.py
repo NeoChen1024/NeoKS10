@@ -76,7 +76,7 @@ COSIM_SEEDS = (1, 2, 3)
 
 # The first core: the files of KS10_RTL in the Makefile, in that order.
 KS10_RTL = ["rtl/gen/regmap_pkg.sv", "rtl/gen/ks10_ucode_pkg.sv"] + [f"rtl/ks10/ks10_{m}.sv" for m in (
-    "core_pkg", "alu", "drom", "cra", "scad", "dbus", "ramfile", "flags", "mem", "time", "apr", "seq",
+    "core_pkg", "alu", "drom", "cra", "scad", "dbus", "ramfile", "flags", "mem", "time", "apr", "bus", "seq",
     "core")]
 KS10_SYS_MODULES = ("ks10_regs", "ks10_gmem", "ks10_sig", "ks10_sys")
 # The files of KS10_SYS_RTL in the Makefile, in that order.

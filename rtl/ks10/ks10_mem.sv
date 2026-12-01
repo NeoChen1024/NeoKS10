@@ -1,8 +1,9 @@
 /* verilator lint_off PROCASSINIT */  // the power-on state is the initial values (ks10_core.sv)
-// Memory control (steps R1 and R2c of docs/pl-core.md): VMA and the VMA
-// flags, the cycle type, MEM EN and MEM WAIT, MEMORY CYCLE, PXCT, AC REF,
-// MB, INT OR ERR, the page table, the page fail, NXM ERR and the page fail
-// dispatch ([manual] DPM4, DPM5, DPM6, DPMA). The reference is
+// Memory control (steps R1, R2c and R2d of docs/pl-core.md): VMA and the
+// VMA flags, the cycle type, MEM EN and MEM WAIT, MEMORY CYCLE, PXCT, AC
+// REF, MB, INT OR ERR, the page table, the page fail, NXM ERR, the page
+// fail dispatch ([manual] DPM4, DPM5, DPM6, DPMA), and the decisions of the
+// I/O cycles for ks10_bus and ks10_seq. The reference is
 // emu/ks10-core-uop, `Machine::step_word`, `Machine::load_vma`,
 // `Machine::write_page_table`, `Machine::page_fails`, `Machine::pf_disp`,
 // `Machine::int_or_err` and `Machine::nonexistent_memory`. The processor
@@ -31,6 +32,15 @@
 // page fail in the same word, as `Machine::nonexistent_memory` does: no
 // memory request goes out for it. VMA JUST LOADED does not delay a page
 // fail (decision 33).
+//
+// The I/O cycles (step R2d; decision 34 of docs/pl-core.md). `io_read_d`
+// and `io_write_d` are decisions of the word for the step: the word
+// completes an I/O read (MB takes the answer of the PS, IO_REPLY) or an I/O
+// write (the PS takes DP). `io_cmd` is 1 if the word starts a read, WRU or
+// vector cycle at its edge; ks10_bus takes it with `ce` and `clock_en`.
+// The conditions are those of `Machine::step_word`: an I/O cycle has VMA
+// I/O, WRU or VECTOR and goes through BUS CYCLE, so an AC reference or a
+// page fail stops it; a write needs WRITE without READ.
 //
 // Words are [35:0], DEC bit k is bit 35-k. The # field is [17:0], # bit k is
 // bit 17-k.
@@ -67,9 +77,12 @@ module ks10_mem #(
     input  logic        one_ms_sync,
     input  logic        page_en,         // APR enable 23
     input  logic        fmwrite,
-    // The memory read of this word is done: MB takes `rdata`.
+    // The memory read of this word is done: MB takes `rdata`, or the
+    // answer of the PS to an I/O read (`io_reply`) if `mb_io`.
     input  logic        mb_load,
+    input  logic        mb_io,
     input  logic [35:0] rdata,
+    input  logic [35:0] io_reply,
     // A nonexistent word in this microcycle, from the step (ks10_seq): a
     // page fail with NXM ERR. `clock_en` has the page fail.
     input  logic        nxm,
@@ -110,9 +123,10 @@ module ks10_mem #(
     output logic        vma_sweep = P,
     output logic        pxct_on = P,
     output logic [3:0]  pxct_bits = {4{P}},
-    // The edge of the scope of step R2c: an I/O cycle. The model is the
-    // reference there.
-    output logic        scope_io
+    // The I/O cycles of the word (step R2d).
+    output logic        io_read_d,       // completes an I/O read
+    output logic        io_write_d,      // completes an I/O write with DP
+    output logic        io_cmd           // starts a read, WRU or vector cycle at the edge
 );
   // VMA flags: user, fetch, physical, previous, I/O, WRU, vector, I/O byte,
   // extended.
@@ -192,6 +206,8 @@ module ks10_mem #(
   assign pf_d = (memory_delay & (pf_err | int_or_err)) | nxm_d;
   assign mem_read = bus_cycle & ~io_cycle & c_read & ~beyond;
   assign mem_write = bus_cycle & ~io_cycle & c_write & ~c_read & ~beyond;
+  assign io_read_d = bus_cycle & io_cycle & c_read;
+  assign io_write_d = bus_cycle & io_cycle & c_write & ~c_read;
   assign force_ramfile = ac_ref & memory_delay & c_read;
   // [manual] DPMA E22, E54: the RAM file takes the DBus at the end of an AC
   // write, and no cache data (decision 29).
@@ -267,7 +283,7 @@ module ks10_mem #(
   end
 
   always_ff @(posedge clk) begin
-    if (mb_load) mb <= rdata;
+    if (mb_load) mb <= mb_io ? io_reply : rdata;
     if (ce && clock_en) begin
       {c_read, c_write_test, c_write, c_cache_inhibit} <= cycle_next;
       if (mem_wait) begin
@@ -310,8 +326,11 @@ module ks10_mem #(
   assign vma_word = {f_user, 1'b0, f_fetch, c_read, c_write_test, c_write, 1'b0, c_cache_inhibit,
                      f_physical, f_previous, f_io, f_wru, f_vector, f_io_byte, vma[21:0]};
 
-  // The scope of step R2c: an I/O cycle (steps R2d and R2e build the bus).
+  // A read, WRU or vector cycle starts at the edge: a MEM EN word that is
+  // not after an RPW cycle, with READ in the new cycle type and an I/O flag
+  // in the VMA flags after the edge (`started` and `io_command` of
+  // `Machine::step_word`).
   logic io_next;
   assign io_next = vma_en ? |flags_load[4:2] : io_cycle;
-  assign scope_io = (bus_cycle & io_cycle) | (mem_en & ~rpw & cycle_next[3] & io_next);
+  assign io_cmd = mem_en & ~rpw & cycle_next[3] & io_next;
 endmodule

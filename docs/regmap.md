@@ -150,9 +150,9 @@ Test design for the memory path between the PL and the PS DDR (docs/mem-path-exp
 
 ## Block `ks10`
 
-The first processor core in the PL: the KS10 data path with the ITS microcode (docs/pl-core.md). Version 4: the core of step R2c, with paging, the page table (PAGE_TABLE), nonexistent memory at MEM_WORDS, the master reset (CTRL.MASTER_RESET) and a guest memory of 64 Ki words in block RAM (docs/pl-core.md, "Step R1c"). The core does not count the ticks (decision 38). The registers of the later steps are in docs/pl-core.md, "Registers".
+The first processor core in the PL: the KS10 data path with the ITS microcode (docs/pl-core.md). Version 5: the core of step R2d, with paging, the page table (PAGE_TABLE), nonexistent memory at MEM_WORDS, the master reset (CTRL.MASTER_RESET), the I/O cycles with their stops for the PS (IO_REQUEST, IO_DATA, IO_REPLY; decisions 6 and 34) and a guest memory of 64 Ki words in block RAM (docs/pl-core.md, "Step R1c"). The core does not count the ticks (decision 38). The registers of the later steps are in docs/pl-core.md, "Registers".
 
-- ID: 0x4B533130. Version: 4.
+- ID: 0x4B533130. Version: 5.
 - Window: 0x100000 bytes.
 
 **Words of 36 bits.** A guest word takes two registers or two memory words. The register _LO (or the word 2n) has DEC bits 4 to 35 in bits 31:0; the register _HI (or the word 2n + 1) has DEC bits 0 to 3 in bits 3:0. A value of 40 bits (ALU_REGS) has bits 39:32 in bits 7:0 of the second word. For a write, the first word goes to a staging register, and the write of the second word stores the value. The registers of the state have no latch: the PS reads them only while STATUS.RUNNING is 0.
@@ -163,12 +163,14 @@ The first processor core in the PL: the KS10 data path with the ITS microcode (d
 
 **Other offsets.** An offset that this block does not name reads 0, and a write to it does nothing. The block answers each request (docs/pl-interface.md of the board repository, rule 3).
 
+**I/O cycles.** The devices and the memory status register are on the PS (docs/pl-core.md, decisions 6, 34 and 39). An I/O cycle stops the core with STATUS.IO_WAIT 1 and a CAUSE of the cycle. A read, WRU or vector cycle stops it after the edge of the microcycle that sends the command; a write stops it in the microcycle that sends the data, before its edge (docs/pl-core.md, "Stops inside a microcycle"). IO_REQUEST, and IO_DATA for a write, give the request. The PS answers with ks10_machine::bus: it writes IO_REPLY_LO, then IO_REPLY_HI, which ends the wait. For a read, WRU or vector cycle the word goes to MB in the microcycle that completes the cycle, and IO_REPLY_HI.LATCH sets I/O LATCH at once. For a write, only LATCH counts: a controller took the word, and the edge of the microcycle sets I/O LATCH. If the stop was in a CTRL.RUN, the run continues: the stop conditions of the microcycle apply first, then the next microcycle starts. In a CTRL.STEP, the answer to a write ends the microcycle, and the answer to a read ends the step with CAUSE STEP. While IO_WAIT is 1, CTRL.RUN and CTRL.STEP are lost and set BAD_WRITE.
+
 **Field forms.** The fields of the state registers (S_*) have the forms of the fields of ks10_ucycle in spec/capi.toml. Each description names the field of ks10_ucycle.
 
 | Offset | Name | Access | Reset | Description |
 |---|---|---|---|---|
 | 0x000 | ID | ro | 0x4B533130 | Constant. Identifies the design. Read it before any other register. |
-| 0x004 | VERSION | ro | 0x00000004 | Version of this register map. |
+| 0x004 | VERSION | ro | 0x00000005 | Version of this register map. |
 | 0x008 | BUILD | ro | 0x00000000 | The first 8 hexadecimal digits of the git commit of the build. |
 | 0x00C | CAPS | ro | 0x00000000 | What the design has. |
 | 0x010 | CTRL | wo | 0x00000000 | Commands. Write 1 to one bit. |
@@ -182,6 +184,11 @@ The first processor core in the PL: the KS10 data path with the ITS microcode (d
 | 0x040 | STATUS | ro | 0x00000024 | The state of the core, and the cause of the last stop. |
 | 0x04C | INSTRUCTIONS_LO | ro | 0x00000000 | The completed instructions (ks10_ucycle.instructions), bits 31:0. |
 | 0x050 | INSTRUCTIONS_HI | ro | 0x00000000 | The completed instructions, bits 63:32. |
+| 0x054 | IO_REQUEST | ro | 0x00000000 | The I/O cycle that waits for the PS (STATUS.IO_WAIT; note "I/O cycles"). The fields are those of the request in ks10_ucycle.io; the value is not defined while IO_WAIT is 0. |
+| 0x058 | IO_DATA_LO | ro | 0x00000000 | The word of the I/O write that waits (DP of the microcycle, ks10_ucycle.io_data), DEC bits 4 to 35. It keeps the word of the last write. |
+| 0x05C | IO_DATA_HI | ro | 0x00000000 | The word of the I/O write, DEC bits 0 to 3. |
+| 0x060 | IO_REPLY_LO | wo | 0x00000000 | The answer of the PS to a read, WRU or vector cycle (ks10_machine::bus::read): the word, DEC bits 4 to 35. It goes to a staging register; IO_REPLY_HI stores it. |
+| 0x064 | IO_REPLY_HI | wo | 0x00000000 | The answer of the PS: a write ends STATUS.IO_WAIT (note "I/O cycles"). It is lost and sets STATUS.BAD_WRITE while IO_WAIT is 0. |
 | 0x070 | CSL | rw | 0x00000000 | The inputs of the console board to the processor (docs/pl-core.md, decision 10; ks10_ucycle.csl bits 0 to 6). |
 | 0x094 | MICROCYCLES_LO | ro | 0x00000000 | The microcycles from power on (ks10_ucycle.cycles), bits 31:0. |
 | 0x098 | MICROCYCLES_HI | ro | 0x00000000 | The microcycles, bits 63:32. |
@@ -208,6 +215,7 @@ The first processor core in the PL: the KS10 data path with the ITS microcode (d
 | 0x344 | S_RAM_WORD_LO | ro | 0x00000000 | ks10_ucycle.ram_word, DEC bits 4 to 35. |
 | 0x348 | S_RAM_WORD_HI | ro | 0x00000000 | ks10_ucycle.ram_word, DEC bits 0 to 3. |
 | 0x34C | S_LATCHES | ro | 0x00000000 | The latches of the data path. |
+| 0x350 | S_BUS | ro | 0x00000000 | The bus state: I/O LATCH, its copy and a pending read (ks10_ucycle.bus). After the answer to a read, WRU or vector cycle it has the answer. |
 | 0x400 | ALU_REGS | rw | | 64 words of 32 bits. The 2901 registers (ks10_ucycle.r) and Q: register n (0 to 15, Q 16, the index of ks10_uop_set_alu) in the words 2n (bits 31:0) and 2n + 1 (bits 39:32 in 7:0). A write of 2n + 1 stores the value. The words from 34 on read 0. |
 | 0x800 | PAGE_TABLE | rw | | 512 words of 32 bits. The page table (docs/pl-core.md, decision 33): word n is entry n mod 256 of the left half for n below 256, else of the right half; VMA 18 selects the half, VMA 19-26 the entry. Bit 13 VALID, bit 12 WRITEABLE, bit 11 USER, bits 10:0 the physical page 16-26 (the form of uop_page_table of spec/state.toml); the other bits read 0. Each entry is 0 (not valid) after the configuration. A write stores bits 13:0. |
 | 0x500 | STACK | ro | | 16 words of 32 bits. The subroutine stack (ks10_ucycle.stack): place k in bits 11:0 of word k. |
@@ -269,8 +277,27 @@ The first processor core in the PL: the KS10 data path with the ITS microcode (d
 | 3 | BUS_ERROR | ro | An error of the memory bridge. Always 0 before step R3, which builds the memory bridge. |
 | 4 | BAD_WRITE | ro | A write was lost because the core ran (note "Writes while the core runs"). An accepted RUN or STEP clears it. |
 | 5 | FRESH | ro | 1 from the configuration of the PL until the first microcycle or the first accepted write of the state. A PL reset does not set it. |
-| 12:8 | CAUSE | ro | Why the core stopped. HALT: HALT LOOP went from 0 to 1 in the microcycle. OPERATOR: CTRL.STOP or CTRL.HALT_NOW. STEP: the microcycle of CTRL.STEP. LIMIT: RUN_LIMIT. SCOPE: a microcycle left the scope of step R2c (SCOPE). The other values are those of the later steps (docs/pl-core.md, "Registers"). Values: NONE = 0, IO_READ = 1, IO_WRITE = 2, WRU = 3, VECTOR = 4, DEADLINE = 5, DOORBELL = 6, CTY = 7, BREAKPOINT = 8, WATCH = 9, STOP_COUNT = 10, HALT = 11, OPERATOR = 12, STEP = 13, BUS_ERROR = 14, ECC = 15, LIMIT = 16, SCOPE = 17. |
-| 17:16 | SCOPE | ro | The last run left the scope of step R2c: bit 0 an I/O cycle, bit 1 the doorbell (SPEC/APR FLAGS sets APR flag 25). |
+| 6 | IO_WAIT | ro | 1: an I/O cycle waits for the answer of the PS (IO_REQUEST; note "I/O cycles"). A write of IO_REPLY_HI ends the wait. |
+| 12:8 | CAUSE | ro | Why the core stopped. IO_READ, WRU, VECTOR: a read, WRU or vector cycle waits for IO_REPLY; IO_WRITE: a write waits for it (note "I/O cycles"). HALT: HALT LOOP went from 0 to 1 in the microcycle. OPERATOR: CTRL.STOP or CTRL.HALT_NOW. STEP: the microcycle of CTRL.STEP. LIMIT: RUN_LIMIT. SCOPE: a microcycle left the scope of step R2d (SCOPE). The other values are those of the later steps (docs/pl-core.md, "Registers"). Values: NONE = 0, IO_READ = 1, IO_WRITE = 2, WRU = 3, VECTOR = 4, DEADLINE = 5, DOORBELL = 6, CTY = 7, BREAKPOINT = 8, WATCH = 9, STOP_COUNT = 10, HALT = 11, OPERATOR = 12, STEP = 13, BUS_ERROR = 14, ECC = 15, LIMIT = 16, SCOPE = 17. |
+| 17:16 | SCOPE | ro | The last run left the scope of step R2d: bit 1 the doorbell (SPEC/APR FLAGS sets APR flag 25). Bit 0 (an I/O cycle in steps R1c to R2c) is 0. |
+
+### IO_REQUEST
+
+| Bits | Name | Access | Description |
+|---|---|---|---|
+| 21:0 | ADDRESS | ro | The bus address: VMA 18-35, and VMA 14-17 with VMA EXTENDED (ks10_ucycle.io_address or io_write_address). For a read, WRU or vector cycle, VMA after the edge; for a write, VMA before it. |
+| 22 | BYTE | ro | VMA I/O BYTE (ks10_ucycle.io bit 3 or 17). |
+| 25:23 | LEVEL | ro | The PI level of a WRU or vector cycle, PI CURRENT before the edge (ks10_ucycle.io bits 4-6); 0 for a read or a write. |
+| 26 | WRITE | ro | 1: a write (IO_DATA); 0: a read, WRU or vector cycle. |
+| 27 | WRU | ro | A WRU cycle (ks10_ucycle.io bit 1). |
+| 28 | VECTOR | ro | A vector cycle (ks10_ucycle.io bit 2). |
+
+### IO_REPLY_HI
+
+| Bits | Name | Access | Description |
+|---|---|---|---|
+| 3:0 | WORD_HI | wo | DEC bits 0 to 3 of the word of a read, WRU or vector cycle; a write keeps the word of the last read. |
+| 4 | LATCH | wo | 1: the answer sets I/O LATCH (decision 34): an answer with I/O DATA CYCLE, or a write that a controller took (ks10_machine::bus). |
 
 ### CSL
 
@@ -338,3 +365,9 @@ The first processor core in the PL: the KS10 data path with the ITS microcode (d
 | Bits | Name | Access | Description |
 |---|---|---|---|
 | 27:0 | LATCHES | ro | ks10_ucycle.latches. |
+
+### S_BUS
+
+| Bits | Name | Access | Description |
+|---|---|---|---|
+| 2:0 | BUS | ro | ks10_ucycle.bus. |

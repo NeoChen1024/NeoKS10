@@ -1,5 +1,5 @@
 //! ks10-pl: the check of the first core in the PL against the
-//! microcode-level model (docs/pl-core.md, steps R1c and R2c). On the board it runs
+//! microcode-level model (docs/pl-core.md, steps R1c to R2d). On the board it runs
 //! as root, with a bitstream of fpga/ks10 in the PL; with `--sim TB` it
 //! drives the Verilator model of the same design (tb/ks10/tb_ks10_sys.cpp)
 //! instead.
@@ -7,8 +7,8 @@
 //!   ks10-pl info [--build HEX] [--sim TB]
 //!   ks10-pl rom [--sim TB]
 //!   ks10-pl cases [--passes step,fast] [--quick] [--case TEXT] [--first N] [--count N]
-//!                 [--load-cram] [--mem-wait W] [--no-programs] [--scope-case IORDI]
-//!                 [--scope-as-normal IORDI] [--build HEX] [--sim TB]
+//!                 [--load-cram] [--mem-wait W] [--no-programs] [--scope-case DOORBELL]
+//!                 [--scope-as-normal DOORBELL] [--build HEX] [--sim TB]
 //!   ks10-pl dry-run [CASES OPTIONS] [--fill 0|a5a5a5a5a5]
 //!
 //! `cases` runs the program cases of `cases::programs` after the cases of
@@ -48,8 +48,8 @@ const USAGE: &str = "usage:
   ks10-pl info [--build HEX] [--sim TB]
   ks10-pl rom [--sim TB]
   ks10-pl cases [--passes step,fast] [--quick] [--case TEXT] [--first N] [--count N]
-                [--load-cram] [--mem-wait W] [--no-programs] [--scope-case IORDI]
-                [--scope-as-normal IORDI] [--build HEX] [--sim TB]
+                [--load-cram] [--mem-wait W] [--no-programs] [--scope-case DOORBELL]
+                [--scope-as-normal DOORBELL] [--build HEX] [--sim TB]
   ks10-pl dry-run [CASES OPTIONS] [--fill 0|a5a5a5a5a5]";
 
 struct Args {
@@ -105,14 +105,14 @@ fn parse(argv: &[String]) -> Result<Args, String> {
             }
             "--scope-case" => {
                 a.opts.scope_case = Some(match it.next().map(String::as_str) {
-                    Some("IORDI") => ScopeCase::Iordi,
-                    _ => return Err("--scope-case is IORDI".into()),
+                    Some("DOORBELL") => ScopeCase::Doorbell,
+                    _ => return Err("--scope-case is DOORBELL".into()),
                 })
             }
             "--scope-as-normal" => {
                 a.opts.scope_as_normal = Some(match it.next().map(String::as_str) {
-                    Some("IORDI") => ScopeCase::Iordi,
-                    _ => return Err("--scope-as-normal is IORDI".into()),
+                    Some("DOORBELL") => ScopeCase::Doorbell,
+                    _ => return Err("--scope-as-normal is DOORBELL".into()),
                 })
             }
             "--build" => {

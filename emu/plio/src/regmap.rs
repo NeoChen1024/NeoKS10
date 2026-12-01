@@ -593,7 +593,7 @@ pub mod memprobe {
     };
 }
 
-/// The first processor core in the PL: the KS10 data path with the ITS microcode (docs/pl-core.md). Version 4: the core of step R2c, with paging, the page table (PAGE_TABLE), nonexistent memory at MEM_WORDS, the master reset (CTRL.MASTER_RESET) and a guest memory of 64 Ki words in block RAM (docs/pl-core.md, "Step R1c"). The core does not count the ticks (decision 38). The registers of the later steps are in docs/pl-core.md, "Registers".
+/// The first processor core in the PL: the KS10 data path with the ITS microcode (docs/pl-core.md). Version 5: the core of step R2d, with paging, the page table (PAGE_TABLE), nonexistent memory at MEM_WORDS, the master reset (CTRL.MASTER_RESET), the I/O cycles with their stops for the PS (IO_REQUEST, IO_DATA, IO_REPLY; decisions 6 and 34) and a guest memory of 64 Ki words in block RAM (docs/pl-core.md, "Step R1c"). The core does not count the ticks (decision 38). The registers of the later steps are in docs/pl-core.md, "Registers".
 ///
 /// Words of 36 bits: A guest word takes two registers or two memory words. The register _LO (or the word 2n) has DEC bits 4 to 35 in bits 31:0; the register _HI (or the word 2n + 1) has DEC bits 0 to 3 in bits 3:0. A value of 40 bits (ALU_REGS) has bits 39:32 in bits 7:0 of the second word. For a write, the first word goes to a staging register, and the write of the second word stores the value. The registers of the state have no latch: the PS reads them only while STATUS.RUNNING is 0.
 ///
@@ -602,6 +602,8 @@ pub mod memprobe {
 /// Writes while the core runs: A write of a register of the state, of a memory word, or of CTRL.RUN, STEP, TICK or MASTER_RESET while STATUS.RUNNING is 1 or a microcycle is in progress is lost and sets STATUS.BAD_WRITE. An accepted RUN or STEP clears BAD_WRITE. CTRL.STOP and CTRL.HALT_NOW are always accepted. A read while the core runs gets an answer; the value of a register of the state or of a memory word is then not defined.
 ///
 /// Other offsets: An offset that this block does not name reads 0, and a write to it does nothing. The block answers each request (docs/pl-interface.md of the board repository, rule 3).
+///
+/// I/O cycles: The devices and the memory status register are on the PS (docs/pl-core.md, decisions 6, 34 and 39). An I/O cycle stops the core with STATUS.IO_WAIT 1 and a CAUSE of the cycle. A read, WRU or vector cycle stops it after the edge of the microcycle that sends the command; a write stops it in the microcycle that sends the data, before its edge (docs/pl-core.md, "Stops inside a microcycle"). IO_REQUEST, and IO_DATA for a write, give the request. The PS answers with ks10_machine::bus: it writes IO_REPLY_LO, then IO_REPLY_HI, which ends the wait. For a read, WRU or vector cycle the word goes to MB in the microcycle that completes the cycle, and IO_REPLY_HI.LATCH sets I/O LATCH at once. For a write, only LATCH counts: a controller took the word, and the edge of the microcycle sets I/O LATCH. If the stop was in a CTRL.RUN, the run continues: the stop conditions of the microcycle apply first, then the next microcycle starts. In a CTRL.STEP, the answer to a write ends the microcycle, and the answer to a read ends the step with CAUSE STEP. While IO_WAIT is 1, CTRL.RUN and CTRL.STEP are lost and set BAD_WRITE.
 ///
 /// Field forms: The fields of the state registers (S_*) have the forms of the fields of ks10_ucycle in spec/capi.toml. Each description names the field of ks10_ucycle.
 pub mod ks10 {
@@ -612,7 +614,7 @@ pub mod ks10 {
     /// Value of the ID register.
     pub const ID_VALUE: u32 = 0x4b53_3130;
     /// Version of the register map.
-    pub const VERSION_VALUE: u32 = 4;
+    pub const VERSION_VALUE: u32 = 5;
 
     /// Constant. Identifies the design. Read it before any other register. Access: ro.
     pub const ID: Reg = Reg {
@@ -623,7 +625,7 @@ pub mod ks10 {
     /// Version of this register map. Access: ro.
     pub const VERSION: Reg = Reg {
         offset: 0x004,
-        reset: 0x0000_0004,
+        reset: 0x0000_0005,
     };
 
     /// The first 8 hexadecimal digits of the git commit of the build. Access: ro.
@@ -701,6 +703,36 @@ pub mod ks10 {
     /// The completed instructions, bits 63:32. Access: ro.
     pub const INSTRUCTIONS_HI: Reg = Reg {
         offset: 0x050,
+        reset: 0x0000_0000,
+    };
+
+    /// The I/O cycle that waits for the PS (STATUS.IO_WAIT; note "I/O cycles"). The fields are those of the request in ks10_ucycle.io; the value is not defined while IO_WAIT is 0. Access: ro.
+    pub const IO_REQUEST: Reg = Reg {
+        offset: 0x054,
+        reset: 0x0000_0000,
+    };
+
+    /// The word of the I/O write that waits (DP of the microcycle, ks10_ucycle.io_data), DEC bits 4 to 35. It keeps the word of the last write. Access: ro.
+    pub const IO_DATA_LO: Reg = Reg {
+        offset: 0x058,
+        reset: 0x0000_0000,
+    };
+
+    /// The word of the I/O write, DEC bits 0 to 3. Access: ro.
+    pub const IO_DATA_HI: Reg = Reg {
+        offset: 0x05c,
+        reset: 0x0000_0000,
+    };
+
+    /// The answer of the PS to a read, WRU or vector cycle (ks10_machine::bus::read): the word, DEC bits 4 to 35. It goes to a staging register; IO_REPLY_HI stores it. Access: wo.
+    pub const IO_REPLY_LO: Reg = Reg {
+        offset: 0x060,
+        reset: 0x0000_0000,
+    };
+
+    /// The answer of the PS: a write ends STATUS.IO_WAIT (note "I/O cycles"). It is lost and sets STATUS.BAD_WRITE while IO_WAIT is 0. Access: wo.
+    pub const IO_REPLY_HI: Reg = Reg {
+        offset: 0x064,
         reset: 0x0000_0000,
     };
 
@@ -857,6 +889,12 @@ pub mod ks10 {
     /// The latches of the data path. Access: ro.
     pub const S_LATCHES: Reg = Reg {
         offset: 0x34c,
+        reset: 0x0000_0000,
+    };
+
+    /// The bus state: I/O LATCH, its copy and a pending read (ks10_ucycle.bus). After the answer to a read, WRU or vector cycle it has the answer. Access: ro.
+    pub const S_BUS: Reg = Reg {
+        offset: 0x350,
         reset: 0x0000_0000,
     };
 
@@ -1027,13 +1065,19 @@ pub mod ks10 {
             width: 1,
         };
 
-        /// Why the core stopped. HALT: HALT LOOP went from 0 to 1 in the microcycle. OPERATOR: CTRL.STOP or CTRL.HALT_NOW. STEP: the microcycle of CTRL.STEP. LIMIT: RUN_LIMIT. SCOPE: a microcycle left the scope of step R2c (SCOPE). The other values are those of the later steps (docs/pl-core.md, "Registers"). Access: ro.
+        /// 1: an I/O cycle waits for the answer of the PS (IO_REQUEST; note "I/O cycles"). A write of IO_REPLY_HI ends the wait. Access: ro.
+        pub const IO_WAIT: Field = Field {
+            lsb: 6,
+            width: 1,
+        };
+
+        /// Why the core stopped. IO_READ, WRU, VECTOR: a read, WRU or vector cycle waits for IO_REPLY; IO_WRITE: a write waits for it (note "I/O cycles"). HALT: HALT LOOP went from 0 to 1 in the microcycle. OPERATOR: CTRL.STOP or CTRL.HALT_NOW. STEP: the microcycle of CTRL.STEP. LIMIT: RUN_LIMIT. SCOPE: a microcycle left the scope of step R2d (SCOPE). The other values are those of the later steps (docs/pl-core.md, "Registers"). Access: ro.
         pub const CAUSE: Field = Field {
             lsb: 8,
             width: 5,
         };
 
-        /// The last run left the scope of step R2c: bit 0 an I/O cycle, bit 1 the doorbell (SPEC/APR FLAGS sets APR flag 25). Access: ro.
+        /// The last run left the scope of step R2d: bit 1 the doorbell (SPEC/APR FLAGS sets APR flag 25). Bit 0 (an I/O cycle in steps R1c to R2c) is 0. Access: ro.
         pub const SCOPE: Field = Field {
             lsb: 16,
             width: 2,
@@ -1060,6 +1104,64 @@ pub mod ks10 {
             pub const LIMIT: u32 = 16;
             pub const SCOPE: u32 = 17;
         }
+    }
+
+    /// Fields of [`IO_REQUEST`].
+    pub mod io_request {
+        use super::Field;
+
+        /// The bus address: VMA 18-35, and VMA 14-17 with VMA EXTENDED (ks10_ucycle.io_address or io_write_address). For a read, WRU or vector cycle, VMA after the edge; for a write, VMA before it. Access: ro.
+        pub const ADDRESS: Field = Field {
+            lsb: 0,
+            width: 22,
+        };
+
+        /// VMA I/O BYTE (ks10_ucycle.io bit 3 or 17). Access: ro.
+        pub const BYTE: Field = Field {
+            lsb: 22,
+            width: 1,
+        };
+
+        /// The PI level of a WRU or vector cycle, PI CURRENT before the edge (ks10_ucycle.io bits 4-6); 0 for a read or a write. Access: ro.
+        pub const LEVEL: Field = Field {
+            lsb: 23,
+            width: 3,
+        };
+
+        /// 1: a write (IO_DATA); 0: a read, WRU or vector cycle. Access: ro.
+        pub const WRITE: Field = Field {
+            lsb: 26,
+            width: 1,
+        };
+
+        /// A WRU cycle (ks10_ucycle.io bit 1). Access: ro.
+        pub const WRU: Field = Field {
+            lsb: 27,
+            width: 1,
+        };
+
+        /// A vector cycle (ks10_ucycle.io bit 2). Access: ro.
+        pub const VECTOR: Field = Field {
+            lsb: 28,
+            width: 1,
+        };
+    }
+
+    /// Fields of [`IO_REPLY_HI`].
+    pub mod io_reply_hi {
+        use super::Field;
+
+        /// DEC bits 0 to 3 of the word of a read, WRU or vector cycle; a write keeps the word of the last read. Access: wo.
+        pub const WORD_HI: Field = Field {
+            lsb: 0,
+            width: 4,
+        };
+
+        /// 1: the answer sets I/O LATCH (decision 34): an answer with I/O DATA CYCLE, or a write that a controller took (ks10_machine::bus). Access: wo.
+        pub const LATCH: Field = Field {
+            lsb: 4,
+            width: 1,
+        };
     }
 
     /// Fields of [`CSL`].
@@ -1236,6 +1338,17 @@ pub mod ks10 {
         pub const LATCHES: Field = Field {
             lsb: 0,
             width: 28,
+        };
+    }
+
+    /// Fields of [`S_BUS`].
+    pub mod s_bus {
+        use super::Field;
+
+        /// ks10_ucycle.bus. Access: ro.
+        pub const BUS: Field = Field {
+            lsb: 0,
+            width: 3,
         };
     }
 

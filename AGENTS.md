@@ -211,8 +211,7 @@ fails.
   DSKAH) on the Verilator model of the core against the model at each
   microcycle (`tb_ks10 --diag`), on the ITS microcode and on each DEC
   microcode of `KS10_DIAG_COSIM_UCODES` (loaded with `--load-cram`). The
-  programs of `KS10_DIAG_COSIM` must pass; those of `KS10_DIAG_COSIM_IO`
-  must end at an I/O cycle until the core has I/O. Those of
+  programs of `KS10_DIAG_COSIM` must pass. Those of
   `KS10_DIAG_COSIM_SUBSM` (DSKEC) run under SUBSM on the DEC microcodes
   only, and must end at the first doorbell until the core has the CTY.
 - `make formal MODULE=<name>` runs `tb/memprobe/<name>.sby` or
