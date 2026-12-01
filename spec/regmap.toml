@@ -949,13 +949,13 @@ description = "HALT LOOP of the console (ks10_ucycle.csl bit 7): the microcode i
 name = "QUEUE_EMPTY"
 lsb = 2
 width = 1
-description = "1: no write of the core to the guest memory waits. Always 1 in version 3."
+description = "1: no write of the core to the guest memory waits. Always 1 before step R3, which builds the memory bridge."
 
 [[block.register.field]]
 name = "BUS_ERROR"
 lsb = 3
 width = 1
-description = "An error of the memory bridge. Always 0 in version 3."
+description = "An error of the memory bridge. Always 0 before step R3, which builds the memory bridge."
 
 [[block.register.field]]
 name = "BAD_WRITE"

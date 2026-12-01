@@ -265,8 +265,8 @@ The first processor core in the PL: the KS10 data path with the ITS microcode (d
 |---|---|---|---|
 | 0 | RUNNING | ro | 1: the core runs microcycles (CTRL.RUN or CTRL.STEP). |
 | 1 | HALT_LOOP | ro | HALT LOOP of the console (ks10_ucycle.csl bit 7): the microcode is in the halt loop. |
-| 2 | QUEUE_EMPTY | ro | 1: no write of the core to the guest memory waits. Always 1 in version 3. |
-| 3 | BUS_ERROR | ro | An error of the memory bridge. Always 0 in version 3. |
+| 2 | QUEUE_EMPTY | ro | 1: no write of the core to the guest memory waits. Always 1 before step R3, which builds the memory bridge. |
+| 3 | BUS_ERROR | ro | An error of the memory bridge. Always 0 before step R3, which builds the memory bridge. |
 | 4 | BAD_WRITE | ro | A write was lost because the core ran (note "Writes while the core runs"). An accepted RUN or STEP clears it. |
 | 5 | FRESH | ro | 1 from the configuration of the PL until the first microcycle or the first accepted write of the state. A PL reset does not set it. |
 | 12:8 | CAUSE | ro | Why the core stopped. HALT: HALT LOOP went from 0 to 1 in the microcycle. OPERATOR: CTRL.STOP or CTRL.HALT_NOW. STEP: the microcycle of CTRL.STEP. LIMIT: RUN_LIMIT. SCOPE: a microcycle left the scope of step R2c (SCOPE). The other values are those of the later steps (docs/pl-core.md, "Registers"). Values: NONE = 0, IO_READ = 1, IO_WRITE = 2, WRU = 3, VECTOR = 4, DEADLINE = 5, DOORBELL = 6, CTY = 7, BREAKPOINT = 8, WATCH = 9, STOP_COUNT = 10, HALT = 11, OPERATOR = 12, STEP = 13, BUS_ERROR = 14, ECC = 15, LIMIT = 16, SCOPE = 17. |

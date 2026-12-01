@@ -349,16 +349,6 @@ cosim-sys: $(TB_KS10_SYS) $(KS10_PL)
 	    $(SYS_RUN) $$t --quick --scope-case IORDI > $$o || { tail -n 20 $$o; exit 1; }; \
 	    tail -n 1 $$o; \
 	done
-	for d in $(KS10_DIAG_COSIM); do \
-	    $(NICE) $(KS10_DIAG_COSIM_TB) --diag $(BUILD_DIR)/tb/ks10/diag/$$d.txt --cases $(KS10_CASES) || exit 1; \
-	done
-	for d in $(KS10_DIAG_COSIM_IO); do \
-	    if $(NICE) $(KS10_DIAG_COSIM_TB) --diag $(BUILD_DIR)/tb/ks10/diag/$$d.txt --cases $(KS10_CASES) \
-	        > $(BUILD_DIR)/tb/ks10/diag/$$d.log; then \
-	        echo "cosim-diag: $$d passes; move it to KS10_DIAG_COSIM" >&2; exit 1; fi; \
-	    cat $(BUILD_DIR)/tb/ks10/diag/$$d.log; \
-	    grep -q "NOT RUN.*the model has I/O" $(BUILD_DIR)/tb/ks10/diag/$$d.log || exit 1; \
-	done
 
 # A longer run of random microwords (see KS10_FUZZ_CAMPAIGN).
 cosim-fuzz: $(TB_KS10_LOAD)

@@ -632,8 +632,11 @@ scan scripts are not in the repository.
     (`PageEntry`, `Machine::page_table`) and the core (`ks10_mem.sv`)
     have the same table:
     - The page table has 512 entries in two halves of 256. VMA 18
-      selects the half, and VMA 19–26 the entry. A page write with VMA
-      SWEEP writes both halves.
+      selects the half, and VMA 19–26 the entry. A page write takes the
+      left half if VMA 18 is 0. It takes the right half if VMA 18 is 1
+      or VMA SWEEP is set. Thus a page write with VMA SWEEP and VMA 18
+      0 writes both halves **[manual]** (DPM6 and DPM7: the chip
+      selects of the RAM pairs).
     - An entry has VALID (DP 18), WRITEABLE (DP 21), USER (VMA USER) and
       the page 16–26 (DP 25–35): 14 bits. It has no CACHEABLE bit and no
       parity. DP 22 goes nowhere.

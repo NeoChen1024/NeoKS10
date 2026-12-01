@@ -838,8 +838,12 @@ struct Run {
     }
 
     // CTRL.MASTER_RESET on both sides (decision 37 of docs/pl-core.md).
+    // On a failure, `reason` says which side failed.
     bool master_reset() {
-        if (ks10_uop_ctrl_master_reset(m) != KS10_OK) return false;
+        if (ks10_uop_ctrl_master_reset(m) != KS10_OK) {
+            reason = "ks10_uop_ctrl_master_reset failed";
+            return false;
+        }
         Vks10_core& c = *core;
         port([&](bool on) { c.master_reset = on; });
         // The reset starts the settle time of the core again (decision 22 of
@@ -929,7 +933,6 @@ struct Run {
             return End::Scope;
         }
         if (!compare(u)) return End::Differ;
-        if (std::getenv("TB_TRACE")) std::printf("TRACE %llo upc %04llo vma %012llo vf %03llo cyc %02llo apr %012llo lat %llo w %llo\n", (unsigned long long)u.cycles, (unsigned long long)last_upc, (unsigned long long)u.vma, (unsigned long long)u.vma_flags, (unsigned long long)u.cycle, (unsigned long long)u.apr_enables, (unsigned long long)u.latches, (unsigned long long)u.writes);
         compared++;
         now = Time{u.time_ns, u.time_rem, u.msec, u.msec_rem};
         if (u.tick) ticks++;
@@ -1190,8 +1193,12 @@ struct Run {
         auto& c = cov.combinations;
         if (u.writes & 4) {
             c["a page write"]++;
-            if (b.latches & (1u << 17)) c["a page write with VMA SWEEP (both halves)"]++;
-            else if (b.vma & (1ull << 17)) c["a page write of the right half"]++;
+            // VMA SWEEP adds the right half: with VMA 18 0 the write takes
+            // both halves, with VMA 18 1 only the right half (decision 33).
+            const bool sweep = b.latches & (1u << 17), right = b.vma & (1ull << 17);
+            if (sweep && !right) c["a page write with VMA SWEEP and VMA 18 0 (both halves)"]++;
+            else if (sweep) c["a page write with VMA SWEEP and VMA 18 1 (the right half)"]++;
+            else if (right) c["a page write of the right half"]++;
             else c["a page write of the left half"]++;
         }
         if (nxm_rise) c["a page fail of NXM (NXM ERR rises)"]++;
@@ -1241,7 +1248,7 @@ struct Run {
         for (uint64_t k = 0; k < limit; k++) {
             if (tick_at(k) && !set_time(before_tick(now, inc))) return bad("set_time");
             if (reset_at(k)) {
-                if (!master_reset()) return bad("ctrl_master_reset");
+                if (!master_reset()) return End::Differ;
                 cov.combinations["a master reset"]++;
             }
             End e = step(u);
@@ -1514,7 +1521,8 @@ void paging_cases(std::vector<Directed>& v) {
         v.push_back({"an entry that nothing wrote page-fails, in the word after the VMA load", w});
     }
 
-    // A page write with VMA SWEEP writes both halves (decision 33). Word 5
+    // A page write with VMA SWEEP and VMA 18 0 writes both halves
+    // (decision 33). Word 5
     // has SPEC/SWEEP: VMA takes 001000,,001000 with VMA SWEEP, and PAGE
     // WRITE EN sets. Word 6 writes DP 400000 + 40000 + 5 (VALID, WRITEABLE,
     // page 5) to entry 1 of both halves; VMA USER is 0 (SPEC/SWEEP loads

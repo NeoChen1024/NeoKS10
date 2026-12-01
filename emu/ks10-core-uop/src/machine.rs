@@ -3990,9 +3990,9 @@ mod tests {
         }
     }
 
-    // A page write with VMA SWEEP writes the entry of VMA 19-26 in both
-    // halves; without it, VMA 18 selects the half (docs/pl-core.md,
-    // decision 33). The entry takes VALID, WRITEABLE, VMA USER and the
+    // A page write with VMA SWEEP and VMA 18 0 writes the entry of VMA
+    // 19-26 in both halves; with VMA 18 1 only in the right half. Without
+    // VMA SWEEP, VMA 18 selects the half (docs/pl-core.md, decision 33). The entry takes VALID, WRITEABLE, VMA USER and the
     // page, and not DP 22 (no CACHEABLE).
     #[test]
     fn a_page_write_with_vma_sweep_writes_both_halves() {
@@ -4108,6 +4108,14 @@ mod tests {
         m.csl.trap_en = true;
         m.page_table[5].valid = true;
         m.bus.io_busy = 3;
+        // Each item of the list is set first, so that a clear that is
+        // missing shows.
+        let c = &mut m.csl;
+        (c.run, c.cont, c.execute) = (true, true, true);
+        (c.one_ms_en, c.cache_en, c.halt_loop) = (true, true, true);
+        m.upc = 0o3777;
+        m.apr_flags = 0o377;
+        (m.nxm_err, m.bad_data_err, m.page_write_en) = (true, true, true);
         let cycles = m.cycles;
         m.ctrl_master_reset();
         let c = m.csl;

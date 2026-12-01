@@ -14,7 +14,7 @@
 mod common;
 
 use common::{FILLS, label, machine};
-use ks10_core_uop::machine::{Machine, Stop};
+use ks10_core_uop::machine::{Machine, PageEntry, Stop};
 use ks10_machine::boot::Processor;
 use ks10_machine::devregs;
 use pdp10::W36;
@@ -169,6 +169,16 @@ fn wrubr_invalidates_the_page_table() {
     for fill in FILLS {
         let mut m = machine(fill);
         m.master_reset();
+        // Every entry valid before the sweep, so that an entry the sweep
+        // does not write stays valid.
+        for e in m.page_table.iter_mut() {
+            *e = PageEntry {
+                valid: true,
+                writeable: true,
+                user: false,
+                page: 1,
+            };
+        }
         // WRUBR 1010 with 0 in 1010 (no AC blocks, no base address), then
         // HALT.
         m.memory.set(0o1000, W36::wrap(0o701_140_001_010));

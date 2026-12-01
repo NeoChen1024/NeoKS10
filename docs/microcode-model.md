@@ -1035,7 +1035,7 @@ the make targets that run them.
   corrected data is in the log. An entry that nothing wrote page-fails
   with code 12 for both fills
   (`an_entry_that_nothing_wrote_page_fails`), a page write with VMA
-  SWEEP writes both halves, DISP 03, 23, 43 and 63 take their inputs as
+  SWEEP and VMA 18 0 writes both halves, DISP 03, 23, 43 and 63 take their inputs as
   0, NXM comes at the size of main memory and not below it, and the
   master reset clears its list, PAGE WRITE EN included
   (`ctrl_master_reset_clears_its_list`,

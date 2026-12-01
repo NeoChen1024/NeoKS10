@@ -1003,13 +1003,13 @@ pub mod ks10 {
             width: 1,
         };
 
-        /// 1: no write of the core to the guest memory waits. Always 1 in version 3. Access: ro.
+        /// 1: no write of the core to the guest memory waits. Always 1 before step R3, which builds the memory bridge. Access: ro.
         pub const QUEUE_EMPTY: Field = Field {
             lsb: 2,
             width: 1,
         };
 
-        /// An error of the memory bridge. Always 0 in version 3. Access: ro.
+        /// An error of the memory bridge. Always 0 before step R3, which builds the memory bridge. Access: ro.
         pub const BUS_ERROR: Field = Field {
             lsb: 3,
             width: 1,

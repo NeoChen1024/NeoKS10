@@ -15,9 +15,10 @@
 // `PageEntry::value`. Each entry is 0 (not valid) at power on, for each
 // fill; the master reset does not change the table. VMA 18 selects the
 // half, VMA 19-26 the entry. A page write takes the entry of VMA 19-26 in
-// the half of VMA 18, and in both halves with VMA SWEEP. While the core is
-// stopped, the port of the PS reads and writes the table: index n is
-// entry n mod 256 of the left half (n below 256) or of the right half. As
+// the half of VMA 18. With VMA SWEEP it also takes the right half, so a
+// sweep with VMA 18 0 writes both halves. While the core is stopped, the
+// port of the PS reads and writes the table: index n is entry n mod 256 of
+// the left half (n below 256) or of the right half. As
 // for the RAM file (ks10_ramfile), the read of the core keeps its address
 // (VMA), and the PS reads at its own address.
 //

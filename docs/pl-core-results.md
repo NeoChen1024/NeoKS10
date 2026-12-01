@@ -981,9 +981,10 @@ microcycles:
 | Event | Microcycles |
 |---|---|
 | A page write | 47 958 |
-| A page write of the left half only | 17 457 |
-| A page write of the right half only | 6 533 |
-| A page write with VMA SWEEP (both halves) | 23 968 |
+| A page write without VMA SWEEP, the left half | 17 457 |
+| A page write without VMA SWEEP, the right half | 6 533 |
+| A page write with VMA SWEEP and VMA 18 0 (both halves) | 17 883 |
+| A page write with VMA SWEEP and VMA 18 1 (the right half) | 6 085 |
 | A page fail with paging, code 12 (not valid) | 10 758 |
 | A page fail with paging, code 13 (USER differs) | 1 600 |
 | A page fail with paging, code 10 (write test) | 760 |
@@ -1075,7 +1076,11 @@ after the builds started, so the builds are of the RTL of commit
 - Step R2b: +0.513 ns and +0.383 ns, 5749 and 5599 LUTs (1636 as
   memory), 1625 and 1626 registers, 28.5 block RAM tiles.
 - The page table is 80 RAM64M cells: 320 LUTs as memory in `ks10_mem`.
-  The guest memory of 64 Ki words takes 72 RAMB36 (16 in step R2b).
+  The guest memory of 64 Ki words takes 72 RAMB36 (`utilization_hier.rpt`).
+  The guest memory of 16 Ki words took 18 RAMB36 before step R2c: the
+  report of a routed build of 2026-11-30 gives 18 for `ks10_gmem`. This
+  agrees with the 28.5 tiles of step R2b less the 10.5 tiles of the core
+  and `ks10_sig`.
 - With the fill 0, the paths into the registers of the step have one
   clock: `nxm` +1.234 ns and `page_fail` +1.809 ns from the control
   RAM, and +2.874 ns from the page table into `i_seq` (+2.578 ns with
