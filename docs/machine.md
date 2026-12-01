@@ -189,6 +189,15 @@ each difference.
   instruction, so its runs keep their timing. `ks10_machine::time` is
   the time base of the model and of its C interface: `time_ns`, the
   MSEC counter and their remainders.
+- `ks10_machine::bus` gives the answers of the bus to the I/O cycles of
+  the microcode-level model and of the core in the PL (`ks10-pl` now,
+  `neoks10` in step 5; [`pl-core.md`](pl-core.md), decisions 6, 34 and
+  39). An answer is the word and one bit, "sets I/O LATCH", with no
+  times. `bus::read` answers a read, WRU or vector cycle, or gives no
+  answer for an address with no device. `bus::write` gives whether a
+  controller takes a write. The memory status register answers its
+  reads and takes each write. `ks10-core-soft` reaches the devices
+  directly, without this module.
 - The adapters: the paging RAM, the status register with the PI levels
   of the two request groups, Unibus init, and DMA through the map.
 - RH11 and RP06: the registers, the commands of `rh11.defs48`, attention

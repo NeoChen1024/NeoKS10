@@ -1218,7 +1218,7 @@ message.
 `examples/diag_image.rs --subsm 000000` writes the words of SUBSM.SAV
 and DSKEC.SAV, and the line `subsm`. With that line, `tb_ks10 --diag`
 cannot pass the program: the CTY needs the doorbell of the 8080, and
-the core has no doorbell before step R2d. The run must end as NOT RUN
+the core has no doorbell before step R2e. The run must end as NOT RUN
 at the first doorbell.
 
 | Microcode | Result | Instructions | Microcycles compared | Page writes (with VMA SWEEP) | Page fail words | Run time |
@@ -1243,7 +1243,7 @@ at the first doorbell.
   the pass.
 - So the paging cases on a DEC microcode stay open. DSKEC can pass in
   co-simulation when the core has the doorbell and the testbench has
-  the CTY of the 8080 (step R2d).
+  the CTY of the 8080 (step R2e).
 
 **The check of the start with `--load-cram`** (review of b7409eb).
 The runs start from the halt loop at `HALTLP` of the case file. The
@@ -1301,4 +1301,243 @@ cosim-sys`:
   1.3 s for the fast pass.
 
 Not done in this step: the paging cases on a DEC microcode (DSKEC needs
-the CTY of step R2d), the builds with 2 clocks.
+the CTY of step R2e), the builds with 2 clocks.
+
+## Step R2d
+
+Step R2d builds decisions 6 and 34 and the I/O path of decision 39 in
+the model and in the core: each I/O cycle stops the core, and the PS
+answers with the word and one bit, "sets I/O LATCH". Four commits:
+
+- 7f64bdc, the model. `Machine::bus_clock` copies I/O LATCH into the
+  copy of CRA2 E98 and then applies `CLR IO LATCH`. A write that a
+  controller takes, and an answer with I/O DATA CYCLE, set the latch at
+  the clock of the word. The I/O BUSY time, the data cycle and each
+  effect of `CLR IO BUSY` go away. `ks10_machine::bus` gives the
+  answers: `bus::read` the word and the bit, `bus::write` whether a
+  controller takes the word. The memory status register takes each
+  write (decision 39). The microcycle record gets the request and the
+  answer of each I/O cycle (`io`, `io_address`, `io_word`,
+  `io_write_address`, `io_data`) and the pending read in `bus` bit 2.
+- 8ab29b1, the core, the system and the checks. `ks10_bus.sv` has I/O
+  LATCH, its copy, the pending read, the request and the data of a
+  write. A read, WRU or vector cycle stops the core after the edge of
+  the word that starts it; a write stops it before the edge of the word
+  that completes it ("Stops inside a microcycle" of
+  [`pl-core.md`](pl-core.md)). Version 5 of the register map has
+  `IO_REQUEST`, `IO_DATA`, `IO_REPLY`, `STATUS.IO_WAIT`, `S_BUS` and the
+  causes IO_READ, IO_WRITE, WRU and VECTOR. `STATUS.SCOPE` bit 0 is 0.
+  `tb_ks10` answers each I/O stop with the answer of the model, and
+  `ks10-pl` answers it with its own devices (`psbus.rs`). DSKAH moves
+  into `KS10_DIAG_COSIM`; `KS10_DIAG_COSIM_IO` goes away. The doorbell
+  replaces IORDI as the case at the edge of the scope.
+- 8fd64f7: the selftest of `tb_ks10_sys` starts a vector cycle and
+  checks CAUSE VECTOR and the request. No session of `ks10-pl` has a
+  vector cycle.
+- 11646b1: a directed case loads the copy of the latch in a page fail
+  word. `IO_REQUEST.LEVEL` is not defined for a write, and `ks10-pl`
+  takes 0 there. The logic does not change: `git diff 8ab29b1 11646b1
+  -- rtl fpga` is empty.
+
+**The model** **[measured]** 2026-12-01. Method: counters added for
+this run only to a copy of the model outside the repository, at the I/O
+cycles and at each entry into IOWAIT, on the parent commit 970cd30 and
+on the model change. The ITS boot of `tests/its_boot.rs`, fill 0, 40 ns
+for each microcycle:
+
+| Point of the boot | Before: instructions, microcycles | After: instructions, microcycles |
+|---|---|---|
+| `IN OPERATION` | 15 886 585, 126 167 623 | 15 893 175, 126 122 504 |
+| The login | 520 466 227, 3 201 590 009 | 520 476 095, 3 201 496 790 |
+| `FREE BLOCKS` | 520 597 343, 3 203 042 453 | 520 610 247, 3 202 967 443 |
+
+| To `FREE BLOCKS` | Before | After |
+|---|---|---|
+| I/O reads, writes, WRU and vector cycles | 46 712, 24 001, 11 702, 1166 | 49 008, 23 986, 11 763, 1226 |
+| Entries into IOWAIT | 70 712 | 72 993 |
+| Microcycles in the words of IOWAIT to IOW5 | 707 120 (10 each) | 510 951 (7 each) |
+
+- Each pass through IOWAIT takes 3 microcycles less. For the 70 712
+  passes of the old model, that is 212 136 microcycles, 0.007 % of the
+  boot (decision 34).
+- Before `IN OPERATION`, the model makes more I/O cycles: 35 936 reads
+  in place of 33 627. The cause is not isolated. The I/O timing is the
+  only change of the model, so the other counts change with it.
+- The CTY output of the ITS boot (`uop.out` of `make its-boot`) is the
+  same as before, byte for byte, and so is that of `ks10-core-soft`.
+- Each count of `make diag-uop` is that of the parent commit, line for
+  line: the programs of ITS, V117, V123 and V130, with DSKAA to DSKCG,
+  DSKDA, DSMMB and DSKEC **[measured]** 2026-12-02. `ks10-core-soft`
+  does not use the module `bus`.
+- Other counts that change **[measured]** 2026-12-02: `dsxla`, 21 255 049
+  instructions in place of 21 251 827; `tops10_tape`, 986 698 in place
+  of 982 175, and 1 534 407 passes at once in place of 1 537 073;
+  `idle.rs`, 500 923 335 passes at once to the listing of `SYS;`.
+- New tests: `an_answered_io_cycle_passes_iowait_in_seven_words` and
+  `an_io_cycle_with_no_answer_page_fails_with_pfnxi` (`tests/console.rs`),
+  and the latch tests of `machine.rs`. The model before the change
+  takes 10 words in each pass through IOWAIT (the counters above).
+
+**Speed** (`make mips MIPS_CPU=uop`, three runs each, x86-64 host with
+other load, back to back, 2026-12-02):
+
+| Tree | Instructions | Idle passes at once | Rate |
+|---|---|---|---|
+| Before the step (970cd30) | 23 975 785 | 502 143 016 | 1.19 to 1.20 MIPS (20.05 to 20.10 s) |
+| 11646b1 | 23 982 048 | 502 146 616 | 1.27 to 1.29 MIPS (18.63 to 18.95 s) |
+
+The model of step R2d is faster by 6 % to 8 %. The 3 microcycles less
+in each pass through IOWAIT are 0.007 % of the boot, so they do not
+explain it. The cause is not isolated.
+
+**The core** **[measured]** 2026-12-02, the tree of 11646b1 (the logic
+of 8ab29b1):
+
+- `make gen` and `make check`: pass, no SKIPPED. `make cross`: pass.
+  `make -j verify` with the disk, on the tree of 8fd64f7 (11646b1 does
+  not change the model): pass, no SKIPPED, with the counts of the model
+  above.
+- `make cosim` (`CYCLE_CLOCKS` 1 to 4, both fills): pass. The cases:
+  422 equal in each build and seed (1 to 3), 10 128 runs: the 416
+  single-instruction cases and 6 program cases. Each run compares
+  329 506 microcycles with the fill 0 and 329 698 with the fill
+  `a5a5a5a5a5`. The runs after a load of the control RAM pass by their
+  exit status. Their summary line is not in the output of `make cosim`:
+  the target shows the last line of each log, and that line now gives
+  the I/O counts. The directed cases: 41 of 41 in each build, 2050
+  microcycles. The doorbell case ends with scope bit 1 in each build.
+  The selftest of `tb_ks10_sys`: 328 checks in each build. `make
+  cosim-sys-quick`: pass.
+- Random microwords: 800 or 801 runs in each of the 16 builds (8 with
+  the ITS microcode, 8 with an empty control RAM), 12 808 runs, none
+  differs. 49 244 660 microcycles agree. Seed 360 once differed: a
+  page fail word kept the copy of the latch. It is in
+  `tests/ks10-fuzz-seeds.txt`.
+- `make cosim-sys` on the tree of 8ab29b1: pass, 24 sessions, each
+  equal, none NOT RUN. Each full session has 844 cases (both passes over
+  all cases and the programs), each session of the doorbell 118. The
+  later commits change `ks10-pl`, the testbenches and a description in
+  `spec/regmap.toml`, not the logic. `make cosim` ran the quick sessions
+  on 11646b1: each equal, none NOT RUN.
+- `make formal MODULE=ks10_regs`: prove PASS, cover PASS, 14 cover
+  statements reached. The new property P10: the answer reaches the core
+  only in the clock after a write of `IO_REPLY_HI` while an I/O cycle
+  waits. The first attempt failed: a held stop request survived a
+  master reset without an I/O wait. `ks10_regs` now clears it.
+
+The ends of the random runs, all 16 builds of `make cosim` together:
+
+| End of the run | Runs |
+|---|---|
+| The limit of 5000 microcycles | 9760 |
+| Stop: an I/O read that no controller answered, at the word that completes it | 724 |
+| Scope bit 1, the doorbell | 700 |
+| Stop: a virtual I/O cycle with PAGE EN | 528 |
+| Stop: a page fail in a word with SPEC/NICOND | 436 |
+| Stop: an I/O read of controller 0 other than the console and memory status registers | 384 |
+| Stop: a WRU or vector cycle with no PI level in progress | 276 |
+
+In step R2c, 8868 runs reached the limit. The ends of scope bit 0 and
+of "the model has I/O or device events" are gone. No run ended as a
+memory error.
+
+**I/O cycles in the random runs** **[measured]** 2026-12-02 (`make
+cosim`, the I/O counts of each run, all CYCLE_CLOCKS and both sets of
+seeds):
+
+| | Fill 0 | Fill `a5a5a5a5a5` |
+|---|---|---|
+| I/O reads (answered; set the latch) | 12 080 (9504; 4296) | 15 428 (15 372; 896) |
+| WRU cycles | 37 168 | 4880 |
+| Vector cycles (none answered) | 3332 | 76 |
+| I/O writes (taken) | 40 920 (3960) | 11 264 (2848) |
+| `SKIP/-IO BUSY` with the copy 0, with the copy 1 | 916 344, 16 576 | 978 040, 156 |
+| `CLR IO BUSY` | 782 844 | 897 304 |
+| `CLR IO LATCH` | 263 232 | 375 156 |
+
+With the fill `a5a5a5a5a5`, few reads set the latch and few skips see
+the copy 1. No vector cycle has an answer, and no WRU cycle has the bit
+of an adapter: both need a device that requests an interrupt (step
+R2e).
+
+**DEC diagnostics in co-simulation** **[measured]** 2026-12-02 (`make
+cosim-diag`, 3 clocks, the fill 0). DSKAA to DSKAG give the results and
+the counts of step R2c, line for line, on each microcode. DSKAH now
+passes (PASCNT is octal):
+
+| Microcode | DSKAH | Instructions | Microcycles compared | WRU cycles | Page fail words |
+|---|---|---|---|---|---|
+| ITS | Pass, PASCNT 10 | 223 905 | 1 471 411 | 952 | 1010 |
+| V117, V123 | Pass, PASCNT 10 | 223 424 | 1 470 110 | 952 | 1010 |
+| V130 | Pass, PASCNT 10 | 223 904 | 1 470 110 | 952 | 1010 |
+
+DSKEC on V117, V123 and V130 ends at the first doorbell as in step R2c:
+484 instructions and 4680 microcycles (491 and 4679 on V130). It needs
+the doorbell and the CTY of step R2e.
+
+**The tests find the old forms** **[measured]** 2026-12-02 (`tb_ks10
+--directed`, the builds with 3 clocks and the fill 0 and with 1 clock
+and the fill `a5a5a5a5a5`). Changed copies of the new core stand for
+the wrong forms. Each new directed case of 8ab29b1 fails on at least
+one copy, in both builds:
+
+| Directed case | Copies on which it fails |
+|---|---|
+| An answered read sets the latch at the command; `SKIP/-IO BUSY` reads the copy | The skip reads the latch; an answer does not set the latch; the completing word keeps the pending read |
+| A read with no answer leaves the latch at 0 | Each answer sets the latch |
+| A WRU cycle sends PI CURRENT and does not set the latch | Each answer sets the latch; PI CURRENT from the wrong levels; the pending read kept |
+| `CLR IO BUSY` has no effect; `CLR IO LATCH` clears | `CLR IO BUSY` clears the latch |
+| A write sets the latch only if a controller takes it | Each write sets the latch; a write does not wait |
+| The console register with I/O DATA CYCLE 0 | Each answer sets the latch |
+| The console register with I/O DATA CYCLE 1 | The skip reads the latch; an answer does not set the latch |
+| The memory status register: a read, a write and a read | MB takes the memory data; a write does not wait; the skip reads the latch |
+| A vector cycle with no answer | No VECTOR flag; each answer sets the latch; PI CURRENT from the wrong levels |
+| The PI level of a WRU cycle is PI CURRENT before `SPEC/LOAD PI` of the word | Each answer sets the latch; PI CURRENT from the wrong levels |
+| One word completes a write and starts a read | `IO_DATA` loads at the clock enable; a write does not wait; no command in a write word |
+| The master reset clears the latch, the copy and the pending read | The reset keeps the latch; an answer does not set the latch |
+
+The case of 11646b1, the copy of the latch in a page fail word, comes
+from seed 360.
+
+**Mutants** **[measured]** 2026-12-02 (`tb/mutate.py --match` on the
+new lines, `--jobs 3`, on the tree of 8ab29b1; `ks10_bus` on all
+lines):
+
+| Module | Mutants | Killed | Surviving |
+|---|---|---|---|
+| `ks10_bus` | 20 | 20 (16 by the cases, 4 only by the directed cases or the random words) | 0 |
+| `ks10_seq` | 20 of 40 | 17 (by the cases) | 3 |
+| `ks10_mem` | 20 of 28 | 20 (by the cases) | 0 |
+| `ks10_regs` | 20 of 64 | 17 by `tb_ks10_sys` and `ks10-pl` | 3 |
+| `ks10_core` | 3 of 3 | 3 (2 by the cases, 1 only by the directed cases) | 0 |
+
+- `ks10_seq`: the 3 survivors change power-on values in one
+  declaration. The step loads these registers before their use.
+- `ks10_regs`: one survivor is the VECTOR bit of `IO_REQUEST`; the
+  selftest of 8fd64f7 checks that bit. One survivor sets the power-on
+  value of `resume_q`, which the PL reset loads. One survivor changes
+  the clear of the held stop requests; property P4c of the formal proof
+  covers it.
+
+**Timing** **[measured]** 2026-12-02. Method: `make synth-ks10` with
+`KS10_SYNTH_CLOCKS` 3, Vivado 2025.2.1, `xc7z020clg400-1`, routed, from
+8ab29b1 (`BUILD` 8ab29b1e):
+
+| CYCLE_CLOCKS, fill | Setup slack | Hold slack | Worst path | LUTs (as memory) | Registers | Block RAM tiles |
+|---|---|---|---|---|---|---|
+| 3, 0 | +0.490 ns | +0.036 ns | `i_time/msec_rem` to `i_apr/one_ms`, one clock, 9.313 ns, 18 levels | 6272 (1956) | 1792 | 82.5 |
+| 3, a5a5a5a5a5 | +0.350 ns | +0.105 ns | `regs/wa_q` to the write enable of the control RAM, one clock, 8.821 ns, 7 levels | 6159 (1956) | 1793 | 82.5 |
+
+- Step R2c (a108be5): +0.355 ns and +0.224 ns, 6171 and 6089 LUTs, 1676
+  and 1677 registers.
+- `paths_ps.rpt`: +1.681 ns (`i_mem/mb` to the trace) and +1.633 ns
+  (`i_mem/vma` to the address of the guest memory).
+- The exception sets are those of decision 13, as in step R2c: STATE
+  2588 and 2589 cells, the counts of the sequencer 129 cells, the write
+  data of the memory 36 cells, and the time base of 123 cells outside
+  STATE. The answer of the PS reaches `ks10_bus` from registers of the
+  register block, one clock path each, with no new exception.
+
+Not done in this step: the sessions of `ks10-pl` on the board, `make
+its-build`, the stop for an ECC event (step R3), and DSKEC (the doorbell
+and the CTY of step R2e).

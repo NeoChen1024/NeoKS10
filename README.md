@@ -38,11 +38,13 @@ contract of [`docs/conformance.md`](docs/conformance.md).
   board ([`docs/mem-path-experiment.md`](docs/mem-path-experiment.md)).
 - The first core in the FPGA has the data path, the microsequencer and a
   control RAM that the ARM side loads, the time base of
-  [`docs/time.md`](docs/time.md), and paging. It agrees with the model
-  at each microcycle in simulation, also in the first DEC diagnostics.
-  It has no I/O yet ([`docs/pl-core.md`](docs/pl-core.md)). The core of step R1c also ran
-  the single-instruction programs on the board and agreed with the model
-  at each microcycle. The current core has not run on the board yet.
+  [`docs/time.md`](docs/time.md), paging and the I/O cycles: each I/O
+  cycle stops the core, and the ARM side answers it with the devices of
+  the emulator. It agrees with the model at each microcycle in
+  simulation, also in the first DEC diagnostics
+  ([`docs/pl-core.md`](docs/pl-core.md)). The core with paging also ran
+  its programs on the board and agreed with the model at each
+  microcycle. The core with I/O has not run on the board yet.
 
 The parts, the plan and the state of each step are in
 [`docs/architecture.md`](docs/architecture.md).

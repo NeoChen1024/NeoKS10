@@ -71,7 +71,10 @@ This project reads it as a reference only
   instructions at 1.21 to 1.22 MIPS, in three runs each. The two
   processors do not run in step, so their counts differ.
   [`pl-core-results.md`](pl-core-results.md), "Step R2b", gives the
-  rates before that step.
+  rates before that step. Since step R2d (decision 34 of
+  [`pl-core.md`](pl-core.md)), the model does 23982048 instructions, at
+  1.27 to 1.29 MIPS **[measured]** 2026-12-02 (commit 11646b1;
+  [`pl-core-results.md`](pl-core-results.md), "Step R2d").
 
   A comparison with SIMH `pdp10-ks` **[measured]** 2026-11-28, x86-64
   host: SIMH at the commit of `oracle/sims.pin`, `neoks10` after commit
@@ -393,31 +396,32 @@ variable `KS10_DIAG_COSIM_UCODES`). The testbench loads each through the
 port of the PS into a build with an empty control RAM, and the model
 gets the same words (`tb_ks10 --load-cram`).
 
-**[measured]** 2026-12-01, the core of step R2c:
+**[measured]** 2026-12-02, the core of step R2d (PASCNT is octal):
 
-| Microcode | DSKAA to DSKAG | Microcycles compared | DSKAH |
-|---|---|---|---|
-| ITS | Pass (PASCNT 100) | 3 428 249 | NOT RUN at upc 3553, microcycle 101 116 |
-| V117 | Pass (PASCNT 100) | 3 425 626 | NOT RUN at upc 3652, microcycle 101 100 |
-| V123 | Pass (PASCNT 100) | 3 425 626 | NOT RUN at upc 3667, microcycle 101 100 |
-| V130 | Pass (PASCNT 100) | 3 425 626 | NOT RUN at upc 3666, microcycle 101 100 |
+| Microcode | DSKAA to DSKAG | Microcycles compared | DSKAH | Microcycles compared |
+|---|---|---|---|---|
+| ITS | Pass (PASCNT 100) | 3 428 249 | Pass (PASCNT 10), 952 WRU cycles | 1 471 411 |
+| V117 | Pass (PASCNT 100) | 3 425 626 | Pass (PASCNT 10), 952 WRU cycles | 1 470 110 |
+| V123 | Pass (PASCNT 100) | 3 425 626 | Pass (PASCNT 10), 952 WRU cycles | 1 470 110 |
+| V130 | Pass (PASCNT 100) | 3 425 626 | Pass (PASCNT 10), 952 WRU cycles | 1 470 110 |
 
-No microcycle differs. DSKAH ends at its first I/O cycle as NOT RUN,
-because the core has no I/O cycles before step R2d. These programs write
-no page table entry, so they do not test paging.
-[`pl-core-results.md`](pl-core-results.md), "Step R2c", gives the count
-of each program.
+No microcycle differs. DSKAH has WRU cycles, and the testbench answers
+each I/O stop of the core with the answer of the model. These programs
+write no page table entry, so they do not test paging.
+[`pl-core-results.md`](pl-core-results.md), "Step R2c" and "Step R2d",
+gives the count of each program.
 
 DSKEC, the paging diagnostic of the DEC microcode, runs on V117, V123
 and V130 only (the variable `KS10_DIAG_COSIM_SUBSM`). It runs under
 SUBSM with the switches of "DEC diagnostics on the DEC microcode", and
 its pass criterion is "END PASS 1." on the CTY. The CTY needs the
-doorbell of the 8080, which the core does not have before step R2d. So
+doorbell of the 8080, which the core does not have before step R2e. So
 the run must end as NOT RUN at the first doorbell. On each microcode,
 it ends in the initialization of SUBSM, before the first test of
 DSKEC: after 484 instructions and 4680 microcycles (491 and 4679 on
 V130), with 514 page writes, all sweeps, and no page fail
-**[measured]** 2026-12-01.
+**[measured]** 2026-12-01, and the same with the core of step R2d
+**[measured]** 2026-12-02.
 
 ### DEC diagnostics on the DEC microcode
 
@@ -561,6 +565,9 @@ from the files of `ks_diag_gs.tap.bz2`:
 - **[measured]** 2026-11-30, the time base of step R2b at 40 ns for
   each microcycle: the same programs pass, and DSKEB stops in the same
   way, after 21251827 instructions in total (`tests/dsxla.rs`).
+- **[measured]** 2026-12-02, the I/O cycles of decision 34 of
+  [`pl-core.md`](pl-core.md): the same programs pass, and DSKEB stops
+  in the same way, after 21255049 instructions in total.
 - A test of the test: without the check of the user bit of a page table
   entry (`page_fails`), the microcode did no instruction for 10 million
   microcycles in DSKEA, and the test failed. The test stops a run after

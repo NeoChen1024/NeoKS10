@@ -625,6 +625,35 @@ starting word loaded **[manual]**:
   does not delay a page fail ([`pl-core.md`](pl-core.md), decision 33;
   [`unknowns.md`](unknowns.md)).
 
+### I/O LATCH
+
+From M8622-0-CRA2 rev B and EK-OKS10-TM-002 **[manual]**:
+
+- I/O BUSY and I/O DATA CYCLE of the bus set I/O LATCH (E148, E183,
+  E184), and `CLR IO LATCH` clears it.
+- The skip input NOT I/O LATCH of group 10 comes from E98, which loads
+  at SYNC (E31). So `SKIP/-IO BUSY` reads the latch from the end of the
+  previous microcycle.
+- `CLR IO BUSY` sends CLR BUSY on the bus, and the controller ends I/O
+  BUSY (EK-0KS10-TM-001, Figure 5-28).
+- A WRU cycle sends PI CURRENT, the highest level in progress, on bus
+  data 15–17 (M8620-0-DPEB rev B, E134, E96).
+
+The microcode waits for the latch in IOWAIT. If the latch stays 0, IOW5
+gives the page fail with `%PFNXI` **[microcode]** (`inout`, IOWAIT,
+IOW5). The model and the core have no bus time
+([`pl-core.md`](pl-core.md), decision 34):
+
+- An answered cycle sets I/O LATCH at the clock of the word that sends
+  its command or its data. An answer sets it if the KS10 answers with
+  I/O DATA CYCLE, and a write sets it if a controller takes the word. A
+  WRU cycle does not set it. A cycle with no answer leaves it at 0.
+- At each clock, E98 takes the latch, then `CLR IO LATCH` clears it. A
+  page fail word loads E98 and does not clear the latch
+  (`Machine::page_fail`, `ks10_bus.sv`).
+- There is no I/O BUSY time and no data cycle, and `CLR IO BUSY` has no
+  effect.
+
 ### PXCT
 
 From M8621-0-DPMA rev B **[manual]**. `SPEC/PXCT EN` (group 10,

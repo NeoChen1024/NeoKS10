@@ -755,9 +755,10 @@ The result is the run of `step` alone, at each instruction count:
   differs.
 - `tests/tops10_tape.rs`: the TOPS-10 7.04 monitor to the question
   after "Why reload:", at 2000 ns for each microcycle, 8 million
-  instructions: 1537073 at once, 4.59 s against 4.99 s **[measured]**
-  2026-12-01. The counts, the registers, the record, all memory, the
-  time base and the CTY output agree with the run of `step`.
+  instructions: 1534407 at once, 4.04 s against 4.47 s **[measured]**
+  2026-12-02 (the test alone, with other load on the host). The counts,
+  the registers, the record, all memory, the time base and the CTY
+  output agree with the run of `step`.
 - The passes at once of the ITS idle loop stop at each 1 ms tick
   (each 999 024 ns) and at each poll of the DZ11 (each 1 000 000 ns).
   With the time base in instructions, the two came at the same
@@ -899,9 +900,13 @@ differs does not compile.
   (`ks10_ucycle`): the state after the microcycle, the writes of the
   microcycle, and the log of the bus and the devices (the answer to an
   I/O cycle, INT 10, the bus request lines, the device writes to main
-  memory). `ks10_uop_take_record` gives the instruction record of the
-  last step, and `ks10_uop_device_writes` the words of the device
-  writes. The model keeps the log in `Machine::log` (`CycleLog`).
+  memory). For the I/O cycles of the microcycle, the record has the
+  request and the answer (`io`, `io_address`, `io_word`,
+  `io_write_address`, `io_data`). `bus` has I/O LATCH, its copy for
+  `SKIP/-IO BUSY` and the pending read ("I/O cycles").
+  `ks10_uop_take_record` gives the instruction record of the last step,
+  and `ks10_uop_device_writes` the words of the device writes. The model
+  keeps the log in `Machine::log` (`CycleLog`).
 - `ks10_uop_ctrl_master_reset` does the clears of `CTRL.MASTER_RESET`
   without a microcycle ([`pl-core.md`](pl-core.md), decision 37). The
   caller then deposits all ones in word 0 and runs to HALT LOOP; that
@@ -955,11 +960,22 @@ the make targets that run them.
     KSDEFS formats. The model takes the interrupt one instruction later
     than `ks10-core-soft`, as the two latches of DPEB E167 give.
 
-  Two errors of the I/O model do not show in these programs. A skip
-  from I/O LATCH without the latch CRA2 E98 only changes the number of
-  loops in IOWAIT. A byte read that reads a word reads the same
-  register, because the RH11 of `emu/ks10-machine` ignores the low bit
-  of the register address (`rh11.rs`).
+  - **[measured]** 2026-12-02: an IOWRI and an IORDI of the status
+    register of adapter 3 each pass through IOWAIT in the same 7 words,
+    with both fills (`an_answered_io_cycle_passes_iowait_in_seven_words`;
+    [`pl-core.md`](pl-core.md), decision 34). The model before decision
+    34 took 10 words.
+  - IORDI and IOWRI of 3,,100, an address with no device, leave I/O
+    LATCH at 0 and give the page fail word 201203000100: `%PFNXI`,
+    `%PFPHY`, `%PFIO` and the I/O address of ksdefs **[its]**
+    (`an_io_cycle_with_no_answer_page_fails_with_pfnxi`).
+
+  The unit tests of `machine.rs` check the copy of the latch (CRA2 E98)
+  for `SKIP/-IO BUSY` (`skip_io_busy_reads_the_copy_of_the_latch`). One
+  error of the I/O model does not show in these programs: a byte read
+  that reads a word reads the same register, because the RH11 of
+  `emu/ks10-machine` ignores the low bit of the register address
+  (`rh11.rs`).
 - `record.rs`: **[measured]** 2026-11-28: ST 1000 of MOVEI, MOVEM, AOS
   and HALT gives 4 records, with the PC values 1000 to 1003 and one
   write for each of MOVEM and AOS. Expected values: the instructions and
@@ -988,8 +1004,8 @@ the make targets that run them.
   idle loop.
 - `idle.rs`: the boot of ITS to the listing of `SYS;`, once with `step`
   and once with `step_idle`, must end at the same instruction count with
-  the same state, memory and CTY output. **[measured]** 2026-11-30: both
-  ended at 520597343 instructions; 500917519 instructions were passes at
+  the same state, memory and CTY output. **[measured]** 2026-12-02: both
+  ended at 520610247 instructions; 500923335 instructions were passes at
   once.
 - `loop_idle.rs`: short loops go at once, or one by one if they change
   the state ("Loops at once"). Expected values: the run of `step` alone
