@@ -627,7 +627,8 @@ starting word loaded **[manual]**:
 
 ### I/O LATCH
 
-From M8622-0-CRA2 rev B and EK-OKS10-TM-002 **[manual]**:
+From M8622-0-CRA2 rev B, EK-0KS10-TM-001 and M8620-0-DPEB rev B
+**[manual]**:
 
 - I/O BUSY and I/O DATA CYCLE of the bus set I/O LATCH (E148, E183,
   E184), and `CLR IO LATCH` clears it.

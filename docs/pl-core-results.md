@@ -1456,9 +1456,9 @@ seeds):
 | `CLR IO LATCH` | 263 232 | 375 156 |
 
 With the fill `a5a5a5a5a5`, few reads set the latch and few skips see
-the copy 1. No vector cycle has an answer, and no WRU cycle has the bit
-of an adapter: both need a device that requests an interrupt (step
-R2e).
+the copy 1. No vector cycle has an answer. An answered vector cycle,
+and a WRU answer with the bit of an adapter, need a device that
+requests an interrupt (step R2e).
 
 **DEC diagnostics in co-simulation** **[measured]** 2026-12-02 (`make
 cosim-diag`, 3 clocks, the fill 0). DSKAA to DSKAG give the results and
@@ -1514,10 +1514,12 @@ lines):
 - `ks10_seq`: the 3 survivors change power-on values in one
   declaration. The step loads these registers before their use.
 - `ks10_regs`: one survivor is the VECTOR bit of `IO_REQUEST`; the
-  selftest of 8fd64f7 checks that bit. One survivor sets the power-on
-  value of `resume_q`, which the PL reset loads. One survivor changes
-  the clear of the held stop requests; property P4c of the formal proof
-  covers it.
+  selftest of 8fd64f7 now checks that bit. One survivor sets the
+  power-on value of `resume_q` to 1. The register loads 0 in each clock
+  without an answer, and the formal proof of `ks10_regs` passes on the
+  changed file (prove PASS). One survivor changes the clear of the held
+  stop requests at a stop (`&&` to `||`). The formal proof did not run
+  again on that change.
 
 **Timing** **[measured]** 2026-12-02. Method: `make synth-ks10` with
 `KS10_SYNTH_CLOCKS` 3, Vivado 2025.2.1, `xc7z020clg400-1`, routed, from
