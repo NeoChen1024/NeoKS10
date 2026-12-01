@@ -1251,7 +1251,8 @@ case file now has the word of the ITS microcode at `HALTLP`
 (`haltlp_word`, `examples/cosim_cases.rs`). With `--load-cram`,
 `tb_ks10` compares the loaded word at `HALTLP` with it before the first
 run. If they differ, it stops with the two words **[measured]**
-2026-12-01 (the control RAM of V117 with bit 0 of word 0005 set):
+2026-12-01 (the control RAM of V117 with the least significant bit of the
+RAM file word 0005 set):
 
 ```text
 FATAL: V117-bad5.mem: the loaded control RAM has the word 00492300087c8071b0000000001 at HALTLP 0005, the case file the word 00492300087c8071b0000000000: the runs start from the halt loop of the case file

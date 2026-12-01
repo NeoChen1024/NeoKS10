@@ -1496,8 +1496,9 @@ same sessions against the files `sys-c3_fa5a5a5a5a5-*.txt`.
   paging (LDBR and the page map of ITS). DSKAA to DSKAG run on V117 in
   co-simulation, but they write no page table entry. DSKEC, the paging
   diagnostic, runs under SUBSM. SUBSM writes its first character to the
-  CTY after 4680 microcycles, before the first test of DSKEC. Up to
-  there, the page writes are two sweeps and there is no page fail
+  CTY after 4680 microcycles (4679 on V130), before the first test of
+  DSKEC. Up to there, the page writes are two sweeps and there is no
+  page fail
   ([`pl-core-results.md`](pl-core-results.md), "Step R2c"). DSKEC can
   pass in co-simulation when the core has the doorbell and the
   testbench has the CTY of the 8080 (step R2d).
