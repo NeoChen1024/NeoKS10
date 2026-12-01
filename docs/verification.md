@@ -381,8 +381,9 @@ PENDING: it is neither a pass nor a failure.
 
 ### DEC diagnostics on the core in the PL
 
-`make cosim-diag` runs the programs that run alone, DSKAA to DSKAH, on
-the Verilator model of the core of [`pl-core.md`](pl-core.md). The model
+`make cosim-diag` runs the programs that run alone, DSKAA to DSKAH, and
+DSKEC under SUBSM, on the Verilator model of the core of
+[`pl-core.md`](pl-core.md). The model
 runs beside it, and the two are compared at each microcycle
 ([`pl-core.md`](pl-core.md), "Verification"). The build has 3 clocks for
 each microcycle and the fill 0, as `tests/diag.rs` has. The programs run
@@ -404,6 +405,18 @@ gets the same words (`tb_ks10 --load-cram`).
 No microcycle differs. DSKAH ends at its first I/O cycle as NOT RUN,
 because the core has no I/O cycles before step R2d. These programs write
 no page table entry, so they do not test paging.
+
+DSKEC, the paging diagnostic of the DEC microcode, runs on V117, V123
+and V130 only (the variable `KS10_DIAG_COSIM_SUBSM`). It runs under
+SUBSM with the switches of "DEC diagnostics on the DEC microcode", and
+its pass criterion is "END PASS 1." on the CTY. The CTY needs the
+doorbell of the 8080, which the core does not have before step R2d. So
+the run must end as NOT RUN at the first doorbell. On each microcode,
+it ends in the initialization of SUBSM, before the first test of
+DSKEC: after 484 instructions and 4680 microcycles (491 and 4679 on
+V130), with
+514 page writes, all sweeps, and no page fail **[measured]**
+2026-12-01.
 [`pl-core-results.md`](pl-core-results.md), "Step R2c", gives the count
 of each program.
 

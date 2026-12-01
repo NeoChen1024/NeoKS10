@@ -1179,20 +1179,102 @@ RAM files of ITS, V117, V123 and V130 **[measured]**.
   target `cosim-diag` takes about 100 s with the build of the testbench.
 - The 21 passes compare 10 276 878 microcycles with no difference. The
   core and the model differ in no microcycle, so the step needs no fix.
-- The instructions are the count of the model. On DSKAE, V130 counts
-  1344 more than V117 and V123 in the same microcycles. The cause is
-  not examined.
+- The instructions are the count of the model: the `SPEC/NICOND`
+  words. On DSKAE, V130 and the ITS microcode count 65 801, and V117
+  and V123 count 64 457, which is 1344 fewer in the same microcycles
+  on the DEC microcodes. The cause is JSR. In V117, its last word goes
+  to `START` with no `SPEC/NICOND`. V130 and the ITS microcode go to
+  `DONE` (edit 127, "MUST NICOND TO CLEAR TRAP CYCLE") **[microcode]**
+  (KS10.MCR of V117 and V130, SIMPLE, `JSR`; `simple` of the ITS
+  microcode, `JSR`). Both words take one microcycle. On V117 the model
+  counts a JSR and the next instruction as one instruction. DSKAE runs
+  21 JSR in each pass, 1344 in 64 passes **[measured]** 2026-12-01 (the
+  model on DSKAE, V117 against V130: the words after JSR and the count
+  of `SPEC/NICOND` words). The tape of V123 has no listing; its count
+  is that of V117.
 - These programs do not use paging: no microcycle of the 24 runs, and
   none of the runs on the ITS microcode, writes the page table. Each
   run has page fail words (upc 7777): 10 to 27 in a run that passes,
   5 in DSKAH.
   Their count is that of the 1 ms ticks in the run time of the guest
   (628 474 microcycles at 40 ns is 25 ms in DSKAA, which has 25)
-  **[estimate]**. So the paging cases on a DEC microcode stay open.
+  **[estimate]**.
 - The rows of the change (the testbench and the `Makefile` only): `make
   check`: pass, no SKIPPED. `make cosim-diag`: pass, the table above and
   the table of the ITS microcode, line for line. `make cosim`: pass,
   with the numbers of a108be5.
 
+**DSKEC in co-simulation** **[measured]** 2026-12-01. DSKEC is the
+paging diagnostic of the DEC microcode ("KL paging"). It needs 32 Ki
+words and the subroutines SUBSM in memory (DSKEC.TXT of the KLAD
+sources, 2.1 and 3.1) **[manual]**. It runs under SUBSM, as in
+`tests/diag.rs` on the DEC microcodes: the left half switches 0, the
+right half switches of SMCPU.CMD (0), one pass. On the ITS microcode it
+does not apply (`ks10_machine::diag::how`). Its pass criterion is that
+of `tests/diag.rs`: the text "END PASS 1." on the CTY, with no error
+message.
+
+`make cosim-diag` runs it on V117, V123 and V130 (`KS10_DIAG_COSIM_SUBSM`).
+`examples/diag_image.rs --subsm 000000` writes the words of SUBSM.SAV
+and DSKEC.SAV, and the line `subsm`. With that line, `tb_ks10 --diag`
+cannot pass the program: the CTY needs the doorbell of the 8080, and
+the core has no doorbell before step R2d. The run must end as NOT RUN
+at the first doorbell.
+
+| Microcode | Result | Instructions | Microcycles compared | Page writes (with VMA SWEEP) | Page fail words | Run time |
+|---|---|---|---|---|---|---|
+| V117 | NOT RUN at the first doorbell (upc 3501, microcycle 4681) | 484 | 4680 | 514 (514) | 0 | 0.07 s |
+| V123 | NOT RUN at the first doorbell (upc 3515, microcycle 4681) | 484 | 4680 | 514 (514) | 0 | 0.07 s |
+| V130 | NOT RUN at the first doorbell (upc 3513, microcycle 4680) | 491 | 4679 | 514 (514) | 0 | 0.07 s |
+
+- No microcycle differs. The run ends in the initialization of SUBSM,
+  at its first character to the CTY: word 33 has 401 (the flag 400 and
+  the character 001). DSKEC has not started a test: PASCNT is 0.
+- Each page write of the three runs has VMA SWEEP: they are two sweeps
+  of the page table. Before its first output, SUBSM clears EBR (`CONO
+  PAG`) and UBR (`DATAO PAG`) **[manual]** (KLAD sources, `SUBSMM.MAC`,
+  `$CPLII`). Each of these two instructions (at 3016 and 3023) makes
+  257 page writes on V117 **[measured]** 2026-12-01 (the model, the
+  page writes by PC). No run has a page refill or a page fail.
+- On the model, DSKEC passes on the three microcodes: "END PASS 1."
+  after 2 733 568 instructions on V117 and V123, and 2 846 006 on V130
+  (`tests/diag.rs`, `dskec_takes_the_tick_in_a_page_fail`). The
+  co-simulation thus compares less than 0.02 % of the instructions of
+  the pass.
+- So the paging cases on a DEC microcode stay open. DSKEC can pass in
+  co-simulation when the core has the doorbell and the testbench has
+  the CTY of the 8080 (step R2d).
+
+**The check of the start with `--load-cram`** (review of b7409eb).
+The runs start from the halt loop at `HALTLP` of the case file. The
+case file now has the word of the ITS microcode at `HALTLP`
+(`haltlp_word`, `examples/cosim_cases.rs`). With `--load-cram`,
+`tb_ks10` compares the loaded word at `HALTLP` with it before the first
+run. If they differ, it stops with the two words **[measured]**
+2026-12-01 (the control RAM of V117 with bit 0 of word 0005 set):
+
+```text
+FATAL: V117-bad5.mem: the loaded control RAM has the word 00492300087c8071b0000000001 at HALTLP 0005, the case file the word 00492300087c8071b0000000000: the runs start from the halt loop of the case file
+```
+
+A power-up that does not reach the halt loop now gives that reason, in
+place of "no end after 100000 microcycles" (the control RAM of V117
+with word 0000 set to 0):
+
+```text
+... FAIL; ... 100000 microcycles compared ...: the power-up: the loaded control RAM did not reach the halt loop at HALTLP 0005 of the case file in 100000 microcycles
+```
+
+`make cosim-diag` needs the tape of V123 only if
+`KS10_DIAG_COSIM_UCODES` has V123.
+
+The rows of this change (the testbench, the examples, the `Makefile`
+and the documents; `rtl/` and the libraries of `emu/` did not change):
+`make check`: pass, no SKIPPED. `make cosim-diag`: pass, the tables
+above, line for line. `make cosim`: pass, 20 064 runs of the cases
+equal and 0 differ, 28 directed cases in each build, 12 800 random
+runs with 0 differ, and the sessions of `ks10-pl --sim` equal.
+
 Not done in this step: the sessions of `ks10-pl` on the board, the
-paging cases on V117 with `--load-cram`, the builds with 2 clocks.
+paging cases on a DEC microcode (DSKEC needs the CTY of step R2d), the
+builds with 2 clocks.

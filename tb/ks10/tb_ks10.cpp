@@ -108,7 +108,11 @@
 //                   FILE gives HALTLP and the 2901 register A/PC), at most
 //                   --limit microcycles (default 50 000 000); with
 //                   --load-cram, on that microcode: its HALTLP and the
-//                   register of the PC must be those of FILE
+//                   register of the PC must be those of FILE. An image
+//                   with a `subsm` line is a program under SUBSM: it needs
+//                   the CTY, and ends as NOT RUN at the first doorbell
+// With --load-cram, the loaded word at HALTLP must be the word of FILE
+// (`haltlp_check`), or the testbench stops before the first run.
 // In each run, each microcycle must take CYCLE_CLOCKS clocks without the
 // memory clocks, or 2 * CYCLE_CLOCKS for a word of the long form.
 // Exit status 0 if each run is equal at each microcycle (with
@@ -410,6 +414,10 @@ struct Prog {
 
 struct CaseFile {
     uint64_t haltlp = 0, pc = 0, code = 0, e = 0;
+    // The word of the microcode of the case file at HALTLP (high and low
+    // part, the form of read_cram), if the file gives it.
+    bool has_haltlp_word = false;
+    uint64_t haltlp_hi = 0, haltlp_lo = 0;
     std::vector<uint64_t> fills;
     std::vector<Case> cases;
     std::vector<Prog> progs;
@@ -430,7 +438,17 @@ CaseFile read_cases(const char* path) {
         s >> key;
         s >> std::oct;
         if (key == "haltlp") s >> f.haltlp;
-        else if (key == "pc") s >> f.pc;
+        else if (key == "haltlp_word") {
+            std::string hex;
+            s >> hex;
+            if (hex.size() != 27) {
+                std::fprintf(stderr, "FATAL: bad line: %s\n", line.c_str());
+                std::exit(2);
+            }
+            f.haltlp_hi = std::stoull(hex.substr(0, 11), nullptr, 16);
+            f.haltlp_lo = std::stoull(hex.substr(11), nullptr, 16);
+            f.has_haltlp_word = true;
+        } else if (key == "pc") s >> f.pc;
         else if (key == "code") s >> f.code;
         else if (key == "e") s >> f.e;
         else if (key == "fill") {
@@ -467,6 +485,26 @@ CaseFile read_cases(const char* path) {
         }
     }
     return f;
+}
+
+// With --load-cram: each run starts from the halt loop at HALTLP of the
+// case file, and the console starts the program there. The word of the
+// loaded control RAM at HALTLP must be the word of the case file. The
+// text of the difference, or "" if the words are equal.
+std::string haltlp_check(const CaseFile& cf, const Cram& c) {
+    char text[320];
+    if (!cf.has_haltlp_word) {
+        std::snprintf(text, sizeof text, "the case file gives no word at HALTLP %04" PRIo64, cf.haltlp);
+        return text;
+    }
+    const uint64_t hi = c[2 * cf.haltlp], lo = c[2 * cf.haltlp + 1];
+    if (hi == cf.haltlp_hi && lo == cf.haltlp_lo) return "";
+    std::snprintf(text, sizeof text,
+                  "the loaded control RAM has the word %011" PRIx64 "%016" PRIx64 " at HALTLP %04" PRIo64
+                  ", the case file the word %011" PRIx64 "%016" PRIx64
+                  ": the runs start from the halt loop of the case file",
+                  hi, lo, cf.haltlp, cf.haltlp_hi, cf.haltlp_lo);
+    return text;
 }
 
 // The words of the control RAM that ran, and the deepest stack.
@@ -521,7 +559,9 @@ struct Run {
     uint64_t last_upc = 0;  // the address of the word of the last microcycle
     uint64_t fe_before = 0;  // FE before the last microcycle
     uint64_t compared = 0;  // microcycles compared
-    uint64_t page_writes = 0, page_fails = 0;  // microcycles compared with a page write, at upc 7777
+    // Microcycles compared with a page write, with a page write and VMA
+    // SWEEP, and at upc 7777 (the page fail word).
+    uint64_t page_writes = 0, sweeps = 0, page_fails = 0;
     uint64_t reads = 0, writes = 0, waits = 0;  // memory requests and their wait clocks
     std::string reason;
     std::string kind;  // the kind of the end, for the counts of --fuzz
@@ -938,7 +978,10 @@ struct Run {
         }
         if (!compare(u)) return End::Differ;
         compared++;
-        if (u.writes & 4) page_writes++;
+        if (u.writes & 4) {
+            page_writes++;
+            if (before.latches & (1u << 17)) sweeps++;
+        }
         if ((last_upc & 07777) == 07777) page_fails++;
         now = Time{u.time_ns, u.time_rem, u.msec, u.msec_rem};
         if (u.tick) ticks++;
@@ -970,7 +1013,17 @@ struct Run {
 
     End power_up(ks10_ucycle& u) {
         std::memset(&u, 0, sizeof u);
-        return run_until(u, 100000, [&](const ks10_ucycle& v) { return v.cycles && halted(v); });
+        const uint64_t limit = 100000;
+        End e = run_until(u, limit, [&](const ks10_ucycle& v) { return v.cycles && halted(v); });
+        if (e == End::Limit) {
+            char text[160];
+            std::snprintf(text, sizeof text,
+                          "the power-up: the %s did not reach the halt loop at HALTLP %04" PRIo64
+                          " of the case file in %" PRIu64 " microcycles",
+                          words ? "loaded control RAM" : "microcode", cf.haltlp, limit);
+            reason = text;
+        }
+        return e;
     }
 
     End single(const Case& c) {
@@ -1102,8 +1155,14 @@ struct Run {
     // of the 8080 leaves them (`Machine::console_reset`). It passes when
     // its pass count reaches the iterations, with bit 0 clear, as
     // emu/ks10-core-uop/tests/diag.rs counts it; a halt fails.
+    //
+    // With `subsm`, the program runs under SUBSM (`How::Subsm` of
+    // tests/diag.rs). It passes when it prints "END PASS n." on the CTY
+    // with no error message. The CTY needs the doorbell of the 8080, which
+    // the core does not have before step R2d: such a run cannot pass, and
+    // it ends as NOT RUN at the first doorbell.
     End diag(const std::vector<std::pair<uint64_t, uint64_t>>& words, uint64_t start,
-             uint64_t pascnt, uint64_t iterations, uint64_t limit) {
+             uint64_t pascnt, uint64_t iterations, uint64_t limit, bool subsm) {
         ks10_ucycle u;
         End e = power_up(u);
         if (e != End::Pass) return e;
@@ -1128,10 +1187,16 @@ struct Run {
         if (e != End::Pass) return e;
         auto done = [&](const ks10_ucycle& v) {
             const uint64_t n = mem[pascnt];
-            return halted(v) || (n >= iterations && !(n >> 35));
+            return halted(v) || (!subsm && n >= iterations && !(n >> 35));
         };
         e = run_until(u, limit, done);
         diag_instructions = u.instructions;
+        if (e == End::Scope && subsm && (scope_bits & 2)) {
+            // The CTY output word of the communication area (word 33).
+            char text[160];
+            std::snprintf(text, sizeof text, " (the doorbell; word 33 %" PRIo64 ")", mem[033]);
+            reason += text;
+        }
         if (e != End::Pass) return e;
         if (halted(u)) {
             char text[128];
@@ -2044,8 +2109,9 @@ int diag_main(const char* path, const char* cases_path, const char* load_path, u
         std::fprintf(stderr, "FATAL: cannot read %s\n", path);
         return 2;
     }
-    std::string line, name;
+    std::string line, name, lh, rh;
     uint64_t iterations = 0, start = 0;
+    bool subsm = false;
     std::vector<std::pair<uint64_t, uint64_t>> words;
     while (std::getline(in, line)) {
         if (line.empty() || line[0] == '#') continue;
@@ -2053,7 +2119,10 @@ int diag_main(const char* path, const char* cases_path, const char* load_path, u
         std::string key;
         s >> key >> std::oct;
         if (key == "diag") s >> name >> iterations >> start;
-        else if (key == "word") {
+        else if (key == "subsm") {
+            s >> lh >> rh;
+            subsm = true;
+        } else if (key == "word") {
             uint64_t a, w;
             s >> a >> w;
             words.push_back({a, w});
@@ -2067,16 +2136,25 @@ int diag_main(const char* path, const char* cases_path, const char* load_path, u
     Coverage cov;
     Rng rng(1);
     Cram loaded;
-    if (load_path) loaded = read_cram(load_path);
+    if (load_path) {
+        loaded = read_cram(load_path);
+        const std::string why = haltlp_check(cf, loaded);
+        if (!why.empty()) {
+            std::fprintf(stderr, "FATAL: %s: %s\n", load_path, why.c_str());
+            return 2;
+        }
+    }
     Run r(cf, rng, max_wait, name, cov, load_path ? &loaded : nullptr);
-    End e = r.diag(words, start, 030047, iterations, limit);
+    End e = r.diag(words, start, 030047, iterations, limit, subsm);
     const char* what = e == End::Pass ? "pass" : e == End::Differ || e == End::Limit ? "FAIL" : "NOT RUN";
-    std::printf("tb_ks10 diag %s fill %" PRIo64 " CYCLE_CLOCKS %d%s%s: %s; PASCNT %" PRIo64
+    std::string under = subsm ? " under SUBSM, switches " + lh + " " + rh : "";
+    std::printf("tb_ks10 diag %s%s fill %" PRIo64 " CYCLE_CLOCKS %d%s%s: %s; PASCNT %" PRIo64
                 " of %" PRIo64 ", %" PRIu64 " instructions, %" PRIu64 " microcycles compared (%" PRIu64
-                " page writes, %" PRIu64 " page fail words)%s%s\n",
-                name.c_str(), FILL, KS10_CYCLE_CLOCKS, load_path ? ", control RAM " : "",
+                " page writes, %" PRIu64 " with VMA SWEEP, %" PRIu64 " page fail words)%s%s\n",
+                name.c_str(), under.c_str(), FILL, KS10_CYCLE_CLOCKS, load_path ? ", control RAM " : "",
                 load_path ? load_path : "", what, r.mem[030047], iterations, r.diag_instructions, r.compared,
-                r.page_writes, r.page_fails, e == End::Pass ? "" : ": ", e == End::Pass ? "" : r.reason.c_str());
+                r.page_writes, r.sweeps, r.page_fails, e == End::Pass ? "" : ": ",
+                e == End::Pass ? "" : r.reason.c_str());
     return e == End::Pass ? 0 : 1;
 }
 
@@ -2230,7 +2308,14 @@ int main(int argc, char** argv) {
     Rng rng(seed);
     Coverage cov;
     Cram loaded;
-    if (load_path) loaded = read_cram(load_path);
+    if (load_path) {
+        loaded = read_cram(load_path);
+        const std::string why = haltlp_check(cf, loaded);
+        if (!why.empty()) {
+            std::fprintf(stderr, "FATAL: %s: %s\n", load_path, why.c_str());
+            return 2;
+        }
+    }
     const Cram* cram = load_path ? &loaded : nullptr;
 
     int runs = 0, passed = 0, differed = 0;

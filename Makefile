@@ -633,8 +633,14 @@ diag-uop: $(DIAG_STAMP) $(UCODE_V123_STAMP) $(TOPS10_TAPE)
 # testbench loads it through the port of the PS (--load-cram), and the
 # model gets the same words. The files are those of `make diag-uop`;
 # examples/cram_mem.rs writes their control RAM files.
+# KS10_DIAG_COSIM_SUBSM runs under SUBSM on the DEC microcodes only, with
+# the left half switches 0 of tests/diag.rs (`how_dec`; on ITS it does not
+# apply). Its pass criterion is the text "END PASS n." on the CTY, so it
+# must end as NOT RUN at the first doorbell until the core has the
+# doorbell (step R2d), and fails the target if it ends in another way.
 KS10_DIAG_COSIM ?= DSKAA DSKAB DSKAC DSKAD DSKAE DSKAF DSKAG
 KS10_DIAG_COSIM_IO ?= DSKAH
+KS10_DIAG_COSIM_SUBSM ?= DSKEC
 KS10_DIAG_COSIM_UCODES ?= V117 V123 V130
 KS10_DIAG_UCODE_V117 = $(DIAG_DIR)/files/diagnostics..ks10.ram
 KS10_DIAG_UCODE_V123 = $(UCODE_V123_DIR)/files/ks10.ram
@@ -642,11 +648,16 @@ KS10_DIAG_UCODE_V130 = $(UCODE_V130)
 KS10_DIAG_COSIM_TB = $(BUILD_DIR)/tb/ks10/tb_ks10_c3_f0000000000
 KS10_DIAG_COSIM_TB_LOAD = $(BUILD_DIR)/tb/ks10/tb_ks10_load_c3_f0000000000
 KS10_DIAG_COSIM_DIR = $(BUILD_DIR)/tb/ks10/diag
-cosim-diag: $(DIAG_STAMP) $(UCODE_V123_STAMP) $(KS10_DIAG_COSIM_TB) $(KS10_DIAG_COSIM_TB_LOAD) $(KS10_CASES)
+cosim-diag: $(DIAG_STAMP) $(if $(filter V123,$(KS10_DIAG_COSIM_UCODES)),$(UCODE_V123_STAMP)) \
+	    $(KS10_DIAG_COSIM_TB) $(KS10_DIAG_COSIM_TB_LOAD) $(KS10_CASES)
 	mkdir -p $(KS10_DIAG_COSIM_DIR)
 	for d in $(KS10_DIAG_COSIM) $(KS10_DIAG_COSIM_IO); do \
 	    (cd emu && $(CARGO) run -q --locked --release -p ks10-core-uop --example diag_image -- \
 	        $(DIAG_DIR)/files $$d) > $(KS10_DIAG_COSIM_DIR)/$$d.txt || exit 1; \
+	done
+	for d in $(KS10_DIAG_COSIM_SUBSM); do \
+	    (cd emu && $(CARGO) run -q --locked --release -p ks10-core-uop --example diag_image -- \
+	        $(DIAG_DIR)/files $$d --subsm 000000) > $(KS10_DIAG_COSIM_DIR)/$$d.txt || exit 1; \
 	done
 	$(foreach v,$(KS10_DIAG_COSIM_UCODES), \
 	    test -f "$(KS10_DIAG_UCODE_$(v))" || { echo "cosim-diag: $(v): no file $(KS10_DIAG_UCODE_$(v))" >&2; exit 2; }; \
@@ -665,6 +676,13 @@ cosim-diag: $(DIAG_STAMP) $(UCODE_V123_STAMP) $(KS10_DIAG_COSIM_TB) $(KS10_DIAG_
 	        cat $(KS10_DIAG_COSIM_DIR)/$$u-$$d.log; \
 	        grep -q "NOT RUN.*the model has I/O" $(KS10_DIAG_COSIM_DIR)/$$u-$$d.log || exit 1; \
 	    done; \
+	    if [ $$u != its ]; then for d in $(KS10_DIAG_COSIM_SUBSM); do \
+	        if $(NICE) $$t --diag $(KS10_DIAG_COSIM_DIR)/$$d.txt --cases $(KS10_CASES) $$l \
+	            > $(KS10_DIAG_COSIM_DIR)/$$u-$$d.log; then \
+	            echo "cosim-diag: $$d passes on $$u without the CTY" >&2; exit 1; fi; \
+	        cat $(KS10_DIAG_COSIM_DIR)/$$u-$$d.log; \
+	        grep -q "NOT RUN.*scope 02 of the core (the doorbell" $(KS10_DIAG_COSIM_DIR)/$$u-$$d.log || exit 1; \
+	    done; fi; \
 	done
 
 # The DEC 8080 console program for the model of the CSL board

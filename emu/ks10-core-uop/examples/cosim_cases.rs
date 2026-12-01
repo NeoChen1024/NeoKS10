@@ -5,6 +5,7 @@
 //!
 //! ```text
 //! haltlp <address of the tag HALTLP>
+//! haltlp_word <the word of the ITS microcode at HALTLP, 27 hexadecimal digits>
 //! pc <the 2901 register A/PC>
 //! code <the address of the instruction>
 //! e <the address of the two operand words>
@@ -29,7 +30,7 @@
 use ks10_core_uop::cases::{
     self, CODE, E, FILLS, all_cases, cosim_only_cases, programs, scope_cases,
 };
-use ks10_core_uop::record;
+use ks10_core_uop::{record, ucode};
 use pdp10::Half;
 
 fn main() {
@@ -52,6 +53,14 @@ fn main() {
     let pc = cases::symbol("A", "PC");
     println!("# The cases of emu/ks10-core-uop/src/cases.rs (examples/cosim_cases.rs).");
     println!("haltlp {haltlp:o}");
+    // The form of rtl/gen/ks10_cram.mem: `tb_ks10 --load-cram` compares
+    // the loaded word at HALTLP with it.
+    let word = ucode::CRAM
+        .iter()
+        .find(|(a, _)| *a == haltlp)
+        .map(|(_, w)| *w)
+        .expect("a word at HALTLP");
+    println!("haltlp_word {word:027x}");
     println!("pc {pc:o}");
     println!("code {CODE:o}");
     println!("e {E:o}");
