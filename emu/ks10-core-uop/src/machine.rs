@@ -4207,11 +4207,21 @@ mod tests {
     // the command; the copy for SKIP/-IO BUSY still has the latch from
     // before. A read with no answer leaves the latch at 0. The read waits
     // for the word that completes it, with or without an answer; that word
-    // takes the answer into MB.
+    // takes the answer into MB. The status register of adapter 3 reads back
+    // PIH and PIL (spec/devices.toml, STA: R/W), here 1 and 3 from a write
+    // before the read.
     #[test]
     fn a_read_sets_the_latch_at_the_command_word() {
         let words = [io_start(1), io_complete(2)];
         let mut m = io_machine(&words, io_vma(&[3, 8, 10], IO_STA), 0);
+        assert!(bus::write(
+            &mut m.io,
+            &mut m.memory,
+            IO_STA as u32,
+            0o13,
+            false,
+            0
+        ));
         m.step().unwrap();
         assert_eq!((m.bus.io_latch, m.bus.io_latch_skip), (true, false));
         let r = m.log.io_read.expect("the command of the read");
@@ -4219,6 +4229,7 @@ mod tests {
         assert!(r.answer.is_some_and(|a| a.sets_latch));
         assert!(m.bus.read_pending);
         m.step().unwrap();
+        assert_eq!(m.mb.get() & 0o77, 0o13, "PIH and PIL in MB");
         assert_eq!(m.mb, r.answer.unwrap().word);
         assert_eq!((m.bus.io_latch, m.bus.io_latch_skip), (true, true));
         assert!(!m.bus.read_pending && m.bus.reply.is_none());
