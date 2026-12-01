@@ -16,9 +16,11 @@
 //! write first) with the request of the record, and the write of
 //! IO_REPLY_HI ends each stop; the answer of the driver does not change the
 //! model, so the fake counts the answers (`replies`) and those that differ
-//! from the answers of its model (`replies_differ`). A CTRL.MASTER_RESET
-//! does not end an I/O stop of the fake; the driver answers each stop
-//! first.
+//! from the answers of its model (`replies_differ`). As in the block, a
+//! CTRL.STOP or CTRL.HALT_NOW in an I/O stop waits for the answer and then
+//! stops the run. A CTRL.MASTER_RESET ends the stop of a read, WRU or
+//! vector cycle and clears these requests; in the stop of a write it is
+//! lost, as CTRL.TICK, and sets BAD_WRITE.
 
 use ks10_core_uop::alu::W40;
 use ks10_core_uop::cram::{Microword, ram_mask};
@@ -167,6 +169,12 @@ pub struct FakeKs10 {
     /// `None` in a CTRL.STEP.
     io_run: Option<u64>,
     reply_lo: u32,
+    /// CTRL.STOP and CTRL.HALT_NOW of an I/O stop, which wait for the
+    /// answer.
+    stop_req: bool,
+    halt_now_req: bool,
+    /// The last microcycle ended an instruction (SPEC/NICOND).
+    nicond: bool,
     /// The answers of IO_REPLY that end an I/O stop.
     pub replies: u64,
     /// The answers of IO_REPLY that differ from those of the model.
@@ -209,6 +217,9 @@ impl FakeKs10 {
             after_io: None,
             io_run: None,
             reply_lo: 0,
+            stop_req: false,
+            halt_now_req: false,
+            nicond: false,
             replies: 0,
             replies_differ: 0,
         }
@@ -273,6 +284,7 @@ impl FakeKs10 {
         use rm::status::cause;
         let halt_before = self.s.machine().csl.halt_loop;
         let flags_before = self.s.machine().apr_flags;
+        let inst_before = self.s.machine().instructions;
         let u = match self.s.step() {
             Ok(u) => u,
             Err(_) => {
@@ -281,6 +293,7 @@ impl FakeKs10 {
             }
         };
         self.cycles = u.cycles;
+        self.nicond = u.instructions != inst_before;
         self.log = self.s.machine().log;
         self.run_clocks += u64::from(CYCLE_CLOCKS + 1);
         let r = self.reported();
@@ -316,20 +329,39 @@ impl FakeKs10 {
         }
     }
 
+    /// A waiting STOP or HALT_NOW stops the run after the last microcycle.
+    fn op_stop(&self) -> bool {
+        self.halt_now_req || (self.stop_req && (self.nicond || self.s.machine().csl.halt_loop))
+    }
+
+    /// The end of a run with cause `c`: the requests of the run go.
+    fn end(&mut self, c: u32) -> u32 {
+        self.stop_req = false;
+        self.halt_now_req = false;
+        c
+    }
+
     /// The microcycles of a CTRL.RUN from `n` on: the cause of its stop.
+    /// After a microcycle, LIMIT comes before OPERATOR (STATUS.CAUSE).
     fn run_from(&mut self, mut n: u64) -> u32 {
         use rm::status::cause;
         loop {
             if self.run_limit != 0 && n >= u64::from(self.run_limit) {
-                return cause::LIMIT;
+                return self.end(cause::LIMIT);
+            }
+            if self.op_stop() {
+                return self.end(cause::OPERATOR);
             }
             let c = self.step_one();
             n += 1;
             if !self.io_stops.is_empty() {
                 self.io_run = Some(n);
             }
-            if let Some(c) = c {
-                return c;
+            match c {
+                // An I/O stop keeps the requests until its answer.
+                Some(c) if !self.io_stops.is_empty() => return c,
+                Some(c) => return self.end(c),
+                None => {}
             }
         }
     }
@@ -358,13 +390,15 @@ impl FakeKs10 {
                 self.io_run = run;
                 next.cause
             }
-            (None, Some(c), _) => c,
-            (None, None, None) => cause::STEP,
+            (None, Some(c), _) => self.end(c),
+            (None, None, None) if self.op_stop() => self.end(cause::OPERATOR),
+            (None, None, None) => self.end(cause::STEP),
             (None, None, Some(n)) => self.run_from(n),
         };
     }
 
     fn start(&mut self) {
+        self.end(0);
         self.fresh = false;
         self.bad_write = false;
         self.scope = 0;
@@ -372,17 +406,40 @@ impl FakeKs10 {
 
     fn ctrl(&mut self, v: u32) {
         use rm::status::cause;
-        if rm::ctrl::TICK.get(v) != 0 {
-            self.fresh = false;
-            self.s.millisecond();
+        // In the stop of a write, its microcycle is in progress: TICK and
+        // MASTER_RESET are lost. STOP and HALT_NOW wait in each I/O stop.
+        let write_wait = self
+            .io_stops
+            .front()
+            .is_some_and(|s| s.cause == cause::IO_WRITE);
+        let waiting = !self.io_stops.is_empty();
+        if waiting {
+            self.stop_req |= rm::ctrl::STOP.get(v) != 0;
+            self.halt_now_req |= rm::ctrl::HALT_NOW.get(v) != 0;
         }
-        if rm::ctrl::MASTER_RESET.get(v) != 0 {
-            self.fresh = false;
-            self.s.machine_mut().ctrl_master_reset();
-            self.s.clear_stop();
+        let tick = rm::ctrl::TICK.get(v) != 0;
+        let reset = rm::ctrl::MASTER_RESET.get(v) != 0;
+        if write_wait && (tick || reset) {
+            self.bad_write = true;
+        } else {
+            if tick {
+                self.fresh = false;
+                self.s.millisecond();
+            }
+            if reset {
+                self.fresh = false;
+                self.s.machine_mut().ctrl_master_reset();
+                self.s.clear_stop();
+                // The end of the wait of a read, WRU or vector cycle; CAUSE
+                // keeps its value.
+                self.io_stops.clear();
+                self.after_io = None;
+                self.io_run = None;
+                self.end(0);
+            }
         }
         let run = rm::ctrl::STEP.get(v) != 0 || rm::ctrl::RUN.get(v) != 0;
-        if run && !self.io_stops.is_empty() {
+        if run && waiting {
             // CTRL.RUN and CTRL.STEP are lost while an I/O cycle waits.
             self.bad_write = true;
         } else if rm::ctrl::STEP.get(v) != 0 {

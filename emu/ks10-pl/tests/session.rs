@@ -553,3 +553,134 @@ fn a_wrong_answer_of_the_ps_is_counted() {
     assert!(w.0.replies > 0, "no I/O stop:\n{out}");
     assert_eq!(w.0.replies_differ, w.0.replies, "{out}");
 }
+
+/// What a write of CTRL did at the first I/O stop with `cause`, before the
+/// answer: STATUS after the write of CTRL and after the answer, and
+/// MICROCYCLES and INSTRUCTIONS before and after the answer.
+#[derive(Clone, Copy, Debug, Default)]
+struct AtStop {
+    in_wait: u32,
+    after: u32,
+    cycles: (u64, u64),
+    instructions: (u64, u64),
+}
+
+/// A register window that writes `bits` to CTRL at the first I/O stop
+/// with `cause`, before the answer of the driver. After that stop it drops
+/// each write of CTRL and reports a fault, so that the session ends there:
+/// a run of the changed session can have no end.
+struct CtrlAtStop {
+    inner: FakeKs10,
+    cause: u32,
+    bits: u32,
+    seen: Option<AtStop>,
+}
+
+impl CtrlAtStop {
+    fn read64(&mut self, lo: usize) -> u64 {
+        let l = self.inner.read32(lo);
+        u64::from(self.inner.read32(lo + 4)) << 32 | u64::from(l)
+    }
+}
+
+impl Regs for CtrlAtStop {
+    fn read32(&mut self, off: usize) -> u32 {
+        self.inner.read32(off)
+    }
+    fn fault(&self) -> Option<String> {
+        self.seen.map(|_| "the end of the test".into())
+    }
+    fn write32(&mut self, off: usize, value: u32) {
+        if off == rm::CTRL.offset && self.seen.is_some() {
+            return;
+        }
+        if off == rm::IO_REPLY_HI.offset && self.seen.is_none() {
+            let st = self.inner.read32(rm::STATUS.offset);
+            if rm::status::CAUSE.get(st) == self.cause {
+                let c0 = self.read64(rm::MICROCYCLES_LO.offset);
+                let i0 = self.read64(rm::INSTRUCTIONS_LO.offset);
+                self.inner.write32(rm::CTRL.offset, self.bits);
+                let in_wait = self.inner.read32(rm::STATUS.offset);
+                self.inner.write32(off, value);
+                let after = self.inner.read32(rm::STATUS.offset);
+                let c1 = self.read64(rm::MICROCYCLES_LO.offset);
+                let i1 = self.read64(rm::INSTRUCTIONS_LO.offset);
+                self.seen = Some(AtStop {
+                    in_wait,
+                    after,
+                    cycles: (c0, c1),
+                    instructions: (i0, i1),
+                });
+                return;
+            }
+        }
+        self.inner.write32(off, value)
+    }
+}
+
+/// The program of the ITS I/O instructions with `bits` written to CTRL at
+/// the first I/O stop with `cause`.
+fn ctrl_at_stop(pass: Pass, cause: u32, bits: u32) -> AtStop {
+    let opts = Options {
+        passes: vec![pass],
+        only: Some("ITS I/O instructions".into()),
+        ..Options::default()
+    };
+    let mut core = PlCore::new(CtrlAtStop {
+        inner: FakeKs10::new(FILLS[0]),
+        cause,
+        bits,
+        seen: None,
+    });
+    // The session then differs from the model; only the stop counts here.
+    let _ = session::run(&mut core, &opts, &mut Vec::new(), &mut Vec::new());
+    core.regs.seen.expect("no I/O stop with that cause")
+}
+
+// CTRL.STOP and CTRL.HALT_NOW in an I/O stop (spec/regmap.toml): the
+// request waits, the wait stays, and the answer continues the run with it.
+// HALT_NOW stops the run at once after the answer to a read, and at the
+// end of the microcycle of a write; STOP at the end of the instruction.
+#[test]
+fn stop_and_halt_now_wait_for_the_answer() {
+    use rm::status::{BAD_WRITE, CAUSE, IO_WAIT, cause};
+    let waits = |s: &AtStop, c: u32| {
+        CAUSE.get(s.in_wait) == c && IO_WAIT.get(s.in_wait) == 1 && BAD_WRITE.get(s.in_wait) == 0
+    };
+    let halt_now = rm::ctrl::HALT_NOW.mask();
+    let stop = rm::ctrl::STOP.mask();
+    for pass in [Pass::Step, Pass::Fast] {
+        let s = ctrl_at_stop(pass, cause::IO_READ, halt_now);
+        assert!(waits(&s, cause::IO_READ), "{pass:?}: {s:?}");
+        assert_eq!(CAUSE.get(s.after), cause::OPERATOR, "{pass:?}: {s:?}");
+        assert_eq!(IO_WAIT.get(s.after), 0, "{pass:?}: {s:?}");
+        assert_eq!(s.cycles.1, s.cycles.0, "{pass:?}: {s:?}");
+    }
+    let s = ctrl_at_stop(Pass::Fast, cause::IO_WRITE, halt_now);
+    assert!(waits(&s, cause::IO_WRITE), "{s:?}");
+    assert_eq!(CAUSE.get(s.after), cause::OPERATOR, "{s:?}");
+    assert_eq!(s.cycles.1, s.cycles.0 + 1, "{s:?}");
+    for c in [cause::IO_READ, cause::IO_WRITE] {
+        let s = ctrl_at_stop(Pass::Fast, c, stop);
+        assert!(waits(&s, c), "{s:?}");
+        assert_eq!(CAUSE.get(s.after), cause::OPERATOR, "{s:?}");
+        assert_eq!(s.instructions.1, s.instructions.0 + 1, "{s:?}");
+    }
+}
+
+// CTRL.MASTER_RESET in an I/O stop (spec/regmap.toml): it ends the wait of
+// a read and keeps CAUSE; in the wait of a write it is lost and sets
+// BAD_WRITE.
+#[test]
+fn the_master_reset_in_an_io_stop() {
+    use rm::status::{BAD_WRITE, CAUSE, IO_WAIT, cause};
+    let reset = rm::ctrl::MASTER_RESET.mask() | rm::ctrl::HALT_NOW.mask();
+    let s = ctrl_at_stop(Pass::Fast, cause::IO_READ, reset);
+    assert_eq!(IO_WAIT.get(s.in_wait), 0, "{s:?}");
+    assert_eq!(BAD_WRITE.get(s.in_wait), 0, "{s:?}");
+    assert_eq!(CAUSE.get(s.in_wait), cause::IO_READ, "{s:?}");
+    let s = ctrl_at_stop(Pass::Fast, cause::IO_WRITE, reset);
+    assert_eq!(IO_WAIT.get(s.in_wait), 1, "{s:?}");
+    assert_eq!(BAD_WRITE.get(s.in_wait), 1, "{s:?}");
+    assert_eq!(CAUSE.get(s.in_wait), cause::IO_WRITE, "{s:?}");
+}
