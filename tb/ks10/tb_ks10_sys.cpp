@@ -546,6 +546,67 @@ struct Selftest {
         expect(rd_word(KS10_RAM_FILE_OFFSET, 2) == (word ^ 0777), "IORDI in steps: AC 2 has the answer");
     }
 
+    // CTRL.MASTER_RESET in an I/O stop (decision 37 of docs/pl-core.md;
+    // spec/regmap.toml, CTRL.MASTER_RESET and STATUS.CAUSE). In the
+    // wait of an IORDI 1,763100 the reset is accepted: it ends the wait
+    // (IO_WAIT 0) and clears the bus state (S_BUS 0), CAUSE stays IO_READ,
+    // and a later IO_REPLY_HI is lost. A run then goes to the halt loop.
+    // In the wait of an IOWRI 1,763100 the microcycle is in progress: the
+    // reset is lost and sets BAD_WRITE, and the answer continues the run.
+    // The IORDI takes the place of the JRST . at code + 3 that the run of
+    // `io_stops` ends in; the IOWRI runs from the halt loop at the code.
+    void reset_in_wait(const CaseFile& cf, uint64_t pc) {
+        uint32_t v;
+        const uint32_t a = uint32_t(cf.code);
+        // The instruction at code + n and a JRST . after it, then a run.
+        auto run_at_code = [&](uint32_t n, uint64_t inst) {
+            wr_word(KS10_GUEST_OFFSET, a + n + 1, (0254ull << 27) | (a + n + 1));
+            wr_word(KS10_GUEST_OFFSET, a + n, inst);
+            m.wr(R(RUN_LIMIT), 20000);
+            m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+            return wait_stop();
+        };
+        v = run_at_code(3, (0710ull << 27) | (1ull << 23) | 0763100);
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_IO_READ && FIELD(STATUS, IO_WAIT) &&
+                   !FIELD(STATUS, BAD_WRITE),
+               "the master reset in a read: the stop");
+        v = m.rd(R(S_BUS));
+        expect(FIELD(S_BUS, BUS) & 4, "the master reset in a read: the read is pending");
+        m.wr(R(CTRL), KS10_CTRL_MASTER_RESET_MASK);
+        v = status();
+        expect(!FIELD(STATUS, IO_WAIT) && !FIELD(STATUS, BAD_WRITE) && !(v & KS10_STATUS_RUNNING_MASK) &&
+                   FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_IO_READ,
+               "the master reset in a read: accepted, the wait ends, CAUSE stays");
+        v = m.rd(R(S_BUS));
+        expect(FIELD(S_BUS, BUS) == 0, "the master reset in a read: the bus state 0");
+        v = m.rd(R(S_UPC));
+        expect(FIELD(S_UPC, UPC) == 0, "the master reset in a read: upc 0");
+        m.write(R(IO_REPLY_LO), {0u, 0u});
+        v = status();
+        expect(FIELD(STATUS, BAD_WRITE) && !(v & KS10_STATUS_RUNNING_MASK),
+               "the master reset in a read: IO_REPLY_HI after it is lost");
+        wr_word(KS10_GUEST_OFFSET, 0, WORD_MASK);
+        m.wr(R(RUN_LIMIT), 100000);
+        m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+        v = wait_stop();
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_HALT && !FIELD(STATUS, BAD_WRITE),
+               "the master reset in a read: then a run to the halt loop");
+        m.write(KS10_ALU_REGS_OFFSET + 8 * uint32_t(cf.pc), {uint32_t(pc), uint32_t(pc >> 32)});
+        m.wr(R(CSL), 3);
+        v = run_at_code(0, (0714ull << 27) | (1ull << 23) | 0763100);
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_IO_WRITE && FIELD(STATUS, IO_WAIT),
+               "the master reset in a write: the stop");
+        const uint32_t upc = m.rd(R(S_UPC));
+        m.wr(R(CTRL), KS10_CTRL_MASTER_RESET_MASK);
+        v = status();
+        expect(FIELD(STATUS, BAD_WRITE) && FIELD(STATUS, IO_WAIT) &&
+                   FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_IO_WRITE && m.rd(R(S_UPC)) == upc,
+               "the master reset in a write: lost");
+        m.write(R(IO_REPLY_LO), {0u, 1u << 4});
+        v = wait_stop();
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_LIMIT, "the master reset in a write: then CAUSE LIMIT");
+    }
+
     // A vector cycle (step R2d): microwords through the port of CRAM, from
     // the word of the next microcycle on, as in tb_ks10 --directed
     // (`io_cases`): SPEC/MEM CLR and MEM WAIT, LOAD PI with DP 0 (PI
@@ -960,6 +1021,7 @@ struct Selftest {
         expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_LIMIT, "JRST .: CAUSE LIMIT");
         expect(FIELD(STATUS, SCOPE) == 0, "JRST .: no scope bit");
         io_stops(cf, pc);
+        reset_in_wait(cf, pc);
         time_base();
         vector_cycle();
         std::printf("tb_ks10_sys selftest fill %" PRIo64 " CYCLE_CLOCKS %d: %d checks pass, %" PRIu64

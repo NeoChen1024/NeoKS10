@@ -688,6 +688,11 @@ struct Run {
     // cycle, and the bit of the last answer.
     uint64_t reply_word = 0;
     bool reply_latch = false;
+    // The microcycles (from 0, in `fuzz`) whose read, WRU or vector cycle
+    // gets CTRL.MASTER_RESET on both sides in place of the answer of the
+    // PS; `hold_wait` is 1 in such a microcycle.
+    std::vector<uint64_t> resets_in_wait;
+    bool hold_wait = false;
     std::string io_error;  // the request of the core differs from the model
     uint64_t last_upc = 0;  // the address of the word of the last microcycle
     uint64_t fe_before = 0;  // FE before the last microcycle
@@ -921,7 +926,8 @@ struct Run {
         return answer(false, 0, (u.io >> 18) & 1, u);
     }
     // A read, WRU or vector cycle of the core against bits 0 to 8 of the
-    // record; the answer is the word and bit 8.
+    // record; the answer is the word and bit 8. With `hold_wait`, no
+    // answer: the core keeps waiting, and `step` gives the master reset.
     bool io_read(const ks10_ucycle& u) {
         const Req r = request();
         if (io_differ("a read, WRU or vector cycle (io bit 0)", u.io & 1, 1, u)) return false;
@@ -930,6 +936,7 @@ struct Run {
         if (io_differ("I/O BYTE", (u.io >> 3) & 1, r.byte, u)) return false;
         if (io_differ("the PI level", (u.io >> 4) & 7, r.level, u)) return false;
         if (io_differ("the address", u.io_address, r.address, u)) return false;
+        if (hold_wait) return true;
         return answer(true, u.io_word, (u.io >> 8) & 1, u);
     }
 
@@ -981,7 +988,7 @@ struct Run {
             io_differ("a read, WRU or vector cycle (io bit 0): the core has no request", 1, 0, u);
             return true;
         }
-        if (core->o_io_cmd) {
+        if (core->o_io_cmd && !hold_wait) {
             io_differ("the core waits after the answer", 0, 1, u);
             return true;
         }
@@ -1232,6 +1239,32 @@ struct Run {
         }
         if (!compare(u)) return End::Differ;
         compared++;
+        // CTRL.MASTER_RESET in place of the answer (decision 37 of
+        // docs/pl-core.md; spec/regmap.toml, CTRL.MASTER_RESET): it ends
+        // the wait of the core. The next microcycle compares the bus state.
+        if (hold_wait) {
+            hold_wait = false;
+            char text[200];
+            if (!core->o_io_cmd) {
+                std::snprintf(text, sizeof text,
+                              "microcycle %" PRIu64 ", upc %04" PRIo64
+                              ": no read, WRU or vector cycle waits for the master reset",
+                              u.cycles, last_upc);
+                reason = text;
+                return End::Differ;
+            }
+            if (!master_reset()) return End::Differ;
+            if (core->o_io_cmd) {
+                std::snprintf(text, sizeof text,
+                              "microcycle %" PRIu64 ", upc %04" PRIo64
+                              ": the master reset does not end the wait for the PS",
+                              u.cycles, last_upc);
+                reason = text;
+                kind = "difference in the I/O request";
+                return End::Differ;
+            }
+            cov.combinations["a master reset in a wait for the PS"]++;
+        }
         if (u.writes & 4) {
             page_writes++;
             if (before.latches & (1u << 17)) sweeps++;
@@ -1620,6 +1653,8 @@ struct Run {
                 if (!master_reset()) return End::Differ;
                 cov.combinations["a master reset"]++;
             }
+            hold_wait = false;
+            for (uint64_t t : resets_in_wait) hold_wait |= t == k;
             End e = step(u);
             if (e != End::Pass) return e;
             if (words) {
@@ -1819,6 +1854,9 @@ struct Directed {
     // The microcycles (from 0) before which both sides get
     // CTRL.MASTER_RESET.
     std::vector<uint64_t> resets_at = {};
+    // The microcycles (from 0) whose read, WRU or vector cycle gets
+    // CTRL.MASTER_RESET on both sides in place of the answer.
+    std::vector<uint64_t> resets_in_wait = {};
 };
 
 // The directed cases of step R2c (decisions 33 and 37 of docs/pl-core.md):
@@ -2286,6 +2324,26 @@ void io_cases(std::vector<Directed>& v) {
         v.push_back({"the master reset clears I/O LATCH, its copy and the pending read", w});
         v.back().resets_at = {7};
     }
+
+    // CTRL.MASTER_RESET while a read waits for the answer of the PS
+    // (decision 37; spec/regmap.toml, CTRL.MASTER_RESET): it ends the wait
+    // and clears the bus state. Words 3 to 6 do an answered read: I/O LATCH
+    // 1. Word 7 sets the address 3,,100 (no device), and word 010 starts a
+    // read that waits with the latch, its copy and the pending read 1. The
+    // master reset comes in place of the answer (microcycle 8); word 0
+    // then runs, and the second read of word 010 gets its answer (none).
+    {
+        Words w = prefix();
+        w.push_back({3, flags(read3, 4)});
+        w.push_back({4, addr(uba_sta, 5)});
+        w.push_back({5, start(6)});
+        w.push_back({6, wait(7)});
+        w.push_back({7, addr(0100, 010)});
+        w.push_back({010, start(011)});
+        w.push_back({011, stay(011)});
+        v.push_back({"the master reset ends the wait for the answer to a read", w});
+        v.back().resets_in_wait = {8};
+    }
 }
 
 std::vector<Directed> directed_cases() {
@@ -2599,6 +2657,7 @@ int directed_main(uint64_t limit, uint32_t max_wait, bool coverage) {
         }
         Rng waits(1);
         Run r(none, waits, max_wait, d.name, cov, &c);
+        r.resets_in_wait = d.resets_in_wait;
         auto in = [](const std::vector<uint64_t>& at, uint64_t k) {
             for (uint64_t t : at)
                 if (t == k) return true;
