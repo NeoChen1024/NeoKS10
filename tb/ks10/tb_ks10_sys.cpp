@@ -607,6 +607,101 @@ struct Selftest {
         expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_LIMIT, "the master reset in a write: then CAUSE LIMIT");
     }
 
+    // CTRL.HALT_NOW and CTRL.STOP while an I/O cycle waits (spec/regmap.toml,
+    // CTRL.STOP and CTRL.HALT_NOW): the request waits, and the answer
+    // continues the run with it. HALT_NOW stops the run at once after the
+    // answer to a read, and at the end of the microcycle of a write. STOP
+    // stops it at the end of the instruction. Neither changes the wait or
+    // sets BAD_WRITE. A master reset in the wait ends the wait and the
+    // requests; a run then goes to the halt loop. Each case is an IORDI or
+    // IOWRI 1,763100 in place of the JRST . that the last run ends in
+    // (code + 1 after `reset_in_wait`), with a JRST . after it.
+    void ctrl_in_wait(const CaseFile& cf) {
+        uint32_t v;
+        uint32_t a = uint32_t(cf.code) + 1;
+        const uint64_t word = 0765432107654ull;
+        const uint64_t iordi = (0710ull << 27) | (1ull << 23) | 0763100;
+        const uint64_t iowri = (0714ull << 27) | (1ull << 23) | 0763100;
+        // The instruction at a, a JRST . after it, and a run to its I/O stop.
+        auto start = [&](uint64_t inst, uint32_t cause, const char* what) {
+            wr_word(KS10_GUEST_OFFSET, a + 1, (0254ull << 27) | (a + 1));
+            wr_word(KS10_GUEST_OFFSET, a, inst);
+            a++;
+            m.wr(R(RUN_LIMIT), 20000);
+            m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+            v = wait_stop();
+            if (FIELD(STATUS, CAUSE) != cause) std::printf("%s: CAUSE %u\n", what, unsigned(FIELD(STATUS, CAUSE)));
+            expect(FIELD(STATUS, CAUSE) == cause && FIELD(STATUS, IO_WAIT) && !FIELD(STATUS, BAD_WRITE), what);
+        };
+        // The write of CTRL in the wait: no change of the wait.
+        auto in_wait = [&](uint32_t bits, uint32_t cause, const char* what) {
+            m.wr(R(CTRL), bits);
+            v = status();
+            expect(!(v & KS10_STATUS_RUNNING_MASK) && FIELD(STATUS, IO_WAIT) && !FIELD(STATUS, BAD_WRITE) &&
+                       FIELD(STATUS, CAUSE) == cause,
+                   what);
+        };
+        auto reply = [&](uint64_t w, bool latch) {
+            m.write(R(IO_REPLY_LO), {uint32_t(w), uint32_t(w >> 32 & 0xF) | (latch ? 1u << 4 : 0u)});
+            return wait_stop();
+        };
+        // HALT_NOW in a read wait: CAUSE OPERATOR after the answer, with no
+        // further microcycle. A run then completes the read.
+        start(iordi, KS10_STATUS_CAUSE_IO_READ, "HALT_NOW in a read wait: the stop");
+        uint64_t c0 = rd64(R(MICROCYCLES_LO)), i0 = rd64(R(INSTRUCTIONS_LO));
+        in_wait(KS10_CTRL_HALT_NOW_MASK, KS10_STATUS_CAUSE_IO_READ, "HALT_NOW in a read wait: the wait stays");
+        v = reply(word, true);
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_OPERATOR && !FIELD(STATUS, IO_WAIT) &&
+                   rd64(R(MICROCYCLES_LO)) == c0,
+               "HALT_NOW in a read wait: CAUSE OPERATOR at once after the answer");
+        m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+        v = wait_stop();
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_LIMIT && rd_word(KS10_RAM_FILE_OFFSET, 1) == word &&
+                   rd64(R(INSTRUCTIONS_LO)) > i0,
+               "HALT_NOW in a read wait: then the run completes the read");
+        // STOP in a read wait: CAUSE OPERATOR at the end of the IORDI.
+        start(iordi, KS10_STATUS_CAUSE_IO_READ, "STOP in a read wait: the stop");
+        i0 = rd64(R(INSTRUCTIONS_LO));
+        in_wait(KS10_CTRL_STOP_MASK, KS10_STATUS_CAUSE_IO_READ, "STOP in a read wait: the wait stays");
+        v = reply(word ^ 0777, true);
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_OPERATOR && rd64(R(INSTRUCTIONS_LO)) == i0 + 1 &&
+                   rd_word(KS10_RAM_FILE_OFFSET, 1) == (word ^ 0777),
+               "STOP in a read wait: CAUSE OPERATOR at the end of the instruction");
+        // HALT_NOW in a write wait: CAUSE OPERATOR at the end of the
+        // microcycle of the write.
+        start(iowri, KS10_STATUS_CAUSE_IO_WRITE, "HALT_NOW in a write wait: the stop");
+        c0 = rd64(R(MICROCYCLES_LO));
+        in_wait(KS10_CTRL_HALT_NOW_MASK, KS10_STATUS_CAUSE_IO_WRITE, "HALT_NOW in a write wait: the wait stays");
+        v = reply(0, true);
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_OPERATOR && !FIELD(STATUS, IO_WAIT) &&
+                   rd64(R(MICROCYCLES_LO)) == c0 + 1,
+               "HALT_NOW in a write wait: CAUSE OPERATOR at the end of the microcycle");
+        // STOP in a write wait: CAUSE OPERATOR at the end of the IOWRI.
+        m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+        v = wait_stop();
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_LIMIT, "HALT_NOW in a write wait: then CAUSE LIMIT");
+        start(iowri, KS10_STATUS_CAUSE_IO_WRITE, "STOP in a write wait: the stop");
+        i0 = rd64(R(INSTRUCTIONS_LO));
+        in_wait(KS10_CTRL_STOP_MASK, KS10_STATUS_CAUSE_IO_WRITE, "STOP in a write wait: the wait stays");
+        v = reply(0, true);
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_OPERATOR && rd64(R(INSTRUCTIONS_LO)) == i0 + 1,
+               "STOP in a write wait: CAUSE OPERATOR at the end of the instruction");
+        // HALT_NOW and STOP, then the master reset, in a read wait: the wait
+        // ends, and a run goes to the halt loop with CAUSE HALT.
+        start(iordi, KS10_STATUS_CAUSE_IO_READ, "the master reset after HALT_NOW: the stop");
+        in_wait(KS10_CTRL_HALT_NOW_MASK | KS10_CTRL_STOP_MASK, KS10_STATUS_CAUSE_IO_READ,
+                "the master reset after HALT_NOW: the wait stays");
+        m.wr(R(CTRL), KS10_CTRL_MASTER_RESET_MASK);
+        v = status();
+        expect(!FIELD(STATUS, IO_WAIT) && !FIELD(STATUS, BAD_WRITE), "the master reset after HALT_NOW: the wait ends");
+        wr_word(KS10_GUEST_OFFSET, 0, WORD_MASK);
+        m.wr(R(RUN_LIMIT), 100000);
+        m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+        v = wait_stop();
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_HALT,
+               "the master reset after HALT_NOW: then a run to the halt loop");
+    }
+
     // A vector cycle (step R2d): microwords through the port of CRAM, from
     // the word of the next microcycle on, as in tb_ks10 --directed
     // (`io_cases`): SPEC/MEM CLR and MEM WAIT, LOAD PI with DP 0 (PI
@@ -616,6 +711,25 @@ struct Selftest {
     // VECTOR; IO_REQUEST has VECTOR, the level 1 and the address 3,,0. An
     // answer without the latch continues the run to CAUSE LIMIT.
     void vector_cycle() {
+        vector_words();
+        m.wr(R(RUN_LIMIT), 100);
+        m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+        uint32_t v = wait_stop();
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_VECTOR && FIELD(STATUS, IO_WAIT),
+               "a vector cycle: CAUSE VECTOR");
+        v = m.rd(R(IO_REQUEST));
+        expect(FIELD(IO_REQUEST, VECTOR) && !FIELD(IO_REQUEST, WRU) && !FIELD(IO_REQUEST, WRITE) &&
+                   FIELD(IO_REQUEST, LEVEL) == 1 && FIELD(IO_REQUEST, ADDRESS) == 03000000,
+               "a vector cycle: the request");
+        m.write(R(IO_REPLY_LO), {0u, 0u});
+        v = wait_stop();
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_LIMIT, "a vector cycle: then CAUSE LIMIT");
+    }
+
+    // The microwords of the vector cycle, from the word of the next
+    // microcycle on. The sixth microcycle starts the cycle; the seventh
+    // word jumps to itself.
+    void vector_words() {
         using u128 = unsigned __int128;
         auto set = [](u128 w, int first, int last, uint64_t val) {
             int n = last - first + 1;
@@ -671,18 +785,65 @@ struct Selftest {
         for (auto& [k, w] : words)
             m.write(KS10_CRAM_OFFSET + 16 * k, {uint32_t(w), uint32_t(w >> 32), uint32_t(w >> 64),
                                                  uint32_t(w >> 96) & 0xFFFu});
-        m.wr(R(RUN_LIMIT), 100);
-        m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
-        v = wait_stop();
-        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_VECTOR && FIELD(STATUS, IO_WAIT),
-               "a vector cycle: CAUSE VECTOR");
-        v = m.rd(R(IO_REQUEST));
-        expect(FIELD(IO_REQUEST, VECTOR) && !FIELD(IO_REQUEST, WRU) && !FIELD(IO_REQUEST, WRITE) &&
-                   FIELD(IO_REQUEST, LEVEL) == 1 && FIELD(IO_REQUEST, ADDRESS) == 03000000,
-               "a vector cycle: the request");
-        m.write(R(IO_REPLY_LO), {0u, 0u});
-        v = wait_stop();
-        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_LIMIT, "a vector cycle: then CAUSE LIMIT");
+    }
+
+    // CTRL.HALT_NOW at each clock of a run with an I/O stop (spec/regmap.toml,
+    // CTRL.HALT_NOW): from power on, the microwords of `vector_words`, a run,
+    // and HALT_NOW k clocks after the write of RUN, for each k from 0 to 4
+    // clocks after the stop. The master has no random delays, so each k
+    // puts the write beat into one clock of the run: in a microcycle, in the
+    // clock after one, in the clock of the stop for the vector cycle, or in
+    // the wait. If the run stops first with CAUSE VECTOR, the answer must
+    // end it with CAUSE OPERATOR and no further microcycle; else it stops
+    // with CAUSE OPERATOR before the vector cycle.
+    void halt_now_at_io_stop(uint64_t seed) {
+        uint32_t clocks = 0;
+        {
+            Master t(seed, false);
+            Selftest s{t};
+            s.vector_words();
+            t.wr(R(IRQ_EN), 1);
+            t.wr(R(RUN_LIMIT), 100);
+            t.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+            for (; !t.d->irq; clocks++) {
+                if (clocks > 1000) FATAL("selftest: the run to the vector cycle does not stop");
+                t.clock();
+            }
+            uint32_t v = s.status();
+            s.expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_VECTOR, "HALT_NOW at each clock: the stop");
+            checks += s.checks;
+        }
+        uint32_t before = 0, held = 0;
+        for (uint32_t k = 0; k <= clocks + 4; k++) {
+            Master t(seed, false);
+            Selftest s{t};
+            s.vector_words();
+            t.wr(R(RUN_LIMIT), 100);
+            t.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+            for (uint32_t j = 0; j < k; j++) t.clock();
+            t.wr(R(CTRL), KS10_CTRL_HALT_NOW_MASK);
+            uint32_t v = s.wait_stop();
+            if (FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_OPERATOR && !FIELD(STATUS, IO_WAIT)) {
+                before++;
+            } else {
+                s.expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_VECTOR && FIELD(STATUS, IO_WAIT) &&
+                             !FIELD(STATUS, BAD_WRITE),
+                         "HALT_NOW at each clock: the stop for the vector cycle");
+                const uint64_t c0 = s.rd64(R(MICROCYCLES_LO));
+                t.write(R(IO_REPLY_LO), {0u, 0u});
+                v = s.wait_stop();
+                if (FIELD(STATUS, CAUSE) != KS10_STATUS_CAUSE_OPERATOR || FIELD(STATUS, IO_WAIT) ||
+                    s.rd64(R(MICROCYCLES_LO)) != c0)
+                    FATAL("selftest: HALT_NOW %u clocks after RUN (the stop after %u clocks): CAUSE %u "
+                          "after the answer, not OPERATOR at once",
+                          k, clocks, unsigned(FIELD(STATUS, CAUSE)));
+                held++;
+            }
+            checks += s.checks + 1;
+        }
+        std::printf("tb_ks10_sys selftest fill %" PRIo64 " CYCLE_CLOCKS %d: HALT_NOW at %u clocks of a "
+                    "run: %u stop the run before the vector cycle, %u after its answer\n",
+                    FILL, KS10_CYCLE_CLOCKS, before + held, before, held);
     }
 
     // The time base of the system (decision 36 of docs/pl-core.md): device
@@ -1022,6 +1183,7 @@ struct Selftest {
         expect(FIELD(STATUS, SCOPE) == 0, "JRST .: no scope bit");
         io_stops(cf, pc);
         reset_in_wait(cf, pc);
+        ctrl_in_wait(cf);
         time_base();
         vector_cycle();
         std::printf("tb_ks10_sys selftest fill %" PRIo64 " CYCLE_CLOCKS %d: %d checks pass, %" PRIu64
@@ -1100,5 +1262,6 @@ int main(int argc, char** argv) {
     t.run(read_cases(cases));
     t.fresh_ports(seed);
     t.run_clocks_rule(seed);
+    t.halt_now_at_io_stop(seed);
     return 0;
 }

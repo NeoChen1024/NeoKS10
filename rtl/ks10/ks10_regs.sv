@@ -42,6 +42,12 @@
 //     next microcycle then waits for `settled`, as the first one of a run.
 //     So the paths from the answer into the core have one clock and are
 //     not in the multicycle set of the core (fpga/ks10/build.tcl).
+//   - CTRL.STOP and CTRL.HALT_NOW from an accepted RUN or STEP to the end
+//     of the run wait in `stop_req` and `halt_now_req`: in a microcycle,
+//     in the clock of an I/O stop, and while an I/O cycle waits for its
+//     answer (`in_run`). In another clock of the run, HALT_NOW ends the
+//     run at once. After the answer, the stop conditions of the microcycle
+//     apply them. The master reset that ends a wait clears them.
 //
 // The core has no reset (decision 14 of docs/pl-core.md). The PL reset
 // `rst` clears the registers of the run control; it does not end a
@@ -183,11 +189,11 @@ module ks10_regs #(
     output logic [11:0]  trace_addr,
     input  logic [31:0]  trace_rdata,
     // Internal state for the formal proof (tb/ks10/ks10_regs_formal.sv):
-    // {resume_q, ce_q, halt_now_req, wv_q, irq_en.STOPPED, scope_st, fresh,
-    // bad_write, cause, step_mode, start_pending, running},
+    // {stop_req, resume_q, ce_q, halt_now_req, wv_q, irq_en.STOPPED, scope_st,
+    // fresh, bad_write, cause, step_mode, start_pending, running},
     // and {hold of MICROCYCLES_HI, rmux, wa, ra, rleft, rwait, AXI state,
     // CTRL.HALT_NOW of the write beat}. The system leaves them open.
-    output logic [16:0]  dbg,
+    output logic [17:0]  dbg,
     output logic [114:0] dbg_axi
 );
     localparam logic [31:0] CAPS = (32'(CLK_MHZ)      << CAPS_CLK_MHZ_LSB)
@@ -550,10 +556,13 @@ module ks10_regs #(
     assign io_write_stop = running && busy && io_wwait;
     assign step = running && !busy && !cmd_halt_now
                && (start_pending ? settled : ce_q && !step_mode && !stop_now);
+    // The run goes on after this clock: a STOP or HALT_NOW waits.
+    logic in_run;
+    assign in_run = io_waiting || (running && !stop_here);
 
     assign irq = irq_en[IRQ_EN_STOPPED_LSB] && !running;
     assign dbg_axi = {hold_cycles, rmux, wa, ra, rleft, rwait, st, cmd_halt_now};
-    assign dbg = {resume_q, ce_q, halt_now_req, wv_q, irq_en[IRQ_EN_STOPPED_LSB], scope_st, fresh,
+    assign dbg = {stop_req, resume_q, ce_q, halt_now_req, wv_q, irq_en[IRQ_EN_STOPPED_LSB], scope_st, fresh,
                   bad_write, cause, step_mode, start_pending, running};
 
     always_ff @(posedge clk) begin
@@ -615,14 +624,14 @@ module ks10_regs #(
                 resume_q <= io_cmd;
             end
             if (resume_q && !stop_here) start_pending <= 1'b1;
+            if (in_run && cmd_halt_now) halt_now_req <= 1'b1;
+            if (in_run && cmd_stop) stop_req <= 1'b1;
             // The master reset ends a wait for an answer (ks10_bus): the
-            // stop conditions that the I/O stop held go with it.
+            // stop requests of the run go with it.
             if (master_reset) begin
                 stop_req     <= 1'b0;
                 halt_now_req <= 1'b0;
             end
-            if (running && busy && cmd_halt_now) halt_now_req <= 1'b1;
-            if (running && cmd_stop) stop_req <= 1'b1;
             if (start) begin
                 running       <= 1'b1;
                 step_mode     <= cmd_step;

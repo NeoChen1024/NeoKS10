@@ -40,10 +40,15 @@
 //     ends at once if no microcycle is in progress, else HALT_NOW waits;
 //     (b) a waiting HALT_NOW ends the run in the clock after the end of the
 //     microcycle (ce_q), or after the answer to an I/O cycle (resume_q);
-//     (c) it waits only while a microcycle is in progress or an I/O cycle
-//     waits; (d) a HALT_NOW written while RUNNING is 0, also while an I/O
-//     cycle waits, sets no request (spec/regmap.toml, CTRL.HALT_NOW).
-//     The proof has no bound on the length of a microcycle.
+//     (c) a request of HALT_NOW or STOP waits only while the run goes on:
+//     RUNNING is 1 or an I/O cycle waits; (d) a HALT_NOW or STOP written
+//     while an I/O cycle waits, also in the clock of a read, WRU or vector
+//     stop, waits; it holds until the answer, and the answer continues the
+//     run with it, so (b) or (e) applies it; a request rises only in a
+//     run; the master reset clears both; (e) a waiting STOP ends the run
+//     after a microcycle with NICOND or HALT LOOP (spec/regmap.toml,
+//     CTRL.STOP and CTRL.HALT_NOW). The proof has no bound on the length
+//     of a microcycle.
 //   - P5: CAUSE and SCOPE do not change while RUNNING stays 0, except by an
 //     accepted start; SCOPE is 0 from the start of a run to its first step.
 //   - P6: BAD_WRITE rises only in the clock after a write beat.
@@ -121,7 +126,7 @@ module ks10_regs_formal (
     logic [6:0]  csl_wdata;
     logic [15:0] gmem_addr;
     logic [11:0] trace_addr;
-    logic [16:0] dbg;
+    logic [17:0] dbg;
     logic [114:0] dbg_axi;
     logic        io_reply, io_reply_latch;
     logic [35:0] io_reply_word;
@@ -157,10 +162,10 @@ module ks10_regs_formal (
     );
 
     logic running, first, step_mode, bad_write, fresh, irq_en0, wv_q;
-    logic halt_now_req, ce_q, resume_q;
+    logic halt_now_req, stop_req, ce_q, resume_q;
     logic [4:0] cause;
     logic [1:0] scope_st;
-    assign {resume_q, ce_q, halt_now_req, wv_q, irq_en0, scope_st, fresh, bad_write, cause, step_mode,
+    assign {stop_req, resume_q, ce_q, halt_now_req, wv_q, irq_en0, scope_st, fresh, bad_write, cause, step_mode,
             first, running} = dbg;
     logic io_waits;
     assign io_waits = io_cmd || io_wwait;
@@ -260,6 +265,11 @@ module ks10_regs_formal (
     logic hn_beat;
     assign hn_beat = wvalid && wready && 32'(w_addr) == ks10_regmap_pkg::CTRL_OFFSET && wstrb[0]
                      && wdata[ks10_regmap_pkg::CTRL_HALT_NOW_LSB];
+    // CTRL.STOP of the write beat of the last clock.
+    logic st_beat, cmd_stop = 1'b0;
+    assign st_beat = wvalid && wready && 32'(w_addr) == ks10_regmap_pkg::CTRL_OFFSET && wstrb[0]
+                     && wdata[ks10_regmap_pkg::CTRL_STOP_LSB];
+    always_ff @(posedge clk) cmd_stop <= st_beat && !rst;
     logic hn_seen = 1'b0, rst_seen = 1'b0;
     logic [1:0] steps = '0;
     // A run goes on through its I/O stops.
@@ -340,7 +350,7 @@ module ks10_regs_formal (
             // P4c: a HALT_NOW waits only for the end of a microcycle, or for
             // the answer to an I/O cycle.
             if (halt_now_req && running && !busy) assert(ce_q || resume_q);
-            if (halt_now_req) assert(running || io_waits);
+            if (halt_now_req || stop_req) assert(running || io_waits);
             // P5: a start clears SCOPE until the first end of a microcycle.
             if (running && first) assert(scope_st == 2'd0);
         end
@@ -368,8 +378,25 @@ module ks10_regs_formal (
             // P4b: HALT_NOW at the end of a microcycle, or after the answer
             // to an I/O cycle, stops the run.
             if ($past(halt_now_req && running && !busy && (ce_q || resume_q))) assert(!running);
-            // P4d: HALT_NOW acts only on a run.
-            if (halt_now_req && !$past(halt_now_req)) assert($past(running));
+            // P4d: a HALT_NOW or STOP in an I/O wait, also in the clock of
+            // a read, WRU or vector stop, waits until the answer; the
+            // answer continues the run with it. A request rises only in a
+            // run. The master reset clears both.
+            if ($past(cmd_halt_now && io_waits && !master_reset)) assert(halt_now_req);
+            if ($past(cmd_stop && io_waits && !master_reset)) assert(stop_req);
+            if ($past(cmd_stop && running && busy)) assert(stop_req);
+            if ($past(halt_now_req && io_waits && !io_reply && !master_reset)) assert(halt_now_req);
+            if ($past(stop_req && io_waits && !io_reply && !master_reset)) assert(stop_req);
+            if ($past(halt_now_req && io_reply)) assert(halt_now_req && running);
+            if ($past(stop_req && io_reply)) assert(stop_req && running);
+            if ($past(io_reply && io_cmd)) assert(resume_q && !busy);
+            if (halt_now_req && !$past(halt_now_req)) assert($past(running || io_waits));
+            if (stop_req && !$past(stop_req)) assert($past(running || io_waits));
+            if ($past(master_reset)) assert(!halt_now_req && !stop_req);
+            // P4e: a waiting STOP ends the run after a microcycle with
+            // NICOND or HALT LOOP.
+            if ($past(stop_req && running && !busy && (ce_q || resume_q) && (nicond || csl[7])))
+                assert(!running);
             // P5
             if (!$past(running) && !running)
                 assert(cause == $past(cause) && scope_st == $past(scope_st));
@@ -401,5 +428,15 @@ module ks10_regs_formal (
             cover(io_reply && io_cmd);
             cover(io_reply && io_wwait);
             cover(resume_q && running && step_mode);
+            // The HALT_NOW and STOP of P4d: in the clock of a read stop, in
+            // each wait, and at the answer.
+            cover(cmd_halt_now && running && ce_q && io_cmd);
+            cover(cmd_halt_now && !running && io_cmd);
+            cover(cmd_halt_now && !running && io_wwait);
+            cover(cmd_stop && !running && io_cmd);
+            cover(cmd_stop && !running && io_wwait);
+            cover(halt_now_req && io_reply && io_cmd);
+            cover(stop_req && io_reply && io_wwait);
+            cover(master_reset && stop_req);
         end
 endmodule

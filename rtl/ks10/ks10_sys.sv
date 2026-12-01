@@ -133,7 +133,7 @@ module ks10_sys
   logic [35:0] io_data, io_reply_word;
 
   /* verilator lint_off UNUSEDSIGNAL */
-  logic [16:0] regs_dbg;  // for the formal proof of ks10_regs only
+  logic [17:0] regs_dbg;  // for the formal proof of ks10_regs only
   logic io_hold;  // for the co-simulation of the core only
   logic [114:0] regs_dbg_axi;
   logic early_load;  // for the co-simulation of the core only
