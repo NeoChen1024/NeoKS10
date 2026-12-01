@@ -160,7 +160,8 @@ impl<R: Regs> PlCore<R> {
         Request {
             address: f::ADDRESS.get(r),
             byte: f::BYTE.get(r) != 0,
-            level: f::LEVEL.get(r) as u8,
+            // LEVEL is not defined for a write.
+            level: if write { 0 } else { f::LEVEL.get(r) as u8 },
             write,
             wru: f::WRU.get(r) != 0,
             vector: f::VECTOR.get(r) != 0,

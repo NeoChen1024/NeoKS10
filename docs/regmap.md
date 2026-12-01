@@ -287,7 +287,7 @@ The first processor core in the PL: the KS10 data path with the ITS microcode (d
 |---|---|---|---|
 | 21:0 | ADDRESS | ro | The bus address: VMA 18-35, and VMA 14-17 with VMA EXTENDED (ks10_ucycle.io_address or io_write_address). For a read, WRU or vector cycle, VMA after the edge; for a write, VMA before it. |
 | 22 | BYTE | ro | VMA I/O BYTE (ks10_ucycle.io bit 3 or 17). |
-| 25:23 | LEVEL | ro | The PI level of a WRU or vector cycle, PI CURRENT before the edge (ks10_ucycle.io bits 4-6); 0 for a read or a write. |
+| 25:23 | LEVEL | ro | The PI level of a WRU or vector cycle, PI CURRENT before the edge (ks10_ucycle.io bits 4-6); 0 for a read. Not defined for a write (WRITE 1). |
 | 26 | WRITE | ro | 1: a write (IO_DATA); 0: a read, WRU or vector cycle. |
 | 27 | WRU | ro | A WRU cycle (ks10_ucycle.io bit 1). |
 | 28 | VECTOR | ro | A vector cycle (ks10_ucycle.io bit 2). |

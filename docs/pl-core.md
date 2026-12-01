@@ -1337,7 +1337,8 @@ Results for the design **[estimate]**:
   answer, WRU and vector cycles, `CLR IO BUSY`, a write taken and not
   taken, the console register with I/O DATA CYCLE 0 and 1, the memory
   status register, the PI level before `SPEC/LOAD PI`, a write and a
-  read in one word, and the master reset. The program cases of
+  read in one word, the copy of the latch in a page fail word, and the
+  master reset. The program cases of
   `cases::programs` run the ITS I/O instructions on an adapter, the disk
   RH11, the memory status register, a register with no device (the page
   fail %PFNXI), the console register and a program interrupt with a WRU

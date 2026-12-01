@@ -2251,6 +2251,28 @@ void io_cases(std::vector<Directed>& v) {
         v.push_back({"one word completes an I/O write and starts an I/O read", w});
     }
 
+    // A page fail word loads the copy of I/O LATCH, but has no CLR IO LATCH
+    // (`Machine::page_fail` calls `bus_clock(false)`). Words 3 to 6 set the
+    // latch with an answered read. Words 7 to 011 start a physical read of
+    // word MEM_WORDS. Word 012 clears the latch (the copy keeps 1), and
+    // word 013 completes the read: NXM gives a page fail, and the copy
+    // takes 0. The core of fuzz seed 360 kept the copy there.
+    {
+        Words w = prefix();
+        w.push_back({3, flags(read3, 4)});
+        w.push_back({4, addr(uba_sta, 5)});
+        w.push_back({5, start(6)});
+        w.push_back({6, wait(7)});
+        w.push_back({7, flags(041000, 010)});
+        w.push_back({010, addr(MEM_WORDS, 011)});
+        w.push_back({011, start(012)});
+        w.push_back({012, clr(2, 013)});
+        w.push_back({013, wait(014)});
+        w.push_back({014, stay(014)});
+        w.push_back({03777, stay(03777)});
+        v.push_back({"a page fail word loads the copy of I/O LATCH", w});
+    }
+
     // The master reset clears the bus state (decision 37): I/O LATCH, its
     // copy and the pending read. Words 3 to 5 start an answered read; word 6
     // copies the latch. The reset comes before microcycle 7, and word 0

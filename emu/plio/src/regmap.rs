@@ -1122,7 +1122,7 @@ pub mod ks10 {
             width: 1,
         };
 
-        /// The PI level of a WRU or vector cycle, PI CURRENT before the edge (ks10_ucycle.io bits 4-6); 0 for a read or a write. Access: ro.
+        /// The PI level of a WRU or vector cycle, PI CURRENT before the edge (ks10_ucycle.io bits 4-6); 0 for a read. Not defined for a write (WRITE 1). Access: ro.
         pub const LEVEL: Field = Field {
             lsb: 23,
             width: 3,
