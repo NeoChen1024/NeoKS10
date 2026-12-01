@@ -985,7 +985,7 @@ pub mod ks10 {
             width: 1,
         };
 
-        /// Stop at the end of the microcycle in progress, or at once if none is in progress. CAUSE OPERATOR. It acts only on a run: while RUNNING is 0, also while an I/O cycle waits (STATUS.IO_WAIT), it has no effect, and the answer to the I/O cycle continues the run. A HALT_NOW of the run before an I/O stop applies after the answer. Access: wo.
+        /// Stop at the end of the microcycle in progress, or at once if none is in progress. CAUSE OPERATOR. It acts only on a run. A HALT_NOW written while a microcycle is in progress also stops the run after the answer to an I/O cycle of that microcycle. While RUNNING is 0, also while an I/O cycle waits (STATUS.IO_WAIT), it has no effect, and the answer to the I/O cycle continues the run. It also has no effect in the clock after a microcycle in which a read, WRU or vector cycle stops the run. Access: wo.
         pub const HALT_NOW: Field = Field {
             lsb: 6,
             width: 1,

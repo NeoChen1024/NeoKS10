@@ -1553,7 +1553,10 @@ lines):
   vector wait, and CAUSE keeps its value; in a write wait it is lost.
   The field descriptions carry the text, so `rtl/gen/regmap_pkg.sv`
   and the logic do not change. The proof of `ks10_regs` gets P4d:
-  HALT_NOW sets no request while RUNNING is 0.
+  HALT_NOW sets no request while RUNNING is 0. A HALT_NOW in the clock
+  after a microcycle whose read, WRU or vector cycle stops the run is
+  also lost: `sby prove` with a property that it is held fails
+  **[measured]** 2026-12-02. The description of CTRL.HALT_NOW says so.
 - 36ba50a: a directed case of `tb_ks10` and a step of the selftest of
   `tb_ks10_sys` give the master reset in place of an answer.
 - f5ac423: the tests of `ks10-pl` check the writes of `PlCore::reply`
@@ -1562,9 +1565,10 @@ lines):
   the adapter, not with the logged answer.
 - 02396c2: `make cosim` shows the summary of each run after a load of
   the control RAM.
-- 1dd89b5: `make its-build` failed at once since 612bfaf: the script
-  of `its/build/neoks10` and `build/ks10/include.tcl` of the ITS tree
-  used the same variable `cpu`, so `neoks10` started with `--cpu ks10`.
+- 1dd89b5: `make its-build` failed after 11 s: the script of
+  `its/build/neoks10` and `build/ks10/include.tcl` of the ITS tree use
+  the same variable `cpu`, so `neoks10` started with `--cpu ks10`. The
+  variable of the script came with 612bfaf.
 
 The tests find the old forms **[measured]** 2026-12-02 (changed copies
 outside the repository):
