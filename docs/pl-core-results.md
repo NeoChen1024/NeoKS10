@@ -1276,6 +1276,29 @@ above, line for line. `make cosim`: pass, 20 064 runs of the cases
 equal and 0 differ, 28 directed cases in each build, 12 800 random
 runs with 0 differ, and the sessions of `ks10-pl --sim` equal.
 
-Not done in this step: the sessions of `ks10-pl` on the board, the
-paging cases on a DEC microcode (DSKEC needs the CTY of step R2d), the
-builds with 2 clocks.
+**On the board** **[measured]** 2026-12-01: the PYNQ-Z2, the bitstreams
+of `make synth-ks10` with 3 clocks from a108be5 (`BUILD` a108be59, fill
+0 and fill a5a5a5a5a5), `ks10-pl` of `make cross` from e892911 (the
+program and the libraries that it uses did not change after a108be5),
+the procedure of [`pl-core.md`](pl-core.md), "Step R1c". The bitstream
+loaded again through JTAG before each session. Each session gave exit
+status 0, and its standard output was equal to the text of `make
+cosim-sys`:
+
+| Session | Fill 0 | Fill a5a5a5a5a5 |
+|---|---|---|
+| `info` | VERSION 4, `BUILD` a108be59, FRESH 1 | The same |
+| `cases` | 836 equal, 0 differ, 0 not run | 836 equal |
+| `cases --mem-wait 5` | 836 equal | 836 equal |
+| `cases --load-cram` | 836 equal | 836 equal |
+| `--quick --scope-case IORDI` | 110 equal, the scope case as expected | The same |
+
+- Each `cases` session includes the two programs (ITS paging, and NXM in
+  the halt status block), each after `CTRL.MASTER_RESET`.
+- In the fast pass, the 59 057 microcycles of the cases took 251 017
+  clocks: 4.25 clocks for each microcycle (5.00 with `--mem-wait 5`).
+- A full `cases` session takes about 17 s: 15.6 s for the step pass and
+  1.3 s for the fast pass.
+
+Not done in this step: the paging cases on a DEC microcode (DSKEC needs
+the CTY of step R2d), the builds with 2 clocks.
