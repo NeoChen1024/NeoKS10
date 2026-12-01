@@ -1,4 +1,4 @@
-//! The forms of the values of block `ks10` (spec/regmap.toml, version 3):
+//! The forms of the values of block `ks10` (spec/regmap.toml, version 4):
 //! words of 36 and 40 bits in two registers, microwords in four, and the
 //! fields of STATUS. The offsets and fields come from `plio::regmap::ks10`.
 
@@ -52,10 +52,8 @@ pub struct Status {
     pub halt_loop: bool,
     pub bad_write: bool,
     pub fresh: bool,
-    pub nxm: bool,
     pub cause: u32,
-    /// Bits 0 to 4: the scope bits of the core; bit 5: a word outside the
-    /// guest memory of the board.
+    /// The scope bits of the core: bit 0 an I/O cycle, bit 1 the doorbell.
     pub scope: u32,
 }
 
@@ -68,7 +66,6 @@ impl Status {
             halt_loop: s::HALT_LOOP.get(v) != 0,
             bad_write: s::BAD_WRITE.get(v) != 0,
             fresh: s::FRESH.get(v) != 0,
-            nxm: s::NXM.get(v) != 0,
             cause: s::CAUSE.get(v),
             scope: s::SCOPE.get(v),
         }
@@ -94,13 +91,14 @@ mod tests {
     use super::*;
 
     // The values are read by hand from spec/regmap.toml (block ks10,
-    // version 3) and from rtl/gen/ks10_cram.mem.
+    // version 4) and from rtl/gen/ks10_cram.mem.
     #[test]
     fn register_map() {
         assert_eq!(rm::ID_VALUE, 0x4B53_3130);
-        assert_eq!(rm::VERSION_VALUE, 3);
+        assert_eq!(rm::VERSION_VALUE, 4);
         assert_eq!(rm::CTRL.offset, 0x010);
         assert_eq!(rm::ctrl::STEP.mask(), 1 << 2);
+        assert_eq!(rm::ctrl::MASTER_RESET.mask(), 1 << 3);
         assert_eq!(rm::ctrl::TICK.mask(), 1 << 5);
         assert_eq!(rm::ctrl::HALT_NOW.mask(), 1 << 6);
         assert_eq!(rm::STATUS.offset, 0x040);
@@ -110,17 +108,19 @@ mod tests {
         assert_eq!(rm::S_LATCHES.offset, 0x34C);
         assert_eq!(rm::ALU_REGS.offset, 0x400);
         assert_eq!(rm::STACK.offset, 0x500);
+        assert_eq!(rm::PAGE_TABLE.offset, 0x800);
+        assert_eq!(rm::PAGE_TABLE.depth, 512);
         assert_eq!(rm::GUEST.offset, 0x80000);
-        assert_eq!(rm::GUEST.depth, 32768);
-        assert_eq!(rm::MEM_WORDS.reset, 16384);
+        assert_eq!(rm::GUEST.depth, 131072);
+        assert_eq!(rm::MEM_WORDS.reset, 65536);
     }
 
     #[test]
     fn status_fields() {
-        // RUNNING, FRESH, NXM, CAUSE HALT (11), SCOPE bits 2 and 5.
-        let s = Status::decode(1 | 1 << 5 | 1 << 6 | 11 << 8 | 0o44 << 16);
-        assert!(s.running && s.fresh && s.nxm && !s.halt_loop && !s.bad_write);
-        assert_eq!((s.cause, s.scope), (11, 0o44));
+        // RUNNING, FRESH, CAUSE HALT (11), SCOPE bits 0 and 1.
+        let s = Status::decode(1 | 1 << 5 | 11 << 8 | 3 << 16);
+        assert!(s.running && s.fresh && !s.halt_loop && !s.bad_write);
+        assert_eq!((s.cause, s.scope), (11, 3));
         assert!(Status::decode(rm::STATUS.reset).fresh);
     }
 

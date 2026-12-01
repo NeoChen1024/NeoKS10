@@ -372,14 +372,14 @@ package memprobe_regmap_pkg;
   localparam [31:0] HIST_WR_RESP_WIDTH = 32'd32;
 endpackage : memprobe_regmap_pkg
 
-// The first processor core in the PL: the KS10 data path with the ITS microcode (docs/pl-core.md). Version 3: the core of step R2a, with the guest memory in block RAM (docs/pl-core.md, "Step R1c"). The core does not count the ticks (decision 38). The later steps of R2 extend version 3. The registers of the later steps are in docs/pl-core.md, "Registers".
+// The first processor core in the PL: the KS10 data path with the ITS microcode (docs/pl-core.md). Version 4: the core of step R2c, with paging, the page table (PAGE_TABLE), nonexistent memory at MEM_WORDS, the master reset (CTRL.MASTER_RESET) and a guest memory of 64 Ki words in block RAM (docs/pl-core.md, "Step R1c"). The core does not count the ticks (decision 38). The registers of the later steps are in docs/pl-core.md, "Registers".
 package ks10_regmap_pkg;
   localparam [31:0] WINDOW_BYTES = 32'h00100000;
   localparam [31:0] ID_VALUE = 32'h4B533130;
-  localparam [31:0] VERSION_VALUE = 32'h00000003;
+  localparam [31:0] VERSION_VALUE = 32'h00000004;
   // Words of 36 bits: A guest word takes two registers or two memory words. The register _LO (or the word 2n) has DEC bits 4 to 35 in bits 31:0; the register _HI (or the word 2n + 1) has DEC bits 0 to 3 in bits 3:0. A value of 40 bits (ALU_REGS) has bits 39:32 in bits 7:0 of the second word. For a write, the first word goes to a staging register, and the write of the second word stores the value. The registers of the state have no latch: the PS reads them only while STATUS.RUNNING is 0.
   // Values of 64 bits: A 64-bit value (MICROCYCLES, INSTRUCTIONS, RUN_CLOCKS) takes two registers: _LO with bits 31:0, _HI with bits 63:32. A read of _LO latches _HI into a hold register of that value, and a read of _HI gives the hold register. These values can be read while the core runs.
-  // Writes while the core runs: A write of a register of the state, of a memory word, or of CTRL.RUN, STEP or TICK while STATUS.RUNNING is 1 or a microcycle is in progress is lost and sets STATUS.BAD_WRITE. An accepted RUN or STEP clears BAD_WRITE. CTRL.STOP and CTRL.HALT_NOW are always accepted. A read while the core runs gets an answer; the value of a register of the state or of a memory word is then not defined.
+  // Writes while the core runs: A write of a register of the state, of a memory word, or of CTRL.RUN, STEP, TICK or MASTER_RESET while STATUS.RUNNING is 1 or a microcycle is in progress is lost and sets STATUS.BAD_WRITE. An accepted RUN or STEP clears BAD_WRITE. CTRL.STOP and CTRL.HALT_NOW are always accepted. A read while the core runs gets an answer; the value of a register of the state or of a memory word is then not defined.
   // Other offsets: An offset that this block does not name reads 0, and a write to it does nothing. The block answers each request (docs/pl-interface.md of the board repository, rule 3).
   // Field forms: The fields of the state registers (S_*) have the forms of the fields of ks10_ucycle in spec/capi.toml. Each description names the field of ks10_ucycle.
 
@@ -390,7 +390,7 @@ package ks10_regmap_pkg;
 
   // VERSION (ro): Version of this register map.
   localparam [31:0] VERSION_OFFSET = 32'h00000004;
-  localparam [31:0] VERSION_RESET = 32'h00000003;
+  localparam [31:0] VERSION_RESET = 32'h00000004;
   localparam [31:0] VERSION_MASK = 32'hFFFFFFFF;
 
   // BUILD (ro): The first 8 hexadecimal digits of the git commit of the build.
@@ -430,7 +430,7 @@ package ks10_regmap_pkg;
   // CTRL (wo): Commands. Write 1 to one bit.
   localparam [31:0] CTRL_OFFSET = 32'h00000010;
   localparam [31:0] CTRL_RESET = 32'h00000000;
-  localparam [31:0] CTRL_MASK = 32'h00000067;
+  localparam [31:0] CTRL_MASK = 32'h0000006F;
   localparam [31:0] CTRL_RUN_LSB = 32'd0;
   localparam [31:0] CTRL_RUN_WIDTH = 32'd1;
   localparam [31:0] CTRL_RUN_MASK = 32'h00000001;
@@ -440,6 +440,9 @@ package ks10_regmap_pkg;
   localparam [31:0] CTRL_STEP_LSB = 32'd2;
   localparam [31:0] CTRL_STEP_WIDTH = 32'd1;
   localparam [31:0] CTRL_STEP_MASK = 32'h00000004;
+  localparam [31:0] CTRL_MASTER_RESET_LSB = 32'd3;
+  localparam [31:0] CTRL_MASTER_RESET_WIDTH = 32'd1;
+  localparam [31:0] CTRL_MASTER_RESET_MASK = 32'h00000008;
   localparam [31:0] CTRL_TICK_LSB = 32'd5;
   localparam [31:0] CTRL_TICK_WIDTH = 32'd1;
   localparam [31:0] CTRL_TICK_MASK = 32'h00000020;
@@ -494,7 +497,7 @@ package ks10_regmap_pkg;
   // STATUS (ro): The state of the core, and the cause of the last stop.
   localparam [31:0] STATUS_OFFSET = 32'h00000040;
   localparam [31:0] STATUS_RESET = 32'h00000024;
-  localparam [31:0] STATUS_MASK = 32'h003F1F7F;
+  localparam [31:0] STATUS_MASK = 32'h00031F3F;
   localparam [31:0] STATUS_RUNNING_LSB = 32'd0;
   localparam [31:0] STATUS_RUNNING_WIDTH = 32'd1;
   localparam [31:0] STATUS_RUNNING_MASK = 32'h00000001;
@@ -513,9 +516,6 @@ package ks10_regmap_pkg;
   localparam [31:0] STATUS_FRESH_LSB = 32'd5;
   localparam [31:0] STATUS_FRESH_WIDTH = 32'd1;
   localparam [31:0] STATUS_FRESH_MASK = 32'h00000020;
-  localparam [31:0] STATUS_NXM_LSB = 32'd6;
-  localparam [31:0] STATUS_NXM_WIDTH = 32'd1;
-  localparam [31:0] STATUS_NXM_MASK = 32'h00000040;
   localparam [31:0] STATUS_CAUSE_LSB = 32'd8;
   localparam [31:0] STATUS_CAUSE_WIDTH = 32'd5;
   localparam [31:0] STATUS_CAUSE_MASK = 32'h00001F00;
@@ -538,8 +538,8 @@ package ks10_regmap_pkg;
   localparam [4:0] STATUS_CAUSE_LIMIT = 5'd16;
   localparam [4:0] STATUS_CAUSE_SCOPE = 5'd17;
   localparam [31:0] STATUS_SCOPE_LSB = 32'd16;
-  localparam [31:0] STATUS_SCOPE_WIDTH = 32'd6;
-  localparam [31:0] STATUS_SCOPE_MASK = 32'h003F0000;
+  localparam [31:0] STATUS_SCOPE_WIDTH = 32'd2;
+  localparam [31:0] STATUS_SCOPE_MASK = 32'h00030000;
 
   // INSTRUCTIONS_LO (ro): The completed instructions (ks10_ucycle.instructions), bits 31:0.
   localparam [31:0] INSTRUCTIONS_LO_OFFSET = 32'h0000004C;
@@ -597,9 +597,9 @@ package ks10_regmap_pkg;
   localparam [31:0] RUN_CLOCKS_HI_RESET = 32'h00000000;
   localparam [31:0] RUN_CLOCKS_HI_MASK = 32'hFFFFFFFF;
 
-  // MEM_WORDS (ro): The words of the guest memory (GUEST). The core gets an answer without data for a larger address.
+  // MEM_WORDS (ro): The words of the guest memory (GUEST). A memory cycle of the core to a word at MEM_WORDS or above is a nonexistent memory: NXM ERR and a page fail, as ks10_uop_set_memory_words of the model gives it.
   localparam [31:0] MEM_WORDS_OFFSET = 32'h00000100;
-  localparam [31:0] MEM_WORDS_RESET = 32'h00004000;
+  localparam [31:0] MEM_WORDS_RESET = 32'h00010000;
   localparam [31:0] MEM_WORDS_MASK = 32'hFFFFFFFF;
 
   // S_UPC (ro): The microcode address and the stack counter.
@@ -752,6 +752,11 @@ package ks10_regmap_pkg;
   localparam [31:0] ALU_REGS_DEPTH = 32'd64;
   localparam [31:0] ALU_REGS_WIDTH = 32'd32;
 
+  // PAGE_TABLE (rw): The page table (docs/pl-core.md, decision 33): word n is entry n mod 256 of the left half for n below 256, else of the right half; VMA 18 selects the half, VMA 19-26 the entry. Bit 13 VALID, bit 12 WRITEABLE, bit 11 USER, bits 10:0 the physical page 16-26 (the form of uop_page_table of spec/state.toml); the other bits read 0. Each entry is 0 (not valid) after the configuration. A write stores bits 13:0.
+  localparam [31:0] PAGE_TABLE_OFFSET = 32'h00000800;
+  localparam [31:0] PAGE_TABLE_DEPTH = 32'd512;
+  localparam [31:0] PAGE_TABLE_WIDTH = 32'd32;
+
   // STACK (ro): The subroutine stack (ks10_ucycle.stack): place k in bits 11:0 of word k.
   localparam [31:0] STACK_OFFSET = 32'h00000500;
   localparam [31:0] STACK_DEPTH = 32'd16;
@@ -779,6 +784,6 @@ package ks10_regmap_pkg;
 
   // GUEST (rw): The guest memory: word n in the words 2n and 2n + 1 (note "Words of 36 bits"), for n below MEM_WORDS. Its value after the configuration is FILL bits 37:2 in each word.
   localparam [31:0] GUEST_OFFSET = 32'h00080000;
-  localparam [31:0] GUEST_DEPTH = 32'd32768;
+  localparam [31:0] GUEST_DEPTH = 32'd131072;
   localparam [31:0] GUEST_WIDTH = 32'd32;
 endpackage : ks10_regmap_pkg

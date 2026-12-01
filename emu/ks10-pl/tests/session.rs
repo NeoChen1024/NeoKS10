@@ -98,7 +98,9 @@ fn a_core_that_does_not_stop() {
 }
 
 // The whole session on the model of the block, for both fills: each case
-// stays in the scope of R1 in the sequence, and nothing differs.
+// stays in the scope of step R2c in the sequence, and nothing differs. Each
+// pass runs the cases, the programs of `cases::programs` (each after a
+// master reset) and a last master reset.
 #[test]
 fn dry_run() {
     for fill in FILLS {
@@ -113,8 +115,12 @@ fn dry_run() {
                 "fill {:o} quick {quick}:\n{out}",
                 fill.get()
             );
-            assert_eq!(o.equal, 2 * session::selected(&opts).len());
+            let programs = session::selected_programs(&opts).len();
+            assert_eq!(programs, ks10_core_uop::cases::programs().len());
+            assert_eq!(o.equal, 2 * (session::selected(&opts).len() + programs + 1));
             assert!(out.contains("power-up: 642 microcycles, equal"), "{out}");
+            assert!(out.contains("equal [master reset]"), "{out}");
+            assert!(out.contains("equal [program: ITS paging"), "{out}");
         }
     }
 }
@@ -125,9 +131,7 @@ fn scope_cases() {
     use ks10_pl::session::ScopeCase;
     for (sc, pass) in [
         (ScopeCase::Iordi, Pass::Fast),
-        (ScopeCase::Wrhsb, Pass::Fast),
         (ScopeCase::Iordi, Pass::Step),
-        (ScopeCase::Wrhsb, Pass::Step),
     ] {
         let opts = Options {
             passes: vec![pass],
@@ -218,6 +222,15 @@ fn faults() -> Vec<(Fault, String)> {
         },
         "guest memory 3000:".into(),
     ));
+    v.push((
+        Fault {
+            target: Target::PageTable(0o401),
+            at: AT,
+            bit: 13,
+            persistent: true,
+        },
+        "page table 401:".into(),
+    ));
     v
 }
 
@@ -249,7 +262,10 @@ fn step_mode_finds_each_fault() {
         let p = o.first_problem.clone().unwrap_or_default();
         assert_eq!(o.differ, 1, "{name}: not found:\n{out}");
         assert!(p.contains(&own(&name)), "{name}: {p}");
-        if !matches!(fault.target, Target::RamFile(_) | Target::Guest(_)) {
+        if !matches!(
+            fault.target,
+            Target::RamFile(_) | Target::Guest(_) | Target::PageTable(_)
+        ) {
             assert!(p.contains(&format!("microcycle {AT}")), "{name}: {p}");
         }
     }
@@ -280,7 +296,9 @@ fn fast_mode_finds_each_fault() {
                     "{name}: {p}"
                 )
             }
-            Target::RamFile(_) | Target::Guest(_) => assert!(p.contains(&name), "{name}: {p}"),
+            Target::RamFile(_) | Target::Guest(_) | Target::PageTable(_) => {
+                assert!(p.contains(&name), "{name}: {p}")
+            }
             Target::Scope => unreachable!("faults() has no scope fault"),
         }
     }
@@ -304,11 +322,12 @@ fn scope_stop(sc: session::ScopeCase, pass: Pass) -> u64 {
 
 // A core that gives the expected scope bit of a scope case one microcycle
 // before the event of the model does not pass: the model must have the I/O
-// cycle (bit 1) or the rise of NXM ERR (bit 2) in the same microcycle.
+// cycle (bit 0) in the same microcycle.
 #[test]
 fn an_early_scope_bit_does_not_pass() {
     use ks10_pl::session::ScopeCase;
-    for (sc, bit) in [(ScopeCase::Iordi, 1), (ScopeCase::Wrhsb, 2)] {
+    {
+        let (sc, bit) = (ScopeCase::Iordi, 0);
         for pass in [Pass::Step, Pass::Fast] {
             let at = scope_stop(sc, pass) - 1;
             let fault = Fault {
@@ -341,7 +360,8 @@ fn an_early_scope_bit_does_not_pass() {
 #[test]
 fn fast_scope_checks_the_microcycle_before_the_stop() {
     use ks10_pl::session::ScopeCase;
-    for sc in [ScopeCase::Iordi, ScopeCase::Wrhsb] {
+    {
+        let sc = ScopeCase::Iordi;
         let at = scope_stop(sc, Pass::Fast) - 1;
         let fault = Fault {
             target: Target::Field("dp"),
@@ -393,4 +413,30 @@ fn build_is_not_in_the_compared_text() {
     };
     let e = session(FakeKs10::new(FILLS[0]), &opts).unwrap_err();
     assert!(e.contains("BUILD 00000000, not 5eed0001"), "{e}");
+}
+
+// The programs at full speed and in step mode find a fault of the page
+// table at their own check, after the master reset and the program.
+#[test]
+fn a_program_finds_a_fault_of_the_page_table() {
+    for pass in [Pass::Step, Pass::Fast] {
+        let fault = Fault {
+            target: Target::PageTable(0o1),
+            at: 700,
+            bit: 0,
+            persistent: true,
+        };
+        let opts = Options {
+            passes: vec![pass],
+            only: Some("ITS paging".into()),
+            ..Options::default()
+        };
+        let (o, out) = session(FakeKs10::with_fault(FILLS[0], fault), &opts).unwrap();
+        let p = o.first_problem.clone().unwrap_or_default();
+        assert_eq!(o.differ, 1, "{pass:?}: not found:\n{out}");
+        assert!(
+            p.contains("[program: ITS paging") && p.contains("page table 1:"),
+            "{p}"
+        );
+    }
 }

@@ -271,15 +271,15 @@
 #define MEMPROBE_HIST_WR_RESP_DEPTH 1024u
 #define MEMPROBE_HIST_WR_RESP_WIDTH 32u
 
-/* The first processor core in the PL: the KS10 data path with the ITS microcode (docs/pl-core.md). Version 3: the core of step R2a, with the guest memory in block RAM (docs/pl-core.md, "Step R1c"). The core does not count the ticks (decision 38). The later steps of R2 extend version 3. The registers of the later steps are in docs/pl-core.md, "Registers". */
+/* The first processor core in the PL: the KS10 data path with the ITS microcode (docs/pl-core.md). Version 4: the core of step R2c, with paging, the page table (PAGE_TABLE), nonexistent memory at MEM_WORDS, the master reset (CTRL.MASTER_RESET) and a guest memory of 64 Ki words in block RAM (docs/pl-core.md, "Step R1c"). The core does not count the ticks (decision 38). The registers of the later steps are in docs/pl-core.md, "Registers". */
 #define KS10_WINDOW_BYTES 0x00100000u
 #define KS10_ID_VALUE 0x4B533130u
-#define KS10_VERSION_VALUE 3u
+#define KS10_VERSION_VALUE 4u
 #define KS10_ID_OFFSET 0x000u
 #define KS10_ID_RESET 0x4B533130u
 #define KS10_ID_MASK 0xFFFFFFFFu
 #define KS10_VERSION_OFFSET 0x004u
-#define KS10_VERSION_RESET 0x00000003u
+#define KS10_VERSION_RESET 0x00000004u
 #define KS10_VERSION_MASK 0xFFFFFFFFu
 #define KS10_BUILD_OFFSET 0x008u
 #define KS10_BUILD_RESET 0x00000000u
@@ -313,7 +313,7 @@
 #define KS10_CAPS_MEM_BRAM_MASK 0x20000000u
 #define KS10_CTRL_OFFSET 0x010u
 #define KS10_CTRL_RESET 0x00000000u
-#define KS10_CTRL_MASK 0x00000067u
+#define KS10_CTRL_MASK 0x0000006Fu
 #define KS10_CTRL_RUN_LSB 0u
 #define KS10_CTRL_RUN_WIDTH 1u
 #define KS10_CTRL_RUN_MASK 0x00000001u
@@ -323,6 +323,9 @@
 #define KS10_CTRL_STEP_LSB 2u
 #define KS10_CTRL_STEP_WIDTH 1u
 #define KS10_CTRL_STEP_MASK 0x00000004u
+#define KS10_CTRL_MASTER_RESET_LSB 3u
+#define KS10_CTRL_MASTER_RESET_WIDTH 1u
+#define KS10_CTRL_MASTER_RESET_MASK 0x00000008u
 #define KS10_CTRL_TICK_LSB 5u
 #define KS10_CTRL_TICK_WIDTH 1u
 #define KS10_CTRL_TICK_MASK 0x00000020u
@@ -361,7 +364,7 @@
 #define KS10_SIGNATURE_MASK 0xFFFFFFFFu
 #define KS10_STATUS_OFFSET 0x040u
 #define KS10_STATUS_RESET 0x00000024u
-#define KS10_STATUS_MASK 0x003F1F7Fu
+#define KS10_STATUS_MASK 0x00031F3Fu
 #define KS10_STATUS_RUNNING_LSB 0u
 #define KS10_STATUS_RUNNING_WIDTH 1u
 #define KS10_STATUS_RUNNING_MASK 0x00000001u
@@ -380,9 +383,6 @@
 #define KS10_STATUS_FRESH_LSB 5u
 #define KS10_STATUS_FRESH_WIDTH 1u
 #define KS10_STATUS_FRESH_MASK 0x00000020u
-#define KS10_STATUS_NXM_LSB 6u
-#define KS10_STATUS_NXM_WIDTH 1u
-#define KS10_STATUS_NXM_MASK 0x00000040u
 #define KS10_STATUS_CAUSE_LSB 8u
 #define KS10_STATUS_CAUSE_WIDTH 5u
 #define KS10_STATUS_CAUSE_MASK 0x00001F00u
@@ -405,8 +405,8 @@
 #define KS10_STATUS_CAUSE_LIMIT 16u
 #define KS10_STATUS_CAUSE_SCOPE 17u
 #define KS10_STATUS_SCOPE_LSB 16u
-#define KS10_STATUS_SCOPE_WIDTH 6u
-#define KS10_STATUS_SCOPE_MASK 0x003F0000u
+#define KS10_STATUS_SCOPE_WIDTH 2u
+#define KS10_STATUS_SCOPE_MASK 0x00030000u
 #define KS10_INSTRUCTIONS_LO_OFFSET 0x04Cu
 #define KS10_INSTRUCTIONS_LO_RESET 0x00000000u
 #define KS10_INSTRUCTIONS_LO_MASK 0xFFFFFFFFu
@@ -450,7 +450,7 @@
 #define KS10_RUN_CLOCKS_HI_RESET 0x00000000u
 #define KS10_RUN_CLOCKS_HI_MASK 0xFFFFFFFFu
 #define KS10_MEM_WORDS_OFFSET 0x100u
-#define KS10_MEM_WORDS_RESET 0x00004000u
+#define KS10_MEM_WORDS_RESET 0x00010000u
 #define KS10_MEM_WORDS_MASK 0xFFFFFFFFu
 #define KS10_S_UPC_OFFSET 0x300u
 #define KS10_S_UPC_RESET 0x00000000u
@@ -560,6 +560,9 @@
 #define KS10_ALU_REGS_OFFSET 0x0400u
 #define KS10_ALU_REGS_DEPTH 64u
 #define KS10_ALU_REGS_WIDTH 32u
+#define KS10_PAGE_TABLE_OFFSET 0x0800u
+#define KS10_PAGE_TABLE_DEPTH 512u
+#define KS10_PAGE_TABLE_WIDTH 32u
 #define KS10_STACK_OFFSET 0x0500u
 #define KS10_STACK_DEPTH 16u
 #define KS10_STACK_WIDTH 32u
@@ -576,7 +579,7 @@
 #define KS10_TRACE_DEPTH 4096u
 #define KS10_TRACE_WIDTH 32u
 #define KS10_GUEST_OFFSET 0x80000u
-#define KS10_GUEST_DEPTH 32768u
+#define KS10_GUEST_DEPTH 131072u
 #define KS10_GUEST_WIDTH 32u
 
 #endif

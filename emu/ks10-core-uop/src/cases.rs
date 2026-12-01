@@ -970,29 +970,107 @@ pub fn cosim_only_cases() -> Vec<Case> {
     }]
 }
 
-/// Cases that leave the scope of step R1 of docs/pl-core.md, for the check
-/// of the co-simulation that such a run fails: an I/O read
-/// **[microcode]** (inout.50, IORDI), and a halt status block at a
-/// nonexistent address. The halt after WRHSB writes the block there
-/// **[microcode]** (inout.50, WRHSB, WRTHSB, DUMP); 2000000 is the first
-/// address above the 512 Ki words of `ks10_machine::MEMORY_WORDS`.
+/// Cases that leave the scope of step R2c of docs/pl-core.md, for the
+/// check of the co-simulation that such a run fails: an I/O read
+/// **[microcode]** (inout.50, IORDI).
 pub fn scope_cases() -> Vec<Case> {
-    vec![
-        Case {
-            name: "IORDI".into(),
-            inst: i(0o710, 1, 0o763100),
-            ac: acs(&[]),
-            mem: [0, 0],
-            flags: 0,
-        },
-        Case {
-            name: "WRHSB to nonexistent memory".into(),
-            inst: i(0o702, 0o16, E as u64),
-            ac: acs(&[]),
-            mem: [0o2000000, 0],
-            flags: 0,
-        },
-    ]
+    vec![Case {
+        name: "IORDI".into(),
+        inst: i(0o710, 1, 0o763100),
+        ac: acs(&[]),
+        mem: [0, 0],
+        flags: 0,
+    }]
+}
+
+/// A program case: words of main memory, a start address and program
+/// flags. The console starts it with CONTINUE and RUN, and it runs until
+/// the halt loop, from the halt instruction at `halt` (halt code 1,
+/// **[microcode]** ks10, `HALT=1`). `check` lists the words that the
+/// co-simulation and `ks10-pl` compare after the halt, with the halt code
+/// and PC at 0 and 1. The programs are for the co-simulation and for
+/// `ks10-pl` (docs/pl-core.md, step R2c): paging and nonexistent memory.
+#[derive(Clone)]
+pub struct Program {
+    pub name: String,
+    pub words: Vec<(usize, u64)>,
+    pub start: usize,
+    pub flags: u32,
+    pub halt: usize,
+    pub check: Vec<usize>,
+}
+
+/// The program cases of step R2c, for the ITS microcode.
+///
+/// - "ITS paging": the ITS page refill of a user program. LDBR4 and LDBR1
+///   load the pointers to the page maps of the exec low and the user low
+///   half, each with a sweep of the page table (VMA SWEEP: both halves);
+///   WREBR 20000 sets PAGE EN with EBR 0 **[microcode]** (inout, `LDBR1`,
+///   `LDBR4`, `WREBR`, `SWEEP`). The exec map at 3100 maps the ITS pages 0
+///   to 3 (words 0 to 7777) to themselves, read and write. The user map at
+///   3000 maps ITS page 0 (words 0 to 1777) to page 3 read only, and page 1
+///   to page 2 read and write **[microcode]** (itspag, "ITS page table
+///   entry", `PFMAP`, `GOTDBR`, `PTWTST`). JRSTF enters user mode at 100,
+///   which reads word 2000 (4000 physical), adds 1, writes it to 2001, and
+///   writes 1777: a page that is read only. That page fail traps through
+///   the words 440 to 442 of the EBR (itspag, `PFTRAP1`): the page fail
+///   word goes to 440, the PC to 441, and the new PC 1010 is a HALT.
+/// - "NXM in the halt status block": WRHSB sets the halt status block at
+///   2000000, the first word above the 512 Ki words of
+///   `ks10_machine::MEMORY_WORDS`: a nonexistent word for each size of
+///   main memory (inout.50, WRHSB, WRTHSB). The
+///   HALT then writes the block there: NXM ERR and a page fail (inout,
+///   `HALTED`, `DUMP`; itspag, `PFD`, code 5, `HARD`), which traps through
+///   440 to 442 to a second WRHSB of 500 and a HALT.
+pub fn programs() -> Vec<Program> {
+    let user = u64::from(flag::USER) << 18;
+    let half = |l: u64, r: u64| l << 18 | r;
+    let paging = Program {
+        name: "ITS paging: a user program with page refills and a page fail trap".into(),
+        words: vec![
+            (0o1000, i(0o702, 0o13, 0o3100)),        // LDBR4 3100
+            (0o1001, i(0o702, 0o10, 0o3000)),        // LDBR1 3000
+            (0o1002, i(0o701, 4, 0o20000)),          // WREBR 20000: PAGE EN
+            (0o1003, i(0o254, 2, 0o1004) | 1 << 22), // JRSTF @1004
+            (0o1004, user | 0o100),                  // USER,,100
+            (0o1010, i(0o254, 4, 0o1010)),           // HALT 1010
+            (0o440, 0),
+            (0o441, 0),
+            (0o442, 0o1010), // the new PC of a page fail
+            (0o3000, half(0o200003, 0o600002)),
+            (0o3100, half(0o600000, 0o600001)),
+            (0o3101, half(0o600002, 0o600003)),
+            (0o4000, 0o123),
+            (0o4001, 0),
+            (0o6100, i(0o200, 1, 0o2000)), // MOVE 1,2000
+            (0o6101, i(0o271, 1, 1)),      // ADDI 1,1
+            (0o6102, i(0o202, 1, 0o2001)), // MOVEM 1,2001
+            (0o6103, i(0o202, 1, 0o1777)), // MOVEM 1,1777: read only
+        ],
+        start: 0o1000,
+        flags: 0,
+        halt: 0o1010,
+        check: vec![0o440, 0o441, 0o3000, 0o3100, 0o3101, 0o4000, 0o4001, 0o7777],
+    };
+    let nxm = Program {
+        name: "NXM in the halt status block".into(),
+        words: vec![
+            (0o1000, i(0o702, 0o16, 0o1002)), // WRHSB 1002
+            (0o1001, i(0o254, 4, 0o1001)),    // HALT 1001
+            (0o1002, 0o2000000),
+            (0o1003, i(0o702, 0o16, 0o1005)), // WRHSB 1005
+            (0o1004, i(0o254, 4, 0o1004)),    // HALT 1004
+            (0o1005, 0o500),
+            (0o440, 0),
+            (0o441, 0),
+            (0o442, 0o1003), // the new PC of a page fail
+        ],
+        start: 0o1000,
+        flags: 0,
+        halt: 0o1004,
+        check: (0o440..0o443).chain(0o500..0o520).collect(),
+    };
+    vec![paging, nxm]
 }
 
 pub fn all_cases() -> Vec<Case> {

@@ -20,10 +20,13 @@
 // have the same clocks as the others. A write goes out in the last clock,
 // with DP of the word; `ce` waits for its response.
 //
-// The decisions of the word (read, write, long form) depend only on the
-// state, which does not change in a microcycle (MB loads only at the read,
-// and they do not depend on MB). Registers take them in the clock of
-// `step`, so `ce`, the memory request and `early_load` come from registers:
+// The decisions of the word (read, write, long form, the page fail and a
+// nonexistent word) depend only on the state, which does not change in a
+// microcycle (MB loads only at the read, and they do not depend on MB; the
+// page table loads only at the end). Registers take them in the clock of
+// `step` (decision 27 of docs/pl-core.md; decision 33 for the page fail),
+// so `ce`, the memory request, `early_load` and the page fail come from
+// registers:
 // the paths from the state of the core into the register block, the guest
 // memory and the signature (through `ce` and the request) are short, and
 // each has one clock without a timing exception (docs/pl-core.md, step
@@ -46,6 +49,9 @@ module ks10_seq #(
     input  logic        mem_ack,    // the memory answers the request
     input  logic        nicond,     // SPEC/NICOND, not a page fail
     input  logic        long_word,  // the word has the long form
+    input  logic        pf_d,       // the word page-fails
+    input  logic        nxm_d,      // the word asks for a nonexistent word
+    input  logic        master_reset,
     output logic        ce,
     output logic        early_load,
     output logic        busy = 1'b0,  // a microcycle is in progress
@@ -54,6 +60,9 @@ module ks10_seq #(
     output logic        mem_req,
     output logic        mem_we,
     output logic        mb_load,
+    // The page fail and the nonexistent word of the word in progress.
+    output logic        page_fail = 1'b0,
+    output logic        nxm = 1'b0,
     output logic [63:0] cycles = '0,
     output logic [63:0] instructions = '0
 );
@@ -64,7 +73,7 @@ module ks10_seq #(
   assign settled = idle == IW'(CYCLE_CLOCKS - 1);
 
   always_ff @(posedge clk) begin
-    if (ce) idle <= '0;
+    if (ce || master_reset) idle <= '0;
     else if (!busy && !settled) idle <= idle + IW'(1);
   end
   logic read_done = 1'b0, rq = 1'b0, wq = 1'b0, lq = 1'b0;
@@ -88,6 +97,8 @@ module ks10_seq #(
         rq <= mem_read;
         wq <= mem_write;
         lq <= long_word;
+        page_fail <= pf_d;
+        nxm <= nxm_d;
       end
     end else if (reading) begin
       if (mem_ack) read_done <= 1'b1;

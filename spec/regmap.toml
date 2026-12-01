@@ -681,13 +681,14 @@ description = "Histogram of WR_RESP."
 name = "ks10"
 description = """
 The first processor core in the PL: the KS10 data path with the ITS \
-microcode (docs/pl-core.md). Version 3: the core of step R2a, with \
-the guest memory in block RAM (docs/pl-core.md, "Step R1c"). The core \
-does not count the ticks (decision 38). The later steps of R2 extend \
-version 3. The registers of the later steps are in docs/pl-core.md, \
-"Registers"."""
+microcode (docs/pl-core.md). Version 4: the core of step R2c, with \
+paging, the page table (PAGE_TABLE), nonexistent memory at MEM_WORDS, \
+the master reset (CTRL.MASTER_RESET) and a guest memory of 64 Ki words \
+in block RAM (docs/pl-core.md, "Step R1c"). The core does not count the \
+ticks (decision 38). The registers of the later steps are in \
+docs/pl-core.md, "Registers"."""
 id = 0x4B53_3130       # "KS10"
-version = 3
+version = 4
 window_bytes = 0x10_0000
 
 [[block.note]]
@@ -713,7 +714,7 @@ the hold register. These values can be read while the core runs."""
 title = "Writes while the core runs"
 text = """
 A write of a register of the state, of a memory word, or of CTRL.RUN, \
-STEP or TICK while STATUS.RUNNING is 1 or a microcycle is in progress is \
+STEP, TICK or MASTER_RESET while STATUS.RUNNING is 1 or a microcycle is in progress is \
 lost and sets STATUS.BAD_WRITE. An accepted RUN or STEP clears \
 BAD_WRITE. CTRL.STOP and CTRL.HALT_NOW are always accepted. A read \
 while the core runs gets an answer; the value of a register of the state \
@@ -746,7 +747,7 @@ description = "Constant. Identifies the design. Read it before any other registe
 name = "VERSION"
 offset = 0x004
 access = "ro"
-reset = 3
+reset = 4
 description = "Version of this register map."
 
 [[block.register]]
@@ -837,6 +838,12 @@ name = "STEP"
 lsb = 2
 width = 1
 description = "Run one microcycle, then stop with CAUSE STEP (or the cause of a stop condition of that microcycle)."
+
+[[block.register.field]]
+name = "MASTER_RESET"
+lsb = 3
+width = 1
+description = "The master reset of docs/pl-core.md, decision 37, as ks10_uop_ctrl_master_reset of the model: the microcode address 0; RUN, CONTINUE, EXECUTE, 1 MSEC EN, CACHE EN, HALT LOOP, the APR flags, NXM ERR, BAD DATA ERR and PAGE WRITE EN 0. The page table and the other state keep their values. No microcycle runs; the PS then runs the microcode to the halt loop. Accepted only while RUNNING is 0."
 
 [[block.register.field]]
 name = "TICK"
@@ -963,23 +970,17 @@ width = 1
 description = "1 from the configuration of the PL until the first microcycle or the first accepted write of the state. A PL reset does not set it."
 
 [[block.register.field]]
-name = "NXM"
-lsb = 6
-width = 1
-description = "A microcycle of the last run asked the guest memory for a word at 2000000 (octal) or above."
-
-[[block.register.field]]
 name = "CAUSE"
 lsb = 8
 width = 5
-description = "Why the core stopped. HALT: HALT LOOP went from 0 to 1 in the microcycle. OPERATOR: CTRL.STOP or CTRL.HALT_NOW. STEP: the microcycle of CTRL.STEP. LIMIT: RUN_LIMIT. SCOPE: a microcycle left the scope of step R1 (SCOPE). The other values are those of the later steps (docs/pl-core.md, \"Registers\")."
+description = "Why the core stopped. HALT: HALT LOOP went from 0 to 1 in the microcycle. OPERATOR: CTRL.STOP or CTRL.HALT_NOW. STEP: the microcycle of CTRL.STEP. LIMIT: RUN_LIMIT. SCOPE: a microcycle left the scope of step R2c (SCOPE). The other values are those of the later steps (docs/pl-core.md, \"Registers\")."
 values = { NONE = 0, IO_READ = 1, IO_WRITE = 2, WRU = 3, VECTOR = 4, DEADLINE = 5, DOORBELL = 6, CTY = 7, BREAKPOINT = 8, WATCH = 9, STOP_COUNT = 10, HALT = 11, OPERATOR = 12, STEP = 13, BUS_ERROR = 14, ECC = 15, LIMIT = 16, SCOPE = 17 }
 
 [[block.register.field]]
 name = "SCOPE"
 lsb = 16
-width = 6
-description = "The last run left the scope of step R1. Bits 0 to 4: the scope bits of the core (bit 0 paging, 1 I/O, 2 a nonexistent address, 3 the doorbell, 4 PF DISP with paging). Bit 5: a word at MEM_WORDS or above, below 2000000 (octal)."
+width = 2
+description = "The last run left the scope of step R2c: bit 0 an I/O cycle, bit 1 the doorbell (SPEC/APR FLAGS sets APR flag 25)."
 
 [[block.register]]
 name = "INSTRUCTIONS_LO"
@@ -1080,8 +1081,8 @@ description = "The clocks with RUNNING 1, bits 63:32."
 name = "MEM_WORDS"
 offset = 0x100
 access = "ro"
-reset = 0x4000
-description = "The words of the guest memory (GUEST). The core gets an answer without data for a larger address."
+reset = 0x10000
+description = "The words of the guest memory (GUEST). A memory cycle of the core to a word at MEM_WORDS or above is a nonexistent memory: NXM ERR and a page fail, as ks10_uop_set_memory_words of the model gives it."
 
 # ---- The state after the last microcycle (S_*) --------------------------------
 
@@ -1326,6 +1327,14 @@ access = "rw"
 description = "The 2901 registers (ks10_ucycle.r) and Q: register n (0 to 15, Q 16, the index of ks10_uop_set_alu) in the words 2n (bits 31:0) and 2n + 1 (bits 39:32 in 7:0). A write of 2n + 1 stores the value. The words from 34 on read 0."
 
 [[block.memory]]
+name = "PAGE_TABLE"
+offset = 0x0800
+depth = 512
+width = 32
+access = "rw"
+description = "The page table (docs/pl-core.md, decision 33): word n is entry n mod 256 of the left half for n below 256, else of the right half; VMA 18 selects the half, VMA 19-26 the entry. Bit 13 VALID, bit 12 WRITEABLE, bit 11 USER, bits 10:0 the physical page 16-26 (the form of uop_page_table of spec/state.toml); the other bits read 0. Each entry is 0 (not valid) after the configuration. A write stores bits 13:0."
+
+[[block.memory]]
 name = "STACK"
 offset = 0x0500
 depth = 16
@@ -1368,7 +1377,7 @@ description = "The last 1024 microcycles, 4 words each, the oldest first (docs/p
 [[block.memory]]
 name = "GUEST"
 offset = 0x80000
-depth = 32768
+depth = 131072
 width = 32
 access = "rw"
 description = "The guest memory: word n in the words 2n and 2n + 1 (note \"Words of 36 bits\"), for n below MEM_WORDS. Its value after the configuration is FILL bits 37:2 in each word."

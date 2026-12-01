@@ -1,7 +1,8 @@
 /* verilator lint_off PROCASSINIT */  // the power-on state is the initial values (ks10_core.sv)
-// The system of step R1c (docs/pl-core.md): the register block on M_AXI_GP0
-// (ks10_regs), the R1 core (ks10_core), the guest memory in block RAM
-// (ks10_gmem), and the signature and trace (ks10_sig). It is the design
+// The system of steps R1c and R2c (docs/pl-core.md): the register block on
+// M_AXI_GP0 (ks10_regs), the core (ks10_core), the guest memory of
+// MEM_WORDS words in block RAM (ks10_gmem), and the signature and trace
+// (ks10_sig). It is the design
 // under the PS7 (ks10_top) and the top of the Verilator model
 // (tb/ks10/tb_ks10_sys.cpp).
 //
@@ -90,7 +91,9 @@ module ks10_sys
   logic mem_req, mem_we, mem_ack;
   logic [21:0] mem_address;
   logic [35:0] mem_wdata, mem_rdata;
-  logic cram_we, ram_we, alu_we, flags_we, csl_we, tick;
+  logic cram_we, ram_we, alu_we, flags_we, csl_we, tick, master_reset, pt_we;
+  logic [8:0] pt_addr;
+  logic [13:0] pt_wdata, pt_rdata;
   logic [10:0] cram_addr;
   logic [107:0] cram_wdata, cram_rdata;
   logic [8:0] drom_addr;
@@ -109,22 +112,23 @@ module ks10_sys
   logic [35:0] dp, vma, mb, apr_enables, pi, ram_word;
   logic [9:0] sc, fe, ram_address;
   logic [12:0] ir;
-  logic [4:0] xr, cycle, e603, scope;
+  logic [4:0] xr, cycle, e603;
+  logic [1:0] scope;
   logic [5:0] blocks;
   logic [8:0] vma_flags;
   logic [17:0] flags;
   logic [7:0] apr_flags, csl;
   logic [21:0] log_mem_address;
   logic [27:0] latches;
-  logic [13:0] gmem_addr;
-  logic gmem_we, gmem_nxm, gmem_range;
+  logic [15:0] gmem_addr;
+  logic gmem_we;
   logic [35:0] gmem_wdata, gmem_rdata;
   logic [3:0] mem_wait;
   logic [31:0] signature, trace_rdata;
   logic [11:0] trace_addr;
 
   /* verilator lint_off UNUSEDSIGNAL */
-  logic [20:0] regs_dbg;  // for the formal proof of ks10_regs only
+  logic [15:0] regs_dbg;  // for the formal proof of ks10_regs only
   logic [114:0] regs_dbg_axi;
   logic early_load;  // for the co-simulation of the core only
   // The time base: no register of the PS reads it before step R2f.
@@ -221,13 +225,16 @@ module ks10_sys
       .csl_we,
       .csl_wdata,
       .tick,
+      .master_reset,
+      .pt_we,
+      .pt_addr,
+      .pt_wdata,
+      .pt_rdata,
       .gmem_addr,
       .gmem_we,
       .gmem_wdata,
       .gmem_rdata,
       .mem_wait,
-      .gmem_nxm,
-      .gmem_range,
       .signature,
       .trace_addr,
       .trace_rdata,
@@ -240,7 +247,8 @@ module ks10_sys
       .FILL(FILL),
       .CYCLE_CLOCKS(CYCLE_CLOCKS),
       .CRAM_FILE(CRAM_FILE),
-      .DROM_FILE(DROM_FILE)
+      .DROM_FILE(DROM_FILE),
+      .MEM_WORDS(MEM_WORDS)
   ) core (
       .clk,
       .step,
@@ -264,6 +272,10 @@ module ks10_sys
       .alu_we,
       .alu_index,
       .alu_wdata,
+      .pt_we,
+      .pt_addr,
+      .pt_wdata,
+      .pt_rdata,
       .dbg_alu_index(alu_index),
       .dbg_alu_data(alu_rdata),
       .dbg_stack_index(stack_index),
@@ -273,6 +285,7 @@ module ks10_sys
       .csl_we,
       .csl_wdata,
       .ps_tick(tick),
+      .master_reset,
       .tick_mode,
       .inc_q,
       .inc_r,
@@ -336,8 +349,6 @@ module ks10_sys
       .mem_ack,
       .mem_rdata,
       .wait_clocks(mem_wait),
-      .nxm(gmem_nxm),
-      .range(gmem_range),
       .b_addr(gmem_addr),
       .b_we(gmem_we),
       .b_wdata(gmem_wdata),

@@ -1,6 +1,6 @@
 // Formal properties of ks10_regs (rtl/ks10/ks10_regs.sv): the AXI3 slave on
-// M_AXI_GP0, the port writes into the core and the run control (step R1c of
-// docs/pl-core.md). tb/ks10/ks10_regs.sby runs it.
+// M_AXI_GP0, the port writes into the core and the run control (steps R1c
+// and R2c of docs/pl-core.md). tb/ks10/ks10_regs.sby runs it.
 //
 // The board interface requires that the design answers each request in the
 // register window; a request without an answer stops the PS. These
@@ -21,8 +21,8 @@
 //     ARLEN only; BVALID 1 clock after WLAST, BID is AWID; R and B do not
 //     change before READY; OKAY responses. These hold also during and
 //     after a PL reset.
-//   - P1: a port write into the core only while RUNNING is 0 and no
-//     microcycle is in progress.
+//   - P1: a port write into the core (the page table and CTRL.MASTER_RESET
+//     included) only while RUNNING is 0 and no microcycle is in progress.
 //   - P2: step only without a microcycle in progress, never in the clock of
 //     a port write; the first step of a run only with settled.
 //   - P3: a run of CTRL.STEP that ends without HALT_NOW and without a PL
@@ -34,8 +34,8 @@
 //     (b) a waiting HALT_NOW ends the run in the clock after the end of the
 //     microcycle (ce_q); (c) it waits only while a microcycle is in
 //     progress. The proof has no bound on the length of a microcycle.
-//   - P5: CAUSE, NXM and SCOPE do not change while RUNNING stays 0, except by
-//     an accepted start.
+//   - P5: CAUSE and SCOPE do not change while RUNNING stays 0, except by an
+//     accepted start; SCOPE is 0 from the start of a run to its first step.
 //   - P6: BAD_WRITE rises only in the clock after a write beat while the
 //     core runs or is in a microcycle.
 //   - P7: the interrupt is IRQ_EN.STOPPED and not RUNNING.
@@ -58,7 +58,8 @@ module ks10_regs_formal (
     input logic [35:0] dp, vma, mb, apr_enables, pi, ram_word,
     input logic [9:0]  sc, fe, ram_address,
     input logic [12:0] ir,
-    input logic [4:0]  xr, cycle, e603, scope,
+    input logic [4:0]  xr, cycle, e603,
+    input logic [1:0]  scope,
     input logic [5:0]  blocks,
     input logic [8:0]  vma_flags,
     input logic [17:0] flags,
@@ -70,7 +71,7 @@ module ks10_regs_formal (
     input logic [35:0] drom_rdata, ram_rdata, gmem_rdata,
     input logic [39:0] alu_rdata,
     input logic [11:0] stack_rdata,
-    input logic        gmem_nxm, gmem_range,
+    input logic [13:0] pt_rdata,
     input logic [31:0] signature, trace_rdata
 );
     localparam int FETCH = 5;
@@ -87,7 +88,9 @@ module ks10_regs_formal (
     logic [11:0] bid, rid;
     logic [1:0]  bresp, rresp;
     logic [31:0] rdata;
-    logic        cram_we, ram_we, alu_we, flags_we, csl_we, tick, gmem_we;
+    logic        cram_we, ram_we, alu_we, flags_we, csl_we, tick, gmem_we, master_reset, pt_we;
+    logic [8:0]  pt_addr;
+    logic [13:0] pt_wdata;
     logic [10:0] cram_addr;
     logic [107:0] cram_wdata;
     logic [8:0]  drom_addr;
@@ -98,9 +101,9 @@ module ks10_regs_formal (
     logic [3:0]  stack_index, mem_wait;
     logic [17:0] flags_wdata;
     logic [6:0]  csl_wdata;
-    logic [13:0] gmem_addr;
+    logic [15:0] gmem_addr;
     logic [11:0] trace_addr;
-    logic [20:0] dbg;
+    logic [15:0] dbg;
     logic [114:0] dbg_axi;
 
     ks10_regs #(.FETCH(FETCH), .CYCLE_CLOCKS(CC)) dut (
@@ -121,16 +124,19 @@ module ks10_regs_formal (
         .ram_wdata(ram_wdata), .ram_rdata(ram_rdata), .alu_we(alu_we), .alu_index(alu_index),
         .alu_wdata(alu_wdata), .alu_rdata(alu_rdata), .stack_index(stack_index),
         .stack_rdata(stack_rdata), .flags_we(flags_we), .flags_wdata(flags_wdata),
-        .csl_we(csl_we), .csl_wdata(csl_wdata), .tick(tick), .gmem_addr(gmem_addr),
+        .csl_we(csl_we), .csl_wdata(csl_wdata), .tick(tick), .master_reset(master_reset),
+        .pt_we(pt_we), .pt_addr(pt_addr), .pt_wdata(pt_wdata), .pt_rdata(pt_rdata),
+        .gmem_addr(gmem_addr),
         .gmem_we(gmem_we), .gmem_wdata(gmem_wdata), .gmem_rdata(gmem_rdata), .mem_wait(mem_wait),
-        .gmem_nxm(gmem_nxm), .gmem_range(gmem_range), .signature(signature),
+        .signature(signature),
         .trace_addr(trace_addr), .trace_rdata(trace_rdata), .dbg(dbg), .dbg_axi(dbg_axi)
     );
 
-    logic running, first, step_mode, bad_write, fresh, nxm_run, range_run, irq_en0, wv_q;
+    logic running, first, step_mode, bad_write, fresh, irq_en0, wv_q;
     logic halt_now_req, ce_q;
-    logic [4:0] cause, scope_st;
-    assign {ce_q, halt_now_req, wv_q, irq_en0, scope_st, range_run, nxm_run, fresh, bad_write, cause, step_mode, first,
+    logic [4:0] cause;
+    logic [1:0] scope_st;
+    assign {ce_q, halt_now_req, wv_q, irq_en0, scope_st, fresh, bad_write, cause, step_mode, first,
             running} = dbg;
     // The AXI state of the block, for the invariants that tie it to the
     // model of the requests below.
@@ -143,7 +149,8 @@ module ks10_regs_formal (
     localparam logic [2:0] S_IDLE = 3'd0, S_RFETCH = 3'd1, S_RDATA = 3'd2, S_WDATA = 3'd3,
                            S_WRESP = 3'd4;
     logic strobe;
-    assign strobe = cram_we || ram_we || alu_we || flags_we || csl_we || tick || gmem_we;
+    assign strobe = cram_we || ram_we || alu_we || flags_we || csl_we || tick || gmem_we
+                    || master_reset || pt_we;
 
     // ---- The core (ks10_seq) ------------------------------------------------------------
     logic [2:0] idle = 3'(CC - 1);
@@ -291,6 +298,8 @@ module ks10_regs_formal (
             // P4c: a HALT_NOW waits only for the end of a microcycle.
             if (halt_now_req && running && !busy) assert(ce_q);
             if (halt_now_req) assert(running);
+            // P5: a start clears SCOPE until the first end of a microcycle.
+            if (running && first) assert(scope_st == 2'd0);
         end
 
     // R and B hold until READY, also through a PL reset.
@@ -317,8 +326,7 @@ module ks10_regs_formal (
             if ($past(halt_now_req && running && !busy && ce_q)) assert(!running);
             // P5
             if (!$past(running) && !running)
-                assert(cause == $past(cause) && nxm_run == $past(nxm_run)
-                       && range_run == $past(range_run) && scope_st == $past(scope_st));
+                assert(cause == $past(cause) && scope_st == $past(scope_st));
             // P6
             if (bad_write && !$past(bad_write)) assert($past(wv_q) && ($past(running) || $past(busy)));
             // P9
@@ -334,5 +342,7 @@ module ks10_regs_formal (
             cover(running && step_mode && step);
             cover(!running && cause == ks10_regmap_pkg::STATUS_CAUSE_HALT);
             cover(cram_we);
+            cover(master_reset);
+            cover(pt_we);
         end
 endmodule

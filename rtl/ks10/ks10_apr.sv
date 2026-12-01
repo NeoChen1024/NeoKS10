@@ -4,7 +4,12 @@
 // docs/pl-core.md, "Parts of the core"). The reference is
 // emu/ks10-core-uop, `Machine::spec`, `Machine::nicond`,
 // `Machine::interrupt_request`, `Machine::pi_new`, `Machine::dbm_apr` and
-// `Machine::pf_disp`.
+// `Machine::pf_disp` (ks10_mem gives PF DISP).
+//
+// The master reset of the PS (decision 37 of docs/pl-core.md) clears RUN,
+// CONTINUE, EXECUTE, 1 MSEC EN, CACHE EN, HALT LOOP and the APR flags, as
+// `Machine::ctrl_master_reset`. TRAP EN, I/O DATA CYCLE, the APR enables
+// and the latched bus requests keep their values.
 //
 // Step R1 has no I/O: the bus request lines of the devices are 0. The 1 ms
 // flag E1 takes 1 MSEC EN at a tick of the time base (ks10_time; decision
@@ -36,8 +41,12 @@ module ks10_apr
     input  logic [35:0] dp,
     input  logic        nxm_err,
     input  logic        bad_data_err,
+    // A nonexistent word in this microcycle: NXM ERR presets flag 27 in its
+    // page fail (`Machine::nonexistent_memory`).
+    input  logic        nxm,
+    input  logic [3:0]  pf_disp,     // PF DISP 10, 04, 02, 01 (ks10_mem)
+    input  logic        master_reset,
     input  logic        mem_wait,  // CLEAR MEM CYCLE clears NXM ERR and BAD DATA ERR first
-    input  logic        int_or_err,
     input  logic        trap1,
     input  logic        trap2,
     // The PS, while the core is stopped: the console register CSL
@@ -111,10 +120,9 @@ module ks10_apr
 
   // DBM input 0, the right half [manual] (DPM1, DPM2, DPMB): PF DISP, TRAP EN,
   // PAGE EN, the flags, APR INT REQ, and 1 in bits 33-35 (open inputs; an [estimate] of the model,
-  // docs/unknowns.md). Without paging, PF DISP is NOT INT OR ERR, NXM ERR,
-  // BAD DATA ERR, 1 (`Machine::pf_disp`).
-  assign apr_right = {~int_or_err, nxm_err, bad_data_err, 1'b1, apr_enables[35-22],
-                      apr_enables[35-23], apr_flags, apr_int_req, 3'b111};
+  // docs/unknowns.md).
+  assign apr_right = {pf_disp, apr_enables[35-22], apr_enables[35-23], apr_flags, apr_int_req,
+                      3'b111};
   assign page_en = apr_enables[35-23];
 
   logic spec_apr_en, spec_apr_flags, spec_pi, spec_console, spec_nicond, spec_clr_clk;
@@ -159,6 +167,8 @@ module ks10_apr
         interrupt_req <= int_next;
         bus_requests <= bus_lines;
       end
+      // NXM ERR presets APR flag 27 [manual] (M8621-0-DPMB rev B, E139).
+      if (nxm) apr_flags[31-27] <= 1'b1;
       // A tick of the timer: E1 takes 1 MSEC EN [manual] (DPMC), after the
       // copy and CLR 1 MSEC, also in a word that holds the DPE/M clock
       // (decision 36 of docs/pl-core.md).
@@ -177,6 +187,11 @@ module ks10_apr
       // The command TICK: E1 takes 1 MSEC EN.
       if (ps_tick) one_ms <= csl_one_ms_en;
       if (time_we) msec_count <= msec_count_d;
+      if (master_reset) begin
+        {csl_cache_en, csl_one_ms_en, csl_execute, csl_cont, csl_run} <= 5'd0;
+        halt_loop <= 1'b0;
+        apr_flags <= 8'd0;
+      end
     end
   end
 

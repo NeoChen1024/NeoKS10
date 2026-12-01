@@ -1,4 +1,4 @@
-//! A model of block `ks10` (spec/regmap.toml, version 3) over a second
+//! A model of block `ks10` (spec/regmap.toml, version 4) over a second
 //! microcode-level model, for the unit tests of the driver and for
 //! `ks10-pl dry-run`. It can flip one bit of one value at one microcycle,
 //! so that a test shows that the check finds each kind of difference.
@@ -7,14 +7,13 @@
 //! find an error of the register map that both have; the Verilator model
 //! of `ks10_sys` can. It runs a CTRL.RUN or CTRL.STEP at the write of CTRL,
 //! so STATUS.RUNNING is always 0 when the driver reads it. Its scope bits
-//! come from the record of the model: bit 1 for an I/O cycle or a device
-//! event, bit 2 and NXM when NXM ERR of the model (a latch of the record)
-//! goes to 1, bit 5 for a processor write from MEM_WORDS to 1777777; a
-//! fault can add a scope bit.
+//! come from the record of the model: bit 0 for an I/O cycle or a device
+//! event; a fault can add a scope bit. The model has MEM_WORDS words of
+//! main memory, as the core (`session::new_model`).
 
 use ks10_core_uop::alu::W40;
 use ks10_core_uop::cram::{Microword, ram_mask};
-use ks10_core_uop::machine::CycleLog;
+use ks10_core_uop::machine::{CycleLog, PageEntry};
 use ks10_core_uop::sig;
 use ks10_core_uop::ucycle::{Stepper, UCycle};
 use pdp10::{Half, W36};
@@ -33,6 +32,8 @@ pub enum Target {
     Signature,
     RamFile(usize),
     Guest(usize),
+    /// An entry of the page table (PAGE_TABLE).
+    PageTable(usize),
     /// A scope bit of the core that no event of the model gives.
     Scope,
 }
@@ -120,7 +121,6 @@ pub struct FakeKs10 {
     status_cause: u32,
     bad_write: bool,
     fresh: bool,
-    nxm: bool,
     scope: u32,
     run_limit: u32,
     mem_wait: u32,
@@ -156,7 +156,6 @@ impl FakeKs10 {
             status_cause: 0,
             bad_write: false,
             fresh: true,
-            nxm: false,
             scope: 0,
             run_limit: 0,
             mem_wait: 0,
@@ -221,7 +220,6 @@ impl FakeKs10 {
     fn step_one(&mut self) -> Option<u32> {
         use rm::status::cause;
         let halt_before = self.s.machine().csl.halt_loop;
-        let nxm_before = self.s.machine().nxm_err;
         let u = match self.s.step() {
             Ok(u) => u,
             Err(_) => {
@@ -242,13 +240,7 @@ impl FakeKs10 {
         ];
         self.ptr = (self.ptr + 1) % 1024;
         if u.io != 0 || u.events != 0 || u.bus_req != 0 || u.device_writes != 0 {
-            self.scope |= 2;
-        }
-        if u.latches & 1 << 6 != 0 && !nxm_before {
-            self.scope |= 4;
-            self.nxm = true;
-        } else if u.writes & 2 != 0 && u.mem_address as usize >= MEM_WORDS {
-            self.scope |= 0o40;
+            self.scope |= 1;
         }
         if let Some(b) = self.active(Target::Scope) {
             self.scope |= 1 << b;
@@ -265,7 +257,6 @@ impl FakeKs10 {
     fn start(&mut self) {
         self.fresh = false;
         self.bad_write = false;
-        self.nxm = false;
         self.scope = 0;
     }
 
@@ -274,6 +265,11 @@ impl FakeKs10 {
         if rm::ctrl::TICK.get(v) != 0 {
             self.fresh = false;
             self.s.millisecond();
+        }
+        if rm::ctrl::MASTER_RESET.get(v) != 0 {
+            self.fresh = false;
+            self.s.machine_mut().ctrl_master_reset();
+            self.s.clear_stop();
         }
         if rm::ctrl::STEP.get(v) != 0 {
             self.start();
@@ -302,7 +298,6 @@ impl FakeKs10 {
         put(s::QUEUE_EMPTY, 1);
         put(s::BAD_WRITE, u32::from(self.bad_write));
         put(s::FRESH, u32::from(self.fresh));
-        put(s::NXM, u32::from(self.nxm));
         put(s::CAUSE, self.status_cause);
         put(s::SCOPE, self.scope);
         v
@@ -326,6 +321,13 @@ impl FakeKs10 {
             } else {
                 0
             };
+        }
+        if let Some(k) = Self::mem_index(off, rm::PAGE_TABLE) {
+            let mut v = u32::from(self.s.machine().page_table[k].value());
+            if let Some(b) = self.active(Target::PageTable(k)) {
+                v ^= 1 << b;
+            }
+            return v;
         }
         if let Some(k) = Self::mem_index(off, rm::TRACE) {
             return self.trace[(self.ptr + k / 4) % 1024][k % 4];
@@ -419,6 +421,9 @@ impl FakeKs10 {
                 self.fresh = false;
                 self.s.deposit(k / 2, join36(self.stage, v));
             }
+        } else if let Some(k) = Self::mem_index(off, rm::PAGE_TABLE) {
+            self.fresh = false;
+            self.s.machine_mut().page_table[k] = PageEntry::of_value((v & 0o37777) as u16);
         } else if let Some(k) = Self::mem_index(off, rm::RAM_FILE) {
             if k % 2 == 0 {
                 self.stage = v;

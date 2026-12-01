@@ -50,6 +50,11 @@ module ks10_cra
     // A page fail in this word: the stack takes the address of the word,
     // and the next address is 7777 [manual] (CRA2 E34, CRA1).
     input  logic         page_fail,
+    // CTRL.MASTER_RESET while the core is stopped: upc goes to 0 (decision
+    // 37 of docs/pl-core.md). It is the synchronous reset of the register
+    // upc, so the address path of the control RAM gets no multiplexer.
+    // The microinstruction register reloads after `settled`.
+    input  logic         master_reset,
     // MULTI SHIFT with FE SIGN 1: the CRA clock stops, and the word runs
     // again [manual] (CSL5 E52, E33).
     input  logic         hold,
@@ -211,7 +216,9 @@ module ks10_cra
       3'd5: low10 = byte_disp;
       3'd6: low10 = {~(ir == 9'o254 && ac == 4'd0), indirect, xr == 4'd0, 1'b0};  // EA MODE
       3'd7: low10 = {2'b00, scad_00, 1'b0};  // SCAD 00
-      default: low10 = 4'd0;  // input 0 (DIAG ADR); input 3: the model stops
+      // Input 0 (DIAG ADR); input 3, PAGE FAIL: the backplane inputs EU1,
+      // FE2, FL2 and FS2 are 0 (decision 33 of docs/pl-core.md).
+      default: low10 = 4'd0;
     endcase
   end
 
@@ -248,8 +255,9 @@ module ks10_cra
   end
 
   always_ff @(posedge clk) begin
+    if (master_reset) upc_q <= 12'd0;
+    else if (ce) upc_q <= upc_next;
     if (ce) begin
-      upc_q <= upc_next;
       if (page_fail || (!hold && call)) begin
         sp_q <= sp_up;
         stack[sp_up] <= upc_q;

@@ -168,3 +168,7 @@ pub type UopSetConsole = unsafe extern "C" fn(*mut Ks10Uop, u64) -> c_int;
 pub type UopCtrlMasterReset = unsafe extern "C" fn(*mut Ks10Uop) -> c_int;
 /// `ks10_uop_set_memory_words`.
 pub type UopSetMemoryWords = unsafe extern "C" fn(*mut Ks10Uop, u32) -> c_int;
+/// `ks10_uop_page_table`.
+pub type UopPageTable = unsafe extern "C" fn(*const Ks10Uop, u32, *mut u64) -> c_int;
+/// `ks10_uop_set_page_table`.
+pub type UopSetPageTable = unsafe extern "C" fn(*mut Ks10Uop, u32, u32) -> c_int;

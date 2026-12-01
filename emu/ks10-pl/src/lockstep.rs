@@ -1,6 +1,6 @@
 //! The comparison of the core with the model: each field of the record of
 //! a microcycle, as `tb/ks10/tb_ks10.cpp` compares them, and the check
-//! that a microcycle of the model stays in the scope of step R1.
+//! that a microcycle of the model stays in the scope of step R2c.
 
 use ks10_core_uop::ucycle::UCycle;
 
@@ -34,7 +34,8 @@ pub fn fields(u: &UCycle) -> Vec<(String, u64)> {
         ("apr_enables".to_string(), u.apr_enables.get()),
         ("apr_flags".to_string(), u.apr_flags.into()),
         ("pi".to_string(), u.pi.get()),
-        // The core has no I/O bus in R1: its state is the power-on value 0.
+        // The core has no I/O bus before step R2d: its state is the
+        // power-on value 0.
         ("bus".to_string(), u.bus.into()),
         ("writes".to_string(), u.writes.into()),
         ("ram_address".to_string(), u.ram_address.into()),
@@ -69,7 +70,7 @@ pub fn compare(model: &UCycle, core: &UCycle) -> Result<(), Difference> {
     Ok(())
 }
 
-/// The microcycle of the model stays in the scope of step R1: no I/O cycle,
+/// The microcycle of the model stays in the scope of step R2c: no I/O cycle,
 /// no device event, no bus request and no device write. A tick of the time
 /// base of the model is not a device event (`UCycle::tick`).
 pub fn in_scope(u: &UCycle) -> Result<(), String> {
@@ -123,7 +124,7 @@ mod tests {
         assert!(compare(&a, &b).is_ok());
     }
 
-    // The model has an I/O bus state; the core of R1 has none (0).
+    // The model has an I/O bus state; the core of step R2c has none (0).
     #[test]
     fn the_bus_of_the_model_counts() {
         let core = UCycle::default();

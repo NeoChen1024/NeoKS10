@@ -1,6 +1,6 @@
-// Verilator testbench of the system of step R1c (rtl/ks10/ks10_sys.sv,
-// docs/pl-core.md): the register block, the R1 core, the guest memory and
-// the signature, without the PS7. An AXI3 master in the testbench takes the
+// Verilator testbench of the system of steps R1c and R2c
+// (rtl/ks10/ks10_sys.sv, docs/pl-core.md): the register block, the core,
+// the guest memory and the signature, without the PS7. An AXI3 master in the testbench takes the
 // place of M_AXI_GP0. Its VALID and READY delays and the idle clocks
 // between requests come from the seed.
 //
@@ -392,7 +392,9 @@ struct Selftest {
         const std::vector<Port> ports = {
             {"RAM_FILE", KS10_RAM_FILE_OFFSET + 8 * 01000, {1}, {0}},
             {"ALU_REGS", KS10_ALU_REGS_OFFSET + 8 * 3, {1}, {0}},
-            {"GUEST", KS10_GUEST_OFFSET + 8 * 037777, {1}, {0}},
+            {"GUEST", KS10_GUEST_OFFSET + 8 * 0177777, {1}, {0}},
+            {"PAGE_TABLE", KS10_PAGE_TABLE_OFFSET + 4 * 0777, {}, {0}},
+            {"CTRL.MASTER_RESET", R(CTRL), {}, {KS10_CTRL_MASTER_RESET_MASK}},
             {"FLAGS", R(FLAGS), {}, {0}},
             {"CSL", R(CSL), {}, {0}},
             {"CRAM", KS10_CRAM_OFFSET + 16 * 03777, {0, 0, 0}, {0}},
@@ -527,7 +529,7 @@ struct Selftest {
         // Offsets that the block does not name read 0; writes to them do
         // nothing.
         for (uint32_t off : {0x018u, 0x0B0u, 0x104u, 0x200u, 0x2FCu, 0x350u, 0x488u, 0x540u,
-                             0x1000u, 0x3000u, 0x14000u, 0x40000u, 0xA0000u, 0xFFFFCu}) {
+                             0x7FCu, 0x1000u, 0x3000u, 0x14000u, 0x40000u, 0x7FFFCu}) {
             m.wr(off, 0xFFFFFFFFu);
             expect(m.rd(off) == 0, "an offset that the block does not name reads 0");
         }
@@ -580,14 +582,38 @@ struct Selftest {
         m.wr(R(CSL), 0x15);
         expect((m.rd(R(CSL)) & 0x7F) == 0x15, "CSL");
         m.wr(R(CSL), 0);
-        // The guest memory: the fill word at power on; the first and last
-        // words.
+        // The guest memory: MEM_WORDS words (64 Ki), the fill word at power
+        // on; the first and last words.
+        expect(KS10_GUEST_DEPTH == 2 * KS10_MEM_WORDS_RESET, "GUEST has MEM_WORDS words");
         expect(rd_word(KS10_GUEST_OFFSET, 1) == fill_word, "guest word 1 has the fill word");
-        expect(rd_word(KS10_GUEST_OFFSET, 037777) == fill_word, "guest word 37777 has the fill word");
-        wr_word(KS10_GUEST_OFFSET, 037777, 0707070707070ull);
-        wr_word(KS10_GUEST_OFFSET, 037776, 0070707070707ull);
-        expect(rd_word(KS10_GUEST_OFFSET, 037777) == 0707070707070ull, "guest word 37777");
-        expect(rd_word(KS10_GUEST_OFFSET, 037776) == 0070707070707ull, "guest word 37776");
+        expect(rd_word(KS10_GUEST_OFFSET, 0177777) == fill_word, "guest word 177777 has the fill word");
+        wr_word(KS10_GUEST_OFFSET, 0177777, 0707070707070ull);
+        wr_word(KS10_GUEST_OFFSET, 0177776, 0070707070707ull);
+        wr_word(KS10_GUEST_OFFSET, 037777, 0606060606060ull);
+        expect(rd_word(KS10_GUEST_OFFSET, 0177777) == 0707070707070ull, "guest word 177777");
+        expect(rd_word(KS10_GUEST_OFFSET, 0177776) == 0070707070707ull, "guest word 177776");
+        expect(rd_word(KS10_GUEST_OFFSET, 037777) == 0606060606060ull, "guest word 37777");
+        // The page table (PAGE_TABLE): each entry is 0 at power on; a write
+        // stores bits 13:0 of an entry of either half, and the other bits
+        // read 0. A burst reads entries in order.
+        {
+            auto pt = m.read(KS10_PAGE_TABLE_OFFSET, 16);
+            auto pt2 = m.read(KS10_PAGE_TABLE_OFFSET + 4 * 0770, 8);
+            bool zero = true;
+            for (uint32_t w : pt) zero &= w == 0;
+            for (uint32_t w : pt2) zero &= w == 0;
+            expect(zero, "the page table is 0 at power on");
+            m.wr(KS10_PAGE_TABLE_OFFSET + 4 * 1, 0xFFFFFFFFu);
+            m.wr(KS10_PAGE_TABLE_OFFSET + 4 * 0401, 0x2A55u);
+            m.write(KS10_PAGE_TABLE_OFFSET + 4 * 0776, {0x1234u, 0x0F0Fu});
+            expect(m.rd(KS10_PAGE_TABLE_OFFSET + 4 * 1) == 0x3FFFu, "page table entry 1: bits 13:0");
+            expect(m.rd(KS10_PAGE_TABLE_OFFSET + 4 * 0401) == 0x2A55u, "page table entry 401");
+            auto b = m.read(KS10_PAGE_TABLE_OFFSET + 4 * 0776, 2);
+            expect(b[0] == 0x1234u && b[1] == 0x0F0Fu, "a burst of the page table");
+            expect(m.rd(KS10_PAGE_TABLE_OFFSET) == 0 && m.rd(KS10_PAGE_TABLE_OFFSET + 4 * 0400) == 0,
+                   "the other entries of the page table stay 0");
+            for (uint32_t k : {1u, 0401u, 0776u, 0777u}) m.wr(KS10_PAGE_TABLE_OFFSET + 4 * k, 0);
+        }
         // The control RAM: a microword takes effect at its fourth word; the
         // bits outside CRAM_CARRIED read 0. The word is restored.
         const uint32_t cw = KS10_CRAM_OFFSET + 16 * 03777;
@@ -622,13 +648,13 @@ struct Selftest {
         m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
         expect(status() & KS10_STATUS_RUNNING_MASK, "RUNNING");
         expect(!m.d->irq, "no interrupt while the core runs");
-        wr_word(KS10_GUEST_OFFSET, 037777, 1);
+        wr_word(KS10_GUEST_OFFSET, 0177777, 1);
         m.wr(R(MEM_WAIT), 3);
         m.wr(R(CTRL), KS10_CTRL_HALT_NOW_MASK);
         v = wait_stop();
         expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_OPERATOR, "HALT_NOW: CAUSE OPERATOR");
         expect(FIELD(STATUS, BAD_WRITE) == 1, "a write while the core runs sets BAD_WRITE");
-        expect(rd_word(KS10_GUEST_OFFSET, 037777) == 0707070707070ull,
+        expect(rd_word(KS10_GUEST_OFFSET, 0177777) == 0707070707070ull,
                "a write while the core runs is lost");
         expect(m.rd(R(MEM_WAIT)) == 0, "a write of MEM_WAIT while the core runs is lost");
         uint64_t c0 = rd64(R(MICROCYCLES_LO));
@@ -667,33 +693,26 @@ struct Selftest {
         expect(rd_word(KS10_GUEST_OFFSET, 0) == 0606060606060ull &&
                    rd_word(KS10_GUEST_OFFSET, 1) == 0505050505050ull,
                "a write of the PS after the last write of the core");
-        // A word at 2000000 (octal), the scope case WRHSB of tb_ks10: from the
-        // halt loop, the console command SI (CONTINUE without RUN) runs
-        // WRHSB of that address, and the halt after it writes the halt
-        // status block there: CAUSE SCOPE with scope bit 2 and NXM. The
-        // microcode then goes on to the halt loop; the runs after it end
-        // with CAUSE HALT, without NXM.
+        // CTRL.MASTER_RESET from the halt loop (decision 37 of
+        // docs/pl-core.md): upc 0, HALT LOOP 0, and RUN, CONTINUE, EXECUTE,
+        // 1 MSEC EN and CACHE EN 0; TRAP EN and I/O DATA CYCLE stay. With all
+        // ones in word 0, as `console_reset` of the model, the microcode
+        // then runs the power-up to the halt loop: CAUSE HALT at HALTLP.
         {
-            const uint32_t e = 02000;
-            wr_word(KS10_GUEST_OFFSET, e, 02000000);
-            wr_word(KS10_GUEST_OFFSET, uint32_t(cf.code), (0702ull << 27) | (016ull << 23) | e);
-            uint64_t pc = cf.code << 2;
-            m.write(KS10_ALU_REGS_OFFSET + 8 * uint32_t(cf.pc), {uint32_t(pc), uint32_t(pc >> 32)});
-            m.wr(R(CSL), 2);
-            m.wr(R(RUN_LIMIT), 20000);
+            m.wr(R(CSL), 0x7F);
+            m.wr(R(CTRL), KS10_CTRL_MASTER_RESET_MASK);
+            v = m.rd(R(S_UPC));
+            expect(FIELD(S_UPC, UPC) == 0, "the master reset: upc 0");
+            expect(!(status() & KS10_STATUS_HALT_LOOP_MASK), "the master reset clears HALT LOOP");
+            expect((m.rd(R(CSL)) & 0x7F) == 0x48, "the master reset: CSL keeps TRAP EN and I/O DATA CYCLE");
+            wr_word(KS10_GUEST_OFFSET, 0, WORD_MASK);
+            m.wr(R(CSL), 0);
+            m.wr(R(RUN_LIMIT), 100000);
             m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
             v = wait_stop();
-            expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_SCOPE, "the halt status block: CAUSE SCOPE");
-            expect((FIELD(STATUS, SCOPE) & 4) && FIELD(STATUS, NXM) == 1,
-                   "the halt status block: scope bit 2 and NXM");
-            int runs = 0;
-            do {
-                m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
-                v = wait_stop();
-            } while (FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_SCOPE && ++runs < 64);
-            expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_HALT && FIELD(STATUS, NXM) == 0 &&
-                       FIELD(STATUS, SCOPE) == 0,
-                   "after the halt status block: CAUSE HALT without NXM");
+            expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_HALT, "after the master reset: CAUSE HALT");
+            v = m.rd(R(S_UPC));
+            expect(FIELD(S_UPC, UPC) == cf.haltlp, "after the master reset: the halt loop");
         }
         // The 64-bit values: a read of _HI after _LO gives the latched half.
         uint64_t rc = rd64(R(RUN_CLOCKS_LO));
@@ -727,26 +746,60 @@ struct Selftest {
         m.wr(R(CTRL), KS10_CTRL_HALT_NOW_MASK);
         v = wait_stop();
         expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_OPERATOR, "HALT_NOW in a loop: CAUSE OPERATOR");
-        // A word between MEM_WORDS and 2^19: MOVE 1,40000 in place of the
-        // JRST ends the run with CAUSE SCOPE and SCOPE bit 5.
-        wr_word(KS10_GUEST_OFFSET, uint32_t(cf.code), (0200ull << 27) | (1ull << 23) | 040000);
-        m.wr(R(RUN_LIMIT), 20000);
+        // A word at MEM_WORDS: MOVE 1,200000 in place of the JRST. The
+        // core gives a page fail with NXM ERR and APR flag 27 (step R2c): no
+        // stop, and the run goes on in the page fail code of the
+        // microcode. Steps to the page fail (upc 7777).
+        wr_word(KS10_GUEST_OFFSET, uint32_t(cf.code),
+                (0200ull << 27) | (1ull << 23) | KS10_MEM_WORDS_RESET);
+        m.wr(R(MEM_WAIT), 0);
+        {
+            int k = 0;
+            for (; k < 200; k++) {
+                m.wr(R(CTRL), KS10_CTRL_STEP_MASK);
+                v = wait_stop();
+                expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_STEP, "MOVE 1,200000: CAUSE STEP");
+                v = m.rd(R(S_UPC));
+                if (FIELD(S_UPC, UPC) == 07777) break;
+            }
+            expect(k < 200, "MOVE 1,200000: a page fail");
+            v = m.rd(R(S_LATCHES));
+            expect(v & (1u << 6), "MOVE 1,200000: NXM ERR");
+            v = m.rd(R(S_APR));
+            expect(FIELD(S_APR, APR_FLAGS) & 020, "MOVE 1,200000: APR flag 27");
+        }
+        // The master reset again, and the power-up to the halt loop; then
+        // the next run starts without the scope bits: JRST . at the code
+        // and at the word after it, 5 microcycles, CAUSE LIMIT.
+        m.wr(R(CTRL), KS10_CTRL_MASTER_RESET_MASK);
+        v = m.rd(R(S_LATCHES));
+        expect(!(v & (1u << 6)), "the master reset clears NXM ERR");
+        v = m.rd(R(S_APR));
+        expect(FIELD(S_APR, APR_FLAGS) == 0, "the master reset clears the APR flags");
+        wr_word(KS10_GUEST_OFFSET, 0, WORD_MASK);
+        m.wr(R(RUN_LIMIT), 100000);
         m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
         v = wait_stop();
-        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_SCOPE, "MOVE 1,40000: CAUSE SCOPE");
-        expect(FIELD(STATUS, SCOPE) == 040, "MOVE 1,40000: SCOPE bit 5 only");
-        expect(FIELD(STATUS, NXM) == 0, "MOVE 1,40000: no NXM");
-        // The next run starts without the scope bits: JRST . at the code and
-        // at the word after it (the MOVE goes on there), 5 microcycles,
-        // CAUSE LIMIT.
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_HALT, "the second master reset: CAUSE HALT");
         wr_word(KS10_GUEST_OFFSET, uint32_t(cf.code), (0254ull << 27) | cf.code);
         wr_word(KS10_GUEST_OFFSET, uint32_t(cf.code) + 1, (0254ull << 27) | (cf.code + 1));
         m.write(KS10_ALU_REGS_OFFSET + 8 * uint32_t(cf.pc), {uint32_t(pc), uint32_t(pc >> 32)});
+        m.wr(R(CSL), 3);
         m.wr(R(RUN_LIMIT), 5);
         m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
         v = wait_stop();
-        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_LIMIT, "after SCOPE: CAUSE LIMIT");
-        expect(FIELD(STATUS, SCOPE) == 0 && FIELD(STATUS, NXM) == 0, "after SCOPE: no scope bit");
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_LIMIT, "JRST .: CAUSE LIMIT");
+        expect(FIELD(STATUS, SCOPE) == 0, "JRST .: no scope bit");
+        // An I/O read leaves the scope of step R2c: IORDI 1,763100 (the scope
+        // case of tb_ks10) in place of the JRST . stops the run with CAUSE
+        // SCOPE and SCOPE bit 0.
+        wr_word(KS10_GUEST_OFFSET, uint32_t(cf.code), (0710ull << 27) | (1ull << 23) | 0763100);
+        m.write(KS10_ALU_REGS_OFFSET + 8 * uint32_t(cf.pc), {uint32_t(pc), uint32_t(pc >> 32)});
+        m.wr(R(RUN_LIMIT), 20000);
+        m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+        v = wait_stop();
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_SCOPE, "IORDI: CAUSE SCOPE");
+        expect(FIELD(STATUS, SCOPE) == 1, "IORDI: SCOPE bit 0");
         time_base();
         std::printf("tb_ks10_sys selftest fill %" PRIo64 " CYCLE_CLOCKS %d: %d checks pass, %" PRIu64
                     " clocks\n",

@@ -75,12 +75,12 @@ HIST_RTL = ["rtl/memprobe/memprobe_hist_bank.sv", "rtl/memprobe/memprobe_hist.sv
 COSIM_SEEDS = (1, 2, 3)
 
 # The first core: the files of KS10_RTL in the Makefile, in that order.
-KS10_RTL = ["rtl/gen/ks10_ucode_pkg.sv"] + [f"rtl/ks10/ks10_{m}.sv" for m in (
+KS10_RTL = ["rtl/gen/regmap_pkg.sv", "rtl/gen/ks10_ucode_pkg.sv"] + [f"rtl/ks10/ks10_{m}.sv" for m in (
     "core_pkg", "alu", "drom", "cra", "scad", "dbus", "ramfile", "flags", "mem", "time", "apr", "seq",
     "core")]
 KS10_SYS_MODULES = ("ks10_regs", "ks10_gmem", "ks10_sig", "ks10_sys")
 # The files of KS10_SYS_RTL in the Makefile, in that order.
-KS10_SYS_RTL = (["rtl/gen/regmap_pkg.sv", "rtl/gen/ks10_sig_pkg.sv"] + KS10_RTL
+KS10_SYS_RTL = (["rtl/gen/ks10_sig_pkg.sv"] + KS10_RTL
                 + [f"rtl/ks10/{m}.sv" for m in KS10_SYS_MODULES])
 KS10_SYS_BUILDS = ((2, "a5a5a5a5a5"), (3, "0000000000"))
 GMEM_FILL = "123456789"  # KS10_GMEM_FILL of the Makefile
@@ -146,6 +146,7 @@ def test_ks10_mutant(module, text, workdir):
     tree = Path(workdir)
     for rel in KS10_RTL + ["rtl/gen/ks10_cram.mem", "rtl/gen/ks10_drom.mem",
                            "tb/ks10/tb_ks10.cpp", "tb/gen/ks10_capi.h", "tb/gen/ks10_fields.h",
+                           "tb/gen/regmap.h",
                            KS10_CASES]:
         (tree / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / rel, tree / rel)
@@ -196,9 +197,9 @@ def test_ks10_sys_mutant(module, text, workdir):
         shutil.copy(ROOT / "tb/ks10/tb_ks10_gmem.cpp", tree / "tb/ks10")
         rc, out = run(["nice", "-n", "19", "verilator", "--cc", "--exe", "--build", "-j", "2",
                        "-Wno-fatal", "--top-module", "ks10_gmem", f"-GFILL_WORD=36'h{GMEM_FILL}",
-                       "-GWORDS=16384", "-Mdir", "obj_gmem", "-o", "../tb_ks10_gmem", "-CFLAGS", "-O1",
+                       "-GWORDS=65536", "-Mdir", "obj_gmem", "-o", "../tb_ks10_gmem", "-CFLAGS", "-O1",
                        "-CFLAGS", "-std=c++17", "-CFLAGS", f"-DFILL_WORD=0x{GMEM_FILL}ull",
-                       "-CFLAGS", "-DWORDS=16384", "rtl/ks10/ks10_gmem.sv", "tb/ks10/tb_ks10_gmem.cpp"],
+                       "-CFLAGS", "-DWORDS=65536", "rtl/ks10/ks10_gmem.sv", "tb/ks10/tb_ks10_gmem.cpp"],
                       tree, 600)
         if rc != 0:
             return "invalid: does not compile"

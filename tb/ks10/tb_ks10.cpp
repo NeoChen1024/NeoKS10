@@ -1,9 +1,9 @@
 // Verilator co-simulation of the first core (rtl/ks10/ks10_core.sv, steps R1
-// and R1b of docs/pl-core.md) with the microcode-level model
+// to R2c of docs/pl-core.md) with the microcode-level model
 // emu/ks10-core-uop, through its C interface (spec/capi.toml, emu/ks10-capi).
 //
 // The model is the reference. After each microcycle the testbench compares
-// each field of ks10_ucycle that step R1 covers with the state of the core.
+// each field of ks10_ucycle that the core has with the state of the core.
 // At the first difference it prints the microcycle, the address of the
 // word, the field and both values in octal, and ends that run.
 //
@@ -29,11 +29,20 @@
 // build gives the same value as KS10_FILL.
 //
 // A stop of the model ("not modelled") or a microcycle of the core outside
-// the scope of R1 ends a run, as NOT RUN. It is not a fault of the core,
-// but it is not a pass: the summary lists each such run, and the exit
-// status is 1. A request of the core for a nonexistent address (512 Ki
-// words or more) gets an answer without data; the core must report scope
-// bit 2 at the end of that microcycle, else the run differs.
+// the scope of step R2c (an I/O cycle or the doorbell) ends a run, as NOT
+// RUN. It is not a fault of the core, but it is not a pass: the summary
+// lists each such run, and the exit status is 1.
+//
+// Main memory has MEM_WORDS words on both sides (spec/regmap.toml): the
+// model gets the size through ks10_uop_set_memory_words, the core has it
+// as its parameter. A word at MEM_WORDS or above is a nonexistent memory
+// (NXM ERR and a page fail) on both sides, so a request of the core for
+// such a word is a fault of the core.
+//
+// The page table (decision 33 of docs/pl-core.md): after each microcycle
+// that writes it, and at the end of each run, the testbench compares all
+// 512 entries of the core (through its port of the PS) with those of the
+// model (ks10_uop_page_table).
 //
 // With --load-cram, each run first writes the control RAM of the core
 // through the port of the PS, and the model gets the same words
@@ -43,7 +52,8 @@
 //
 // With --fuzz, each run fills the control RAM of both sides with random
 // microwords from the seed of the run (random_cram), and runs both from
-// power on for at most --limit microcycles. Each run has a random
+// power on for at most --limit microcycles. In one run of two both sides
+// first get random entries of the page table (random_entries). Each run has a random
 // ucycle_ns (random_inc) and random counters at the start. The runs of odd
 // seeds first set the console inputs TRAP EN and 1 MSEC EN on both sides
 // (decision 32 of docs/pl-core.md); their ucycle_ns is mostly 100 000 ns or
@@ -57,21 +67,24 @@
 //                [--coverage CRAM] [--expect-scope MASK] [--load-cram CRAM]
 //        tb_ks10 --fuzz SEED [--runs N] [--limit N] [--min-cycles N] [--max-wait N]
 //                [--seeds FILE] [--coverage X]
-//        tb_ks10 --directed [--limit N]
+//        tb_ks10 --directed [--limit N] [--coverage X]
 //        tb_ks10 --wall [--seed N]
 //        tb_ks10 --long-words CRAM
+//        tb_ks10 --diag IMAGE --cases FILE [--limit N]
 //   --quick         only the power-up and every eighth case
 //   --case          only the cases whose name contains TEXT
 //   --coverage      print the values of the dispatch, skip, special, RAM
 //                   file address and DBus fields of the words that ran,
 //                   from the control RAM file CRAM (rtl/gen/ks10_cram.mem);
 //                   with --fuzz, the microcycles for each value of some
-//                   fields of the random words (CRAM is not read)
+//                   fields of the random words (CRAM is not read); with
+//                   --directed, the counts of `count_word` and
+//                   `count_paging` for each case
 //   --expect-scope  the check of the scope edge (the cases of
 //                   `scope_cases`): each case must end as NOT RUN, with a
 //                   bit of the octal MASK in the scope bits of the core;
-//                   for bit 1 (I/O) and bit 2 (a nonexistent address), the
-//                   model must have the same event in that microcycle
+//                   for bit 0 (I/O), the model must have the same event in
+//                   that microcycle
 //   --load-cram     load the control RAM file CRAM (the form of
 //                   rtl/gen/ks10_cram.mem) through the port before each run
 //   --fuzz          random microwords: runs SEED to SEED + N - 1 (--runs,
@@ -79,15 +92,20 @@
 //                   20000); --seeds adds the seeds of a file (one decimal
 //                   seed on each line, # for a comment), for example the
 //                   seeds of runs that once differed
-//   --directed      the directed cases of `directed_cases`: small control
-//                   RAMs for words that random words reach seldom; each
-//                   must be equal to the limit (default 50 microcycles)
+//   --directed      the directed cases of `directed_cases` and
+//                   `paging_cases`: small control RAMs for words that
+//                   random words reach seldom; each must be equal to the
+//                   limit (default 50 microcycles)
 //   --wall          the core alone with TICK_MODE wall clock and off
 //                   (`wall_main`): the counters after each clock and the
 //                   1 ms flag after each microcycle against values that the
 //                   testbench computes with exact integers
 //   --long-words    count the words of the control RAM file CRAM that have
 //                   the long form (decision 26 of docs/pl-core.md)
+//   --diag          a DEC diagnostic that runs alone, from the image IMAGE
+//                   of emu/ks10-core-uop/examples/diag_image.rs (`Run::diag`;
+//                   FILE gives HALTLP and the 2901 register A/PC), at most
+//                   --limit microcycles (default 50 000 000)
 // In each run, each microcycle must take CYCLE_CLOCKS clocks without the
 // memory clocks, or 2 * CYCLE_CLOCKS for a word of the long form.
 // Exit status 0 if each run is equal at each microcycle (with
@@ -110,6 +128,10 @@
 #include "verilated.h"
 
 #include "../gen/ks10_capi.h"
+// regmap.h also has KS10_CRAM_WIDTH, the width of the memory CRAM of the
+// register block; the testbench uses the fields of ks10_fields.h.
+#include "../gen/regmap.h"
+#undef KS10_CRAM_WIDTH
 #include "../gen/ks10_fields.h"
 
 #ifndef KS10_FILL
@@ -122,7 +144,10 @@
 namespace {
 
 constexpr uint64_t FILL = KS10_FILL;
-constexpr uint32_t MEMORY_WORDS = 1u << 19;  // 512 Ki words (ks10_machine::MEMORY_WORDS)
+// The words of main memory: MEM_WORDS of spec/regmap.toml, the default of
+// the parameter MEM_WORDS of ks10_core.
+constexpr uint32_t MEM_WORDS = KS10_MEM_WORDS_RESET;
+constexpr uint32_t PAGE_ENTRIES = KS10_PAGE_TABLE_DEPTH;
 constexpr uint64_t WORD_MASK = (1ull << 36) - 1;
 
 using u128 = unsigned __int128;
@@ -267,15 +292,16 @@ Time random_time(Rng& r, const Inc& i) {
 // A random control RAM for --fuzz. Each word starts with 108 random bits,
 // the bits that the RAM file does not carry included. Then some fields get
 // values with a bias, so that the model runs many microcycles before a stop
-// ("not modelled") and the core stays longer in the scope of R1. The
-// values that the model does not handle come from emu/ks10-core-uop,
+// ("not modelled") and the core stays longer in the scope of step R2c.
+// The values that the model does not handle come from emu/ks10-core-uop,
 // machine.rs: SPEC code 2 of groups 40 and 20 (`check_spec`), RAMADR 3 and
-// 5 (`ram_address`), DISP input 3 of group 10 and DISP/MUL without J bit
-// 10 (`next_address`), CALL with RETURN, MULTI SHIFT with MEM, FMWRITE or a
-// SPEC group (`step_cycle`). The others are less frequent: they end the
-// scope of R1 (APR EN with PAGE EN, DP FUNC with an I/O flag, EXT ADR, APR
-// FLAGS with the doorbell). A MULTI SHIFT word counts FE up, so that its
-// loop ends. The word at 3777, where a page fail goes, completes no memory
+// 5 (`ram_address`), DISP/MUL without J bit 10 (`next_address`), CALL with
+// RETURN, MULTI SHIFT with MEM, FMWRITE or a SPEC group (`step_cycle`).
+// APR FLAGS (the doorbell) and DP FUNC (an I/O flag) are less frequent:
+// they end the scope of step R2c. APR EN is less frequent too: with PAGE EN
+// and an I/O flag in VMA the model stops. DISP input 3 of group 10 (the
+// page fail inputs, 0 since decision 33) keeps its random value. A MULTI
+// SHIFT word counts FE up, so that its loop ends. The word at 3777, where a page fail goes, completes no memory
 // cycle. The sources of the 2901 function, ACALU, DIVIDE and MULTI PREC
 // keep their random values: DP before the clock is Y with D = 0 in each
 // word, the lines of E603 are always defined (decision 30 of
@@ -290,12 +316,11 @@ u128 random_word(Rng& r, bool page_fail_entry) {
     // SPEC: half of the words have no group.
     uint64_t en = bit(2) ? 0 : 1 + r.below(7), low = r.below(8);
     if ((en & 6) && low == 2) low = 1;
-    if ((en & 2) && low == 5 && !bit(8)) en &= ~2u;  // APR EN
+    if ((en & 2) && low == 5 && !bit(2)) en &= ~2u;  // APR EN
     if ((en & 2) && low == 3 && !bit(4)) en &= ~2u;  // APR FLAGS
     w = set_field(w, FIELD(SPEC), en << 3 | low);
     // DISP and SKIP: half of the words enable no group (70).
     uint64_t disp = bit(2) ? 070 : r.below(64);
-    if (!(disp & 010) && (disp & 7) == 3) disp |= 010;
     uint64_t j = get_field(w, FIELD(J));
     if (!(disp & 010) && (disp & 7) == 2) j |= 2;  // DISP/MUL: J bit 10
     w = set_field(w, FIELD(J), j);
@@ -333,6 +358,25 @@ u128 random_word(Rng& r, bool page_fail_entry) {
     return w;
 }
 
+// Random entries of the page table that both sides get through their ports
+// before a run of --fuzz, in one run of two: each of the 512 entries in a
+// random order. Three in four entries are valid; the page is mostly below
+// MEM_WORDS / 512, so that a paged reference reaches memory, else any of
+// the 2048 pages.
+std::vector<std::pair<uint32_t, uint64_t>> random_entries(Rng& r) {
+    std::vector<std::pair<uint32_t, uint64_t>> v;
+    if (r.below(2)) return v;
+    std::vector<uint32_t> order(PAGE_ENTRIES);
+    for (uint32_t k = 0; k < PAGE_ENTRIES; k++) order[k] = k;
+    for (uint32_t k = PAGE_ENTRIES - 1; k > 0; k--) std::swap(order[k], order[r.below(k + 1)]);
+    for (uint32_t k : order) {
+        uint64_t valid = r.below(4) != 0, writeable = r.below(2), user = r.below(2);
+        uint64_t page = r.below(4) ? r.below(MEM_WORDS / 512) : r.below(04000);
+        v.push_back({k, valid << 13 | writeable << 12 | user << 11 | page});
+    }
+    return v;
+}
+
 Cram random_cram(uint64_t seed) {
     Rng r(seed);
     Cram c;
@@ -352,10 +396,20 @@ struct Case {
     uint64_t flags = 0;
 };
 
+// A program case (`cases::programs`): words of memory, the start address,
+// the flags, the address of its HALT, and the words to compare at the end.
+struct Prog {
+    std::string name;
+    uint64_t start = 0, flags = 0, halt = 0;
+    std::vector<std::pair<uint64_t, uint64_t>> words;
+    std::vector<uint64_t> check;
+};
+
 struct CaseFile {
     uint64_t haltlp = 0, pc = 0, code = 0, e = 0;
     std::vector<uint64_t> fills;
     std::vector<Case> cases;
+    std::vector<Prog> progs;
 };
 
 CaseFile read_cases(const char* path) {
@@ -391,6 +445,19 @@ CaseFile read_cases(const char* path) {
                 std::exit(2);
             }
             f.cases.push_back(c);
+        } else if (key == "prog") {
+            Prog p;
+            s >> p.start >> p.flags >> p.halt;
+            std::getline(s >> std::ws, p.name);
+            f.progs.push_back(p);
+        } else if ((key == "word" || key == "check") && !f.progs.empty()) {
+            uint64_t a, w;
+            if (key == "word") {
+                s >> a >> w;
+                f.progs.back().words.push_back({a, w});
+            } else {
+                while (s >> a) f.progs.back().check.push_back(a);
+            }
         } else {
             std::fprintf(stderr, "FATAL: unknown line: %s\n", line.c_str());
             std::exit(2);
@@ -441,13 +508,12 @@ struct Run {
     ks10_uop* m = nullptr;
     std::vector<uint64_t> mem;
     int wait_left = -1;
-    bool nxm = false;  // the core asked for a nonexistent address in this microcycle
-    uint32_t nxm_address = 0;
+    bool beyond = false;  // the core asked for a word at MEM_WORDS or above
+    uint32_t beyond_address = 0;
     unsigned scope_bits = 0;  // the scope bits of the core at the end of the run
     // The scope bits that the events of the model give in the microcycle of
-    // the end of the run: bit 1 for an I/O cycle or a device event, bit 2
-    // when NXM ERR (bit 6 of the latches) goes from 0 to 1. An expected
-    // scope bit 1 or 2 of the core counts only with the same bit here.
+    // the end of the run: bit 0 for an I/O cycle or a device event. An
+    // expected scope bit 0 of the core counts only with the same bit here.
     unsigned model_scope = 0;
     uint64_t last_upc = 0;  // the address of the word of the last microcycle
     uint64_t fe_before = 0;  // FE before the last microcycle
@@ -470,11 +536,11 @@ struct Run {
           cov(c) {
         core = std::make_unique<Vks10_core>(ctx.get());
         m = cram ? ks10_uop_new_cram(FILL, cram->data(), KS10_CRAM_WORDS) : ks10_uop_new(FILL);
-        if (!m) {
+        if (!m || ks10_uop_set_memory_words(m, MEM_WORDS) != KS10_OK) {
             std::fprintf(stderr, "FATAL: the model cannot be made\n");
             std::exit(2);
         }
-        mem.assign(MEMORY_WORDS, (FILL >> 2) & WORD_MASK);
+        mem.assign(MEM_WORDS, (FILL >> 2) & WORD_MASK);
         core->clk = 0;
         core->eval();
         if (!set_ucycle(Inc{})) {
@@ -568,11 +634,11 @@ struct Run {
             if (wait_left < 0) wait_left = int(rng.below(2) ? rng.below(max_wait + 1) : 0);
             if (wait_left == 0) {
                 uint32_t a = core->mem_address;
-                if (a >= MEMORY_WORDS) {
-                    // A nonexistent address: no data, and the core must
-                    // report scope bit 2 (step()).
-                    nxm = true;
-                    nxm_address = a;
+                if (a >= MEM_WORDS) {
+                    // A nonexistent word: the core must give a page fail
+                    // in place of the request (step()).
+                    beyond = true;
+                    beyond_address = a;
                     if (!core->mem_we) core->mem_rdata = 0;
                 } else if (core->mem_we) {
                     mem[a] = core->mem_wdata & WORD_MASK;
@@ -614,7 +680,7 @@ struct Run {
     bool long_word = false;
     std::string clock_error;
     bool core_step() {
-        nxm = false;
+        beyond = false;
         clock_error.clear();
         core->cram_addr = core->o_upc & (KS10_CRAM_WORDS - 1);
         core->step = 1;
@@ -715,8 +781,8 @@ struct Run {
         if (differ("apr_enables", u.apr_enables, c.o_apr_enables, u)) return false;
         if (differ("apr_flags", u.apr_flags, c.o_apr_flags, u)) return false;
         if (differ("pi", u.pi, c.o_pi, u)) return false;
-        // The core has no I/O bus in R1: its state stays at the power-on
-        // value 0, as Bus::default of the model.
+        // The core has no I/O bus before step R2d: its state stays at the
+        // power-on value 0, as Bus::default of the model.
         if (differ("bus", u.bus, 0, u)) return false;
         if (differ("writes", u.writes, c.o_writes, u)) return false;
         if (differ("ram_address", u.ram_address, c.o_ram_address, u)) return false;
@@ -733,11 +799,63 @@ struct Run {
         if (differ("msec", u.msec, c.o_msec, u)) return false;
         if (differ("msec_rem", u.msec_rem, c.o_msec_rem, u)) return false;
         if (differ("tick", u.tick, c.o_tick, u)) return false;
+        // A page write: all entries of the page table.
+        if ((u.writes & 4) && !compare_page_table(u)) return false;
         return true;
     }
 
-    // The log of the bus and the devices: none in the scope of R1. A tick of
-    // the time base is not a device event.
+    // The entries of the page table of the core, through its port of the
+    // PS, against the model.
+    uint64_t page_table_reads = 0;
+    bool compare_page_table(const ks10_ucycle& u) {
+        Vks10_core& c = *core;
+        char f[32];
+        for (uint32_t k = 0; k < PAGE_ENTRIES; k++) {
+            uint64_t e = 0;
+            if (ks10_uop_page_table(m, k, &e) != KS10_OK) {
+                reason = "ks10_uop_page_table failed";
+                return false;
+            }
+            c.pt_addr = k;
+            c.eval();
+            std::snprintf(f, sizeof f, "page table [%o]", k);
+            if (differ(f, e, c.pt_rdata, u)) return false;
+        }
+        page_table_reads++;
+        return true;
+    }
+
+    // A write of the page table on both sides, through the ports.
+    bool set_page_entry(uint32_t k, uint64_t e) {
+        if (ks10_uop_set_page_table(m, k, uint32_t(e)) != KS10_OK) return false;
+        Vks10_core& c = *core;
+        port([&](bool on) {
+            c.pt_we = on;
+            c.pt_addr = on ? k : (k + 1) % PAGE_ENTRIES;
+            c.pt_wdata = uint32_t(on ? e : ~e) & 037777;
+        });
+        return true;
+    }
+
+    // CTRL.MASTER_RESET on both sides (decision 37 of docs/pl-core.md).
+    bool master_reset() {
+        if (ks10_uop_ctrl_master_reset(m) != KS10_OK) return false;
+        Vks10_core& c = *core;
+        port([&](bool on) { c.master_reset = on; });
+        // The reset starts the settle time of the core again (decision 22 of
+        // docs/pl-core.md): `settled` comes after CYCLE_CLOCKS - 1 clocks,
+        // and the first microcycle waits for it, as the register block does.
+        int k = 0;
+        for (; k < 16 && !c.o_settled; k++) clock();
+        if (k != KS10_CYCLE_CLOCKS - 1) {
+            reason = "the master reset: settled after " + std::to_string(k) + " clocks";
+            return false;
+        }
+        return true;
+    }
+
+    // The log of the bus and the devices: none in the scope of step R2c. A
+    // tick of the time base is not a device event.
     bool in_scope(const ks10_ucycle& u) {
         char text[256];
         if (u.io || u.io_word || u.events || u.bus_req || u.device_writes) {
@@ -751,8 +869,7 @@ struct Run {
             return false;
         }
         if (core->o_scope) {
-            static const char* const names[] = {"paging", "I/O", "a nonexistent address",
-                                                "the doorbell", "PF DISP with paging"};
+            static const char* const names[] = {"I/O", "the doorbell"};
             std::snprintf(text, sizeof text,
                           "microcycle %" PRIu64 ", upc %04" PRIo64 ": scope %02o of the core",
                           u.cycles, last_upc, unsigned(core->o_scope));
@@ -769,8 +886,12 @@ struct Run {
     // One microcycle on both sides.
     End step(ks10_ucycle& u) {
         last_upc = u.upc;
-        const bool nxm_before = u.latches & 0100;
+        const ks10_ucycle before = u;
         fe_before = core->o_fe;
+        // The page table entry of VMA 18-26 before the microcycle, for the
+        // counts of --coverage.
+        uint64_t entry = 0;
+        if (words) ks10_uop_page_table(m, uint32_t(before.vma >> 9) & 0777, &entry);
         int s = ks10_uop_step(m, &u);
         if (s == KS10_STOP) {
             char text[256];
@@ -793,28 +914,31 @@ struct Run {
             kind = "clocks of the microcycle";
             return End::Differ;
         }
-        if (nxm && !(core->o_scope & 04)) {
+        if (beyond) {
             char text[160];
             std::snprintf(text, sizeof text,
                           "microcycle %" PRIu64 ", upc %04" PRIo64
-                          ": the core asks for the nonexistent address %o without scope bit 2",
-                          u.cycles, last_upc, nxm_address);
+                          ": the core asks for the word %o, at MEM_WORDS or above",
+                          u.cycles, last_upc, beyond_address);
             reason = text;
             return End::Differ;
         }
         if (!in_scope(u)) {
             scope_bits = core->o_scope;
-            model_scope = (u.io || u.io_word || u.events || u.bus_req || u.device_writes ? 02u : 0u) |
-                          ((u.latches & 0100) && !nxm_before ? 04u : 0u);
+            model_scope = u.io || u.io_word || u.events || u.bus_req || u.device_writes ? 01u : 0u;
             return End::Scope;
         }
         if (!compare(u)) return End::Differ;
+        if (std::getenv("TB_TRACE")) std::printf("TRACE %llo upc %04llo vma %012llo vf %03llo cyc %02llo apr %012llo lat %llo w %llo\n", (unsigned long long)u.cycles, (unsigned long long)last_upc, (unsigned long long)u.vma, (unsigned long long)u.vma_flags, (unsigned long long)u.cycle, (unsigned long long)u.apr_enables, (unsigned long long)u.latches, (unsigned long long)u.writes);
         compared++;
         now = Time{u.time_ns, u.time_rem, u.msec, u.msec_rem};
         if (u.tick) ticks++;
         if (long_word) g_long++;
         cov.runs[last_upc & 07777]++;
-        if (words) count_word(u);
+        if (words) {
+            count_word(u);
+            count_paging(before, u, entry);
+        }
         if (u.sp > cov.max_sp) cov.max_sp = u.sp;
         return End::Pass;
     }
@@ -905,6 +1029,113 @@ struct Run {
         return End::Pass;
     }
 
+    // A program case from power on: the words, the PC, the flags, then the
+    // console command ST without the address: CONTINUE and RUN. Its HALT
+    // gives halt code 1 and its PC at 1; the check words must be equal.
+    End program(const Prog& p) {
+        ks10_ucycle u;
+        End e = power_up(u);
+        if (e != End::Pass) return e;
+        Vks10_core& k = *core;
+        for (auto& [a, w] : p.words) {
+            if (ks10_uop_deposit(m, uint32_t(a), w) != KS10_OK) return bad("deposit");
+            mem[a] = w;
+        }
+        uint64_t pc = d_input(p.start);
+        if (ks10_uop_set_alu(m, uint32_t(cf.pc), pc) != KS10_OK) return bad("set_alu");
+        port([&](bool on) {
+            k.alu_we = on;
+            k.alu_index = uint32_t(cf.pc);
+            k.alu_wdata = pc;
+        });
+        if (ks10_uop_set_flags(m, p.flags) != KS10_OK) return bad("set_flags");
+        port([&](bool on) {
+            k.flags_we = on;
+            k.flags_wdata = uint32_t(p.flags);
+        });
+        if (ks10_uop_set_console(m, 3) != KS10_OK) return bad("set_console");
+        port([&](bool on) {
+            k.csl_we = on;
+            k.csl_wdata = 3;
+        });
+        e = run_until(u, 50, [&](const ks10_ucycle& v) { return !(v.csl & 0200); });
+        if (e != End::Pass) return e;
+        e = run_until(u, 400000, [&](const ks10_ucycle& v) { return halted(v); });
+        if (e != End::Pass) return e;
+        if (!compare_page_table(u)) return End::Differ;
+        std::vector<uint64_t> check = {0, 1};
+        for (auto& [a, w] : p.words) check.push_back(a);
+        check.insert(check.end(), p.check.begin(), p.check.end());
+        for (uint64_t a : check) {
+            uint64_t w = 0;
+            ks10_uop_examine(m, uint32_t(a), &w);
+            if (w != mem[a]) {
+                char text[128];
+                std::snprintf(text, sizeof text, "memory %o: model %" PRIo64 " core %" PRIo64,
+                              unsigned(a), w, mem[a]);
+                reason = text;
+                return End::Differ;
+            }
+        }
+        if (mem[0] != 1 || (mem[1] & 0777777) != p.halt) {
+            char text[128];
+            std::snprintf(text, sizeof text, "halt code %" PRIo64 " PC %" PRIo64 ", not the HALT at %" PRIo64,
+                          mem[0], mem[1], p.halt);
+            reason = text;
+            return End::Differ;
+        }
+        return End::Pass;
+    }
+
+    // A DEC diagnostic that runs alone (--diag): from power on to the halt
+    // loop, its words, PC at its start address, and the console inputs
+    // RUN, CONTINUE, TRAP EN, 1 MSEC EN and CACHE EN, as the master reset
+    // of the 8080 leaves them (`Machine::console_reset`). It passes when
+    // its pass count reaches the iterations, with bit 0 clear, as
+    // emu/ks10-core-uop/tests/diag.rs counts it; a halt fails.
+    End diag(const std::vector<std::pair<uint64_t, uint64_t>>& words, uint64_t start,
+             uint64_t pascnt, uint64_t iterations, uint64_t limit) {
+        ks10_ucycle u;
+        End e = power_up(u);
+        if (e != End::Pass) return e;
+        Vks10_core& k = *core;
+        for (auto& [a, w] : words) {
+            if (ks10_uop_deposit(m, uint32_t(a), w) != KS10_OK) return bad("deposit");
+            mem[a] = w;
+        }
+        uint64_t pc = d_input(start);
+        if (ks10_uop_set_alu(m, uint32_t(cf.pc), pc) != KS10_OK) return bad("set_alu");
+        port([&](bool on) {
+            k.alu_we = on;
+            k.alu_index = uint32_t(cf.pc);
+            k.alu_wdata = pc;
+        });
+        if (ks10_uop_set_console(m, 073) != KS10_OK) return bad("set_console");
+        port([&](bool on) {
+            k.csl_we = on;
+            k.csl_wdata = 073;
+        });
+        e = run_until(u, 50, [&](const ks10_ucycle& v) { return !(v.csl & 0200); });
+        if (e != End::Pass) return e;
+        auto done = [&](const ks10_ucycle& v) {
+            const uint64_t n = mem[pascnt];
+            return halted(v) || (n >= iterations && !(n >> 35));
+        };
+        e = run_until(u, limit, done);
+        diag_instructions = u.instructions;
+        if (e != End::Pass) return e;
+        if (halted(u)) {
+            char text[128];
+            std::snprintf(text, sizeof text, "a halt: code %" PRIo64 " PC %" PRIo64 ", PASCNT %" PRIo64,
+                          mem[0], mem[1], mem[pascnt]);
+            reason = text;
+            return End::Differ;
+        }
+        if (!compare_page_table(u)) return End::Differ;
+        return End::Pass;
+    }
+    uint64_t diag_instructions = 0;
+
     // The fields of the loaded word that ran in the last microcycle.
     void count_word(const ks10_ucycle& u) {
         uint32_t a = uint32_t(last_upc & 03777);
@@ -938,15 +1169,60 @@ struct Run {
             if (on) cov.combinations[n]++;
     }
 
+    // The counts of paging and NXM of --coverage for the microcycle from
+    // `b` to `u`, with the entry `e` of the page table of VMA 18-26 before
+    // it. The kinds follow `Machine::step_word` and `Machine::pf_disp`.
+    void count_paging(const ks10_ucycle& b, const ks10_ucycle& u, uint64_t e) {
+        // The first microcycle: `b` is not the state at power on.
+        if (b.cycles == 0) return;
+        uint32_t a = uint32_t(last_upc & 03777);
+        u128 w = u128((*words)[2 * a]) << 64 | (*words)[2 * a + 1];
+        auto f = [&](int first, int last) { return get_field(w, first, last); };
+        const bool physical = b.vma_flags & 4, user = b.vma_flags & 1;
+        const bool page_en = (b.apr_enables >> (35 - 23)) & 1;
+        const bool ac_ref = !physical && ((b.vma >> 4) & 037777) == 0;
+        const bool int_or_err = ((b.cycle & 020) && !physical && !(b.cycle & 4) && (b.latches & 060)) ||
+                                (b.latches & 0300);
+        const bool paging_ok = !ac_ref && page_en && !physical && !int_or_err;
+        const bool nxm_rise = (u.latches & 0100) && !(b.latches & 0100);
+        const bool page_fail = (u.upc & 07777) == 07777 && u.sp == ((b.sp + 1) & 017) &&
+                               u.stack[u.sp] == b.upc && u.dp == 0;
+        auto& c = cov.combinations;
+        if (u.writes & 4) {
+            c["a page write"]++;
+            if (b.latches & (1u << 17)) c["a page write with VMA SWEEP (both halves)"]++;
+            else if (b.vma & (1ull << 17)) c["a page write of the right half"]++;
+            else c["a page write of the left half"]++;
+        }
+        if (nxm_rise) c["a page fail of NXM (NXM ERR rises)"]++;
+        else if (page_fail && int_or_err) c["a page fail of INT OR ERR"]++;
+        else if (page_fail && page_en && !physical) {
+            const bool valid = e & 020000, writeable = e & 010000, e_user = e & 04000;
+            if (!valid) c["a page fail with paging, code 12 (entry not valid)"]++;
+            else if (e_user != user) c["a page fail with paging, code 13 (USER differs)"]++;
+            else if (!writeable && (b.cycle & 2)) c["a page fail with paging, code 10 (write test)"]++;
+            else c["a page fail with paging, other"]++;
+        }
+
+        if ((u.cycle & 020) && page_en && !physical && !ac_ref) c["MEMORY CYCLE with paging after it"]++;
+        if (f(FIELD(DBUS)) == 3 && f(FIELD(DBM)) == 0 && paging_ok) c["DBM 0 (PF DISP) with PAGING OK"]++;
+        uint64_t disp = f(FIELD(DISP));
+        if (!(disp & 010) && (disp & 7) == 3) c["DISP 03, 23, 43 or 63 (page fail inputs 0)"]++;
+    }
+
     // A run of --fuzz or --directed from power on: Limit if all
     // microcycles to the limit are equal. `csl` sets the console inputs of
     // both sides before the first microcycle (bits 0 to 6 of
     // ks10_ucycle.csl). Both sides take ucycle_ns `i`, and the counters
     // `start` if it is given. Before microcycle k (from 0), both sides get
     // the MSEC counter just before its carry if `tick_at(k)` is true: the
-    // tick comes at the end of microcycle k.
-    template <typename T>
-    End fuzz(uint64_t limit, uint64_t csl, const Inc& i, const Time* start, T tick_at) {
+    // tick comes at the end of microcycle k; and CTRL.MASTER_RESET if
+    // `reset_at(k)` is true. Before the first microcycle, both sides get
+    // the entries `entries` of the page table (index, entry).
+    using Entries = std::vector<std::pair<uint32_t, uint64_t>>;
+    template <typename T, typename R>
+    End fuzz(uint64_t limit, uint64_t csl, const Inc& i, const Time* start, T tick_at,
+             const Entries& entries, R reset_at) {
         ks10_ucycle u;
         std::memset(&u, 0, sizeof u);
         Vks10_core& c = *core;
@@ -959,8 +1235,15 @@ struct Run {
         }
         if (!set_ucycle(i)) return bad("set_ucycle_ns");
         if (start && !set_time(*start)) return bad("set_time");
+        for (auto& [k, e] : entries)
+            if (!set_page_entry(k, e)) return bad("set_page_table");
+        if (!entries.empty() && !compare_page_table(u)) return End::Differ;
         for (uint64_t k = 0; k < limit; k++) {
             if (tick_at(k) && !set_time(before_tick(now, inc))) return bad("set_time");
+            if (reset_at(k)) {
+                if (!master_reset()) return bad("ctrl_master_reset");
+                cov.combinations["a master reset"]++;
+            }
             End e = step(u);
             if (e != End::Pass) return e;
             if (words) {
@@ -968,6 +1251,7 @@ struct Run {
                 if ((u.latches & 6) == 2) cov.combinations["the 1 ms flag 1 and its copy 0"]++;
             }
         }
+        if (!compare_page_table(u)) return End::Differ;
         kind = "the limit of microcycles";
         return End::Limit;
     }
@@ -1126,22 +1410,22 @@ struct Uw {
 
 // The directed cases of --directed: small control RAMs for words that the
 // random words reach seldom. Each must run to the limit of microcycles
-// without a stop of the model and in the scope of R1, or end the scope
-// with an expected scope bit. The microcode functions are those of
+// without a stop of the model and in the scope of step R2c, or end the
+// scope with an expected scope bit. The microcode functions are those of
 // `Machine::step_word`.
 // The end of a run outside the scope with one of the scope bits of `mask`:
-// a scope bit 1 or 2 of the core counts only if the model has the same event
-// in that microcycle (Run::model_scope).
+// a scope bit 0 (I/O) of the core counts only if the model has the same
+// event in that microcycle (Run::model_scope).
 bool scope_end(End e, unsigned bits, unsigned model, unsigned mask) {
     unsigned hit = bits & mask;
-    return e == End::Scope && hit && (hit & 06u & ~model) == 0;
+    return e == End::Scope && hit && (hit & 01u & ~model) == 0;
 }
 
 struct Directed {
     const char* name;
     std::vector<std::pair<uint32_t, u128>> words;
     // 0: equal to the limit; else the run must end outside the scope of
-    // R1 with one of these scope bits of the core.
+    // step R2c with one of these scope bits of the core.
     unsigned expect_scope = 0;
     // The console inputs before the first microcycle (bits 0 to 6 of
     // ks10_ucycle.csl).
@@ -1153,7 +1437,175 @@ struct Directed {
     Inc inc = {};
     bool start = false;
     Time time = {};
+    // The entries of the page table that both sides get through their
+    // ports before the first microcycle (index, entry).
+    std::vector<std::pair<uint32_t, uint64_t>> entries = {};
+    // The microcycles (from 0) before which both sides get
+    // CTRL.MASTER_RESET.
+    std::vector<uint64_t> resets_at = {};
 };
+
+// The directed cases of step R2c (decisions 33 and 37 of docs/pl-core.md):
+// the page table, the page fail, NXM at MEM_WORDS and the master reset.
+// Words that the cases share:
+//   - `prefix`, words 0 to 2: SPEC/CLRCLK, SPEC/MEM CLR, and MEM EN with
+//     no cycle bits, so that the fill a5a5a5a5a5 (the 1 ms flag, NXM ERR,
+//     MEMORY CYCLE, and READ with WRITE, an RPW cycle) gives no INT OR ERR
+//     and no RPW cycle in the cycles of the case;
+//   - `load(r, n, j)`: 2901 register r takes n in both halves;
+//   - `dp_of(r, j)`: DP is register r (0 OR A), DEST 3;
+//   - `start(r, j)`: VMA takes register r, with FORCE USER, and a read
+//     starts (MEM, LDVMA, READ CYCLE, WAIT); `mem_wait(j)` completes it;
+//   - `pf_disp(n, j)`: AC n takes DBM 0, the page fail dispatch.
+// A page fail goes to 7777, which runs the word at 3777. The coverage
+// counts of `--directed --coverage` show the page fail of each case.
+void paging_cases(std::vector<Directed>& v) {
+    auto stay = [](uint64_t j) { return Uw(j).f(FIELD(DEST), 3).w; };
+    auto load = [](uint64_t r, uint64_t n, uint64_t j) {
+        return Uw(j).f(FIELD(AD), 037).f(FIELD(RSRC), 7).f(FIELD(DEST), 1).f(FIELD(B), r)
+            .f(FIELD(CLKL), 1).f(FIELD(CLKR), 1).f(FIELD(DBUS), 3).f(FIELD(DBM), 7)
+            .f(FIELD(NUM), n).w;
+    };
+    auto dp_of = [](uint64_t r, uint64_t j) {
+        return Uw(j).f(FIELD(AD), 034).f(FIELD(RSRC), 4).f(FIELD(A), r).f(FIELD(DEST), 3);
+    };
+    auto start = [&](uint64_t r, uint64_t j) {
+        return dp_of(r, j).f(FIELD(MEM), 1).f(FIELD(LDVMA), 1).f(FIELD(READ_CYCLE), 1)
+            .f(FIELD(WAIT), 1).f(FIELD(FORCE_USER), 1);
+    };
+    auto mem_wait = [](uint64_t j) { return Uw(j).f(FIELD(DEST), 3).f(FIELD(SPEC), 017).w; };
+    auto pf_disp = [](uint64_t n, uint64_t j) {
+        return Uw(j).f(FIELD(DEST), 3).f(FIELD(FMWRITE), 1).f(FIELD(RAMADR), 7).f(FIELD(NUM), n)
+            .f(FIELD(DBUS), 3).f(FIELD(DBM), 0).w;
+    };
+    const uint64_t clrclk = 011, mem_clr = 027, apr_en = 025, page_write = 014, sweep = 034;
+    using Words = std::vector<std::pair<uint32_t, u128>>;
+    auto prefix = [&]() {
+        Words w;
+        w.push_back({0, Uw(1).f(FIELD(DEST), 3).f(FIELD(SPEC), clrclk).w});
+        w.push_back({1, Uw(2).f(FIELD(DEST), 3).f(FIELD(SPEC), mem_clr).w});
+        w.push_back({2, Uw(3).f(FIELD(DEST), 3).f(FIELD(MEM), 1).f(FIELD(WAIT), 1).w});
+        w.push_back({03777, stay(03777)});
+        return w;
+    };
+    // Words 3 and 4: PAGE EN (APR enable DEC 23) from register 2.
+    auto page_en = [&](Words& w) {
+        w.push_back({3, load(2, 0010000, 4)});
+        w.push_back({4, dp_of(2, 5).f(FIELD(SPEC), apr_en).w});
+    };
+
+    // An entry that nothing wrote page-fails (decision 33): at power on each
+    // entry is not valid, for each fill. Word 6 loads VMA with
+    // 001000,,001000 (entry 1 of the left half) with FORCE EXEC, so that
+    // VMA USER is 0 as USER of the entry, and starts a read; word 7, the
+    // next word, completes it: VMA was just loaded, and the page fail does
+    // not wait (decision 33). Word 3777 takes PF DISP (code 12). A core with
+    // the fill in the page table reads a valid entry of page 3777 under the
+    // fill a5a5a5a5a5, a nonexistent word.
+    {
+        Words w = prefix();
+        page_en(w);
+        w.push_back({5, load(1, 0001000, 6)});
+        w.push_back({6, start(1, 7).f(FIELD(FORCE_USER), 0).f(FIELD(FORCE_EXEC), 1).w});
+        w.push_back({7, mem_wait(010)});
+        w.push_back({010, stay(010)});
+        w.push_back({03777, pf_disp(0, 03776)});
+        w.push_back({03776, stay(03776)});
+        v.push_back({"an entry that nothing wrote page-fails, in the word after the VMA load", w});
+    }
+
+    // A page write with VMA SWEEP writes both halves (decision 33). Word 5
+    // has SPEC/SWEEP: VMA takes 001000,,001000 with VMA SWEEP, and PAGE
+    // WRITE EN sets. Word 6 writes DP 400000 + 40000 + 5 (VALID, WRITEABLE,
+    // page 5) to entry 1 of both halves; VMA USER is 0 (SPEC/SWEEP loads
+    // VMA with no FORCE USER and USER 0 in the fill 0; the fill a5a5a5a5a5
+    // has USER 1). After a page write the testbench compares all entries.
+    // Words 7 to 12 set PAGE EN and read 401000 (the right half), without
+    // FORCE USER: the entry gives physical page 5, or a page fail of USER.
+    // A core that writes only the half of VMA 18 differs at the compare of
+    // word 6, and at the read.
+    {
+        Words w = prefix();
+        w.push_back({3, load(1, 0001000, 4)});
+        w.push_back({4, load(3, 0440005, 5)});
+        w.push_back({5, dp_of(1, 6).f(FIELD(SPEC), sweep).w});
+        w.push_back({6, dp_of(3, 7).w});
+        w.push_back({7, load(2, 0010000, 010)});
+        w.push_back({010, dp_of(2, 011).f(FIELD(SPEC), apr_en).w});
+        w.push_back({011, load(1, 0401000, 012)});
+        w.push_back({012, start(1, 013).f(FIELD(FORCE_USER), 0).w});
+        w.push_back({013, mem_wait(014)});
+        w.push_back({014, pf_disp(0, 015)});
+        w.push_back({015, stay(015)});
+        v.push_back({"a page write with VMA SWEEP writes both halves", w});
+    }
+
+    // The port of the PS writes entries (PAGE_TABLE), and a paged read
+    // takes its physical address from the entry. Entry 1 of the left half:
+    // VALID, WRITEABLE, USER, page 3: VMA 001000 reads word 3000. Entry 1
+    // of the right half: VALID, USER, page 4, not writeable: a write test of
+    // VMA 401000 page-fails (code 10). Other entries are not valid, and one
+    // has USER 0. ACs 0 and 1 take PF DISP after each reference. The
+    // testbench compares all entries after the writes of the port.
+    {
+        Words w = prefix();
+        page_en(w);
+        w.push_back({5, load(1, 0001000, 6)});
+        w.push_back({6, start(1, 7).w});
+        w.push_back({7, mem_wait(010)});
+        w.push_back({010, pf_disp(0, 011)});
+        w.push_back({011, load(1, 0401000, 012)});
+        // A write test with paging (WRITE TEST and WRITE CYCLE).
+        w.push_back({012, start(1, 013).f(FIELD(READ_CYCLE), 0).f(FIELD(WRITE_TEST), 1)
+                              .f(FIELD(WRITE_CYCLE), 1).w});
+        w.push_back({013, pf_disp(1, 014)});
+        w.push_back({014, mem_wait(015)});
+        w.push_back({015, stay(015)});
+        v.push_back({"entries from the port of the PS: a paged read and a write test", w});
+        v.back().entries = {{1, 034003}, {0401, 024004}, {2, 030007}, {0777, 03777}, {0400, 014001}};
+    }
+
+    // NXM at MEM_WORDS (`Machine::nonexistent_memory`): a physical read of
+    // word MEM_WORDS - 1 gets the word; a read of word MEM_WORDS sets NXM
+    // ERR and APR flag 27 and page-fails. Word 3777 takes PF DISP (code 5).
+    {
+        Words w = prefix();
+        w.push_back({3, load(1, MEM_WORDS - 1, 4)});
+        w.push_back({4, start(1, 5).f(FIELD(PHYSICAL), 1).f(FIELD(FORCE_USER), 0).w});
+        w.push_back({5, mem_wait(6)});
+        w.push_back({6, load(1, MEM_WORDS, 7)});
+        w.push_back({7, start(1, 010).f(FIELD(PHYSICAL), 1).f(FIELD(FORCE_USER), 0).w});
+        w.push_back({010, mem_wait(011)});
+        w.push_back({011, stay(011)});
+        w.push_back({03777, pf_disp(2, 03776)});
+        w.push_back({03776, stay(03776)});
+        v.push_back({"NXM at MEM_WORDS, and the word below it", w});
+    }
+
+    // CTRL.MASTER_RESET (decision 37) before microcycle 3. Word 1 sets HALT
+    // LOOP (SPEC/CONSOLE), word 2 sets PAGE WRITE EN. The reset sets upc 0
+    // and clears PAGE WRITE EN, HALT LOOP, RUN, CONTINUE, EXECUTE, 1 MSEC EN,
+    // CACHE EN, the APR flags (all ones with the fill a5a5a5a5a5) and NXM
+    // ERR. Microcycle 3 runs word 0, which changes none of them: a core that
+    // keeps PAGE WRITE EN writes the page table in it, and the compare after
+    // it shows each item that the reset keeps. The console starts with all
+    // inputs 1 (TRAP EN and I/O DATA CYCLE stay).
+    {
+        Words w;
+        w.push_back({0, stay(1)});
+        w.push_back({1, Uw(2).f(FIELD(DEST), 3).f(FIELD(SPEC), 010).f(FIELD(NUM), 4).w});
+        w.push_back({2, Uw(3).f(FIELD(DEST), 3).f(FIELD(SPEC), page_write).w});
+        w.push_back({3, stay(3)});
+        v.push_back({"the master reset clears PAGE WRITE EN with a page write pending", w, 0, 0177});
+        v.back().resets_at = {3};
+    }
+
+    // DISP 63 (group 10, input 3): the page fail inputs EU1, FE2, FL2 and
+    // FS2 are 0 (decision 33). The model of step R2b stopped here.
+    v.push_back({"DISP 63 gives the page fail inputs 0",
+                 {{0, stay(1)}, {1, Uw(0100).f(FIELD(DEST), 3).f(FIELD(DISP), 063).w},
+                  {0100, stay(0100)}}});
+}
 
 std::vector<Directed> directed_cases() {
     std::vector<Directed> v;
@@ -1416,18 +1868,18 @@ std::vector<Directed> directed_cases() {
 
     // PF DISP (DBM input 0) without PAGING OK: from power on, the fill 0
     // has PAGE EN 0 and the fill a5a5a5a5a5 VMA PHYSICAL 1. The DBus goes
-    // to an AC; the run stays in the scope of R1.
+    // to an AC.
     v.push_back({"DBM APR without paging",
                  {{0, Uw(1).f(FIELD(DEST), 3).f(FIELD(FMWRITE), 1).f(FIELD(DBUS), 3)
                           .f(FIELD(DBM), 0).f(FIELD(SCAD), 7).f(FIELD(SCADA), 1).w},
                   {1, Uw(1).f(FIELD(DEST), 3).w}}});
-    // PF DISP with PAGING OK reads the page table, which the core of R1
-    // does not have: the core must end the scope with bit 4. Word 0 clears
-    // NXM ERR and MEMORY CYCLE (SPEC/MEM CLR); words 1 and 2 load VMA with
-    // 001000,,001000 (virtual, not an AC); word 3 sets PAGE WRITE, and
-    // word 4 writes the page table entry of that VMA; words 5 and 6 load
-    // the APR enables with PAGE EN (DEC 23); word 7 takes DBM APR. In each
-    // word, F is D (D OR 0) or A (0 OR A).
+    // PF DISP with PAGING OK reads the page table (decision 33). Word 0
+    // clears NXM ERR and MEMORY CYCLE (SPEC/MEM CLR); words 1 and 2 load
+    // VMA with 001000,,001000 (virtual, not an AC); word 3 sets PAGE WRITE,
+    // and word 4 writes the page table entry of that VMA; words 5 and 6
+    // load the APR enables with PAGE EN (DEC 23); word 7 takes DBM APR. In
+    // each word, F is D (D OR 0) or A (0 OR A). The core of step R1 ended
+    // the scope here with scope bit 4.
     const uint64_t d_or_0 = 037, zero_or_a = 034, mem_clr = 027, apr_en = 025, page_write = 014;
     v.push_back({"DBM APR with paging",
                  {{0, Uw(1).f(FIELD(DEST), 3).f(FIELD(SPEC), mem_clr).w},
@@ -1444,13 +1896,14 @@ std::vector<Directed> directed_cases() {
                   {6, Uw(7).f(FIELD(AD), zero_or_a).f(FIELD(RSRC), 4).f(FIELD(A), 2).f(FIELD(DEST), 3)
                           .f(FIELD(SPEC), apr_en).w},
                   {7, Uw(7).f(FIELD(DEST), 3).f(FIELD(FMWRITE), 1).f(FIELD(DBUS), 3)
-                          .f(FIELD(DBM), 0).f(FIELD(SCAD), 7).f(FIELD(SCADA), 1).w}},
-                 020});
+                          .f(FIELD(DBM), 0).f(FIELD(SCAD), 7).f(FIELD(SCADA), 1).w}}});
+
+    paging_cases(v);
     return v;
 }
 
 // --directed: each case must be equal to the limit of microcycles.
-int directed_main(uint64_t limit, uint32_t max_wait) {
+int directed_main(uint64_t limit, uint32_t max_wait, bool coverage) {
     static const CaseFile none;
     Coverage cov;
     int failed = 0;
@@ -1464,11 +1917,15 @@ int directed_main(uint64_t limit, uint32_t max_wait) {
         }
         Rng waits(1);
         Run r(none, waits, max_wait, d.name, cov, &c);
-        End e = r.fuzz(limit, d.csl, d.inc, d.start ? &d.time : nullptr, [&](uint64_t k) {
-            for (uint64_t t : d.ticks_at)
+        auto in = [](const std::vector<uint64_t>& at, uint64_t k) {
+            for (uint64_t t : at)
                 if (t == k) return true;
             return false;
-        });
+        };
+        End e = r.fuzz(
+            limit, d.csl, d.inc, d.start ? &d.time : nullptr,
+            [&](uint64_t k) { return in(d.ticks_at, k); }, d.entries,
+            [&](uint64_t k) { return in(d.resets_at, k); });
         compared += r.compared;
         ticks += r.ticks;
         bool ok = d.expect_scope ? scope_end(e, r.scope_bits, r.model_scope, d.expect_scope)
@@ -1478,6 +1935,12 @@ int directed_main(uint64_t limit, uint32_t max_wait) {
             std::printf("FAIL [%s] fill %" PRIo64 ": %s%s\n", d.name, FILL,
                         d.expect_scope ? "not the expected end of the scope: " : "",
                         r.reason.c_str());
+        }
+        if (coverage) {
+            std::printf("directed coverage [%s]:", d.name);
+            for (auto& [c, n] : cov.combinations) std::printf(" %s: %" PRIu64 ";", c.c_str(), n);
+            std::printf("\n");
+            cov.combinations.clear();
         }
     }
     std::printf("tb_ks10 directed fill %" PRIo64 " CYCLE_CLOCKS %d: %zu cases, %d fail; %" PRIu64
@@ -1521,7 +1984,8 @@ int fuzz_main(const std::vector<uint64_t>& seeds, uint64_t limit, uint64_t min_c
         Rng tr(seed ^ 0x2545F4914F6CDD1Dull);
         const Inc i = random_inc(tr, console);
         const Time t = random_time(tr, i);
-        End e = r.fuzz(limit, console ? 030 : 0, i, &t, [](uint64_t) { return false; });
+        End e = r.fuzz(limit, console ? 030 : 0, i, &t, [](uint64_t) { return false; },
+                       random_entries(tr), [](uint64_t) { return false; });
         compared += r.compared;
         ticks += r.ticks;
         if (r.compared > longest) longest = r.compared;
@@ -1555,6 +2019,46 @@ int fuzz_main(const std::vector<uint64_t>& seeds, uint64_t limit, uint64_t min_c
         return 1;
     }
     return differed == 0 ? 0 : 1;
+}
+
+// --diag: a DEC diagnostic from the image of examples/diag_image.rs, on
+// both sides at each microcycle (`Run::diag`).
+int diag_main(const char* path, const char* cases_path, uint32_t max_wait, uint64_t limit) {
+    std::ifstream in(path);
+    if (!in) {
+        std::fprintf(stderr, "FATAL: cannot read %s\n", path);
+        return 2;
+    }
+    std::string line, name;
+    uint64_t iterations = 0, start = 0;
+    std::vector<std::pair<uint64_t, uint64_t>> words;
+    while (std::getline(in, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        std::istringstream s(line);
+        std::string key;
+        s >> key >> std::oct;
+        if (key == "diag") s >> name >> iterations >> start;
+        else if (key == "word") {
+            uint64_t a, w;
+            s >> a >> w;
+            words.push_back({a, w});
+        }
+    }
+    if (name.empty() || words.empty()) {
+        std::fprintf(stderr, "FATAL: %s has no diagnostic\n", path);
+        return 2;
+    }
+    CaseFile cf = read_cases(cases_path);
+    Coverage cov;
+    Rng rng(1);
+    Run r(cf, rng, max_wait, name, cov);
+    End e = r.diag(words, start, 030047, iterations, limit);
+    const char* what = e == End::Pass ? "pass" : e == End::Differ || e == End::Limit ? "FAIL" : "NOT RUN";
+    std::printf("tb_ks10 diag %s fill %" PRIo64 " CYCLE_CLOCKS %d: %s; PASCNT %" PRIo64
+                " of %" PRIo64 ", %" PRIu64 " instructions, %" PRIu64 " microcycles compared%s%s\n",
+                name.c_str(), FILL, KS10_CYCLE_CLOCKS, what, r.mem[030047], iterations,
+                r.diag_instructions, r.compared, e == End::Pass ? "" : ": ", e == End::Pass ? "" : r.reason.c_str());
+    return e == End::Pass ? 0 : 1;
 }
 
 // --wall: the core alone in wall clock and off (`Run::wall`). A run in wall
@@ -1628,6 +2132,7 @@ int main(int argc, char** argv) {
     const char* seeds_path = nullptr;
     bool directed = false, wall = false;
     const char* long_path = nullptr;
+    const char* diag_path = nullptr;
     for (int i = 1; i < argc; i++) {
         if (!std::strcmp(argv[i], "--cases") && i + 1 < argc) cases_path = argv[++i];
         else if (!std::strcmp(argv[i], "--seed") && i + 1 < argc) seed = std::strtoull(argv[++i], nullptr, 0);
@@ -1651,13 +2156,15 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--directed")) directed = true;
         else if (!std::strcmp(argv[i], "--wall")) wall = true;
         else if (!std::strcmp(argv[i], "--long-words") && i + 1 < argc) long_path = argv[++i];
+        else if (!std::strcmp(argv[i], "--diag") && i + 1 < argc) diag_path = argv[++i];
         else if (argv[i][0] == '+') continue;  // Verilator arguments
         else {
             std::fprintf(stderr, "usage: tb_ks10 --cases FILE [--seed N] [--quick] [--case TEXT] [--max-wait N] [--coverage CRAM] [--expect-scope MASK] [--load-cram CRAM]\n"
                                  "       tb_ks10 --fuzz SEED [--runs N] [--limit N] [--min-cycles N] [--max-wait N] [--seeds FILE]\n"
-                                 "       tb_ks10 --directed [--limit N]\n"
+                                 "       tb_ks10 --directed [--limit N] [--coverage X]\n"
                                  "       tb_ks10 --wall [--seed N]\n"
-                                 "       tb_ks10 --long-words CRAM\n");
+                                 "       tb_ks10 --long-words CRAM\n"
+                                 "       tb_ks10 --diag IMAGE --cases FILE [--limit N]\n");
             return 2;
         }
     }
@@ -1674,7 +2181,14 @@ int main(int argc, char** argv) {
         std::printf("%s: %u words that are not 0, %u of the long form\n", long_path, used, longs);
         return 0;
     }
-    if (directed) return directed_main(limit == 20000 ? 50 : limit, max_wait);
+    if (diag_path) {
+        if (!cases_path) {
+            std::fprintf(stderr, "tb_ks10: --diag needs --cases\n");
+            return 2;
+        }
+        return diag_main(diag_path, cases_path, max_wait, limit == 20000 ? 50000000 : limit);
+    }
+    if (directed) return directed_main(limit == 20000 ? 50 : limit, max_wait, coverage != nullptr);
     if (wall) return wall_main(seed, max_wait);
     if (fuzz) {
         std::vector<uint64_t> seeds;
@@ -1761,6 +2275,13 @@ int main(int argc, char** argv) {
         End e = r.single(c);
         if (expect) expected(c.name, e, r.reason, r.scope_bits, r.model_scope);
         else report(c.name, e, r.reason);
+        count(r);
+    }
+    for (const Prog& p : cf.progs) {
+        if (only && p.name.find(only) == std::string::npos) continue;
+        Run r(cf, rng, max_wait, p.name, cov, cram);
+        End e = r.program(p);
+        report(p.name, e, r.reason);
         count(r);
     }
     if (expect && runs < 2) {

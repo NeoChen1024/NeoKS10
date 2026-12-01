@@ -1,7 +1,7 @@
 /* verilator lint_off PROCASSINIT */  // the power-on state is the initial values (ks10_core.sv)
-// The first core without AXI (docs/pl-core.md, "Parts of the core"), step
-// R1: the data path and the microsequencer, without paging and I/O, on a
-// memory port of the testbench. The control RAM has the assembled ITS
+// The first core without AXI (docs/pl-core.md, "Parts of the core"), steps
+// R1 to R2c: the data path, the microsequencer, the time base, paging and
+// memory control, without I/O, on a memory port of the testbench. The control RAM has the assembled ITS
 // microcode at power on (rtl/gen/ks10_cram.mem), and the PS can load other
 // microwords (step R1b); the dispatch ROM is rtl/gen/ks10_drom.mem. The
 // reference is the microcode-level model emu/ks10-core-uop: tb/ks10 compares
@@ -15,10 +15,11 @@
 // the initial value of each register.
 //
 // The ports of the PS (the control RAM, the RAM file, the 2901 registers,
-// the program flags, the console register, the command TICK and the
-// counters of the time base) work only while `busy` is 0. The read ports of the PS (decision 22 of
-// docs/pl-core.md) give the 2901 registers and Q, the stack and the RAM
-// file without a clock, and the control RAM and the dispatch ROM one clock
+// the page table, the program flags, the console register, the command
+// TICK, the master reset and the counters of the time base) work only
+// while `busy` is 0. The read ports of the PS (decision 22 of
+// docs/pl-core.md) give the 2901 registers and Q, the stack, the RAM file
+// and the page table without a clock, and the control RAM and the dispatch ROM one clock
 // after the address. A microcycle starts at least one clock after the last
 // write of a port (docs/pl-core.md, "Step R1c").
 //
@@ -33,7 +34,10 @@ module ks10_core
     parameter int CYCLE_CLOCKS = 3,
     // The initial contents of the control RAM; "" for a control RAM of 0.
     parameter string CRAM_FILE = "rtl/gen/ks10_cram.mem",
-    parameter string DROM_FILE = "rtl/gen/ks10_drom.mem"
+    parameter string DROM_FILE = "rtl/gen/ks10_drom.mem",
+    // The words of main memory (MEM_WORDS of spec/regmap.toml): a word at
+    // MEM_WORDS or above is a nonexistent memory.
+    parameter int MEM_WORDS = int'(ks10_regmap_pkg::MEM_WORDS_RESET)
 ) (
     input  logic         clk,
     input  logic         step,
@@ -59,6 +63,10 @@ module ks10_core
     input  logic         alu_we,
     input  logic [4:0]   alu_index,
     input  logic [39:0]  alu_wdata,
+    input  logic         pt_we,
+    input  logic [8:0]   pt_addr,
+    input  logic [13:0]  pt_wdata,
+    output logic [13:0]  pt_rdata,
     input  logic [4:0]   dbg_alu_index,
     output logic [39:0]  dbg_alu_data,
     input  logic [3:0]   dbg_stack_index,
@@ -73,6 +81,7 @@ module ks10_core
     input  logic         csl_we,
     input  logic [6:0]   csl_wdata,
     input  logic         ps_tick,      // the command TICK (`Machine::millisecond`)
+    input  logic         master_reset, // CTRL.MASTER_RESET (decision 37)
     // The time base (ks10_time; decision 36 of docs/pl-core.md): TICK_MODE,
     // the increments of each event, and the port of the PS for the counters.
     input  logic [1:0]   tick_mode,
@@ -122,9 +131,9 @@ module ks10_core
     output logic [11:0]  o_msec,
     output logic [29:0]  o_msec_rem,
     output logic         o_tick = 1'b0,
-    // The microcycle left the scope of R1 (bit 0 paging, 1 I/O, 2 a
-    // nonexistent address, 3 the doorbell, 4 PF DISP with paging).
-    output logic [4:0]   o_scope = '0,
+    // The microcycle left the scope of step R2c (bit 0 I/O, bit 1 the
+    // doorbell).
+    output logic [1:0]   o_scope = '0,
     // The load of the register of the long form (decision 26), for the
     // check of its clock in the co-simulation (tb/ks10/tb_ks10.cpp).
     output logic         o_early_load
@@ -162,7 +171,7 @@ module ks10_core
   logic [2:0] cur_block = {3{P}}, prev_block = {3{P}};
 
   // ---- The parts.
-  logic ce, page_fail, fe_sign, multi_shift_off, hold, clock_en;
+  logic ce, page_fail, nxm, fe_sign, multi_shift_off, hold, clock_en;
   logic [9:0] sc, fe, scad_e;
   /* verilator lint_off UNUSEDSIGNAL */
   logic [9:0] scad_l;  // SC and FE load it in ks10_scad; bits 00 and 01 go out
@@ -327,17 +336,19 @@ module ks10_core
   logic [35:0] vma, mb, vma_word;
   logic [8:0] vma_flags;
   logic [3:0] cycle;
-  logic memory_cycle, vma_previous, ac_ref, int_or_err, nxm_err, bad_data_err, mem_wait;
+  logic memory_cycle, vma_previous, ac_ref, nxm_err, bad_data_err, mem_wait;
   logic force_ramfile, ram_write, mem_read, mem_write, page_write, previous_en;
   logic int_latched, one_ms_latched, page_write_en, vma_sweep, pxct_on;
-  logic [3:0] pxct_bits;
-  logic scope_paging, scope_io, scope_nxm, mb_load;
+  logic [3:0] pxct_bits, pf_disp;
+  logic scope_io, mb_load, pf_d, nxm_d;
   logic interrupt_req, one_ms_sync, page_en, csl_execute;
   ks10_mem #(
-      .P(P)
+      .P(P),
+      .MEM_WORDS(MEM_WORDS)
   ) i_mem (
       .clk,
       .ce,
+      .busy,
       .clock_en,
       .mem(u_mem(mir)),
       .num,
@@ -358,6 +369,12 @@ module ks10_core
       .fmwrite(u_fmwrite(mir)),
       .mb_load,
       .rdata(mem_rdata),
+      .nxm,
+      .master_reset,
+      .pt_we,
+      .pt_addr,
+      .pt_wdata,
+      .pt_rdata,
       .vma,
       .vma_flags,
       .vma_previous,
@@ -366,10 +383,11 @@ module ks10_core
       .mb,
       .vma_word,
       .ac_ref,
-      .int_or_err,
       .nxm_err,
       .bad_data_err,
-      .page_fail,
+      .pf_d,
+      .nxm_d,
+      .pf_disp,
       .mem_wait,
       .force_ramfile,
       .ram_write,
@@ -384,9 +402,7 @@ module ks10_core
       .vma_sweep,
       .pxct_on,
       .pxct_bits,
-      .scope_paging,
-      .scope_io,
-      .scope_nxm
+      .scope_io
   );
   assign mem_wdata = dp_l;
 
@@ -436,8 +452,10 @@ module ks10_core
       .dp(dp_l),
       .nxm_err,
       .bad_data_err,
+      .nxm(ce & nxm),
+      .pf_disp,
+      .master_reset,
       .mem_wait,
-      .int_or_err,
       .trap1,
       .trap2,
       .csl_we,
@@ -535,6 +553,7 @@ module ks10_core
       .dbg_stack_index,
       .dbg_stack_data,
       .page_fail,
+      .master_reset,
       .hold,
       .f,
       .y,
@@ -581,6 +600,9 @@ module ks10_core
       .mem_ack,
       .nicond(nicond_word & ~page_fail),
       .long_word,
+      .pf_d,
+      .nxm_d,
+      .master_reset,
       .ce,
       .early_load,
       .busy,
@@ -589,6 +611,8 @@ module ks10_core
       .mem_req,
       .mem_we,
       .mb_load,
+      .page_fail,
+      .nxm,
       .cycles(o_cycles),
       .instructions(o_instructions)
   );
@@ -613,14 +637,9 @@ module ks10_core
     end
   end
 
-  // ---- The scope of R1. PF DISP (DBM input 0) reads the page table with
-  // PAGING OK (`Machine::pf_disp`); the model takes DBM only for DBUS 3
-  // (decision 31 of docs/pl-core.md).
-  logic paging_ok;
-  logic [4:0] scope;
-  assign paging_ok = ~ac_ref & page_en & ~vma_flags[2] & ~int_or_err;
-  assign scope = {paging_ok && dbm_sel == 3'd0 && dbus_sel == 2'd3,
-                  doorbell, scope_nxm, scope_io, scope_paging};
+  // ---- The scope of step R2c: an I/O cycle and the doorbell.
+  logic [1:0] scope;
+  assign scope = {doorbell, scope_io};
 
   // ---- The log of the microcycle (CycleLog of the model). A page fail
   // writes nothing and gives DP 0. Bit 3 of the writes, the cache

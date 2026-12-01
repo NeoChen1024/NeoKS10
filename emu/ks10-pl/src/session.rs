@@ -14,6 +14,14 @@
 //!   memory. If the signature differs, the trace gives the first microcycle
 //!   that differs.
 //!
+//! After the cases, each pass runs the program cases of
+//! `cases::programs` (paging and nonexistent memory, step R2c of
+//! docs/pl-core.md). Before each program and after the last one, both
+//! sides get the master reset of decision 37 (CTRL.MASTER_RESET and
+//! `Machine::ctrl_master_reset`), all ones in word 0, and the run of the
+//! microcode to the halt loop, as `console_reset` of the model does. The
+//! model has the main memory of the core: MEM_WORDS words.
+//!
 //! A difference or a NOT RUN ends the sequence: the state of the core no
 //! longer follows the model. The text output is the same on the board and
 //! on the Verilator model of the same design. The value of BUILD and the
@@ -25,7 +33,7 @@ use std::fmt::Write as _;
 use std::io::Write;
 
 use ks10_core_uop::alu::{self, W40};
-use ks10_core_uop::cases::{self, CODE, Case, E, FILLS};
+use ks10_core_uop::cases::{self, CODE, Case, E, FILLS, Program};
 use ks10_core_uop::cram::ram_mask;
 use ks10_core_uop::machine::{Increment, Machine};
 use ks10_core_uop::sig;
@@ -44,6 +52,8 @@ pub const CASE_LIMIT: u32 = 20_000;
 pub const START_LIMIT: u32 = 50;
 /// The microcycles of the power-up, at most.
 pub const POWER_UP_LIMIT: u32 = 100_000;
+/// The microcycles of a program case to the halt loop, at most.
+pub const PROGRAM_LIMIT: u32 = 400_000;
 /// The microcycles that the history of the model keeps (the trace depth).
 pub const HISTORY: usize = 1024;
 /// ucycle_ns of the core in device time: the parameters UCYCLE_Q,
@@ -51,11 +61,13 @@ pub const HISTORY: usize = 1024;
 /// has the increments (step R2f of docs/pl-core.md).
 pub const UCYCLE_NS: u64 = 40;
 
-/// The model of a session: the ITS microcode, the fill, and the
-/// ucycle_ns of the core.
+/// The model of a session: the ITS microcode, the fill, the ucycle_ns of
+/// the core, and the main memory of the core (MEM_WORDS of
+/// spec/regmap.toml).
 pub fn new_model(fill: W40) -> Machine {
     let mut m = Machine::its(fill);
     m.set_ucycle_ns(Increment::ns(UCYCLE_NS).expect("UCYCLE_NS is a ucycle_ns"));
+    m.set_memory_words(rm::MEM_WORDS.reset as usize);
     m
 }
 
@@ -74,13 +86,11 @@ impl Pass {
     }
 }
 
-/// A case that must leave the scope of R1 (`cases::scope_cases`).
+/// A case that must leave the scope of step R2c (`cases::scope_cases`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScopeCase {
-    /// An I/O read: scope bit 1.
+    /// An I/O read: scope bit 0.
     Iordi,
-    /// A halt status block at a nonexistent address: scope bit 2 and NXM.
-    Wrhsb,
 }
 
 /// The options of a session.
@@ -100,6 +110,8 @@ pub struct Options {
     /// The expected value of the register BUILD: the session refuses a
     /// core with another value.
     pub build: Option<u32>,
+    /// Run the program cases after the cases of each pass.
+    pub programs: bool,
 }
 
 impl Default for Options {
@@ -115,6 +127,7 @@ impl Default for Options {
             scope_case: None,
             scope_as_normal: None,
             build: None,
+            programs: true,
         }
     }
 }
@@ -194,28 +207,11 @@ impl<R: Regs> Pair<'_, R> {
     /// expected scope bit of a scope case is the end of that case only if
     /// the model has the same event in the same microcycle
     /// ([`model_scope`]).
-    fn scope(&self, before: &UCycle, u: &UCycle, st: &Status) -> Step<()> {
-        if st.scope & 0o40 != 0 {
-            return Err(End::NotRun(format!(
-                "microcycle {}: a word outside the guest memory of the board",
-                u.cycles
-            )));
-        }
-        if st.nxm && st.scope & 4 == 0 {
-            return Err(self.differ(
-                u,
-                "the core asks for a nonexistent address without scope bit 2".into(),
-            ));
-        }
+    fn scope(&self, u: &UCycle, st: &Status) -> Step<()> {
         let model_out = in_scope(u).err();
         if model_out.is_some() || st.scope != 0 {
-            let nxm_text = if model_scope(before, u) & 0o4 != 0 {
-                "; NXM ERR of the model rises"
-            } else {
-                ""
-            };
             let text = format!(
-                "microcycle {}: scope {:02o} of the core{}{nxm_text}",
+                "microcycle {}: scope {:02o} of the core{}",
                 u.cycles,
                 st.scope,
                 model_out.map_or(String::new(), |t| format!("; {t}"))
@@ -223,7 +219,7 @@ impl<R: Regs> Pair<'_, R> {
             if let Some(bit) = self.expect_scope
                 && st.scope & bit != 0
             {
-                if model_scope(before, u) & bit == 0 {
+                if model_scope(u) & bit == 0 {
                     return Err(self.differ(
                         u,
                         format!(
@@ -242,10 +238,9 @@ impl<R: Regs> Pair<'_, R> {
 
     /// One microcycle on both, with each field compared.
     fn step_both(&mut self) -> Step<UCycle> {
-        let before = self.last;
         let u = self.model_step()?;
         let st = self.core.step().map_err(|e| self.differ(&u, e))?;
-        self.scope(&before, &u, &st)?;
+        self.scope(&u, &st)?;
         let c = self.core.read_state().map_err(|e| self.differ(&u, e))?;
         if let Err(d) = compare(&u, &c) {
             return Err(self.differ(
@@ -389,12 +384,21 @@ impl<R: Regs> Pair<'_, R> {
     fn case_fast(&mut self, c: &Case) -> Step<u64> {
         let start = self.last.cycles;
         self.actions(c)?;
-        let st = self.core.run(CASE_LIMIT).map_err(End::Differ)?;
+        self.fast_to_halt(CASE_LIMIT)?;
+        self.check_halt()?;
+        self.check_memory()?;
+        Ok(self.last.cycles - start)
+    }
+
+    /// A run at full speed on both to the halt rule, at most `limit`
+    /// microcycles; then the cause, the counts, the signature and the
+    /// state.
+    fn fast_to_halt(&mut self, limit: u32) -> Step<()> {
+        let st = self.core.run(limit).map_err(End::Differ)?;
         // The model: the same stop rule, with the scope checks.
         let mut model_end = None;
-        let mut before = self.last;
-        for _ in 0..CASE_LIMIT {
-            before = self.last;
+        for _ in 0..limit {
+            let before = self.last;
             let u = self.model_step()?;
             self.last = u;
             if let Err(t) = in_scope(&u) {
@@ -407,7 +411,7 @@ impl<R: Regs> Pair<'_, R> {
         }
         let u = self.last;
         if st.cause == rm::status::cause::SCOPE || model_end.is_some() {
-            self.scope(&before, &u, &st)?;
+            self.scope(&u, &st)?;
             return Err(End::NotRun(format!(
                 "microcycle {}: the model leaves the scope{}, the core stops with {}",
                 u.cycles,
@@ -440,9 +444,122 @@ impl<R: Regs> Pair<'_, R> {
                 u.cycles, d.field, d.model, d.core
             )));
         }
+        Ok(())
+    }
+
+    /// The master reset of decision 37 on both, all ones in word 0, and
+    /// the run of the microcode to the halt loop, in the mode of `pass`
+    /// (`Machine::console_reset` without its last steps).
+    fn master_reset(&mut self, pass: Pass) -> Step<()> {
+        self.core.master_reset();
+        self.model.machine_mut().ctrl_master_reset();
+        self.model.clear_stop();
+        let ones = W36::ONES;
+        if !self.model.deposit(0, ones) {
+            return Err(End::NotRun("the model takes no word 0".into()));
+        }
+        self.core.deposit(0, ones);
+        if self.core.status().bad_write {
+            return Err(End::Differ(
+                "STATUS.BAD_WRITE after the master reset".into(),
+            ));
+        }
+        match pass {
+            Pass::Step => self.step_until(POWER_UP_LIMIT, Self::halt_rise)?,
+            Pass::Fast => self.fast_to_halt(POWER_UP_LIMIT)?,
+        }
+        self.check_halt()
+    }
+
+    /// A program case (`cases::programs`) after a master reset: its words,
+    /// the PC and the flags on both, then CONTINUE and RUN, to the halt
+    /// rule. Then the halt code 1 and the PC of its HALT, its words, its
+    /// check words and the page table.
+    fn program(&mut self, p: &Program, pass: Pass) -> Step<u64> {
+        self.master_reset(pass)?;
+        let start = self.last.cycles;
+        let bad = |what: &str| End::NotRun(format!("the model takes no {what}"));
+        for &(a, w) in &p.words {
+            let w = W36::wrap(w);
+            if !self.model.deposit(a, w) {
+                return Err(bad("word"));
+            }
+            self.core.deposit(a, w);
+        }
+        let pc = alu::d_input(W36::wrap(p.start as u64));
+        let pc_reg = cases::symbol("A", "PC");
+        self.model.set_alu(pc_reg, pc);
+        self.core.set_alu(pc_reg, pc);
+        let flags = ks10_core_uop::record::flag_half(ks10_core_uop::record::flags_of_half(
+            Half::wrap(u64::from(p.flags)),
+        ))
+        .get() as u32;
+        if !self.model.set_flags(Half::wrap(u64::from(flags))) {
+            return Err(bad("flags"));
+        }
+        self.core.set_flags(flags);
+        // The console command ST without its address: CONTINUE and RUN.
+        self.model.set_console(3);
+        self.core.set_console(3);
+        if self.core.status().bad_write {
+            return Err(End::Differ(
+                "STATUS.BAD_WRITE after the program words".into(),
+            ));
+        }
+        match pass {
+            Pass::Step => {
+                self.step_until(START_LIMIT, |_, u| u.csl & 0o200 == 0)?;
+                self.step_until(PROGRAM_LIMIT, Self::halt_rise)?;
+            }
+            Pass::Fast => self.fast_to_halt(PROGRAM_LIMIT)?,
+        }
         self.check_halt()?;
-        self.check_memory()?;
+        let mut words = vec![0, 1];
+        words.extend(p.words.iter().map(|&(a, _)| a));
+        words.extend(&p.check);
+        for a in words {
+            let m = self.model.examine(a).unwrap_or(W36::ZERO);
+            let c = self.core.examine(a);
+            if m != c {
+                return Err(End::Differ(format!(
+                    "memory {a:o}: model {} core {}",
+                    octal(m),
+                    octal(c)
+                )));
+            }
+        }
+        let (code, pc) = (self.core.examine(0), self.core.examine(1));
+        if code.get() != 1 || pc.get() & 0o777777 != p.halt as u64 {
+            return Err(End::Differ(format!(
+                "halt code {} PC {}, not the HALT at {:o}",
+                octal(code),
+                octal(pc),
+                p.halt
+            )));
+        }
+        self.check_page_table()?;
         Ok(self.last.cycles - start)
+    }
+
+    /// The 512 entries of the page table.
+    fn check_page_table(&mut self) -> Step<()> {
+        let core = self.core.page_table();
+        for (k, (e, &c)) in self
+            .model
+            .machine()
+            .page_table
+            .iter()
+            .zip(&core)
+            .enumerate()
+        {
+            if e.value() != c {
+                return Err(End::Differ(format!(
+                    "page table {k:o}: model {:05o} core {c:05o}",
+                    e.value()
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// The first entry of the trace whose signature differs from the chain
@@ -500,7 +617,7 @@ impl<R: Regs> Pair<'_, R> {
                 )));
             }
         }
-        Ok(())
+        self.check_page_table()
     }
 }
 
@@ -529,8 +646,19 @@ pub fn selected(opts: &Options) -> Vec<Case> {
 fn scope_index(sc: ScopeCase) -> usize {
     match sc {
         ScopeCase::Iordi => 0,
-        ScopeCase::Wrhsb => 1,
     }
+}
+
+/// The program cases of a session: none without `programs` or with
+/// `count`, else those whose name contains `only`.
+pub fn selected_programs(opts: &Options) -> Vec<Program> {
+    if !opts.programs || opts.count.is_some() {
+        return Vec::new();
+    }
+    cases::programs()
+        .into_iter()
+        .filter(|p| opts.only.as_ref().is_none_or(|t| p.name.contains(t)))
+        .collect()
 }
 
 /// The check of the control RAM and of the dispatch ROM of the core
@@ -673,8 +801,7 @@ pub fn run<R: Regs>(
     core.set_mem_wait(opts.mem_wait);
     let m = new_model(fill);
     let expect_scope = opts.scope_case.map(|s| match s {
-        ScopeCase::Iordi => 0o2,
-        ScopeCase::Wrhsb => 0o4,
+        ScopeCase::Iordi => 0o1,
     });
     let mut pair = Pair {
         core,
@@ -698,7 +825,8 @@ pub fn run<R: Regs>(
         }
     }
     let list = selected(opts);
-    if list.is_empty() && opts.scope_case.is_none() {
+    let progs = selected_programs(opts);
+    if list.is_empty() && progs.is_empty() && opts.scope_case.is_none() {
         return Err("no case is selected".into());
     }
     let mut ended = false;
@@ -709,21 +837,36 @@ pub fn run<R: Regs>(
         let start_clocks = pair.core.run_clocks();
         let mut cases_run = 0;
         let mut compared = 0u64;
-        for c in &list {
+        // The cases, then the programs, then a master reset after the last
+        // program (`None`): a reset that the next pass and the scope case
+        // start from.
+        let mut items: Vec<(String, Option<Result<&Case, &Program>>)> =
+            list.iter().map(|c| (c.name.clone(), Some(Ok(c)))).collect();
+        items.extend(
+            progs
+                .iter()
+                .map(|p| (format!("program: {}", p.name), Some(Err(p)))),
+        );
+        if !progs.is_empty() {
+            items.push(("master reset".into(), None));
+        }
+        for (name, item) in &items {
             if ended {
-                let _ = writeln!(out, "not run (sequence ended) [{}]", c.name);
+                let _ = writeln!(out, "not run (sequence ended) [{name}]");
                 continue;
             }
-            let r = match pass {
-                Pass::Step => pair.case_step(c),
-                Pass::Fast => pair.case_fast(c),
+            let r = match (item, pass) {
+                (Some(Ok(c)), Pass::Step) => pair.case_step(c),
+                (Some(Ok(c)), Pass::Fast) => pair.case_fast(c),
+                (Some(Err(p)), _) => pair.program(p, pass),
+                (None, _) => pair.master_reset(pass).map(|()| 0),
             };
             cases_run += 1;
             match r {
                 Ok(n) => {
                     compared += if pass == Pass::Step { n } else { 0 };
                     outcome.equal += 1;
-                    let _ = writeln!(out, "equal [{}]", c.name);
+                    let _ = writeln!(out, "equal [{name}]");
                 }
                 Err(e) => {
                     ended = true;
@@ -737,7 +880,7 @@ pub fn run<R: Regs>(
                             ("NOT RUN", t)
                         }
                     };
-                    let line = format!("{kind} [{}] {t}", c.name);
+                    let line = format!("{kind} [{name}] {t}");
                     let _ = writeln!(out, "{line}");
                     outcome.first_problem.get_or_insert(line);
                 }
@@ -784,19 +927,16 @@ pub fn run<R: Regs>(
             };
             match r {
                 Err(End::Scope(t)) => {
-                    let st = pair.core.status();
-                    let nxm_ok = sc != ScopeCase::Wrhsb || st.nxm;
-                    if nxm_ok {
-                        outcome.scope_ok = true;
-                        let _ = writeln!(out, "SCOPE [{}] as expected: {t}", c.name);
-                    } else {
-                        outcome.differ += 1;
-                        let _ = writeln!(out, "DIFFER [{}] scope bit 2 without NXM: {t}", c.name);
-                    }
+                    outcome.scope_ok = true;
+                    let _ = writeln!(out, "SCOPE [{}] as expected: {t}", c.name);
                 }
                 Ok(_) => {
                     outcome.differ += 1;
-                    let _ = writeln!(out, "DIFFER [{}] the case stays in the scope of R1", c.name);
+                    let _ = writeln!(
+                        out,
+                        "DIFFER [{}] the case stays in the scope of R2c",
+                        c.name
+                    );
                 }
                 Err(End::Differ(t)) | Err(End::NotRun(t)) => {
                     outcome.differ += 1;
@@ -839,9 +979,7 @@ impl<R: Regs> Pair<'_, R> {
                 cause_name(st.cause)
             )));
         }
-        let mut before = self.last;
         while self.last.cycles < cycles {
-            before = self.last;
             let u = self.model_step()?;
             self.last = u;
             if self.last.cycles < cycles && in_scope(&u).is_err() {
@@ -868,7 +1006,7 @@ impl<R: Regs> Pair<'_, R> {
                 )));
             }
         }
-        self.scope(&before, &u, &st)?;
+        self.scope(&u, &st)?;
         Ok(0)
     }
 }
@@ -885,23 +1023,14 @@ fn trace_entry(u: &UCycle, chain: u32) -> [u32; 4] {
 }
 
 /// The scope bits of the core that an event of the model in the microcycle
-/// `u` gives: bit 1 for an I/O cycle or a device event ([`in_scope`]), bit
-/// 2 when NXM ERR (bit 6 of the latches of the record) goes from 0 to 1.
-fn model_scope(before: &UCycle, u: &UCycle) -> u32 {
-    const NXM_ERR: u32 = 1 << 6;
-    let io = if in_scope(u).is_err() { 0o2 } else { 0 };
-    let nxm = if u.latches & NXM_ERR != 0 && before.latches & NXM_ERR == 0 {
-        0o4
-    } else {
-        0
-    };
-    io | nxm
+/// `u` gives: bit 0 for an I/O cycle or a device event ([`in_scope`]).
+fn model_scope(u: &UCycle) -> u32 {
+    if in_scope(u).is_err() { 0o1 } else { 0 }
 }
 
 fn scope_event(bit: u32) -> &'static str {
     match bit {
-        0o2 => "I/O cycle or device event",
-        0o4 => "rise of NXM ERR",
+        0o1 => "I/O cycle or device event",
         _ => "event for this scope bit",
     }
 }

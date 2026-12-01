@@ -593,13 +593,13 @@ pub mod memprobe {
     };
 }
 
-/// The first processor core in the PL: the KS10 data path with the ITS microcode (docs/pl-core.md). Version 3: the core of step R2a, with the guest memory in block RAM (docs/pl-core.md, "Step R1c"). The core does not count the ticks (decision 38). The later steps of R2 extend version 3. The registers of the later steps are in docs/pl-core.md, "Registers".
+/// The first processor core in the PL: the KS10 data path with the ITS microcode (docs/pl-core.md). Version 4: the core of step R2c, with paging, the page table (PAGE_TABLE), nonexistent memory at MEM_WORDS, the master reset (CTRL.MASTER_RESET) and a guest memory of 64 Ki words in block RAM (docs/pl-core.md, "Step R1c"). The core does not count the ticks (decision 38). The registers of the later steps are in docs/pl-core.md, "Registers".
 ///
 /// Words of 36 bits: A guest word takes two registers or two memory words. The register _LO (or the word 2n) has DEC bits 4 to 35 in bits 31:0; the register _HI (or the word 2n + 1) has DEC bits 0 to 3 in bits 3:0. A value of 40 bits (ALU_REGS) has bits 39:32 in bits 7:0 of the second word. For a write, the first word goes to a staging register, and the write of the second word stores the value. The registers of the state have no latch: the PS reads them only while STATUS.RUNNING is 0.
 ///
 /// Values of 64 bits: A 64-bit value (MICROCYCLES, INSTRUCTIONS, RUN_CLOCKS) takes two registers: _LO with bits 31:0, _HI with bits 63:32. A read of _LO latches _HI into a hold register of that value, and a read of _HI gives the hold register. These values can be read while the core runs.
 ///
-/// Writes while the core runs: A write of a register of the state, of a memory word, or of CTRL.RUN, STEP or TICK while STATUS.RUNNING is 1 or a microcycle is in progress is lost and sets STATUS.BAD_WRITE. An accepted RUN or STEP clears BAD_WRITE. CTRL.STOP and CTRL.HALT_NOW are always accepted. A read while the core runs gets an answer; the value of a register of the state or of a memory word is then not defined.
+/// Writes while the core runs: A write of a register of the state, of a memory word, or of CTRL.RUN, STEP, TICK or MASTER_RESET while STATUS.RUNNING is 1 or a microcycle is in progress is lost and sets STATUS.BAD_WRITE. An accepted RUN or STEP clears BAD_WRITE. CTRL.STOP and CTRL.HALT_NOW are always accepted. A read while the core runs gets an answer; the value of a register of the state or of a memory word is then not defined.
 ///
 /// Other offsets: An offset that this block does not name reads 0, and a write to it does nothing. The block answers each request (docs/pl-interface.md of the board repository, rule 3).
 ///
@@ -612,7 +612,7 @@ pub mod ks10 {
     /// Value of the ID register.
     pub const ID_VALUE: u32 = 0x4b53_3130;
     /// Version of the register map.
-    pub const VERSION_VALUE: u32 = 3;
+    pub const VERSION_VALUE: u32 = 4;
 
     /// Constant. Identifies the design. Read it before any other register. Access: ro.
     pub const ID: Reg = Reg {
@@ -623,7 +623,7 @@ pub mod ks10 {
     /// Version of this register map. Access: ro.
     pub const VERSION: Reg = Reg {
         offset: 0x004,
-        reset: 0x0000_0003,
+        reset: 0x0000_0004,
     };
 
     /// The first 8 hexadecimal digits of the git commit of the build. Access: ro.
@@ -734,10 +734,10 @@ pub mod ks10 {
         reset: 0x0000_0000,
     };
 
-    /// The words of the guest memory (GUEST). The core gets an answer without data for a larger address. Access: ro.
+    /// The words of the guest memory (GUEST). A memory cycle of the core to a word at MEM_WORDS or above is a nonexistent memory: NXM ERR and a page fail, as ks10_uop_set_memory_words of the model gives it. Access: ro.
     pub const MEM_WORDS: Reg = Reg {
         offset: 0x100,
-        reset: 0x0000_4000,
+        reset: 0x0001_0000,
     };
 
     /// The microcode address and the stack counter. Access: ro.
@@ -935,6 +935,12 @@ pub mod ks10 {
             width: 1,
         };
 
+        /// The master reset of docs/pl-core.md, decision 37, as ks10_uop_ctrl_master_reset of the model: the microcode address 0; RUN, CONTINUE, EXECUTE, 1 MSEC EN, CACHE EN, HALT LOOP, the APR flags, NXM ERR, BAD DATA ERR and PAGE WRITE EN 0. The page table and the other state keep their values. No microcycle runs; the PS then runs the microcode to the halt loop. Accepted only while RUNNING is 0. Access: wo.
+        pub const MASTER_RESET: Field = Field {
+            lsb: 3,
+            width: 1,
+        };
+
         /// One 1 ms tick of the timer (DPMC E1), as Machine::millisecond of the model. Access: wo.
         pub const TICK: Field = Field {
             lsb: 5,
@@ -1021,22 +1027,16 @@ pub mod ks10 {
             width: 1,
         };
 
-        /// A microcycle of the last run asked the guest memory for a word at 2000000 (octal) or above. Access: ro.
-        pub const NXM: Field = Field {
-            lsb: 6,
-            width: 1,
-        };
-
-        /// Why the core stopped. HALT: HALT LOOP went from 0 to 1 in the microcycle. OPERATOR: CTRL.STOP or CTRL.HALT_NOW. STEP: the microcycle of CTRL.STEP. LIMIT: RUN_LIMIT. SCOPE: a microcycle left the scope of step R1 (SCOPE). The other values are those of the later steps (docs/pl-core.md, "Registers"). Access: ro.
+        /// Why the core stopped. HALT: HALT LOOP went from 0 to 1 in the microcycle. OPERATOR: CTRL.STOP or CTRL.HALT_NOW. STEP: the microcycle of CTRL.STEP. LIMIT: RUN_LIMIT. SCOPE: a microcycle left the scope of step R2c (SCOPE). The other values are those of the later steps (docs/pl-core.md, "Registers"). Access: ro.
         pub const CAUSE: Field = Field {
             lsb: 8,
             width: 5,
         };
 
-        /// The last run left the scope of step R1. Bits 0 to 4: the scope bits of the core (bit 0 paging, 1 I/O, 2 a nonexistent address, 3 the doorbell, 4 PF DISP with paging). Bit 5: a word at MEM_WORDS or above, below 2000000 (octal). Access: ro.
+        /// The last run left the scope of step R2c: bit 0 an I/O cycle, bit 1 the doorbell (SPEC/APR FLAGS sets APR flag 25). Access: ro.
         pub const SCOPE: Field = Field {
             lsb: 16,
-            width: 6,
+            width: 2,
         };
 
         /// Values of [`CAUSE`].
@@ -1245,6 +1245,12 @@ pub mod ks10 {
         depth: 64,
     };
 
+    /// The page table (docs/pl-core.md, decision 33): word n is entry n mod 256 of the left half for n below 256, else of the right half; VMA 18 selects the half, VMA 19-26 the entry. Bit 13 VALID, bit 12 WRITEABLE, bit 11 USER, bits 10:0 the physical page 16-26 (the form of uop_page_table of spec/state.toml); the other bits read 0. Each entry is 0 (not valid) after the configuration. A write stores bits 13:0. Access: rw.
+    pub const PAGE_TABLE: Mem = Mem {
+        offset: 0x0800,
+        depth: 512,
+    };
+
     /// The subroutine stack (ks10_ucycle.stack): place k in bits 11:0 of word k. Access: ro.
     pub const STACK: Mem = Mem {
         offset: 0x0500,
@@ -1278,6 +1284,6 @@ pub mod ks10 {
     /// The guest memory: word n in the words 2n and 2n + 1 (note "Words of 36 bits"), for n below MEM_WORDS. Its value after the configuration is FILL bits 37:2 in each word. Access: rw.
     pub const GUEST: Mem = Mem {
         offset: 0x80000,
-        depth: 32768,
+        depth: 131072,
     };
 }

@@ -19,7 +19,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 pub use capi::*;
 use ks10_core_uop::alu::W40;
 use ks10_core_uop::cram::{CRAM_WORDS, Microword};
-use ks10_core_uop::machine::Machine;
+use ks10_core_uop::machine::{Machine, PageEntry};
 use ks10_core_uop::record::Record;
 use ks10_core_uop::ucycle::{Stepper, UCycle};
 use ks10_machine::boot::Processor;
@@ -55,6 +55,8 @@ const _: UopSetTime = ks10_uop_set_time;
 const _: UopSetConsole = ks10_uop_set_console;
 const _: UopCtrlMasterReset = ks10_uop_ctrl_master_reset;
 const _: UopSetMemoryWords = ks10_uop_set_memory_words;
+const _: UopPageTable = ks10_uop_page_table;
+const _: UopSetPageTable = ks10_uop_set_page_table;
 
 impl From<&UCycle> for Ks10Ucycle {
     /// The record of the C interface: each field of the record of the model.
@@ -575,6 +577,59 @@ pub unsafe extern "C" fn ks10_uop_set_memory_words(m: *mut Ks10Uop, words: u32) 
     }
 }
 
+/// The entries of the page table (docs/pl-core.md, decision 33).
+const PAGE_ENTRIES: u32 = 512;
+
+/// `ks10_uop_page_table` (spec/capi.toml).
+///
+/// # Safety
+/// Each pointer is NULL or valid: `m` from `ks10_uop_new` and not freed,
+/// and not used by another thread at the same time; an output pointer to
+/// memory of the caller of the size of its type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ks10_uop_page_table(
+    m: *const Ks10Uop,
+    index: u32,
+    entry: *mut u64,
+) -> c_int {
+    // SAFETY: as in `with_mut`, for reading.
+    let Some(u) = (unsafe { m.as_ref() }) else {
+        return KS10_NULL;
+    };
+    if entry.is_null() {
+        return KS10_NULL;
+    }
+    if u.broken {
+        return KS10_PANIC;
+    }
+    if index >= PAGE_ENTRIES {
+        return KS10_BAD_ARG;
+    }
+    let v = u.s.machine().page_table[index as usize].value();
+    // SAFETY: `entry` is not NULL and points to a uint64_t of the caller.
+    unsafe { entry.write(u64::from(v)) };
+    KS10_OK
+}
+
+/// `ks10_uop_set_page_table` (spec/capi.toml).
+///
+/// # Safety
+/// Each pointer is NULL or valid: `m` from `ks10_uop_new` and not freed,
+/// and not used by another thread at the same time.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ks10_uop_set_page_table(m: *mut Ks10Uop, index: u32, entry: u32) -> c_int {
+    // SAFETY: the contract of this function.
+    unsafe {
+        with_mut(m, |u| {
+            if index >= PAGE_ENTRIES || entry >> 14 != 0 {
+                return KS10_BAD_ARG;
+            }
+            u.s.machine_mut().page_table[index as usize] = PageEntry::of_value(entry as u16);
+            KS10_OK
+        })
+    }
+}
+
 /// `ks10_uop_stop_text` (spec/capi.toml).
 ///
 /// # Safety
@@ -644,6 +699,47 @@ mod tests {
         unsafe { ks10_uop_free(m) };
         // SAFETY: NULL is allowed.
         unsafe { ks10_uop_free(null) };
+    }
+
+    // The port of the page table: a write and a read of each half, the
+    // power-on entry 0 (not valid), and BAD_ARG for an index above 777 or
+    // an entry of more than 14 bits.
+    #[test]
+    fn the_page_table_port() {
+        let m = ks10_uop_new(0o12_2645_5132_2645);
+        let mut v = 1;
+        assert_eq!(unsafe { ks10_uop_page_table(m, 0o777, &mut v) }, KS10_OK);
+        assert_eq!(v, 0);
+        assert_eq!(
+            unsafe { ks10_uop_set_page_table(m, 0o12, 0o37777) },
+            KS10_OK
+        );
+        assert_eq!(
+            unsafe { ks10_uop_set_page_table(m, 0o412, 0o20005) },
+            KS10_OK
+        );
+        assert_eq!(unsafe { ks10_uop_page_table(m, 0o12, &mut v) }, KS10_OK);
+        assert_eq!(v, 0o37777);
+        assert_eq!(unsafe { ks10_uop_page_table(m, 0o412, &mut v) }, KS10_OK);
+        assert_eq!(v, 0o20005);
+        assert_eq!(
+            unsafe { ks10_uop_set_page_table(m, 0o1000, 0) },
+            KS10_BAD_ARG
+        );
+        assert_eq!(
+            unsafe { ks10_uop_set_page_table(m, 0, 1 << 14) },
+            KS10_BAD_ARG
+        );
+        assert_eq!(
+            unsafe { ks10_uop_page_table(m, 0o1000, &mut v) },
+            KS10_BAD_ARG
+        );
+        assert_eq!(
+            unsafe { ks10_uop_page_table(m, 0, std::ptr::null_mut()) },
+            KS10_NULL
+        );
+        // SAFETY: from ks10_uop_new, freed once.
+        unsafe { ks10_uop_free(m) };
     }
 
     // A panic inside a call gives KS10_PANIC, and the machine stays not

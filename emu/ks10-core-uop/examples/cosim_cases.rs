@@ -10,16 +10,25 @@
 //! e <the address of the two operand words>
 //! fill <a fill of the tests>
 //! case <instruction> <AC 0> ... <AC 17> <word at E> <word at E+1> <flags> <name>
+//! prog <start> <flags> <halt> <name>
+//! word <address> <value>
+//! check <address> ...
 //! ```
+//!
+//! A `prog` line starts a program case (`cases::programs`); the `word` and
+//! `check` lines after it belong to it.
 //!
 //! The flags have the form of the left half of a PC word
 //! (`record::flag_half`), the form of `ks10_uop_set_flags`.
 //!
-//! Without an argument, the cases are `all_cases` and `cosim_only_cases`.
+//! Without an argument, the cases are `all_cases` and `cosim_only_cases`,
+//! and the programs of `programs`.
 //! With `--scope`, they are `scope_cases`: each of them must leave the
-//! scope of R1, and the testbench checks that it reports this.
+//! scope of step R2c, and the testbench checks that it reports this.
 
-use ks10_core_uop::cases::{self, CODE, E, FILLS, all_cases, cosim_only_cases, scope_cases};
+use ks10_core_uop::cases::{
+    self, CODE, E, FILLS, all_cases, cosim_only_cases, programs, scope_cases,
+};
 use ks10_core_uop::record;
 use pdp10::Half;
 
@@ -57,5 +66,17 @@ fn main() {
         }
         line += &format!(" {:o} {:o} {flags:o} {}", c.mem[0], c.mem[1], c.name);
         println!("{line}");
+    }
+    if scope {
+        return;
+    }
+    for p in programs() {
+        let flags = record::flag_half(record::flags_of_half(Half::wrap(u64::from(p.flags)))).get();
+        println!("prog {:o} {flags:o} {:o} {}", p.start, p.halt, p.name);
+        for (a, w) in p.words {
+            println!("word {a:o} {w:o}");
+        }
+        let check: Vec<String> = p.check.iter().map(|a| format!("{a:o}")).collect();
+        println!("check {}", check.join(" "));
     }
 }

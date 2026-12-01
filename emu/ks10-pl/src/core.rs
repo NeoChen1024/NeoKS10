@@ -1,7 +1,7 @@
 //! The driver of the core in the PL through the registers of block `ks10`
-//! (spec/regmap.toml, version 3): identification, run control, the ports
-//! of the state, and the read of the state in the form of the record of
-//! the model (`UCycle`).
+//! (spec/regmap.toml, version 4): identification, run control, the master
+//! reset, the ports of the state and of the page table, and the read of
+//! the state in the form of the record of the model (`UCycle`).
 
 use ks10_core_uop::alu::W40;
 use ks10_core_uop::ucycle::UCycle;
@@ -150,6 +150,29 @@ impl<R: Regs> PlCore<R> {
         self.ctrl(rm::ctrl::TICK.mask());
     }
 
+    /// CTRL.MASTER_RESET (docs/pl-core.md, decision 37): the microcode
+    /// address 0 and the clears of the decision. No microcycle runs.
+    pub fn master_reset(&mut self) {
+        self.ctrl(rm::ctrl::MASTER_RESET.mask());
+    }
+
+    /// Entry `index` (0 to 511) of the page table, in the form of
+    /// `PageEntry::value`.
+    pub fn set_page_entry(&mut self, index: usize, entry: u16) {
+        self.regs
+            .write32(rm::PAGE_TABLE.offset + 4 * index, u32::from(entry));
+    }
+
+    /// The 512 entries of the page table.
+    pub fn page_table(&mut self) -> Vec<u16> {
+        let mut buf = vec![0u32; rm::PAGE_TABLE.depth];
+        for k in (0..buf.len()).step_by(256) {
+            self.regs
+                .read_many(rm::PAGE_TABLE.offset + 4 * k, &mut buf[k..k + 256]);
+        }
+        buf.into_iter().map(|v| (v & 0o37777) as u16).collect()
+    }
+
     pub fn set_mem_wait(&mut self, w: u32) {
         self.regs.write32(rm::MEM_WAIT.offset, w);
     }
@@ -246,7 +269,7 @@ impl<R: Regs> PlCore<R> {
 
     /// The state after the last microcycle, in the form of the record of
     /// the model. The fields of the log of the bus and the devices are 0:
-    /// the core of R1 has none. The ticks are 0: the core does not count
+    /// the core of step R2c has none. The ticks are 0: the core does not count
     /// them.
     pub fn read_state(&mut self) -> Result<UCycle, String> {
         let mut s = [0u32; 20];

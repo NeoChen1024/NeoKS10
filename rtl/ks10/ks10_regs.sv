@@ -1,6 +1,7 @@
 /* verilator lint_off PROCASSINIT */  // the power-on state is the initial values (ks10_core.sv)
-// The register block of the first core on M_AXI_GP0 (docs/pl-core.md, step
-// R1c): block ks10, version 3, of spec/regmap.toml. One clock (FCLK0).
+// The register block of the first core on M_AXI_GP0 (docs/pl-core.md, steps
+// R1c and R2c): block ks10, version 4, of spec/regmap.toml. One clock
+// (FCLK0).
 //
 // The AXI3 slave answers each request (docs/pl-interface.md of the board
 // repository, rule 3). It takes one request at a time: in the idle state it
@@ -22,9 +23,11 @@
 //   - In a run, the clock after each end of a microcycle (`ce_q`) checks
 //     the stop conditions; without one, the next microcycle starts in that
 //     clock. The conditions come from registers only.
-//   - The port writes into the core (`*_we`, `tick`) are 1-clock pulses,
-//     only while the core is stopped. A microcycle never starts in the
-//     clock of a port write.
+//   - The port writes into the core (`*_we`, `tick`, `master_reset`) are
+//     1-clock pulses, only while the core is stopped. A microcycle never
+//     starts in the clock of a port write. CTRL.MASTER_RESET loads the
+//     microcode address; the core then starts its settle time again, so
+//     the next run waits for `settled`.
 //
 // The core has no reset (decision 14 of docs/pl-core.md). The PL reset
 // `rst` clears the registers of the run control; it does not end a
@@ -110,7 +113,7 @@ module ks10_regs #(
     input  logic [7:0]   csl,
     input  logic [27:0]  latches,
     input  logic [4:0]   e603,
-    input  logic [4:0]   scope,
+    input  logic [1:0]   scope,
     // The ports of the core.
     output logic         cram_we,
     output logic [10:0]  cram_addr,
@@ -133,26 +136,28 @@ module ks10_regs #(
     output logic         csl_we,
     output logic [6:0]   csl_wdata,
     output logic         tick,
-    // Port B of the guest memory, its wait clocks and the answers without
-    // data of port A (1-clock pulses: a word at 2^19 or above, or between
-    // MEM_WORDS and 2^19).
-    output logic [13:0]  gmem_addr,
+    output logic         master_reset,
+    // The page table (PAGE_TABLE): index 0 to 511.
+    output logic         pt_we,
+    output logic [8:0]   pt_addr,
+    output logic [13:0]  pt_wdata,
+    input  logic [13:0]  pt_rdata,
+    // Port B of the guest memory and its wait clocks.
+    output logic [15:0]  gmem_addr,
     output logic         gmem_we,
     output logic [35:0]  gmem_wdata,
     input  logic [35:0]  gmem_rdata,
     output logic [3:0]   mem_wait = '0,
-    input  logic         gmem_nxm,
-    input  logic         gmem_range,
     // The signature and the trace (ks10_sig).
     input  logic [31:0]  signature,
     output logic [11:0]  trace_addr,
     input  logic [31:0]  trace_rdata,
     // Internal state for the formal proof (tb/ks10/ks10_regs_formal.sv):
-    // {ce_q, halt_now_req, wv_q, irq_en.STOPPED, scope_st, range_run,
-    // nxm_run, fresh, bad_write, cause, step_mode, start_pending, running},
+    // {ce_q, halt_now_req, wv_q, irq_en.STOPPED, scope_st, fresh,
+    // bad_write, cause, step_mode, start_pending, running},
     // and {hold of MICROCYCLES_HI, rmux, wa, ra, rleft, rwait, AXI state,
     // CTRL.HALT_NOW of the write beat}. The system leaves them open.
-    output logic [20:0]  dbg,
+    output logic [15:0]  dbg,
     output logic [114:0] dbg_axi
 );
     localparam logic [31:0] CAPS = (32'(CLK_MHZ)      << CAPS_CLK_MHZ_LSB)
@@ -270,19 +275,22 @@ module ks10_regs #(
     logic [10:0] k_ram;    // 2n + k
     logic [9:0]  k_drom;
     logic [5:0]  k_alu;
-    logic [14:0] k_guest;
+    logic [8:0]  k_pt;
+    logic [16:0] k_guest;
     assign k_cram  = pa[14:2];
     assign k_ram   = pa[12:2];
     assign k_drom  = pa[11:2];
     assign k_alu   = pa[7:2];
-    assign k_guest = pa[16:2];
+    assign k_pt    = pa[10:2];
+    assign k_guest = pa[18:2];
 
     assign cram_addr   = k_cram[12:2];
     assign drom_addr   = k_drom[9:1];
     assign ram_addr    = k_ram[10:1];
     assign alu_index   = k_alu[5:1];
     assign stack_index = pa[5:2];
-    assign gmem_addr   = k_guest[14:1];
+    assign pt_addr     = k_pt;
+    assign gmem_addr   = k_guest[16:1];
     assign trace_addr  = pa[13:2];
 
     // ---- The read multiplexer: a register, in each clock ----------------------------
@@ -295,9 +303,9 @@ module ks10_regs #(
     endfunction
     /* verilator lint_on UNUSEDSIGNAL */
 
-    logic        running = 1'b0, fresh = 1'b1, bad_write = 1'b0, nxm_run = 1'b0, range_run = 1'b0;
+    logic        running = 1'b0, fresh = 1'b1, bad_write = 1'b0;
     logic [4:0]  cause = '0;
-    logic [4:0]  scope_st = '0;
+    logic [1:0]  scope_st = '0;
     logic [31:0] irq_en = '0, run_limit = '0;
 
     wire [31:0] status = (32'(running)    << STATUS_RUNNING_LSB)
@@ -305,9 +313,8 @@ module ks10_regs #(
                        | (32'd1           << STATUS_QUEUE_EMPTY_LSB)
                        | (32'(bad_write)  << STATUS_BAD_WRITE_LSB)
                        | (32'(fresh)      << STATUS_FRESH_LSB)
-                       | (32'(nxm_run)    << STATUS_NXM_LSB)
                        | (32'(cause)      << STATUS_CAUSE_LSB)
-                       | (32'({range_run, scope_st}) << STATUS_SCOPE_LSB);
+                       | (32'(scope_st)   << STATUS_SCOPE_LSB);
 
     logic [31:0] reg_read;
     always_comb begin
@@ -359,8 +366,10 @@ module ks10_regs #(
     logic [35:0] ram_rdata_q = '0;
     logic [39:0] alu_rdata_q = '0;
     logic [11:0] stack_rdata_q = '0;
+    logic [13:0] pt_rdata_q = '0;
     always_ff @(posedge clk) begin
         ram_rdata_q <= ram_rdata;
+        pt_rdata_q <= pt_rdata;
         alu_rdata_q <= alu_rdata;
         stack_rdata_q <= stack_rdata;
     end
@@ -384,6 +393,8 @@ module ks10_regs #(
             mux = k_drom[0] ? hi(drom_rdata) : lo(drom_rdata);
         else if (in_mem(pa, STACK_OFFSET, STACK_DEPTH))
             mux = {20'd0, stack_rdata_q};
+        else if (in_mem(pa, PAGE_TABLE_OFFSET, PAGE_TABLE_DEPTH))
+            mux = {18'd0, pt_rdata_q};
         else if (in_mem(pa, ALU_REGS_OFFSET, ALU_REGS_DEPTH))
             mux = k_alu[0] ? {24'd0, alu_rdata_q[39:32]} : alu_rdata_q[31:0];
         else mux = reg_read;
@@ -398,25 +409,28 @@ module ks10_regs #(
 
     logic w_ctrl, w_mem, w_state_reg;
     assign w_ctrl = wv_q && 32'(wa_q) == CTRL_OFFSET;
-    logic cmd_run, cmd_stop, cmd_step, cmd_tick, cmd_halt_now;
+    logic cmd_run, cmd_stop, cmd_step, cmd_tick, cmd_halt_now, cmd_master_reset;
     assign cmd_run      = w_ctrl && wd_q[CTRL_RUN_LSB];
     assign cmd_stop     = w_ctrl && wd_q[CTRL_STOP_LSB];
     assign cmd_step     = w_ctrl && wd_q[CTRL_STEP_LSB];
     assign cmd_tick     = w_ctrl && wd_q[CTRL_TICK_LSB];
     assign cmd_halt_now = w_ctrl && wd_q[CTRL_HALT_NOW_LSB];
+    assign cmd_master_reset = w_ctrl && wd_q[CTRL_MASTER_RESET_LSB];
 
-    logic in_alu, in_ram, in_cram, in_guest;
+    logic in_alu, in_ram, in_cram, in_guest, in_pt;
     assign in_alu   = in_mem(wa_q, ALU_REGS_OFFSET, ALU_REGS_DEPTH);
     assign in_ram   = in_mem(wa_q, RAM_FILE_OFFSET, RAM_FILE_DEPTH);
     assign in_cram  = in_mem(wa_q, CRAM_OFFSET, CRAM_DEPTH);
     assign in_guest = in_mem(wa_q, GUEST_OFFSET, GUEST_DEPTH);
-    assign w_mem = wv_q && (in_alu || in_ram || in_cram || in_guest);
+    assign in_pt    = in_mem(wa_q, PAGE_TABLE_OFFSET, PAGE_TABLE_DEPTH);
+    assign w_mem = wv_q && (in_alu || in_ram || in_cram || in_guest || in_pt);
     assign w_state_reg = wv_q && (32'(wa_q) == RUN_LIMIT_OFFSET || 32'(wa_q) == MEM_WAIT_OFFSET
                                   || 32'(wa_q) == FLAGS_OFFSET || 32'(wa_q) == CSL_OFFSET);
 
     // The writes that need a stopped core, and those that it loses.
     logic w_needs_stop, w_ok, w_lost;
-    assign w_needs_stop = w_mem || w_state_reg || cmd_run || cmd_step || cmd_tick;
+    assign w_needs_stop = w_mem || w_state_reg || cmd_run || cmd_step || cmd_tick
+                          || cmd_master_reset;
     assign w_ok   = w_needs_stop && acc;
     assign w_lost = w_needs_stop && !acc;
 
@@ -433,6 +447,8 @@ module ks10_regs #(
     assign flags_we = w_ok && 32'(wa_q) == FLAGS_OFFSET;
     assign csl_we   = w_ok && 32'(wa_q) == CSL_OFFSET;
     assign tick     = w_ok && cmd_tick;
+    assign master_reset = w_ok && cmd_master_reset;
+    assign pt_we    = w_ok && in_pt;
 
     assign cram_wdata  = {wd_q[11:0], cram_st2, cram_st1, cram_st0};
     assign ram_wdata   = {wd_q[3:0], stage_lo};
@@ -440,9 +456,11 @@ module ks10_regs #(
     assign gmem_wdata  = {wd_q[3:0], stage_lo};
     assign flags_wdata = wd_q[17:0];
     assign csl_wdata   = wd_q[6:0];
+    assign pt_wdata    = wd_q[13:0];
 
     logic strobe;
-    assign strobe = cram_we || ram_we || alu_we || gmem_we || flags_we || csl_we || tick;
+    assign strobe = cram_we || ram_we || alu_we || gmem_we || flags_we || csl_we || tick
+                    || master_reset || pt_we;
 
     // ---- The run control ------------------------------------------------------------
     logic start, step_mode = 1'b0, start_pending = 1'b0, stop_req = 1'b0, halt_now_req = 1'b0;
@@ -454,7 +472,7 @@ module ks10_regs #(
     // The stop conditions after a microcycle (in the clock of ce_q).
     logic scope_stop, halt_stop, limit_stop, op_stop, stop_now, stop_here;
     logic [4:0] cause_now;
-    assign scope_stop = scope != 5'd0 || nxm_run || range_run;
+    assign scope_stop = scope != 2'd0;
     assign halt_stop  = csl[7] && !hl_prev;
     assign limit_stop = !step_mode && limited && limit_cnt == 32'd0;
     assign op_stop    = halt_now_req || cmd_halt_now || (stop_req && (nicond || csl[7]));
@@ -474,7 +492,7 @@ module ks10_regs #(
 
     assign irq = irq_en[IRQ_EN_STOPPED_LSB] && !running;
     assign dbg_axi = {hold_cycles, rmux, wa, ra, rleft, rwait, st, cmd_halt_now};
-    assign dbg = {ce_q, halt_now_req, wv_q, irq_en[IRQ_EN_STOPPED_LSB], scope_st, range_run, nxm_run, fresh, bad_write,
+    assign dbg = {ce_q, halt_now_req, wv_q, irq_en[IRQ_EN_STOPPED_LSB], scope_st, fresh, bad_write,
                   cause, step_mode, start_pending, running};
 
     always_ff @(posedge clk) begin
@@ -485,8 +503,6 @@ module ks10_regs #(
         end
         if (running) run_clocks <= run_clocks + 64'd1;
         if (step || strobe) fresh <= 1'b0;
-        if (running && gmem_nxm) nxm_run <= 1'b1;
-        if (running && gmem_range) range_run <= 1'b1;
         if (running && ce_q) scope_st <= scope;
         if (w_lost) bad_write <= 1'b1;
         if (w_ok && in_cram && k_cram[1:0] == 2'd0) cram_st0 <= wd_q;
@@ -525,8 +541,6 @@ module ks10_regs #(
                 limit_cnt     <= run_limit;
                 limited       <= run_limit != 32'd0;
                 bad_write     <= 1'b0;
-                nxm_run       <= 1'b0;
-                range_run     <= 1'b0;
                 scope_st      <= '0;
                 cause         <= STATUS_CAUSE_NONE;
             end

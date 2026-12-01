@@ -1,15 +1,15 @@
-// Verilator testbench of the guest memory of step R1c (rtl/ks10/ks10_gmem.sv,
-// docs/pl-core.md, "Step R1c"). Random requests on port A, as ks10_seq makes
+// Verilator testbench of the guest memory of steps R1c and R2c
+// (rtl/ks10/ks10_gmem.sv, docs/pl-core.md, "Step R1c"). Random requests on port A, as ks10_seq makes
 // them (the request stays 1 until the clock of the answer), and random
 // reads and writes of port B between them. A reference memory in the
 // testbench gives the expected data.
 //
 // The expected times are those of the description of ks10_gmem in
 // docs/pl-core.md: port A answers a read 4 clocks after the clock of the
-// request and a write 1 clock after it, each plus the wait clocks. A word
-// at 2^19 (2000000 octal) or above gets an answer without data 1 clock
-// after the request, plus the wait clocks, with `nxm`; a word from WORDS to
-// 2^19 - 1 gets the same answer with `range`. Such a write is lost. Port B
+// request and a write 1 clock after it, each plus the wait clocks. The core
+// asks only for words below WORDS (a word at MEM_WORDS or above is a
+// nonexistent memory of the core, step R2c), so the requests stay below
+// WORDS. Port B
 // gives the word of an address one clock after it. Each word has the fill
 // word at power on. The time of an answer is the only effect of the wait
 // clocks and of the kind of request, so only this test and RUN_CLOCKS see
@@ -38,7 +38,6 @@
 namespace {
 
 constexpr uint64_t WORD_MASK = (1ull << 36) - 1;
-constexpr uint32_t NXM_WORDS = 1u << 19;  // ks10_machine::MEMORY_WORDS
 
 struct Rng {
     uint64_t s;
@@ -102,7 +101,7 @@ int main(int argc, char** argv) {
     Rng rng(seed);
     Bench b;
     std::vector<uint64_t> ref(WORDS, FILL_WORD & WORD_MASK);
-    uint64_t counts[3] = {0, 0, 0};  // reads, writes, answers without data
+    uint64_t counts[2] = {0, 0};  // reads, writes
 
     // Port B at power on: the fill word, first and last word.
     for (uint32_t a : {0u, uint32_t(WORDS) - 1}) {
@@ -113,12 +112,10 @@ int main(int argc, char** argv) {
 
     for (uint32_t k = 0; k < requests; k++) {
         // Idle clocks with port B accesses between requests. Without a
-        // request, port A gives no answer, no nxm and no range.
+        // request, port A gives no answer.
         for (uint32_t g = rng.below(4); g > 0; g--) {
             b.d->eval();
-            if (b.d->mem_ack || b.d->nxm || b.d->range)
-                FAIL("seed %" PRIu64 ": ack %d nxm %d range %d without a request", seed, int(b.d->mem_ack),
-                     int(b.d->nxm), int(b.d->range));
+            if (b.d->mem_ack) FAIL("seed %" PRIu64 ": an answer without a request", seed);
             uint32_t a = rng.below(WORDS);
             b.d->b_addr = a;
             if (rng.below(2)) {
@@ -135,20 +132,13 @@ int main(int argc, char** argv) {
                          uint64_t(b.d->b_rdata), ref[a]);
             }
         }
-        // A request of port A. Addresses: mostly in the memory, near its
-        // end, between WORDS and 2^19, and at 2^19 or above.
-        uint32_t addr;
-        switch (rng.below(8)) {
-            case 0: addr = WORDS + rng.below(NXM_WORDS - WORDS); break;
-            case 1: addr = NXM_WORDS + rng.below((1u << 22) - NXM_WORDS); break;
-            case 2: addr = WORDS - 1 - rng.below(4); break;
-            default: addr = rng.below(WORDS); break;
-        }
+        // A request of port A. Addresses: mostly anywhere in the memory,
+        // and near its end.
+        uint32_t addr = rng.below(8) == 0 ? WORDS - 1 - rng.below(4) : rng.below(WORDS);
         bool we = rng.below(2);
         uint32_t wait = rng.below(3) ? 0 : rng.below(16);
         uint64_t wdata = rng.next() & WORD_MASK;
-        bool in_mem = addr < WORDS, in_model = addr < NXM_WORDS;
-        uint32_t expect = (in_mem && !we) ? 4 + wait : 1 + wait;
+        uint32_t expect = we ? 1 + wait : 4 + wait;
         b.d->wait_clocks = wait;
         b.d->mem_req = 1;
         b.d->mem_we = we;
@@ -161,23 +151,20 @@ int main(int argc, char** argv) {
             b.clock();
             clocks++;
             if (b.d->mem_ack) break;
-            if (b.d->nxm || b.d->range) FAIL("seed %" PRIu64 ": nxm or range without an answer", seed);
             if (clocks > 64) FAIL("seed %" PRIu64 ": no answer to the request at %o", seed, addr);
         }
         if (clocks != expect)
             FAIL("seed %" PRIu64 ": the %s of word %o with %u wait clocks: the answer %u clocks after the "
                  "request, not %u",
                  seed, we ? "write" : "read", addr, wait, clocks, expect);
-        if (bool(b.d->nxm) != !in_model || bool(b.d->range) != (in_model && !in_mem))
-            FAIL("seed %" PRIu64 ": word %o: nxm %d range %d", seed, addr, int(b.d->nxm), int(b.d->range));
         if (!we) {
-            uint64_t want = in_mem ? ref[addr] : 0;
+            uint64_t want = ref[addr];
             if (b.d->mem_rdata != want)
                 FAIL("seed %" PRIu64 ": read of word %o: %09" PRIx64 ", expected %09" PRIx64, seed, addr,
                      uint64_t(b.d->mem_rdata), want);
         }
-        if (we && in_mem) ref[addr] = wdata;
-        counts[!in_mem ? 2 : we ? 1 : 0]++;
+        if (we) ref[addr] = wdata;
+        counts[we ? 1 : 0]++;
         // The request stays 1 in the clock of the answer (ks10_seq); the
         // memory takes no request in that clock.
         b.clock();
@@ -194,7 +181,7 @@ int main(int argc, char** argv) {
                  uint64_t(b.d->b_rdata), ref[a]);
     }
     std::printf("tb_ks10_gmem seed %" PRIu64 ": %u requests (%" PRIu64 " reads, %" PRIu64
-                " writes, %" PRIu64 " without data), all answers in time, %" PRIu64 " clocks\n",
-                seed, requests, counts[0], counts[1], counts[2], b.n);
+                " writes), all answers in time, %" PRIu64 " clocks\n",
+                seed, requests, counts[0], counts[1], b.n);
     return 0;
 }

@@ -169,6 +169,10 @@ int ks10_uop_set_console(ks10_uop *m, uint64_t bits);
 int ks10_uop_ctrl_master_reset(ks10_uop *m);
 /* Set the size of main memory to words: a memory cycle of the processor to a word at words or above is a nonexistent memory (NXM ERR), and ks10_uop_deposit, ks10_uop_examine and ks10_uop_start give BAD_ARG there. The words below keep their values. A new model has 2000000 (octal) words (ks10_machine::MEMORY_WORDS); the system in the PL has MEM_WORDS (spec/regmap.toml). No microcycle runs. BAD_ARG if words is 0 or more than the size now. */
 int ks10_uop_set_memory_words(ks10_uop *m, uint32_t words);
+/* Read entry index (0 to 777 octal) of the page table (docs/pl-core.md, decision 33): index n is entry n mod 400 of the left half for n below 400 (octal), else of the right half, the index of the memory PAGE_TABLE of spec/regmap.toml. The entry has the form of uop_page_table of spec/state.toml: bit 13 VALID, 12 WRITEABLE, 11 USER, bits 10 to 0 the physical page. BAD_ARG for another index. */
+int ks10_uop_page_table(const ks10_uop *m, uint32_t index, uint64_t *entry);
+/* Write entry index of the page table, in the form of ks10_uop_page_table, as a write of the memory PAGE_TABLE of the core does. No microcycle runs. BAD_ARG for an index above 777 (octal) or an entry with a bit above bit 13. */
+int ks10_uop_set_page_table(ks10_uop *m, uint32_t index, uint32_t entry);
 
 #ifdef __cplusplus
 }

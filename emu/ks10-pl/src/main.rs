@@ -1,5 +1,5 @@
 //! ks10-pl: the check of the first core in the PL against the
-//! microcode-level model (docs/pl-core.md, step R1c). On the board it runs
+//! microcode-level model (docs/pl-core.md, steps R1c and R2c). On the board it runs
 //! as root, with a bitstream of fpga/ks10 in the PL; with `--sim TB` it
 //! drives the Verilator model of the same design (tb/ks10/tb_ks10_sys.cpp)
 //! instead.
@@ -7,9 +7,13 @@
 //!   ks10-pl info [--build HEX] [--sim TB]
 //!   ks10-pl rom [--sim TB]
 //!   ks10-pl cases [--passes step,fast] [--quick] [--case TEXT] [--first N] [--count N]
-//!                 [--load-cram] [--mem-wait W] [--scope-case IORDI|WRHSB]
-//!                 [--scope-as-normal IORDI|WRHSB] [--build HEX] [--sim TB]
+//!                 [--load-cram] [--mem-wait W] [--no-programs] [--scope-case IORDI]
+//!                 [--scope-as-normal IORDI] [--build HEX] [--sim TB]
 //!   ks10-pl dry-run [CASES OPTIONS] [--fill 0|a5a5a5a5a5]
+//!
+//! `cases` runs the program cases of `cases::programs` after the cases of
+//! each pass, each after a master reset (CTRL.MASTER_RESET);
+//! --no-programs leaves them out, and so does --count.
 //!
 //! --scope-case runs that case of `cases::scope_cases` last; it must end
 //! with its scope bit. --scope-as-normal puts it at the end of the normal
@@ -44,8 +48,8 @@ const USAGE: &str = "usage:
   ks10-pl info [--build HEX] [--sim TB]
   ks10-pl rom [--sim TB]
   ks10-pl cases [--passes step,fast] [--quick] [--case TEXT] [--first N] [--count N]
-                [--load-cram] [--mem-wait W] [--scope-case IORDI|WRHSB]
-                [--scope-as-normal IORDI|WRHSB] [--build HEX] [--sim TB]
+                [--load-cram] [--mem-wait W] [--no-programs] [--scope-case IORDI]
+                [--scope-as-normal IORDI] [--build HEX] [--sim TB]
   ks10-pl dry-run [CASES OPTIONS] [--fill 0|a5a5a5a5a5]";
 
 struct Args {
@@ -91,6 +95,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
             "--first" => a.opts.first = num(it.next())? as usize,
             "--count" => a.opts.count = Some(num(it.next())? as usize),
             "--load-cram" => a.opts.load_cram = true,
+            "--no-programs" => a.opts.programs = false,
             "--mem-wait" => {
                 let w = num(it.next())?;
                 if w > 15 {
@@ -101,15 +106,13 @@ fn parse(argv: &[String]) -> Result<Args, String> {
             "--scope-case" => {
                 a.opts.scope_case = Some(match it.next().map(String::as_str) {
                     Some("IORDI") => ScopeCase::Iordi,
-                    Some("WRHSB") => ScopeCase::Wrhsb,
-                    _ => return Err("--scope-case is IORDI or WRHSB".into()),
+                    _ => return Err("--scope-case is IORDI".into()),
                 })
             }
             "--scope-as-normal" => {
                 a.opts.scope_as_normal = Some(match it.next().map(String::as_str) {
                     Some("IORDI") => ScopeCase::Iordi,
-                    Some("WRHSB") => ScopeCase::Wrhsb,
-                    _ => return Err("--scope-as-normal is IORDI or WRHSB".into()),
+                    _ => return Err("--scope-as-normal is IORDI".into()),
                 })
             }
             "--build" => {
