@@ -1460,6 +1460,16 @@ the copy 1. No vector cycle has an answer. An answered vector cycle,
 and a WRU answer with the bit of an adapter, need a device that
 requests an interrupt (step R2e).
 
+`tb_ks10` counts the words with `SKIP/-IO BUSY`, `CLR IO BUSY` and
+`CLR IO LATCH` only from a control RAM that the run loads: the random
+words, the directed cases and the runs of `--load-cram`. The case runs
+of the builds with the ITS microcode have no copy of the words, so
+their line printed 0 for these counts, and the runs of the same 422
+cases after `--load-cram` printed 412, 22, 14 and 47. The I/O counts of
+both sets are equal: 9 reads, 1 WRU cycle and 5 writes in each build.
+Since 9260468, the line of a run without a load says "not counted"
+**[measured]** 2026-12-02 (`make cosim`).
+
 **DEC diagnostics in co-simulation** **[measured]** 2026-12-02 (`make
 cosim-diag`, 3 clocks, the fill 0). DSKAA to DSKAG give the results and
 the counts of step R2c, line for line, on each microcode. DSKAH now
@@ -1521,20 +1531,35 @@ lines):
   stop requests at a stop (`&&` to `||`). The formal proof of
   `ks10_regs` kills it: P4c fails (**[measured]** 2026-12-02, `sby
   prove` on a copy of the changed file).
+- Two hand mutants of `ks10_bus` change the PI level of the request
+  **[measured]** 2026-12-02 (`tb_ks10 --directed`, the cases after
+  `--load-cram` with seed 1, and 800 random runs; 3 clocks with the fill
+  0 and 1 clock with the fill `a5a5a5a5a5`). M14, the level from PI
+  after the edge, fails the directed case of the PI level of a WRU
+  cycle in both builds. M14b, `level_q` loaded at each edge and not only
+  at the command, passes all three. M14b is equivalent at the interface:
+  both forms load the same level at the edge of the command, and no
+  edge comes before the answer, because the register block gives no
+  step while a read, WRU or vector cycle waits (P2 of the proof).
+  `IO_REQUEST.LEVEL` is not defined while IO_WAIT is 0 or for a write
+  (`spec/regmap.toml`). So no test of the interface can kill M14b.
 
 **Timing** **[measured]** 2026-12-02. Method: `make synth-ks10` with
 `KS10_SYNTH_CLOCKS` 3, Vivado 2025.2.1, `xc7z020clg400-1`, routed, from
-8ab29b1 (`BUILD` 8ab29b1e):
+9260468 (`BUILD` 92604680, the logic of 142cca8). These bitstreams
+replace those of 8ab29b1:
 
 | CYCLE_CLOCKS, fill | Setup slack | Hold slack | Worst path | LUTs (as memory) | Registers | Block RAM tiles |
 |---|---|---|---|---|---|---|
-| 3, 0 | +0.490 ns | +0.036 ns | `i_time/msec_rem` to `i_apr/one_ms`, one clock, 9.313 ns, 18 levels | 6272 (1956) | 1792 | 82.5 |
-| 3, a5a5a5a5a5 | +0.350 ns | +0.105 ns | `regs/wa_q` to the write enable of the control RAM, one clock, 8.821 ns, 7 levels | 6159 (1956) | 1793 | 82.5 |
+| 3, 0 | +0.307 ns | +0.035 ns | `i_time/msec_rem` to `i_apr/one_ms`, one clock, 9.458 ns, 19 levels | 6264 (1956) | 1792 | 82.5 |
+| 3, a5a5a5a5a5 | +0.156 ns | +0.035 ns | `regs/wa_q` to the write enable of a LUTRAM of the page table, one clock, 9.198 ns, 9 levels | 6181 (1956) | 1793 | 82.5 |
 
-- Step R2c (a108be5): +0.355 ns and +0.224 ns, 6171 and 6089 LUTs, 1676
-  and 1677 registers.
-- `paths_ps.rpt`: +1.681 ns (`i_mem/mb` to the trace) and +1.633 ns
-  (`i_mem/vma` to the address of the guest memory).
+- The logic of 8ab29b1: +0.490 ns and +0.350 ns setup slack, 6272 and
+  6159 LUTs, 1792 and 1793 registers. The fix adds no register to the
+  count. Step R2c (a108be5): +0.355 ns and +0.224 ns, 6171 and 6089
+  LUTs, 1676 and 1677 registers.
+- `paths_ps.rpt`: +1.761 ns with the fill 0 and +1.326 ns with the fill
+  `a5a5a5a5a5`, each from `i_mem/mb` to the trace.
 - `exceptions.rpt` has only the sets of decision 13. STATE has 2588
   cells with the fill 0 and 2589 with the fill `a5a5a5a5a5` (step R2c:
   2546 and 2547). In `state_cells.txt`, STATE has the 43 cells of
@@ -1546,17 +1571,11 @@ lines):
 
 **Fixes after the review.** The commits:
 
-- 7a6dc11: `spec/regmap.toml` states what CTRL.STOP, CTRL.HALT_NOW and
-  CTRL.MASTER_RESET do while an I/O cycle waits, as `ks10_regs` does
-  it. STOP and HALT_NOW act only on a run: in a wait RUNNING is 0, and
-  the answer continues the run. The master reset ends a read, WRU or
-  vector wait, and CAUSE keeps its value; in a write wait it is lost.
-  The field descriptions carry the text, so `rtl/gen/regmap_pkg.sv`
-  and the logic do not change. The proof of `ks10_regs` gets P4d:
-  HALT_NOW sets no request while RUNNING is 0. A HALT_NOW in the clock
-  after a microcycle whose read, WRU or vector cycle stops the run is
-  also lost: `sby prove` with a property that it is held fails
-  **[measured]** 2026-12-02. The description of CTRL.HALT_NOW says so.
+- 7a6dc11 and ad2a542: `spec/regmap.toml` states what CTRL.MASTER_RESET
+  does while an I/O cycle waits. It ends a read, WRU or vector wait, and
+  CAUSE keeps its value; in a write wait it is lost. These commits also
+  found that `ks10_regs` lost CTRL.STOP and CTRL.HALT_NOW in some clocks
+  of a run ("STOP and HALT_NOW in a run" below).
 - 36ba50a: a directed case of `tb_ks10` and a step of the selftest of
   `tb_ks10_sys` give the master reset in place of an answer.
 - f5ac423: the tests of `ks10-pl` check the writes of `PlCore::reply`
@@ -1576,40 +1595,110 @@ outside the repository):
 | Changed copy | Result |
 |---|---|
 | `ks10_bus` keeps the wait at a master reset | The new directed case fails (3 clocks, fill 0); the selftest fails at the master reset in a read. Before, the cases, the directed cases and the random words passed |
-| `ks10_regs` takes HALT_NOW also while an I/O cycle waits | `sby prove` fails at P4c; with P4c removed, it fails at P4d |
-| `ks10_regs` without the clear of the held HALT_NOW at the master reset | `sby prove` fails at P4c |
-| `ks10_regs` without the clear of the held STOP at the master reset | `sby prove` passes. No test sees it: an accepted RUN or STEP clears the request before the next run |
 | `ks10_regs` gives VECTOR 0 in `IO_REQUEST` | The selftest fails at the vector cycle (8fd64f7) |
 | `PlCore::reply` inverts LATCH | 4 tests of `ks10-pl` fail |
 | `bus::read` clears bits 0 to 5 of an adapter answer | The new form of the latch test fails; the old form passed |
 
+**STOP and HALT_NOW in a run** (142cca8, eebdd6d). `ks10_regs`
+lost a CTRL.STOP or CTRL.HALT_NOW in some clocks of a run, without
+BAD_WRITE. The PS cannot know in which clock its write arrives, so the
+interface must not depend on it (design decision of 2026-12-02). Now a
+request from an accepted RUN or STEP to the end of the run waits, I/O
+stops and waits included. The existing stop conditions then apply it
+after the answer. The clocks of a run, before and after the fix:
+
+| Clock of the run | RUNNING, microcycle, IO_WAIT | STOP before | HALT_NOW before | STOP and HALT_NOW now |
+|---|---|---|---|---|
+| In a microcycle, also the clock in which a write stops the run | 1, 1, 0 | Waits | Waits | Wait |
+| After the edge of a microcycle with no I/O stop; before the first microcycle of a run; after the answer to a read | 1, 0, 0 | Waits; if the run stops in that clock, the request stays until the next start | Ends the run at once | STOP waits, or goes with the run that stops in that clock; HALT_NOW ends the run at once |
+| After the edge of a microcycle whose read, WRU or vector cycle stops the run | 1, 0, 1 | Waits | Lost | Wait |
+| A read, WRU or vector cycle waits, up to the clock of the answer | 0, 0, 1 | Lost | Lost | Wait |
+| A write waits, up to the clock of the answer | 0, 1, 1 | Lost | Lost | Wait |
+| After the answer to a write, to the edge | 1, 1, 0 | Waits | Waits | Wait |
+| No run | 0, 0, 0 | No effect | No effect | No effect |
+
+- After the answer to a read, WRU or vector cycle, a waiting HALT_NOW
+  stops the run at once, with no further microcycle. After the answer
+  to a write, it stops the run at the end of the microcycle of the
+  write. A waiting STOP stops the run at the next SPEC/NICOND word or in
+  the halt loop, the word of the I/O cycle included. If the microcycle
+  has another stop condition, CAUSE is the first of the I/O cycle,
+  SCOPE, HALT, LIMIT, OPERATOR and STEP (`spec/regmap.toml`,
+  STATUS.CAUSE).
+- A master reset that ends a read, WRU or vector wait clears the
+  requests, also when the same write of CTRL has STOP or HALT_NOW.
+- The register layout does not change, so VERSION stays 5. Versions 3,
+  4 and 5 came with new registers and fields. The text fixes of
+  a108be5, 7a6dc11 and ad2a542 kept the number, and no bitstream of
+  version 5 has run on the board.
+- `FakeKs10` of `ks10-pl` follows the same rules. Before, it ignored
+  STOP and HALT_NOW, and a master reset did not end its I/O stop.
+
+The tests fail on the old forms **[measured]** 2026-12-02 (changed
+copies outside the repository):
+
+| Test | Old form | Result |
+|---|---|---|
+| Proof of `ks10_regs`: P4c, a request only while RUNNING is 1 or an I/O cycle waits | The `ks10_regs` of ad2a542, with `stop_req` added to `dbg` only | Fails at step 19: a STOP in the clock of a stop stays after the run |
+| P4d: a HALT_NOW in an I/O wait, or in the clock of a read stop, waits | The same, with STOP out of P4c | Fails at step 8 |
+| P4d: a STOP in an I/O wait waits | The same, also without the HALT_NOW line of P4d | Fails at step 11 |
+| P4d | The waits fixed, the clock of the read stop not fixed | Fails at step 8 |
+| P4c | The clear of the master reset before the holds; or without the clear of STOP | Fails at step 9 |
+| Selftest of `tb_ks10_sys`: HALT_NOW in a read wait, then the answer | The `ks10_regs` of ad2a542 | Fails: no CAUSE OPERATOR after the answer |
+| Selftest: STOP in a read wait | STOP as in ad2a542, HALT_NOW fixed | Fails |
+| Selftest: STOP in a write wait | STOP held except in a write wait | Fails |
+| Selftest: HALT_NOW in a write wait | HALT_NOW held except in a write wait | Fails |
+| Selftest: HALT_NOW at each clock of a run with a vector cycle | The waits fixed, the clock of the read stop not fixed | Fails at 22 clocks after RUN (3 clocks, fill 0): CAUSE LIMIT after the answer |
+| `ks10-pl`: STOP and HALT_NOW at the first I/O stop of the program of the ITS I/O instructions | The `FakeKs10` of ad2a542 | Fails: CAUSE STEP, not OPERATOR |
+| `ks10-pl`: the master reset at an I/O stop | The same | Fails: IO_WAIT stays 1 after the master reset of a read |
+
+- The selftest writes HALT_NOW at each clock of a run from power on, k
+  clocks after the write of RUN, with a master that has no random
+  delays. The run has the microwords of the vector cycle. With 2, 3 and
+  4 clocks, it covers 24, 30 and 36 values of k: 14, 19 and 24 stop the
+  run before the vector cycle, and 10, 11 and 12 after its answer.
+- The proof has 22 cover statements, 8 of them new: HALT_NOW in the
+  clock of a read stop, HALT_NOW and STOP in each wait, the answer with
+  a waiting request, and the master reset with a waiting STOP.
+- The clear of a waiting STOP at the master reset has no effect that
+  the PS can see: no answer can come after the reset, and an accepted
+  RUN or STEP clears the request. Only the proof sees it, through P4c.
+
+**Mutants of the fix** **[measured]** 2026-12-02 (`make mutate
+MODULE=ks10_regs MATCH=in_run`): 7 mutants of the three new lines.
+The selftest kills 6. The survivor, `running || !stop_here` in
+`in_run`, sets a request also outside a run; an accepted RUN or STEP
+clears it before the next run. The proof kills it: P4c fails at step 4
+(`sby prove` on a copy). The two mutants of the clear at the master
+reset (the order, and no clear of STOP) pass the selftest; the proof
+kills both (table above).
+
 **The head of the branch** **[measured]** 2026-12-02, the rows of
-`AGENTS.md` on the tree of 02396c2 (the logic of 8ab29b1), and `make
-its-build` on 1dd89b5:
+`AGENTS.md` on the code of 9260468 (the logic of 142cca8):
 
 - `make gen`: no change. `make check`: pass, 0 SKIPPED.
-- `make -j verify` with the disk: pass, 0 SKIPPED. The ITS boot of the
-  model reaches `IN OPERATION` after 15 893 175 instructions, the login
-  after 520 476 095, and `FREE BLOCKS` after 520 610 247 (3 202 967 443
-  microcycles), as above. `make csl` with the disk: pass, 0 SKIPPED.
 - `make cosim`: pass. 48 runs of the cases, 24 of them after a load of
   the control RAM: each 422 equal, 20 256 runs and 15 820 896
   microcycles in all. The directed cases: 42 of 42 in each of the 8
   builds, 2100 microcycles each. Random microwords: 12 808 runs, none
   differs, 49 244 660 microcycles. The doorbell case ends with scope bit
-  1 in each build. The selftest of `tb_ks10_sys`: 338 checks in each of
-  the 6 builds, seeds 1 and 2.
-- `make cosim-diag` with the disk: the results and the counts of the
-  table above, line for line.
+  1 in each build. The selftest of `tb_ks10_sys`: 356 checks in each of
+  the 6 builds, seeds 1 and 2, and HALT_NOW at each clock of a run.
 - `make cosim-sys`: 24 sessions, none differs and none is NOT RUN; each
   full session 844 equal, each session of the doorbell 118 equal. Its
   texts in `build/tb/ks10/` are the expected texts of the board.
-- `make cross`: pass. `make formal MODULE=ks10_regs`: prove PASS, cover
-  PASS, 14 cover statements reached.
-- `make its-build` with the disk (`--cpu soft`): pass in 21 min.
-- `make mutate` and `make synth-ks10` did not run again: `git diff
-  8ab29b1 -- rtl fpga` is empty, so the bitstreams of 8ab29b1 (`BUILD`
-  8ab29b1e) are those of the head.
+- `make formal MODULE=ks10_regs`: prove PASS, cover PASS, 22 cover
+  statements reached.
+- `make cosim-diag` with the disk: the results and the counts of the
+  table above, line for line.
+- `make cross`: pass.
+- `make synth-ks10`: both fills meet timing ("Timing" above).
+- `make -j verify` and `make csl` with the disk passed on the tree of
+  02396c2, with 0 SKIPPED and the counts of the model above. `make
+  its-build` with the disk (`--cpu soft`) passed on 1dd89b5 in 21 min.
+  They did not run again: the later commits do not change
+  `emu/ks10-core-uop`, `ks10-machine`, `ks10-core-soft` or the
+  microcode.
 
 Not done in this step: the sessions of `ks10-pl` on the board, the stop
 for an ECC event (step R3), and DSKEC (the doorbell and the CTY of step

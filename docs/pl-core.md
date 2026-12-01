@@ -1354,8 +1354,11 @@ Results for the design **[estimate]**:
   model ends as a memory error: a write of the memory status register
   can force check bits, and the core has none before step R3. With
   `--coverage`, and at the end of each run, the testbench prints the I/O
-  cycles by kind, with and without an answer and with the latch, and the
-  words with `SKIP/-IO BUSY` by the copy that they read. The directed
+  cycles by kind, with and without an answer and with the latch. With a
+  control RAM that it loads (`--load-cram`, the directed cases and the
+  random words), it also counts the words with `SKIP/-IO BUSY` by the
+  copy that they read, and the words with `CLR IO BUSY` and `CLR IO
+  LATCH`. The other runs print these counts as not counted. The directed
   cases cover the latch at the command, the copy, a cycle with no
   answer, WRU and vector cycles, `CLR IO BUSY`, a write taken and not
   taken, the console register with I/O DATA CYCLE 0 and 1, the memory
@@ -1425,6 +1428,14 @@ conditions of the microcycle, and the next microcycle waits for
 `settled`. So a microcycle of a run takes CYCLE_CLOCKS + 1 clocks plus the
 memory clocks, and a word of the long form 2 × CYCLE_CLOCKS + 1 clocks
 (decision 26).
+
+A CTRL.STOP or CTRL.HALT_NOW from an accepted RUN or STEP to the end of
+the run waits in a request: in a microcycle, at an I/O stop and while
+the I/O cycle waits. The PS cannot know in which clock its write
+arrives, so no clock of the run loses it (2026-12-02). After the
+answer, the stop conditions of the microcycle apply the request.
+HALT_NOW in a clock with no microcycle and no I/O wait ends the run at
+once. A master reset that ends a wait clears the requests.
 
 **The program `ks10-pl`** (`emu/ks10-pl`) has these commands:
 
@@ -1549,6 +1560,14 @@ same sessions against the files `sys-c3_fa5a5a5a5a5-*.txt`.
   microcycles before the I/O microcycle times 40 ns (`psbus.rs`,
   `session.rs`). The core has no `TIME` register before step R2f; then
   the PS takes the device time from `TIME`.
+- Decision 10 and the tables of "Registers" put the console registers in
+  the PL, with `CSL_DATA_LO` and `CSL_DATA_HI` in the plan of step R2.
+  The core of step R2d stops for an I/O read of the console register as
+  for any I/O read. `ks10-pl` answers it from the PS (`psbus.rs`):
+  `bus::read` gives the word of its own `ConsoleRegister`, and I/O DATA
+  CYCLE is a copy of the bit that the PS writes to `CSL`. Step R2e
+  decides whether `CSL_DATA` comes into the PL or the answer stays on
+  the PS.
 - After a write of `IO_REPLY_HI`, `ks10-pl` reads `STATUS` at once. The
   value is the new one because a register read of the PS takes more
   clocks than the restart of the core. No rule of `spec/regmap.toml`
