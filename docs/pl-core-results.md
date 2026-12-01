@@ -1609,7 +1609,8 @@ after the answer. The clocks of a run, before and after the fix:
 
 | Clock of the run | RUNNING, microcycle, IO_WAIT | STOP before | HALT_NOW before | STOP and HALT_NOW now |
 |---|---|---|---|---|
-| In a microcycle, also the clock in which a write stops the run | 1, 1, 0 | Waits | Waits | Wait |
+| In a microcycle | 1, 1, 0 | Waits | Waits | Wait |
+| The clock in which a write stops the run (`io_write_stop`) | 1, 1, 1 | Waits | Waits | Wait |
 | After the edge of a microcycle with no I/O stop; before the first microcycle of a run; after the answer to a read | 1, 0, 0 | Waits; if the run stops in that clock, the request stays until the next start | Ends the run at once | STOP waits, or goes with the run that stops in that clock; HALT_NOW ends the run at once |
 | After the edge of a microcycle whose read, WRU or vector cycle stops the run | 1, 0, 1 | Waits | Lost | Wait |
 | A read, WRU or vector cycle waits, up to the clock of the answer | 0, 0, 1 | Lost | Lost | Wait |

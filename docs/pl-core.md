@@ -1430,12 +1430,15 @@ memory clocks, and a word of the long form 2 × CYCLE_CLOCKS + 1 clocks
 (decision 26).
 
 A CTRL.STOP or CTRL.HALT_NOW from an accepted RUN or STEP to the end of
-the run waits in a request: in a microcycle, at an I/O stop and while
-the I/O cycle waits. The PS cannot know in which clock its write
-arrives, so no clock of the run loses it (2026-12-02). After the
-answer, the stop conditions of the microcycle apply the request.
-HALT_NOW in a clock with no microcycle and no I/O wait ends the run at
-once. A master reset that ends a wait clears the requests.
+the run waits in a request. An I/O stop does not end the run: the wait
+for the answer is part of the run. The PS cannot know in which clock
+its write arrives, so no clock of the run loses it (2026-12-02). STOP
+waits in each clock of the run, except the clock in which the run
+ends: there it has no effect. HALT_NOW waits in a microcycle, at an I/O
+stop and while the I/O cycle waits. HALT_NOW in a clock with no
+microcycle and no I/O wait ends the run at once. After the answer, the
+stop conditions of the microcycle apply the request. A master reset
+that ends a wait clears the requests.
 
 **The program `ks10-pl`** (`emu/ks10-pl`) has these commands:
 

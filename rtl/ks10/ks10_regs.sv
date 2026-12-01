@@ -43,11 +43,14 @@
 //     So the paths from the answer into the core have one clock and are
 //     not in the multicycle set of the core (fpga/ks10/build.tcl).
 //   - CTRL.STOP and CTRL.HALT_NOW from an accepted RUN or STEP to the end
-//     of the run wait in `stop_req` and `halt_now_req`: in a microcycle,
+//     of the run wait in `stop_req` and `halt_now_req` (`in_run`). An I/O
+//     stop does not end the run: its wait for the answer is part of the
+//     run. STOP waits in each clock of the run, except the clock in which
+//     the run ends: there it has no effect. HALT_NOW waits in a microcycle,
 //     in the clock of an I/O stop, and while an I/O cycle waits for its
-//     answer (`in_run`). In another clock of the run, HALT_NOW ends the
-//     run at once. After the answer, the stop conditions of the microcycle
-//     apply them. The master reset that ends a wait clears them.
+//     answer. In another clock of the run, HALT_NOW ends the run at once.
+//     After the answer, the stop conditions of the microcycle apply them.
+//     The master reset that ends a wait clears them.
 //
 // The core has no reset (decision 14 of docs/pl-core.md). The PL reset
 // `rst` clears the registers of the run control; it does not end a
