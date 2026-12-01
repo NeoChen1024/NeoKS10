@@ -1307,7 +1307,8 @@ the CTY of step R2e), the builds with 2 clocks.
 
 Step R2d builds decisions 6 and 34 and the I/O path of decision 39 in
 the model and in the core: each I/O cycle stops the core, and the PS
-answers with the word and one bit, "sets I/O LATCH". Four commits:
+answers with the word and one bit, "sets I/O LATCH". Four commits, and
+the fixes after the review ("Fixes after the review" below):
 
 - 7f64bdc, the model. `Machine::bus_clock` copies I/O LATCH into the
   copy of CRA2 E98 and then applies `CLR IO LATCH`. A write that a
@@ -1402,9 +1403,8 @@ of 8ab29b1):
   single-instruction cases and 6 program cases. Each run compares
   329 506 microcycles with the fill 0 and 329 698 with the fill
   `a5a5a5a5a5`. The runs after a load of the control RAM pass by their
-  exit status. Their summary line is not in the output of `make cosim`:
-  the target shows the last line of each log, and that line now gives
-  the I/O counts. The directed cases: 41 of 41 in each build, 2050
+  exit status; 02396c2 puts their summary lines into the output of
+  `make cosim`. The directed cases: 41 of 41 in each build, 2050
   microcycles. The doorbell case ends with scope bit 1 in each build.
   The selftest of `tb_ks10_sys`: 328 checks in each build. `make
   cosim-sys-quick`: pass.
@@ -1518,8 +1518,9 @@ lines):
   power-on value of `resume_q` to 1. The register loads 0 in each clock
   without an answer, and the formal proof of `ks10_regs` passes on the
   changed file (prove PASS). One survivor changes the clear of the held
-  stop requests at a stop (`&&` to `||`). The formal proof did not run
-  again on that change.
+  stop requests at a stop (`&&` to `||`). The formal proof of
+  `ks10_regs` kills it: P4c fails (**[measured]** 2026-12-02, `sby
+  prove` on a copy of the changed file).
 
 **Timing** **[measured]** 2026-12-02. Method: `make synth-ks10` with
 `KS10_SYNTH_CLOCKS` 3, Vivado 2025.2.1, `xc7z020clg400-1`, routed, from
@@ -1534,12 +1535,78 @@ lines):
   and 1677 registers.
 - `paths_ps.rpt`: +1.681 ns (`i_mem/mb` to the trace) and +1.633 ns
   (`i_mem/vma` to the address of the guest memory).
-- The exception sets are those of decision 13, as in step R2c: STATE
-  2588 and 2589 cells, the counts of the sequencer 129 cells, the write
-  data of the memory 36 cells, and the time base of 123 cells outside
+- `exceptions.rpt` has only the sets of decision 13. STATE has 2588
+  cells with the fill 0 and 2589 with the fill `a5a5a5a5a5` (step R2c:
+  2546 and 2547). In `state_cells.txt`, STATE has the 43 cells of
+  `ks10_bus` (`cmd_wait`, `latch`, `skip`, `pending`, `level_q` and
+  `io_data`). The counts of the sequencer have 129 cells, the write
+  data of the memory 36 cells, and the time base has 123 cells outside
   STATE. The answer of the PS reaches `ks10_bus` from registers of the
   register block, one clock path each, with no new exception.
 
-Not done in this step: the sessions of `ks10-pl` on the board, `make
-its-build`, the stop for an ECC event (step R3), and DSKEC (the doorbell
-and the CTY of step R2e).
+**Fixes after the review.** The commits:
+
+- 7a6dc11: `spec/regmap.toml` states what CTRL.STOP, CTRL.HALT_NOW and
+  CTRL.MASTER_RESET do while an I/O cycle waits, as `ks10_regs` does
+  it. STOP and HALT_NOW act only on a run: in a wait RUNNING is 0, and
+  the answer continues the run. The master reset ends a read, WRU or
+  vector wait, and CAUSE keeps its value; in a write wait it is lost.
+  The field descriptions carry the text, so `rtl/gen/regmap_pkg.sv`
+  and the logic do not change. The proof of `ks10_regs` gets P4d:
+  HALT_NOW sets no request while RUNNING is 0.
+- 36ba50a: a directed case of `tb_ks10` and a step of the selftest of
+  `tb_ks10_sys` give the master reset in place of an answer.
+- f5ac423: the tests of `ks10-pl` check the writes of `PlCore::reply`
+  and count the answers of the PS that differ from the model.
+- e55fa80: the latch test of the model compares MB with PIH and PIL of
+  the adapter, not with the logged answer.
+- 02396c2: `make cosim` shows the summary of each run after a load of
+  the control RAM.
+- 1dd89b5: `make its-build` failed at once since 612bfaf: the script
+  of `its/build/neoks10` and `build/ks10/include.tcl` of the ITS tree
+  used the same variable `cpu`, so `neoks10` started with `--cpu ks10`.
+
+The tests find the old forms **[measured]** 2026-12-02 (changed copies
+outside the repository):
+
+| Changed copy | Result |
+|---|---|
+| `ks10_bus` keeps the wait at a master reset | The new directed case fails (3 clocks, fill 0); the selftest fails at the master reset in a read. Before, the cases, the directed cases and the random words passed |
+| `ks10_regs` takes HALT_NOW also while an I/O cycle waits | `sby prove` fails at P4c; with P4c removed, it fails at P4d |
+| `ks10_regs` without the clear of the held HALT_NOW at the master reset | `sby prove` fails at P4c |
+| `ks10_regs` without the clear of the held STOP at the master reset | `sby prove` passes. No test sees it: an accepted RUN or STEP clears the request before the next run |
+| `ks10_regs` gives VECTOR 0 in `IO_REQUEST` | The selftest fails at the vector cycle (8fd64f7) |
+| `PlCore::reply` inverts LATCH | 4 tests of `ks10-pl` fail |
+| `bus::read` clears bits 0 to 5 of an adapter answer | The new form of the latch test fails; the old form passed |
+
+**The head of the branch** **[measured]** 2026-12-02, the rows of
+`AGENTS.md` on the tree of 02396c2 (the logic of 8ab29b1), and `make
+its-build` on 1dd89b5:
+
+- `make gen`: no change. `make check`: pass, 0 SKIPPED.
+- `make -j verify` with the disk: pass, 0 SKIPPED. The ITS boot of the
+  model reaches `IN OPERATION` after 15 893 175 instructions, the login
+  after 520 476 095, and `FREE BLOCKS` after 520 610 247 (3 202 967 443
+  microcycles), as above. `make csl` with the disk: pass, 0 SKIPPED.
+- `make cosim`: pass. 48 runs of the cases, 24 of them after a load of
+  the control RAM: each 422 equal, 20 256 runs and 15 820 896
+  microcycles in all. The directed cases: 42 of 42 in each of the 8
+  builds, 2100 microcycles each. Random microwords: 12 808 runs, none
+  differs, 49 244 660 microcycles. The doorbell case ends with scope bit
+  1 in each build. The selftest of `tb_ks10_sys`: 338 checks in each of
+  the 6 builds, seeds 1 and 2.
+- `make cosim-diag` with the disk: the results and the counts of the
+  table above, line for line.
+- `make cosim-sys`: 24 sessions, none differs and none is NOT RUN; each
+  full session 844 equal, each session of the doorbell 118 equal. Its
+  texts in `build/tb/ks10/` are the expected texts of the board.
+- `make cross`: pass. `make formal MODULE=ks10_regs`: prove PASS, cover
+  PASS, 14 cover statements reached.
+- `make its-build` with the disk (`--cpu soft`): pass in 21 min.
+- `make mutate` and `make synth-ks10` did not run again: `git diff
+  8ab29b1 -- rtl fpga` is empty, so the bitstreams of 8ab29b1 (`BUILD`
+  8ab29b1e) are those of the head.
+
+Not done in this step: the sessions of `ks10-pl` on the board, the stop
+for an ECC event (step R3), and DSKEC (the doorbell and the CTY of step
+R2e).
