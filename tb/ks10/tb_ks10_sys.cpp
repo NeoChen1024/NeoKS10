@@ -546,6 +546,84 @@ struct Selftest {
         expect(rd_word(KS10_RAM_FILE_OFFSET, 2) == (word ^ 0777), "IORDI in steps: AC 2 has the answer");
     }
 
+    // A vector cycle (step R2d): microwords through the port of CRAM, from
+    // the word of the next microcycle on, as in tb_ks10 --directed
+    // (`io_cases`): SPEC/MEM CLR and MEM WAIT, LOAD PI with DP 0 (PI
+    // CURRENT 1), the left half of 2901 register 15 with VMA PHYSICAL, READ
+    // and VECTOR and adapter 3, its right half 0, and a MEM word with DP
+    // FUNC and VMA EXTENDED that starts the cycle. The run stops with CAUSE
+    // VECTOR; IO_REQUEST has VECTOR, the level 1 and the address 3,,0. An
+    // answer without the latch continues the run to CAUSE LIMIT.
+    void vector_cycle() {
+        using u128 = unsigned __int128;
+        auto set = [](u128 w, int first, int last, uint64_t val) {
+            int n = last - first + 1;
+            u128 mask = ((u128(1) << n) - 1) << (107 - last);
+            return (w & ~mask) | ((u128(val) << (107 - last)) & mask);
+        };
+#define F(name) KS10_U_##name##_FIRST, KS10_U_##name##_LAST
+        auto word = [&](uint32_t j) {
+            u128 w = 0;
+            w = set(w, F(J), j);
+            w = set(w, F(DISP), 070);
+            w = set(w, F(SKIP), 070);
+            return set(w, F(DEST), 3);
+        };
+        auto half = [&](bool left, uint64_t n, uint32_t j) {
+            u128 w = word(j);
+            w = set(w, F(AD), 037);
+            w = set(w, F(RSRC), 7);
+            w = set(w, F(DEST), 1);
+            w = set(w, F(B), 015);
+            w = set(w, F(CLKL), left);
+            w = set(w, F(CLKR), !left);
+            w = set(w, F(DBUS), 3);
+            w = set(w, F(DBM), 7);
+            return set(w, F(NUM), n);
+        };
+        u128 pi0 = word(03766);
+        pi0 = set(pi0, F(AD), 061);
+        pi0 = set(pi0, F(RSRC), 1);
+        pi0 = set(pi0, F(A), 3);
+        pi0 = set(pi0, F(B), 3);
+        pi0 = set(pi0, F(SPEC), 043);
+        u128 start = word(03771);
+        start = set(start, F(AD), 034);
+        start = set(start, F(RSRC), 4);
+        start = set(start, F(A), 015);
+        start = set(start, F(MEM), 1);
+        start = set(start, F(DP_FUNC), 1);
+        start = set(start, F(LDVMA), 1);
+        start = set(start, F(WAIT), 1);
+        start = set(start, F(EXT_ADR), 1);
+        uint32_t v = m.rd(R(S_UPC));
+        const uint32_t a = FIELD(S_UPC, UPC) & 03777;
+        const std::pair<uint32_t, u128> words[] = {
+            {a, set(word(03764), F(SPEC), 027)},
+            {03764, set(set(word(03765), F(MEM), 1), F(WAIT), 1)},
+            {03765, pi0},
+            {03766, half(true, 041043, 03767)},
+            {03767, half(false, 0, 03770)},
+            {03770, start},
+            {03771, word(03771)}};
+#undef F
+        for (auto& [k, w] : words)
+            m.write(KS10_CRAM_OFFSET + 16 * k, {uint32_t(w), uint32_t(w >> 32), uint32_t(w >> 64),
+                                                 uint32_t(w >> 96) & 0xFFFu});
+        m.wr(R(RUN_LIMIT), 100);
+        m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+        v = wait_stop();
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_VECTOR && FIELD(STATUS, IO_WAIT),
+               "a vector cycle: CAUSE VECTOR");
+        v = m.rd(R(IO_REQUEST));
+        expect(FIELD(IO_REQUEST, VECTOR) && !FIELD(IO_REQUEST, WRU) && !FIELD(IO_REQUEST, WRITE) &&
+                   FIELD(IO_REQUEST, LEVEL) == 1 && FIELD(IO_REQUEST, ADDRESS) == 03000000,
+               "a vector cycle: the request");
+        m.write(R(IO_REPLY_LO), {0u, 0u});
+        v = wait_stop();
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_LIMIT, "a vector cycle: then CAUSE LIMIT");
+    }
+
     // The time base of the system (decision 36 of docs/pl-core.md): device
     // time with the increments of the parameters of ks10_sys, ucycle_ns
     // 40 ns, from power on. The word at the address of the next microcycle
@@ -883,6 +961,7 @@ struct Selftest {
         expect(FIELD(STATUS, SCOPE) == 0, "JRST .: no scope bit");
         io_stops(cf, pc);
         time_base();
+        vector_cycle();
         std::printf("tb_ks10_sys selftest fill %" PRIo64 " CYCLE_CLOCKS %d: %d checks pass, %" PRIu64
                     " clocks\n",
                     FILL, KS10_CYCLE_CLOCKS, checks, m.n);
