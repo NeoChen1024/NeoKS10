@@ -249,21 +249,29 @@ uint64_t g_long = 0;
 // that a controller took and those that no controller took; and, from the
 // words of a loaded control RAM, the words with SKIP/-IO BUSY by the value
 // of the copy of the latch that they read, and with CLR IO BUSY and CLR IO
-// LATCH.
+// LATCH. A run without a loaded control RAM has no copy of the words, so
+// it does not count the fields (`fields` 0).
 struct IoCounts {
     uint64_t reads = 0, reads_answered = 0, reads_latch = 0;
     uint64_t wru = 0, wru_latch = 0, vector = 0, vector_answered = 0, vector_latch = 0;
     uint64_t writes = 0, writes_taken = 0;
     uint64_t skip_0 = 0, skip_1 = 0, clr_busy = 0, clr_latch = 0;
+    bool fields = false;
     std::string text() const {
-        char t[512];
+        char t[512], f[256];
+        if (fields)
+            std::snprintf(f, sizeof f,
+                          "SKIP/-IO BUSY with the copy 0 %" PRIu64 ", 1 %" PRIu64 "; CLR IO BUSY %" PRIu64
+                          ", CLR IO LATCH %" PRIu64,
+                          skip_0, skip_1, clr_busy, clr_latch);
+        else
+            std::snprintf(f, sizeof f, "SKIP/-IO BUSY and CLR not counted (no loaded control RAM)");
         std::snprintf(t, sizeof t,
                       "I/O reads %" PRIu64 " (%" PRIu64 " answered, %" PRIu64 " set the latch), WRU %" PRIu64
                       " (%" PRIu64 " set the latch), vector %" PRIu64 " (%" PRIu64 " answered, %" PRIu64
-                      " set the latch), writes %" PRIu64 " (%" PRIu64 " taken); SKIP/-IO BUSY with the copy "
-                      "0 %" PRIu64 ", 1 %" PRIu64 "; CLR IO BUSY %" PRIu64 ", CLR IO LATCH %" PRIu64,
+                      " set the latch), writes %" PRIu64 " (%" PRIu64 " taken); %s",
                       reads, reads_answered, reads_latch, wru, wru_latch, vector, vector_answered,
-                      vector_latch, writes, writes_taken, skip_0, skip_1, clr_busy, clr_latch);
+                      vector_latch, writes, writes_taken, f);
         return t;
     }
 };
@@ -1531,6 +1539,7 @@ struct Run {
             n.writes_taken += (u.io >> 18) & 1;
         }
         if (!words) return;
+        n.fields = true;
         uint32_t a = uint32_t(last_upc & 03777);
         u128 w = u128((*words)[2 * a]) << 64 | (*words)[2 * a + 1];
         const uint64_t skip = get_field(w, FIELD(SKIP)), spec = get_field(w, FIELD(SPEC));
