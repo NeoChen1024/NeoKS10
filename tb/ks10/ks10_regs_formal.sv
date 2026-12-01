@@ -34,10 +34,13 @@
 //     first step of a run only with settled.
 //   - P3: a run of CTRL.STEP that ends without HALT_NOW and without a PL
 //     reset had exactly one step; its I/O stops do not end it.
-//   - P4: after a write of HALT_NOW, RUNNING falls in the clock after the
-//     end of the microcycle in progress, or 2 clocks after the beat if no
-//     microcycle is in progress: (a) in the clock after the beat, the run
-//     ends at once if no microcycle is in progress, else HALT_NOW waits;
+//   - P4: after a write of HALT_NOW in a run, RUNNING falls in the clock
+//     after the end of the microcycle in progress, or 2 clocks after the
+//     beat if no microcycle is in progress; at an I/O stop, after the
+//     answer: (a) in the clock after the beat, the run ends at once if no
+//     microcycle is in progress (in the clock of a read, WRU or vector
+//     stop with the cause of the I/O cycle, and HALT_NOW waits as in (d)),
+//     else HALT_NOW waits;
 //     (b) a waiting HALT_NOW ends the run in the clock after the end of the
 //     microcycle (ce_q), or after the answer to an I/O cycle (resume_q);
 //     (c) a request of HALT_NOW or STOP waits only while the run goes on:
