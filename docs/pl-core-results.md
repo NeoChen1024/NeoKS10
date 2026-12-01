@@ -1096,5 +1096,52 @@ after the builds started, so the builds are of the RTL of commit
   2547 cells). The registers `page_fail` and `nxm` are outside STATE,
   so each path into them has one clock.
 
+**The fixes after the review** **[measured]** 2026-12-01, commit
+a108be5. Two model tests did not test all of their item:
+
+- `wrubr_invalidates_the_page_table` passed with no page write at all,
+  because every entry is invalid at power on. It now sets all 512
+  entries valid before WRUBR, and it fails with that mutant.
+- `ctrl_master_reset_clears_its_list` passed without the clear of RUN,
+  CONTINUE and EXECUTE, of 1 MSEC EN and CACHE EN, of HALT LOOP or of
+  the microcode address. It now sets each item of the list first. Each
+  of these 4 mutants, and the mutants without DP RESET or the clear of
+  PAGE WRITE EN, now fails it.
+
+The commit also removes the copies of the `cosim-diag` loops from `make
+cosim-sys`, and counts a sweep with VMA 18 1 apart in the coverage of
+`tb_ks10` (the table above). After a failed settle-time check of the
+master reset, `tb_ks10` now gives that reason. `make mutate
+MODULE=ks10_seq` with the match of the table above: 2 of 2 killed,
+with "the master reset: settled after 0 clocks". The RTL changed only
+in a comment of `ks10_mem`.
+
+The rows on the head of the step, a108be5:
+
+- `make gen`: no change. `make check`: pass, no SKIPPED. `make -j
+  verify` with the disk: pass, no SKIPPED; each count of `make
+  diag-uop` is that of 755ecd3, and so is the ITS boot of the model. `make
+  csl` with the disk: pass, no SKIPPED.
+- `make cosim`: pass, with the numbers of 0272297 above: 20 064 runs of
+  the cases equal and 0 differ, and the 16 runs of IORDI end at scope
+  bit 0; 28 directed cases in each build; 12 800 random runs, 0 differ;
+  307 checks of the selftest of `tb_ks10_sys` in each build.
+- `make cosim-sys`: pass, 24 sessions: 836 cases equal in each full
+  session, 110 in each session of IORDI. `make cosim-diag`: pass, the
+  table above, line for line.
+- `make formal MODULE=ks10_regs`: prove PASS, cover PASS.
+- `make synth-ks10` (3 clocks, routed, `BUILD` a108be59):
+
+| CYCLE_CLOCKS, fill | Setup slack | Hold slack | Worst path | LUTs (as memory) | Registers | Block RAM tiles |
+|---|---|---|---|---|---|---|
+| 3, 0 | +0.355 ns | +0.034 ns | `regs/wa_q` to the write enable of the RAM file, one clock, 8.939 ns, 8 levels | 6171 (1956) | 1676 | 82.5 |
+| 3, a5a5a5a5a5 | +0.224 ns | +0.033 ns | `mem/a_q` (a copy) to the address of a block RAM of the guest memory, one clock, 9.198 ns, 0 levels (8.742 ns of route) | 6089 (1956) | 1677 | 82.5 |
+
+  The RTL is that of 0272297, except a comment. Only the constant of
+  `BUILD` changed, and the place and route moved the worst paths. Both
+  builds meet 100 MHz. `paths_ps.rpt`: +1.696 ns and +1.568 ns.
+  `exceptions.rpt` has the same sets of decision 13 (STATE 2546 and
+  2547 cells).
+
 Not done in this step: the sessions of `ks10-pl` on the board, the
 paging cases on V117 with `--load-cram`, the builds with 2 clocks.
