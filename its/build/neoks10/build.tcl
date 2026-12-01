@@ -24,9 +24,11 @@ set pace "fast"
 if [info exists env(NEOKS10_PACE)] {
     set pace $env(NEOKS10_PACE)
 }
-set cpu "soft"
+# The name `cpu` belongs to build/ks10/include.tcl of the ITS tree
+# (the directory of processor.tcl).
+set neoks10_cpu "soft"
 if [info exists env(NEOKS10_CPU)] {
-    set cpu $env(NEOKS10_CPU)
+    set neoks10_cpu $env(NEOKS10_CPU)
 }
 set control "$out/neoks10.sock"
 # Instructions for each µs of virtual time: about the rate of SIMH and of
@@ -67,18 +69,18 @@ proc ctl args {
 # Start the machine and wait for its control socket. The first start
 # makes the disk image of build/neoks10/neoks10.toml.
 proc start_neoks10 {} {
-    global neoks10 control cpu pace mips ucycle_ns out
+    global neoks10 control neoks10_cpu pace mips ucycle_ns out
     file delete $control
     if {![file exists "$out/rp0.dsk"]} {
         exec $neoks10 image create rp06 "$out/rp0.dsk"
     }
-    if {$cpu eq "uop"} {
+    if {$neoks10_cpu eq "uop"} {
         set time [list --ucycle-ns $ucycle_ns]
     } else {
         set time [list --mips $mips]
     }
     uplevel #0 [list spawn $neoks10 run build/neoks10/neoks10.toml \
-                    --control $control --cpu $cpu --pace $pace {*}$time]
+                    --control $control --cpu $neoks10_cpu --pace $pace {*}$time]
     setup_timeout
     for {set k 0} {$k < 100} {incr k} {
         if {![catch {ctl show devices}]} {
