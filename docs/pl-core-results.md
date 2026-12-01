@@ -1546,20 +1546,24 @@ lines):
 
 **Timing** **[measured]** 2026-12-02. Method: `make synth-ks10` with
 `KS10_SYNTH_CLOCKS` 3, Vivado 2025.2.1, `xc7z020clg400-1`, routed, from
-9260468 (`BUILD` 92604680, the logic of 142cca8). These bitstreams
+e4f6a35 (`BUILD` e4f6a358, the logic of 142cca8). These bitstreams
 replace those of 8ab29b1:
 
 | CYCLE_CLOCKS, fill | Setup slack | Hold slack | Worst path | LUTs (as memory) | Registers | Block RAM tiles |
 |---|---|---|---|---|---|---|
-| 3, 0 | +0.307 ns | +0.035 ns | `i_time/msec_rem` to `i_apr/one_ms`, one clock, 9.458 ns, 19 levels | 6264 (1956) | 1792 | 82.5 |
-| 3, a5a5a5a5a5 | +0.156 ns | +0.035 ns | `regs/wa_q` to the write enable of a LUTRAM of the page table, one clock, 9.198 ns, 9 levels | 6181 (1956) | 1793 | 82.5 |
+| 3, 0 | +0.485 ns | +0.029 ns | `i_time/msec_rem` to `i_apr/one_ms`, one clock, 9.305 ns, 19 levels | 6281 (1956) | 1792 | 82.5 |
+| 3, a5a5a5a5a5 | +0.624 ns | +0.058 ns | `regs/ra` to `regs/rmux`, one clock, 9.278 ns, 7 levels | 6146 (1956) | 1793 | 82.5 |
 
+- The same logic from 9260468 (`BUILD` 92604680): +0.307 ns and
+  +0.156 ns setup slack, 6264 and 6181 LUTs. Only `BUILD` differs, so
+  the place and route alone moves the slack by up to 0.47 ns.
 - The logic of 8ab29b1: +0.490 ns and +0.350 ns setup slack, 6272 and
   6159 LUTs, 1792 and 1793 registers. The fix adds no register to the
   count. Step R2c (a108be5): +0.355 ns and +0.224 ns, 6171 and 6089
   LUTs, 1676 and 1677 registers.
-- `paths_ps.rpt`: +1.761 ns with the fill 0 and +1.326 ns with the fill
-  `a5a5a5a5a5`, each from `i_mem/mb` to the trace.
+- `paths_ps.rpt`: +1.501 ns with the fill 0, from `i_mem/vma` to the
+  trace, and +1.550 ns with the fill `a5a5a5a5a5`, from `i_mem/mb` to
+  the trace.
 - `exceptions.rpt` has only the sets of decision 13. STATE has 2588
   cells with the fill 0 and 2589 with the fill `a5a5a5a5a5` (step R2c:
   2546 and 2547). In `state_cells.txt`, STATE has the 43 cells of
@@ -1674,8 +1678,17 @@ clears it before the next run. The proof kills it: P4c fails at step 4
 reset (the order, and no clear of STOP) pass the selftest; the proof
 kills both (table above).
 
+**Text fixes after the review of the hold** (e4f6a35). The header of
+`ks10_regs` and `docs/pl-core.md` listed only three clocks in which
+STOP waits, but `in_run` holds it in each clock of the run. The table
+of the clocks of a run gave IO_WAIT 0 in the clock in which a write
+stops the run. `io_wwait` makes it 1, so that clock now has its own
+row. The logic does not change.
+
 **The head of the branch** **[measured]** 2026-12-02, the rows of
-`AGENTS.md` on the code of 9260468 (the logic of 142cca8):
+`AGENTS.md` on the code of e4f6a35 (the logic of 142cca8). `make
+cosim-diag` and `make cross` ran on 9260468, which differs from
+e4f6a35 only in comments and documents:
 
 - `make gen`: no change. `make check`: pass, 0 SKIPPED.
 - `make cosim`: pass. 48 runs of the cases, 24 of them after a load of
