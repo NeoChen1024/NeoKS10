@@ -128,15 +128,9 @@ microcode does not have.
   M8621-0-DPMC rev D, E4). The microcode-level model adds no time for the
   wait, and the core in the PL does the same since step R2c
   ([`pl-core.md`](pl-core.md), "Memory").
-- **Answer not found.** The I/O cycles of the model in microcycles
-  ([`microcode-model.md`](microcode-model.md), "I/O cycles"): how long a
-  Unibus adapter asserts I/O BUSY before its data cycle, and after a
-  write. The model uses 4 microcycles **[estimate]**. From step R2d, an
-  answered cycle sets I/O LATCH at once, with no I/O BUSY time and no
-  data cycle ([`pl-core.md`](pl-core.md), decision 34).
 - **Answer not found.** What a Unibus adapter does on a read or a write of an address with no
-  device. The model gives no I/O BUSY and no data cycle, so IOWAIT ends
-  in the page fail "nonexistent I/O register" (inout, IOW5; ksdefs,
+  device. The model gives no answer, so I/O LATCH stays 0 and IOWAIT
+  ends in the page fail "nonexistent I/O register" (inout, IOW5; ksdefs,
   `%PFNXI`), as `emu/ks10-core-soft` does. DSUBA test 10 writes to a
   register with no device. It expects both TIMOUT and NED in the status
   of the adapter ("TIMOUT AND NED DID NOT BOTH SET ON WRITING TO A
@@ -144,9 +138,6 @@ microcode does not have.
   round: memory and device diagnostics").
   This gives the effect of a write. The time of the time-out and the
   effect of a read are still not known.
-- **Answer not found.** The time from the command/address of a status read to its data cycle.
-  The microcode-level model takes 2 microcycles, as for the console.
-  Decision 34 of [`pl-core.md`](pl-core.md) removes this time.
 
 ### Effects that no ITS word shows
 

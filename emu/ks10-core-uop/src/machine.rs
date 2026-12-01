@@ -224,21 +224,54 @@ pub struct Csl {
     pub io_data_cycle: bool,
 }
 
-/// The state of the KS10 bus for the I/O cycles of the processor, in
-/// microcycles (docs/microcode-model.md, "I/O cycles").
+/// The state of the KS10 bus for the I/O cycles of the processor
+/// (docs/microcode-model.md, "I/O cycles"). An answered cycle sets I/O
+/// LATCH at once; there is no I/O BUSY time and no data cycle
+/// (docs/pl-core.md, decision 34).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Bus {
     /// I/O LATCH (CRA2 E148 R2) and the copy that `SKIP/-IO BUSY` reads
     /// (CRA2 E98 R1).
     pub io_latch: bool,
     pub io_latch_skip: bool,
-    /// The microcycles in which a controller still asserts I/O BUSY.
-    pub io_busy: u32,
-    /// The microcycles until the data cycle of a read, and whether it is
-    /// an I/O DATA CYCLE.
-    pub data_in: Option<(u32, bool)>,
-    /// The word of the read in progress.
+    /// A read, WRU or vector cycle sent its command, and the word that
+    /// completes it has not run yet. The core keeps the reply of the PS
+    /// for that word (`IO_REPLY`), with or without an answer.
+    pub read_pending: bool,
+    /// The answer word of that cycle; `None` if no controller answered.
     pub reply: Option<W36>,
+}
+
+/// An I/O read, WRU or vector cycle that sent its command in a
+/// microcycle: the request of the core to the PS and the answer
+/// (docs/pl-core.md, "Stops inside a microcycle").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IoRead {
+    /// The bus address of VMA after its load ([`Machine::bus_address`]).
+    pub address: u32,
+    /// VMA I/O BYTE.
+    pub byte: bool,
+    /// The cycle on the bus, with the PI level of a WRU or vector cycle.
+    pub cycle: ReadCycle,
+    /// The answer of `ks10_machine::bus::read`; `None` if no controller
+    /// answered.
+    pub answer: Option<Answer>,
+}
+
+/// An I/O write that sent its data in a microcycle: the request of the
+/// core to the PS and whether a controller took it (docs/pl-core.md,
+/// "Stops inside a microcycle").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IoWrite {
+    /// The bus address of VMA before the clock of the word.
+    pub address: u32,
+    /// VMA I/O BYTE.
+    pub byte: bool,
+    /// DP of the word that completes the cycle.
+    pub data: W36,
+    /// A controller took the word (`ks10_machine::bus::write`): the write
+    /// sets I/O LATCH.
+    pub taken: bool,
 }
 
 /// What a microcycle wrote, and what the bus and the devices gave in it,
@@ -256,11 +289,10 @@ pub struct CycleLog {
     pub mem_write: Option<u32>,
     /// The microcycle wrote the page table, with the VMA before its load.
     pub page_write: bool,
-    /// An I/O read, WRU or vector cycle started: the answer, `None` if no
-    /// controller answered (`ks10_machine::bus::read`).
-    pub io_read: Option<Option<Answer>>,
-    /// An I/O write: the microcycles of I/O BUSY (`ks10_machine::bus::write`).
-    pub io_write: Option<u32>,
+    /// An I/O read, WRU or vector cycle sent its command.
+    pub io_read: Option<IoRead>,
+    /// An I/O write sent its data.
+    pub io_write: Option<IoWrite>,
     /// The CTY service of the 8080 gave INT 10.
     pub int_10: bool,
     /// A device read of corrected data preset APR flag 29.
@@ -1538,17 +1570,23 @@ impl Machine {
         // A write takes DP of the word that completes the cycle (DPM8,
         // DPM9 MIX: DP in the data phase). DPMA WRITE CYCLE needs NOT MEM
         // READ (DPMA E17, E21, E14).
-        let mut io_written = 0;
+        let mut io_taken = false;
         if bus_cycle && self.cycle.write && !self.cycle.read {
             if io_cycle {
-                // An I/O write: the controller asserts I/O BUSY after the
-                // data cycle (EK-OKS10-TM-002 5.3.6).
+                // An I/O write: the data goes to the controller in this
+                // word. If the controller takes it, I/O LATCH sets at the
+                // clock (docs/pl-core.md, decision 34).
                 let a = address as u32;
                 let byte = self.vma_flags.io_byte;
                 let now = self.now();
-                io_written = bus::write(&mut self.io, &mut self.memory, a, dp.get(), byte, now);
+                io_taken = bus::write(&mut self.io, &mut self.memory, a, dp.get(), byte, now);
                 self.io_cycles += 1;
-                self.log.io_write = Some(io_written);
+                self.log.io_write = Some(IoWrite {
+                    address: a,
+                    byte,
+                    data: dp,
+                    taken: io_taken,
+                });
                 self.device_reads();
                 if self.trace.is_some() {
                     self.trace_device_writes();
@@ -1632,11 +1670,12 @@ impl Machine {
             self.load_vma(dp, nb, p, flags_before);
             self.vma_sweep = set_sweep;
         }
-        // The bus in this microcycle, then the cycles that start in it.
-        let group_10 = |code: u32| spec_en & 1 != 0 && spec_low == code;
-        self.bus_clock(group_10(2), group_10(3));
-        if io_written > 0 {
-            self.bus.io_busy = io_written;
+        // I/O LATCH at the clock: its copy, `CLR IO LATCH`, then the write
+        // of the word and the cycle that starts in it (decision 34).
+        // `CLR IO BUSY` (group 10, code 3) has no effect.
+        self.bus_clock(spec_en & 1 != 0 && spec_low == 2);
+        if io_taken {
+            self.bus.io_latch = true;
         }
         let f = self.vma_flags;
         if started && self.cycle.read && (f.io || f.wru || f.vector) {
@@ -1956,7 +1995,7 @@ impl Machine {
     fn page_fail(&mut self, mw: Microword) {
         self.sp = (self.sp + 1) & 15;
         self.stack[usize::from(self.sp)] = self.upc;
-        self.bus_clock(false, false);
+        self.bus_clock(false);
         self.cycles += 1;
         self.ticks += 2 + u64::from(get(mw, u::T));
         self.upc = 0o7777;
@@ -2530,41 +2569,29 @@ impl Machine {
         (1..=7).find(|n| !self.pi.bit(20 + u32::from(*n)))
     }
 
-    /// The bus signals of one microcycle for the I/O LATCH (CRA2 E148,
-    /// E183, E184): I/O LATCH takes (I/O LATCH AND NOT `CLR IO LATCH`) OR
-    /// BUS I/O BUSY OR BUS I/O DATA CYCLE. E98 takes the old I/O LATCH at
-    /// the end of the microcycle (DISP & SKIP EN with SYNC, E31).
-    /// `CLR IO BUSY` sends CLR BUSY on the bus (EK-0KS10-TM-001, Figure
-    /// 5-28), and the controller ends I/O BUSY.
-    fn bus_clock(&mut self, clr_latch: bool, clr_busy: bool) {
+    /// I/O LATCH at the clock of a microcycle (CRA2 E148, E183, E184),
+    /// before the cycles of the word set it: E98 takes the old I/O LATCH
+    /// (DISP & SKIP EN with SYNC, E31), so `SKIP/-IO BUSY` reads the copy
+    /// from the end of the previous microcycle, and `CLR IO LATCH` clears
+    /// the latch (docs/pl-core.md, decision 34).
+    fn bus_clock(&mut self, clr_latch: bool) {
         let b = &mut self.bus;
-        let busy = b.io_busy > 0;
-        let mut io_data = false;
-        b.data_in = match b.data_in {
-            Some((1, io)) => {
-                io_data = io;
-                None
-            }
-            Some((n, io)) => Some((n - 1, io)),
-            None => None,
-        };
         b.io_latch_skip = b.io_latch;
-        b.io_latch = (b.io_latch && !clr_latch) || busy || io_data;
-        b.io_busy = b.io_busy.saturating_sub(1);
-        if clr_busy {
-            b.io_busy = 0;
-        }
+        b.io_latch = b.io_latch && !clr_latch;
     }
 
     /// The command/address cycle of an I/O read, a WRU cycle or a vector
-    /// cycle (EK-OKS10-TM-002 5.3.6, 5.3.7). The controller reads its
-    /// register now; the word reaches MB at the data cycle. The answer and
-    /// its times come from `ks10_machine::bus`.
+    /// cycle (EK-OKS10-TM-002 5.3.6, 5.3.7), after the clock of the word
+    /// that starts it. The controller reads its register now. The answer
+    /// comes from `ks10_machine::bus`: its word reaches MB in the word that
+    /// completes the cycle, and it sets I/O LATCH at once if it has I/O
+    /// DATA CYCLE (docs/pl-core.md, decision 34). A cycle with no answer
+    /// leaves the latch at 0.
     fn io_command(&mut self) -> Result<(), Stop> {
         let address = self.bus_address() as u32;
         let f = self.vma_flags;
         self.bus.reply = None;
-        self.bus.data_in = None;
+        self.bus.read_pending = false;
         let cycle = if f.wru || f.vector {
             let Some(level) = self.pi_current() else {
                 return Err(self.unmodelled("WRU or vector cycle with no PI level in progress"));
@@ -2586,40 +2613,31 @@ impl Machine {
         };
         let now = self.now();
         self.io_cycles += 1;
-        match bus::read(&mut self.io, &self.memory, console, cycle, now) {
-            Ok(a) => {
-                self.log.io_read = Some(a);
-                if let Some(a) = a {
-                    self.answer(a);
-                }
-            }
+        let answer = match bus::read(&mut self.io, &self.memory, console, cycle, now) {
+            Ok(a) => a,
             Err(bus::Unmodelled(what)) => return Err(self.unmodelled(what)),
+        };
+        self.log.io_read = Some(IoRead {
+            address,
+            byte: f.io_byte,
+            cycle,
+            answer,
+        });
+        self.bus.read_pending = true;
+        if let Some(a) = answer {
+            self.bus.reply = Some(a.word);
+            self.bus.io_latch |= a.sets_latch;
         }
         Ok(())
     }
 
-    /// A controller answers a read: the word, I/O BUSY for `a.busy`
-    /// microcycles if not 0, and the data cycle after `a.data_at`.
-    fn answer(&mut self, a: Answer) {
-        self.bus.reply = Some(a.word);
-        if a.busy > 0 {
-            self.bus.io_busy = a.busy;
-        }
-        self.bus.data_in = a.data_at.map(|n| (n, a.io_data_cycle));
-    }
-
-    /// The word of an I/O read for the word that completes the cycle. If
-    /// the data cycle has not come yet, the processor clock waits for it
-    /// (EK-OKS10-TM-002 5.6.1), so it comes in this microcycle.
+    /// The word of an I/O read for the word that completes the cycle: the
+    /// answer to its command.
     fn io_read_data(&mut self) -> Result<W36, Stop> {
-        let Some(w) = self.bus.reply.take() else {
-            return Err(self.unmodelled("I/O read that no controller answers: the processor waits"));
-        };
-        if let Some((_, io)) = self.bus.data_in {
-            self.bus.data_in = Some((1, io));
-            self.bus.io_busy = 0;
-        }
-        Ok(w)
+        self.bus.read_pending = false;
+        self.bus.reply.take().ok_or_else(|| {
+            self.unmodelled("I/O read that no controller answers: the processor waits")
+        })
     }
 
     /// Run until `done` is true, for at most `limit` microcycles. Returns
@@ -3207,25 +3225,6 @@ impl boot::Processor for Machine {
 mod tests {
     use super::*;
     use crate::cram::CRAM_WORDS;
-
-    // An answer without I/O BUSY (a WRU cycle, the console, the memory
-    // status register) leaves the I/O BUSY of another controller: no
-    // controller clears the bus line of another (EK-OKS10-TM-002 5.3.7).
-    #[test]
-    fn an_answer_without_io_busy_keeps_io_busy() {
-        let mut m = Machine::its(W40::ZERO);
-        m.bus.io_busy = 3;
-        m.answer(Answer {
-            word: W36::wrap(5),
-            busy: 0,
-            data_at: None,
-            io_data_cycle: false,
-        });
-        assert_eq!(
-            (m.bus.io_busy, m.bus.reply, m.bus.data_in),
-            (3, Some(W36::wrap(5)), None)
-        );
-    }
 
     // A device read of a word with one wrong check bit gives corrected
     // data (EK-OKS10-TM-002 Table 5-6), presets APR flag 29 and is in the
@@ -4107,7 +4106,12 @@ mod tests {
         let mut m = machine_of(&[], W40::ONES);
         m.csl.trap_en = true;
         m.page_table[5].valid = true;
-        m.bus.io_busy = 3;
+        m.bus = Bus {
+            io_latch: true,
+            io_latch_skip: true,
+            read_pending: true,
+            reply: Some(W36::ONES),
+        };
         // Each item of the list is set first, so that a clear that is
         // missing shows.
         let c = &mut m.csl;
@@ -4155,5 +4159,157 @@ mod tests {
             assert_eq!(m.log.ram_write, Some(0o40), "ACALU {acalu:o}");
             assert_eq!(m.ram_file[0o40], W36::wrap(0o4711));
         }
+    }
+
+    // The I/O cycles of decision 34 (docs/pl-core.md). The status register
+    // of adapter 3 is UBASTA, 3,,763100 (ksdefs, UBASTA); 3,,000100 has no
+    // device (docs/unknowns.md). Bits of the VMA flags in DP (ks10, "VMA
+    // FLAGS"): 03 READ CYCLE, 05 WRITE CYCLE, 08 PHYSICAL, 10 VMA I/O, 11
+    // WRU, 12 VECTOR. Number field bits: 13 the cycle and the flags from
+    // DP, 14 LDVMA, 15 EXTENDED ADDRESS, 16 WAIT.
+    const IO_STA: u64 = 0o3_763100;
+    const IO_NONE: u64 = 0o3_000100;
+
+    /// DP of a word that starts an I/O cycle: the flags `bits` and the
+    /// bus address `address`.
+    fn io_vma(bits: &[u32], address: u64) -> W36 {
+        W36::wrap(bits.iter().fold(address, |a, b| a | 1 << (35 - b)))
+    }
+
+    /// A word that starts a cycle with the VMA and the flags of register 1
+    /// (DEST/A: Y is A), then goes to `j`.
+    fn io_start(j: u32) -> Microword {
+        plain(j)
+            .with(u::MEM, 1)
+            .with(u::NUM, num(&[13, 14, 15, 16]))
+            .with(u::A, 1)
+    }
+
+    /// A word that completes a cycle with DP of register 3 (the data of a
+    /// write), then goes to `j`.
+    fn io_complete(j: u32) -> Microword {
+        plain(j)
+            .with(u::MEM, 1)
+            .with(u::NUM, num(&[16]))
+            .with(u::A, 3)
+    }
+
+    /// A model of `words` with register 1 as the VMA of a cycle and
+    /// register 3 as the data.
+    fn io_machine(words: &[Microword], vma: W36, data: u64) -> Machine {
+        let mut m = machine_of(words, W40::ZERO);
+        m.alu.reg[1] = alu::d_input(vma);
+        m.alu.reg[3] = alu::d_input(W36::wrap(data));
+        m
+    }
+
+    // An answered read sets I/O LATCH at the clock of the word that sends
+    // the command; the copy for SKIP/-IO BUSY still has the latch from
+    // before. A read with no answer leaves the latch at 0. The read waits
+    // for the word that completes it, with or without an answer; that word
+    // takes the answer into MB.
+    #[test]
+    fn a_read_sets_the_latch_at_the_command_word() {
+        let words = [io_start(1), io_complete(2)];
+        let mut m = io_machine(&words, io_vma(&[3, 8, 10], IO_STA), 0);
+        m.step().unwrap();
+        assert_eq!((m.bus.io_latch, m.bus.io_latch_skip), (true, false));
+        let r = m.log.io_read.expect("the command of the read");
+        assert_eq!((r.address, r.byte), (IO_STA as u32, false));
+        assert!(r.answer.is_some_and(|a| a.sets_latch));
+        assert!(m.bus.read_pending);
+        m.step().unwrap();
+        assert_eq!(m.mb, r.answer.unwrap().word);
+        assert_eq!((m.bus.io_latch, m.bus.io_latch_skip), (true, true));
+        assert!(!m.bus.read_pending && m.bus.reply.is_none());
+
+        let mut m = io_machine(&words, io_vma(&[3, 8, 10], IO_NONE), 0);
+        m.step().unwrap();
+        assert_eq!(m.log.io_read.map(|r| r.answer), Some(None));
+        assert!(!m.bus.io_latch);
+        assert!(m.bus.read_pending && m.bus.reply.is_none());
+    }
+
+    // SKIP/-IO BUSY reads the copy of I/O LATCH that CRA2 E98 took at the
+    // end of the previous microcycle: the latch before that clock. Word 1
+    // after the command still sees 0 and skips to 3; word 3 sees the
+    // latch of the command word and goes to 4.
+    #[test]
+    fn skip_io_busy_reads_the_copy_of_the_latch() {
+        let skip = |j| plain(j).with(u::SKIP, 0o65);
+        let words = [io_start(1), skip(2), plain(0), skip(4), plain(0)];
+        let mut m = io_machine(&words, io_vma(&[3, 8, 10], IO_STA), 0);
+        m.step().unwrap();
+        m.step().unwrap();
+        assert_eq!(m.upc, 3);
+        m.step().unwrap();
+        assert_eq!(m.upc, 4);
+    }
+
+    // A write sets I/O LATCH at the clock of the word that sends the data,
+    // if a controller takes it. A write to an address with no device
+    // leaves it at 0.
+    #[test]
+    fn a_taken_write_sets_the_latch_at_the_data_word() {
+        let words = [io_start(1), io_complete(2)];
+        for (address, taken) in [(IO_STA, true), (IO_NONE, false)] {
+            let mut m = io_machine(&words, io_vma(&[5, 8, 10], address), 0o13);
+            m.step().unwrap();
+            assert!(!m.bus.io_latch, "no latch at the start of a write");
+            m.step().unwrap();
+            let w = m.log.io_write.expect("the data of the write");
+            assert_eq!(
+                (w.address, w.data, w.taken),
+                (address as u32, W36::wrap(0o13), taken)
+            );
+            assert_eq!(m.bus.io_latch, taken, "address {address:o}");
+        }
+    }
+
+    // A WRU cycle answers without a data cycle (EK-OKS10-TM-002 5.3.7):
+    // it does not set I/O LATCH. A vector cycle that no adapter answers
+    // leaves it at 0 too. PI 0 has level 1 in progress (`pi_current`).
+    #[test]
+    fn wru_and_unanswered_vector_cycles_leave_the_latch() {
+        for flag in [11, 12] {
+            let words = [io_start(1), io_complete(2)];
+            let mut m = io_machine(&words, io_vma(&[3, 8, flag], 0o1_000000), 0);
+            m.step().unwrap();
+            let r = m.log.io_read.expect("the command");
+            assert!(!m.bus.io_latch, "DP bit {flag}");
+            if flag == 11 {
+                assert_eq!(r.cycle, ReadCycle::Wru { level: 1 });
+                assert!(r.answer.is_some_and(|a| !a.sets_latch));
+            } else {
+                assert_eq!(r.answer, None);
+            }
+        }
+    }
+
+    // CLR IO BUSY has no effect (decision 34): a write, then a word with
+    // or without CLR IO BUSY (SPEC 13), CLR IO LATCH (SPEC 12) and a plain
+    // word give the same states.
+    #[test]
+    fn clr_io_busy_has_no_effect() {
+        let mut runs = Vec::new();
+        for spec in [0o13, 0] {
+            let words = [
+                io_start(1),
+                io_complete(2),
+                plain(3).with(u::SPEC, spec),
+                plain(4).with(u::SPEC, 0o12),
+                plain(5),
+            ];
+            let mut m = io_machine(&words, io_vma(&[5, 8, 10], IO_STA), 0o13);
+            let mut states = Vec::new();
+            for _ in 0..5 {
+                m.step().unwrap();
+                states.push(m.bus);
+            }
+            runs.push(states);
+        }
+        assert_eq!(runs[0], runs[1]);
+        assert!(runs[0][2].io_latch, "the latch after CLR IO BUSY");
+        assert!(!runs[0][4].io_latch && !runs[0][4].io_latch_skip);
     }
 }

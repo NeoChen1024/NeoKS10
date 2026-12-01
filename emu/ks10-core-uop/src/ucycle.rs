@@ -10,6 +10,7 @@
 use crate::alu::W40;
 use crate::machine::{CycleLog, Machine, RAM_FILE_WORDS};
 use crate::record;
+use ks10_machine::bus::ReadCycle;
 use pdp10::{Half, W36};
 
 /// The record of a microcycle: the state after it and its log. Each field
@@ -43,7 +44,10 @@ pub struct UCycle {
     pub ram_address: u32,
     pub mem_address: u32,
     pub io: u32,
+    pub io_address: u32,
     pub io_word: W36,
+    pub io_write_address: u32,
+    pub io_data: W36,
     pub events: u32,
     pub bus_req: u32,
     pub device_writes: u64,
@@ -70,21 +74,30 @@ impl UCycle {
         let f = m.vma_flags;
         let c = m.cycle;
         let b = &m.bus;
-        let (data_at, data_io) = b.data_in.unwrap_or((0, false));
         let csl = &m.csl;
         let e = m.e603;
-        let (io, io_word) = match (log.io_read, log.io_write) {
-            (Some(Some(a)), _) => (
-                1 | bit(true, 1)
-                    | bit(a.io_data_cycle, 2)
-                    | a.busy.min(255) << 8
-                    | a.data_at.unwrap_or(0).min(255) << 16,
-                a.word,
-            ),
-            (Some(None), _) => (1, W36::ZERO),
-            (None, Some(busy)) => (bit(true, 3) | busy.min(255) << 8, W36::ZERO),
-            (None, None) => (0, W36::ZERO),
-        };
+        let (mut io, mut io_address, mut io_word) = (0, 0, W36::ZERO);
+        if let Some(r) = log.io_read {
+            let (wru, vector, level) = match r.cycle {
+                ReadCycle::Read { .. } => (false, false, 0),
+                ReadCycle::Wru { level } => (true, false, level),
+                ReadCycle::Vector { level, .. } => (false, true, level),
+            };
+            io |= 1
+                | bit(wru, 1)
+                | bit(vector, 2)
+                | bit(r.byte, 3)
+                | u32::from(level & 7) << 4
+                | bit(r.answer.is_some(), 7)
+                | bit(r.answer.is_some_and(|a| a.sets_latch), 8);
+            io_address = r.address;
+            io_word = r.answer.map_or(W36::ZERO, |a| a.word);
+        }
+        let (mut io_write_address, mut io_data) = (0, W36::ZERO);
+        if let Some(w) = log.io_write {
+            io |= bit(true, 16) | bit(w.byte, 17) | bit(w.taken, 18);
+            (io_write_address, io_data) = (w.address, w.data);
+        }
         UCycle {
             cycles: m.cycles,
             ticks: m.ticks,
@@ -120,19 +133,17 @@ impl UCycle {
             apr_enables: m.apr_enables,
             apr_flags: u32::from(m.apr_flags),
             pi: m.pi,
-            bus: bit(b.io_latch, 0)
-                | bit(b.io_latch_skip, 1)
-                | b.io_busy.min(255) << 8
-                | data_at.min(255) << 16
-                | bit(data_io, 24)
-                | bit(b.reply.is_some(), 25),
+            bus: bit(b.io_latch, 0) | bit(b.io_latch_skip, 1) | bit(b.read_pending, 2),
             writes: bit(log.ram_write.is_some(), 0)
                 | bit(log.mem_write.is_some(), 1)
                 | bit(log.page_write, 2),
             ram_address: log.ram_write.map_or(0, u32::from),
             mem_address: log.mem_write.unwrap_or(0),
             io,
+            io_address,
             io_word,
+            io_write_address,
+            io_data,
             events: bit(log.int_10, 0) | bit(log.corrected, 1),
             bus_req: u32::from(m.io.requests()),
             device_writes: device_writes as u64,
@@ -206,7 +217,10 @@ impl UCycle {
             "ram_address" => self.ram_address.into(),
             "mem_address" => self.mem_address.into(),
             "io" => self.io.into(),
+            "io_address" => self.io_address.into(),
             "io_word" => self.io_word.get(),
+            "io_write_address" => self.io_write_address.into(),
+            "io_data" => self.io_data.get(),
             "events" => self.events.into(),
             "bus_req" => self.bus_req.into(),
             "device_writes" => self.device_writes,

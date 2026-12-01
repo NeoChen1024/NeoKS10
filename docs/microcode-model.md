@@ -275,10 +275,12 @@ model **[measured]** (2026-11-29):
   `SYSTEM.EXE` from the save set of the tape. In BOOT, a controller
   switch selects the tape (BOOT.MAC of the TOPS-10 tools of 1988,
   `CMDSWU`); `MTA0:` names a disk structure.
-- The monitor prints `KS10 07-Oct-88` and `Why reload:` after 982175
+- The monitor prints `KS10 07-Oct-88` and `Why reload:` after 986698
   instructions in total, at 40 ns for each microcycle **[measured]**
-  2026-11-30. With the time base in instructions, the count was 687836,
-  and `neoks10` gave the same count (2026-11-29).
+  2026-12-01 (`tests/tops10_tape.rs`). Before decision 34 of
+  [`pl-core.md`](pl-core.md), the count was 982175. With the time base
+  in instructions, the count was 687836, and `neoks10` gave the same
+  count (2026-11-29).
 - The monitor sends each character with even parity in bit 7. A test
   compares the CTY text without bit 7, as `expect` of `neoks10` does.
 - In `neoks10`, the monitor went on: the date and the time, then
@@ -398,8 +400,8 @@ The model stops with "unmodelled" in these cases (the calls of
 - A page fail in a word with `SPEC/NICOND`.
 - A WRU or vector cycle with no PI level in progress.
 - An I/O read of controller 0 other than the console instruction
-  register and the memory status register, and an I/O read that no
-  controller answers.
+  register and the memory status register, and a word that completes an
+  I/O read that no controller answered.
 - A console command after which the microcode does not reach the state
   that the 8080 waits for: the halt loop after the master reset or HA,
   CONTINUE clear and the halt after SI or EXECUTE.
@@ -407,39 +409,50 @@ The model stops with "unmodelled" in these cases (the calls of
 ### I/O cycles
 
 An I/O cycle is a memory function with VMA I/O, WRU or VECTOR. All I/O
-is physical **[manual]** (EK-OKS10-TM-002 5.6.3). The model counts bus
-time in microcycles.
+is physical **[manual]** (EK-OKS10-TM-002 5.6.3). The model gives no
+bus time: an answered cycle sets I/O LATCH at once
+([`pl-core.md`](pl-core.md), decision 34).
 
 - **Command/address.** The word that starts a read cycle sends the
-  command/address. The controller reads its register at this point. The
-  word reaches MB with the data cycle. The word that completes the cycle
-  reads MB. If the data cycle has not come yet, the processor clock waits
-  for it **[manual]** (5.6.1), so the model gives the data cycle in that
-  microcycle.
+  command/address. The word that completes the cycle reads MB. If the
+  data cycle has not come yet, the processor clock waits for it
+  **[manual]** (5.6.1). In the model, the controller gives its answer
+  after the clock of the word that starts the cycle. The word that
+  completes the cycle takes the answer into MB ([`pl-core.md`](pl-core.md), decision 34).
 - **Write.** The word that completes a write cycle sends the data. The
-  controller then asserts I/O BUSY **[manual]** (5.3.6).
-- **I/O LATCH** (CRA2 E148, E183, E184). At each clock, I/O LATCH takes
-  (I/O LATCH AND NOT `CLR IO LATCH`) OR BUS I/O BUSY OR BUS I/O DATA
-  CYCLE. The skip input NOT I/O LATCH comes from E98, which loads at
-  SYNC (E31). So `SKIP/-IO BUSY` sees the latch of the previous
-  microcycle. `CLR IO BUSY` sends CLR BUSY on the bus, and the
-  controller ends I/O BUSY **[manual]** (EK-0KS10-TM-001, Figure 5-28).
+  controller then asserts I/O BUSY **[manual]** (5.3.6). In the model,
+  the controller takes the word in that word, before its clock, and
+  gives no I/O BUSY ([`pl-core.md`](pl-core.md), decision 34).
+- **I/O LATCH** (CRA2 E148, E183, E184). In the KS10, I/O BUSY and I/O
+  DATA CYCLE set the latch, and `CLR IO LATCH` clears it. The skip
+  input NOT I/O LATCH comes from E98, which loads at SYNC (E31). So
+  `SKIP/-IO BUSY` sees the latch of the previous microcycle. In the
+  model, at the clock of each word, E98 takes the latch, and `CLR IO
+  LATCH` clears the latch. Then the cycle of the word sets the latch if
+  its answer sets it. A cycle with no answer leaves the latch at 0.
+  `CLR IO BUSY` has no effect ([`pl-core.md`](pl-core.md), decision 34).
 
-The controllers:
+The answers come from `ks10_machine::bus`. An answer is the word and one
+bit, "sets I/O LATCH". The column "Sets I/O LATCH" follows decision 34 of [`pl-core.md`](pl-core.md):
+an answer with I/O DATA CYCLE sets the latch, and a write sets it if a
+controller takes the word. The other writes of controller 0 are not
+taken.
 
-| Cycle | Answer | Source |
-|---|---|---|
-| Read, controller 0, address bit 19 | The console instruction register, after 2 microcycles, with I/O DATA CYCLE if the 8080 set it in register 114 | CSL4 E90, E106; 5.3.6 **[manual]**; `cmds.m80` EXINT **[its]** |
-| Read, controller 0, address 100000 | The memory status register (`ks10-machine`, `MemStatus`), after 2 microcycles, with I/O DATA CYCLE and no I/O BUSY | 5.7.8 **[manual]**; time **[estimate]** |
-| Read, controller 1 or 3 | I/O BUSY for 4 microcycles, then I/O DATA CYCLE | 5.3.6, 5.9.5 **[manual]**; time **[estimate]** |
-| Write, controller 0, 1 or 3 | I/O BUSY for 4 microcycles after the data | 5.3.6 **[manual]**; time **[estimate]** |
-| WRU | Bit 18 + n for each adapter n that requests on the level; no data cycle and no I/O BUSY | 5.3.7, 5.6.2 **[manual]** |
-| Vector, controller n | I/O BUSY for 4 microcycles, then the vector with I/O DATA CYCLE | 5.9.6 **[manual]**; time **[estimate]** |
+| Cycle | Answer | Sets I/O LATCH | Source |
+|---|---|---|---|
+| Read, controller 0, address bit 19 | The console instruction register | If the 8080 set I/O DATA CYCLE in register 114 | CSL4 E90, E106; 5.3.6 **[manual]**; `cmds.m80` EXINT **[its]** |
+| Read, controller 0, address 100000 | The memory status register (`ks10-machine`, `MemStatus`) | Yes: I/O DATA CYCLE | 5.7.8 **[manual]** |
+| Write, controller 0, address 100000 | The memory status register takes the word | Yes | [`pl-core.md`](pl-core.md), decision 39 |
+| Read, controller 1 or 3 | The register of the adapter or the device | Yes: I/O DATA CYCLE | 5.3.6, 5.9.5 **[manual]** |
+| Write, controller 1 or 3 | The adapter or the device takes the word | Yes | 5.3.6 **[manual]** |
+| WRU | Bit 18 + n for each adapter n that requests on the level | No: no data cycle | 5.3.7, 5.6.2 **[manual]** |
+| Vector, controller n | The vector of the device | Yes: I/O DATA CYCLE | 5.9.6 **[manual]** |
 
 The WRU cycle sends PI CURRENT, the highest level in progress, on bus
 data 15–17 (DPEB E134, E96). A register with no device gives no answer
-([`unknowns.md`](unknowns.md)). The model stops on a read of another
-register of controller 0, and on a read that no controller answers.
+([`unknowns.md`](unknowns.md)), so IOWAIT ends in the page fail
+`%PFNXI`. The model stops on a read of another register of controller
+0, and on a word that completes a read that no controller answered.
 
 ### The console
 
@@ -968,9 +981,9 @@ the make targets that run them.
   build and starts it at 1000. The test gives "its" and ESC G at the
   DSKDMP prompt (`tests/its-boot/boot.script`), logs in, and passes when
   the listing of `:listf sys;` shows the free blocks. **[measured]**
-  2026-11-30, at 40 ns for each microcycle: "IN OPERATION" comes after
-  15 886 585 instructions, the login after 520 466 227, and "FREE
-  BLOCKS" after 520 597 343 instructions, 3 203 042 453 microcycles.
+  2026-12-01, at 40 ns for each microcycle: "IN OPERATION" comes after
+  15 893 175 instructions, the login after 520 476 095, and "FREE
+  BLOCKS" after 520 610 247 instructions, 3 202 967 443 microcycles.
   ITS waits for times, so most of the instructions are passes of the
   idle loop.
 - `idle.rs`: the boot of ITS to the listing of `SYS;`, once with `step`

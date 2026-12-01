@@ -89,7 +89,10 @@ impl From<&UCycle> for Ks10Ucycle {
             ram_address: u.ram_address.into(),
             mem_address: u.mem_address.into(),
             io: u.io.into(),
+            io_address: u.io_address.into(),
             io_word: u.io_word.get(),
+            io_write_address: u.io_write_address.into(),
+            io_data: u.io_data.get(),
             events: u.events.into(),
             bus_req: u.bus_req.into(),
             device_writes: u.device_writes,
@@ -777,9 +780,11 @@ mod tests {
     // - Each step is one microcycle, and an instruction record comes at
     //   the microcycle that the record names (`cycles`), except the
     //   record of the console JRST, which ks10_uop_start runs.
-    // - The I/O write and read of UBASTA: the adapter takes the word, and
-    //   the read gives PIH and PIL back (spec/devices.toml, `STA`), with
-    //   the times of `ks10_machine::bus`.
+    // - The I/O write and read of UBASTA, 3,,763100 (ksdefs, UBASTA; IOWRI
+    //   and IORDI use adapter 3): the adapter takes the word, and the read
+    //   gives PIH and PIL back (spec/devices.toml, `STA`). Both set I/O
+    //   LATCH (docs/pl-core.md, decision 34), and the answer word waits
+    //   for the word that completes the read.
     // - MOVEM writes 501 at 33 by the processor.
     // - WRUBR ends with a sweep, which writes the page table
     //   (EK-OKS10-TM-002 5.6.3; inout, `WRUBR`, `SWEEP`). No microcycle
@@ -789,7 +794,7 @@ mod tests {
     //   communication area"; cmds.m80, the CTY output).
     #[test]
     fn microcycle_records() {
-        use ks10_machine::bus::UBA_BUSY_CYCLES as BUSY;
+        let sta = 0o3_000000 | u64::from(ks10_machine::devregs::uba::STA);
         let m = ks10_uop_new(0);
         assert_eq!(unsafe { ks10_uop_master_reset(m) }, KS10_OK);
         for (a, w) in ucycle_program() {
@@ -801,8 +806,8 @@ mod tests {
         let (mut io_write, mut io_read, mut mem_write, mut cty) = (false, false, false, false);
         let mut records = 0;
         let mut last = None;
-        // The I/O flag of VMA, a word that waits for its data cycle, and
-        // the RAM file write of AC 1 by MOVEI 1,13.
+        // The I/O flag of VMA, a word in which the answer of a read waits,
+        // and the RAM file write of AC 1 by MOVEI 1,13.
         let (mut vma_io, mut waits, mut ac1) = (false, false, false);
         let mut page = false;
         for _ in 0..200_000 {
@@ -826,22 +831,24 @@ mod tests {
                 }
                 s => assert_eq!(s, KS10_NONE),
             }
-            if u.io & 8 != 0 {
-                assert_eq!(u.io, 8 | u64::from(BUSY) << 8, "the I/O write");
+            if u.io & 1 << 16 != 0 {
+                assert_eq!(u.io, 1 << 16 | 1 << 18, "the I/O write, taken");
+                assert_eq!((u.io_write_address, u.io_data), (sta, 0o13));
+                assert_eq!(u.bus & 1, 1, "I/O LATCH");
                 io_write = true;
             }
             vma_io |= u.vma_flags & 1 << 4 != 0;
             page |= u.writes & 4 != 0;
             // No cache directory (docs/pl-core.md, decision 29).
             assert_eq!(u.writes & 8, 0, "a write of the cache directory");
-            waits |= io_read && u.bus & 1 << 25 != 0 && (u.bus >> 16) & 0xff > 0;
+            waits |= io_read && u.bus & 4 != 0;
             if u.writes & 1 != 0 && u.ram_address == (u.blocks & 7) * 16 + 1 && u.dp == 0o13 {
                 ac1 = true;
             }
             if u.io & 1 != 0 {
-                let want = 1 | 2 | 4 | u64::from(BUSY) << 8 | u64::from(BUSY + 1) << 16;
-                assert_eq!(u.io, want, "the answer of the adapter");
-                assert_eq!(u.io_word, 0o13);
+                assert_eq!(u.io, 1 | 1 << 7 | 1 << 8, "the answer of the adapter");
+                assert_eq!((u.io_address, u.io_word), (sta, 0o13));
+                assert_eq!(u.bus & 5, 5, "I/O LATCH and the waiting word");
                 io_read = true;
             }
             if u.writes & 2 != 0 {

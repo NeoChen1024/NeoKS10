@@ -90,7 +90,7 @@ pub struct Ks10Ucycle {
     pub apr_flags: u64,
     /// The PI register (36 bits).
     pub pi: u64,
-    /// The bus state: bit 0 I/O LATCH, bit 1 its copy for SKIP/-IO BUSY, bits 8 to 15 the microcycles of I/O BUSY, bits 16 to 23 the microcycles to the data cycle (0: none), bit 24 the data cycle is an I/O DATA CYCLE, bit 25 a read word waits.
+    /// The bus state after the microcycle: bit 0 I/O LATCH, bit 1 its copy for SKIP/-IO BUSY (CRA2 E98: the latch before the clock), bit 2 a read, WRU or vector cycle sent its command and the word that completes it has not run yet (with or without an answer: the reply of the PS waits in the core). An answered cycle sets I/O LATCH at the clock of the word that sends its command or its data; there is no I/O BUSY time and no data cycle, and CLR IO BUSY has no effect (docs/pl-core.md, decision 34).
     pub bus: u64,
     /// The writes of the microcycle: bit 0 the RAM file (ram_address), bit 1 main memory by the processor (mem_address, the word is dp), bit 2 the page table. Bit 3 is 0: the processor has no cache directory (docs/pl-core.md, decision 29).
     pub writes: u64,
@@ -98,10 +98,16 @@ pub struct Ks10Ucycle {
     pub ram_address: u64,
     /// The address of the main memory write.
     pub mem_address: u64,
-    /// The I/O cycle of the microcycle: bit 0 an I/O read, WRU or vector cycle started, bit 1 a controller answered it, bit 2 the data cycle is an I/O DATA CYCLE, bit 3 an I/O write, bits 8 to 15 the microcycles of I/O BUSY (of the answer or of the write), bits 16 to 23 the microcycles to the data cycle (0: no data cycle).
+    /// The I/O cycles of the microcycle (docs/pl-core.md, "Stops inside a microcycle"). Bit 0: an I/O read, WRU or vector cycle sent its command (the stop after the clock of the word); bit 1 it is a WRU cycle, bit 2 a vector cycle (neither: an I/O read); bit 3 VMA I/O BYTE; bits 4 to 6 the PI level of a WRU or vector cycle (PI CURRENT), 0 for a read; bit 7 a controller answered it; bit 8 the answer sets I/O LATCH. Bit 16: an I/O write sent its data (the stop before the clock of the word); bit 17 VMA I/O BYTE of the write; bit 18 a controller took it, so it sets I/O LATCH. The answers come from ks10_machine::bus (decision 34). A word can complete a write and start a read: then both are set, the write first.
     pub io: u64,
-    /// The word of the answer.
+    /// The bus address of the read, WRU or vector cycle of bit 0 of io: VMA bits 14 to 35 after the load of the word if VMA EXTENDED, else bits 18 to 35; 0 without the cycle.
+    pub io_address: u64,
+    /// The word of the answer to the cycle of bit 0 of io; 0 if no controller answered.
     pub io_word: u64,
+    /// The bus address of the write of bit 16 of io: of VMA before the clock of the word, as for io_address; 0 without a write.
+    pub io_write_address: u64,
+    /// The word of the write of bit 16 of io: DP of the word that completes the cycle; 0 without a write.
+    pub io_data: u64,
     /// The events of the devices in the microcycle: bit 0 INT 10 from the CTY service, bit 1 a device read of corrected data (APR flag 29).
     pub events: u64,
     /// The bus request lines of the devices after the microcycle: level n (1 to 7) in bit 7 - n.

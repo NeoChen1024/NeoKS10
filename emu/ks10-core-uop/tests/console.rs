@@ -114,6 +114,122 @@ fn io_instructions() {
     }
 }
 
+/// The words of IOWAIT that an I/O read or write runs, from the word after
+/// the one that sends the command or the data (inout, `IOWAIT` to `IOW4`).
+/// An answered cycle sets I/O LATCH at the clock of that word, and
+/// `SKIP/-IO BUSY` reads the copy from the end of the previous
+/// microcycle (docs/pl-core.md, decision 34). So IOWAIT still sees 0 and
+/// goes to the loop word (IOW1 + 1), which sees the latch and goes to IOW1.
+/// IOW1 clears the latch; IOW2 still sees the copy 1 and goes to IOW3,
+/// IOW3 clears again, and IOW4 sees 0 and goes to the `RETURN [1]` at
+/// IOW3 + 1.
+fn iowait_words() -> Vec<u16> {
+    let (iow1, iow3) = (label("IOW1"), label("IOW3"));
+    vec![
+        label("IOWAIT"),
+        iow1 + 1,
+        iow1,
+        label("IOW2"),
+        iow3,
+        label("IOW4"),
+        iow3 + 1,
+    ]
+}
+
+/// The microcode addresses of each pass through IOWAIT, from IOWAIT to the
+/// return, while the model runs the program at 1000 to its halt.
+fn iowait_passes(m: &mut Machine, haltlp: u16) -> Vec<Vec<u16>> {
+    let (start, iow1) = (label("IOWAIT"), label("IOW1"));
+    let words = iowait_words();
+    let inside = |a: u16| words.contains(&a) || (iow1..iow1 + 4).contains(&a);
+    let mut passes: Vec<Vec<u16>> = Vec::new();
+    let mut open = false;
+    assert_eq!(m.run_until(100, |m| !m.csl.halt_loop), Ok(true));
+    for _ in 0..100_000 {
+        if m.upc == haltlp && m.csl.halt_loop {
+            return passes;
+        }
+        if m.upc == start {
+            passes.push(Vec::new());
+            open = true;
+        }
+        if open {
+            passes.last_mut().unwrap().push(m.upc);
+            // The word after IOW4 that skips: the return.
+            open = inside(m.upc) && m.upc != label("IOW3") + 1;
+        }
+        m.step().expect("a step");
+    }
+    panic!("no halt");
+}
+
+#[test]
+fn an_answered_io_cycle_passes_iowait_in_seven_words() {
+    let haltlp = label("HALTLP");
+    let sta = u64::from(devregs::uba::STA);
+    let i = |op: u64, ac: u64, e: u64| op << 27 | ac << 23 | e;
+    let program = [
+        i(0o201, 1, 0o13),   // MOVEI 1,13
+        i(0o714, 1, sta),    // IOWRI 1,UBASTA (adapter 3)
+        i(0o710, 2, sta),    // IORDI 2,UBASTA
+        i(0o254, 4, 0o1003), // HALT
+    ];
+    for fill in FILLS {
+        let mut m = machine(fill);
+        m.master_reset();
+        for (k, w) in program.iter().enumerate() {
+            m.memory.set(0o1000 + k, W36::wrap(*w));
+        }
+        m.start_at(0o1000);
+        let octal = |p: &Vec<u16>| p.iter().map(|a| format!("{a:04o}")).collect::<Vec<_>>();
+        let passes: Vec<_> = iowait_passes(&mut m, haltlp).iter().map(octal).collect();
+        let want = octal(&iowait_words());
+        assert_eq!(passes, vec![want.clone(), want], "fill {:o}", fill.get());
+        let block = usize::from(m.cur_block & 7) << 4;
+        assert_eq!(m.ram_file[block + 2].get(), 0o13, "the read");
+    }
+}
+
+/// An I/O read and an I/O write of an address with no device on adapter 3
+/// (3,,100): no controller answers, so I/O LATCH stays 0, IOWAIT times out
+/// and goes to IOW5, and the microcode gives a page fail with %PFNXI
+/// (inout, `IOW5`; itspag, `HARD`). With no PI level in progress, the page
+/// fail word goes to 440 and the new PC comes from 442 (itspag, `PFTD00`;
+/// EBR 0). The page fail word has the bits of ksdefs: %PFNXI (200000),
+/// %PFPHY (001000) and %PFIO (000200) of VMA IO READ and VMA IO WRITE
+/// (ks10, PHYSICAL/1, IO CYCLE/1), and the I/O address 3,,000100 (bits 3.4
+/// to 1.1).
+#[test]
+fn an_io_cycle_with_no_answer_page_fails_with_pfnxi() {
+    let haltlp = label("HALTLP");
+    let i = |op: u64, ac: u64, e: u64| op << 27 | ac << 23 | e;
+    for op in [0o710, 0o714] {
+        for fill in FILLS {
+            let mut m = machine(fill);
+            m.master_reset();
+            m.memory.set(0o1000, W36::wrap(i(op, 1, 0o100))); // IORDI or IOWRI 1,100
+            m.memory.set(0o1001, W36::wrap(i(0o254, 4, 0o1001))); // HALT
+            m.memory.set(0o442, W36::wrap(0o1010)); // the new PC
+            m.memory.set(0o1010, W36::wrap(i(0o254, 4, 0o1010))); // HALT
+            m.start_at(0o1000);
+            assert_eq!(
+                run_to_halt(&mut m, haltlp),
+                Ok(true),
+                "{op:o}, fill {:o}",
+                fill.get()
+            );
+            assert!(!m.bus.io_latch);
+            assert_eq!(m.memory[1].get() & 0o777777, 0o1010, "halt PC");
+            assert_eq!(
+                format!("{:o}", m.memory[0o440].get()),
+                "201203000100",
+                "the page fail word of {op:o}, fill {:o}",
+                fill.get()
+            );
+        }
+    }
+}
+
 /// IORD and IOWR of the memory status register, 0,,100000 (ksdefs,
 /// KSECCS, IORD, IOWR). The values come from EK-OKS10-TM-002 figure 5-30,
 /// with bits from the left: 3 PAR ERR, 4 ECC ON, 12 POWER FAIL, 14-35 the

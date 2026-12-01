@@ -704,8 +704,8 @@ The model runs about 3.8 times more instructions, because ITS waits for
 times. At 40 ns for each microcycle, an instruction of the model is
 about 246 ns of device time, against 1000 ns in `ks10-core-soft`
 ([`time.md`](time.md)): the boot of `tests/its_boot.rs` takes
-3 203 042 453 microcycles for 520 597 343 instructions **[measured]**
-2026-11-30.
+3 202 967 443 microcycles for 520 610 247 instructions **[measured]**
+2026-12-01.
 
 ### Scripts
 

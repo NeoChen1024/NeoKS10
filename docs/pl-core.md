@@ -92,9 +92,9 @@ code. Facts from [`microcode-model.md`](microcode-model.md) and
 - A memory function takes two microinstructions: one starts the cycle,
   one completes it **[manual]** (5.6). If the data is not there, the
   processor clock waits **[manual]** (5.6.1).
-- The model counts the I/O bus timing in microcycles: I/O BUSY, the data
-  cycle and I/O LATCH ([`microcode-model.md`](microcode-model.md), "I/O
-  cycles"). Some of these times are estimates; decision 34 removes them.
+- The model has no I/O bus time: an answered I/O cycle sets I/O LATCH
+  at once ([`microcode-model.md`](microcode-model.md), "I/O cycles";
+  decision 34).
 - The devices run at the `SPEC/NICOND` word, before the instruction count
   increases (`Machine::instruction_boundary`). Each microcycle adds
   `ucycle_ns` to the device time, and the 1 ms tick is the carry of the
@@ -1498,7 +1498,7 @@ same sessions against the files `sys-c3_fa5a5a5a5a5-*.txt`.
   page fail
   ([`pl-core-results.md`](pl-core-results.md), "Step R2c"). DSKEC can
   pass in co-simulation when the core has the doorbell and the
-  testbench has the CTY of the 8080 (step R2d).
+  testbench has the CTY of the 8080 (step R2e).
 - DSKAH in co-simulation needs the I/O cycles of step R2d. Step R2d
   moves it from `KS10_DIAG_COSIM_IO` to `KS10_DIAG_COSIM` of the
   `Makefile`.
