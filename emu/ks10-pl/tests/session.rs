@@ -13,11 +13,17 @@ use plio::Regs;
 use plio::regmap::ks10 as rm;
 
 fn session(regs: FakeKs10, opts: &Options) -> Result<(Outcome, String), String> {
+    session_on(regs, opts).map(|(o, out, _)| (o, out))
+}
+
+/// A session on a register window: the outcome, the text, and the window
+/// after the session.
+fn session_on<R: Regs>(regs: R, opts: &Options) -> Result<(Outcome, String, R), String> {
     let mut core = PlCore::new(regs);
     let mut out = Vec::new();
     let mut times = Vec::new();
     let o = session::run(&mut core, opts, &mut out, &mut times)?;
-    Ok((o, String::from_utf8(out).unwrap()))
+    Ok((o, String::from_utf8(out).unwrap(), core.regs))
 }
 
 /// A register window that changes the value of one register.
@@ -109,12 +115,15 @@ fn dry_run() {
                 quick,
                 ..Options::default()
             };
-            let (o, out) = session(FakeKs10::new(fill), &opts).unwrap();
+            let (o, out, fake) = session_on(FakeKs10::new(fill), &opts).unwrap();
             assert!(
                 o.passed(false),
                 "fill {:o} quick {quick}:\n{out}",
                 fill.get()
             );
+            // The driver answers each I/O stop with the answer of the model.
+            assert!(fake.replies > 0, "no I/O stop");
+            assert_eq!(fake.replies_differ, 0, "answers of the PS that differ");
             let programs = session::selected_programs(&opts).len();
             assert_eq!(programs, ks10_core_uop::cases::programs().len());
             assert_eq!(o.equal, 2 * (session::selected(&opts).len() + programs + 1));
@@ -472,7 +481,75 @@ fn an_io_request_that_differs_is_found() {
         assert!(p.contains("I/O cycle 0 of"), "{pass:?}: {p}");
         // Without the fault the program is equal, and the answers of the PS
         // are those of the model.
-        let (o, out) = session(FakeKs10::new(FILLS[0]), &opts).unwrap();
+        let (o, out, fake) = session_on(FakeKs10::new(FILLS[0]), &opts).unwrap();
         assert!(o.passed(false), "{pass:?}:\n{out}");
+        assert!(fake.replies > 0, "{pass:?}: no I/O stop");
+        assert_eq!(fake.replies_differ, 0, "{pass:?}");
     }
+}
+
+/// A register window that records the writes; each read gives 0.
+#[derive(Default)]
+struct Recorder {
+    writes: Vec<(usize, u32)>,
+}
+
+impl Regs for Recorder {
+    fn read32(&mut self, _off: usize) -> u32 {
+        0
+    }
+    fn write32(&mut self, off: usize, value: u32) {
+        self.writes.push((off, value));
+    }
+}
+
+// The answer of the PS (spec/regmap.toml, IO_REPLY): IO_REPLY_LO (offset
+// 060 hex) with DEC bits 4 to 35 of the word, then IO_REPLY_HI (offset 064
+// hex) with DEC bits 0 to 3 in bits 3:0 and LATCH in bit 4. The offsets and
+// the bits are literal values from the register map, not the constants of
+// the driver.
+#[test]
+fn the_answer_goes_to_io_reply() {
+    use pdp10::W36;
+    let word = W36::wrap(0o123456701234);
+    for (latch, hi) in [(false, 0x2), (true, 0x12)] {
+        let mut core = PlCore::new(Recorder::default());
+        core.reply(word, latch);
+        assert_eq!(
+            core.regs.writes,
+            [(0x060, 0x9cbb_829c), (0x064, hi)],
+            "LATCH {latch}"
+        );
+    }
+}
+
+/// A register window that inverts IO_REPLY_HI.LATCH in each write.
+struct FlipLatch(FakeKs10);
+
+impl Regs for FlipLatch {
+    fn read32(&mut self, off: usize) -> u32 {
+        self.0.read32(off)
+    }
+    fn write32(&mut self, off: usize, value: u32) {
+        let flip = if off == rm::IO_REPLY_HI.offset {
+            1 << 4
+        } else {
+            0
+        };
+        self.0.write32(off, value ^ flip)
+    }
+}
+
+// The fake counts the answers that differ from those of its model: an
+// answer with the wrong LATCH counts at each I/O stop.
+#[test]
+fn a_wrong_answer_of_the_ps_is_counted() {
+    let opts = Options {
+        passes: vec![Pass::Fast],
+        only: Some("ITS I/O instructions".into()),
+        ..Options::default()
+    };
+    let (_, out, w) = session_on(FlipLatch(FakeKs10::new(FILLS[0])), &opts).unwrap();
+    assert!(w.0.replies > 0, "no I/O stop:\n{out}");
+    assert_eq!(w.0.replies_differ, w.0.replies, "{out}");
 }

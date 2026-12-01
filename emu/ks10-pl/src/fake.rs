@@ -15,8 +15,10 @@
 //! devices in the microcycle. The fake then stops for each of them (the
 //! write first) with the request of the record, and the write of
 //! IO_REPLY_HI ends each stop; the answer of the driver does not change the
-//! model, so the fake counts the answers that differ from those of its
-//! model (`replies_differ`).
+//! model, so the fake counts the answers (`replies`) and those that differ
+//! from the answers of its model (`replies_differ`). A CTRL.MASTER_RESET
+//! does not end an I/O stop of the fake; the driver answers each stop
+//! first.
 
 use ks10_core_uop::alu::W40;
 use ks10_core_uop::cram::{Microword, ram_mask};
@@ -165,6 +167,8 @@ pub struct FakeKs10 {
     /// `None` in a CTRL.STEP.
     io_run: Option<u64>,
     reply_lo: u32,
+    /// The answers of IO_REPLY that end an I/O stop.
+    pub replies: u64,
     /// The answers of IO_REPLY that differ from those of the model.
     pub replies_differ: u64,
 }
@@ -205,6 +209,7 @@ impl FakeKs10 {
             after_io: None,
             io_run: None,
             reply_lo: 0,
+            replies: 0,
             replies_differ: 0,
         }
     }
@@ -337,6 +342,7 @@ impl FakeKs10 {
             self.bad_write = true;
             return;
         };
+        self.replies += 1;
         let latch = rm::io_reply_hi::LATCH.get(hi) != 0;
         let word = join36(self.reply_lo, hi);
         if latch != s.latch || (s.cause != cause::IO_WRITE && word != s.word) {
