@@ -961,7 +961,7 @@ pub mod ks10 {
             width: 1,
         };
 
-        /// Stop at the end of the next SPEC/NICOND word, or of a microcycle in the halt loop. CAUSE OPERATOR. Access: wo.
+        /// Stop at the end of the next SPEC/NICOND word, or of a microcycle in the halt loop. CAUSE OPERATOR. It acts only on a run: while RUNNING is 0, also while an I/O cycle waits (STATUS.IO_WAIT), it has no effect, and the answer to the I/O cycle continues the run. A STOP of the run before an I/O stop applies after the answer. Access: wo.
         pub const STOP: Field = Field {
             lsb: 1,
             width: 1,
@@ -973,7 +973,7 @@ pub mod ks10 {
             width: 1,
         };
 
-        /// The master reset of docs/pl-core.md, decision 37, as ks10_uop_ctrl_master_reset of the model: the microcode address 0; RUN, CONTINUE, EXECUTE, 1 MSEC EN, CACHE EN, HALT LOOP, the APR flags, NXM ERR, BAD DATA ERR and PAGE WRITE EN 0. The page table and the other state keep their values. No microcycle runs; the PS then runs the microcode to the halt loop. Accepted only while RUNNING is 0. Access: wo.
+        /// The master reset of docs/pl-core.md, decision 37, as ks10_uop_ctrl_master_reset of the model: the microcode address 0; RUN, CONTINUE, EXECUTE, 1 MSEC EN, CACHE EN, HALT LOOP, the APR flags, NXM ERR, BAD DATA ERR and PAGE WRITE EN 0; and the bus state of the core 0: I/O LATCH, its copy, the pending read and the wait for the PS. The page table and the other state keep their values. No microcycle runs; the PS then runs the microcode to the halt loop. Accepted only while RUNNING is 0 and no microcycle is in progress. While a read, WRU or vector cycle waits (STATUS.IO_WAIT), it ends the wait: IO_WAIT goes to 0, and CAUSE keeps its value. While a write waits, its microcycle is in progress: the write of MASTER_RESET is lost and sets BAD_WRITE. Access: wo.
         pub const MASTER_RESET: Field = Field {
             lsb: 3,
             width: 1,
@@ -985,7 +985,7 @@ pub mod ks10 {
             width: 1,
         };
 
-        /// Stop at the end of the microcycle in progress, or at once if none is in progress. CAUSE OPERATOR. Access: wo.
+        /// Stop at the end of the microcycle in progress, or at once if none is in progress. CAUSE OPERATOR. It acts only on a run: while RUNNING is 0, also while an I/O cycle waits (STATUS.IO_WAIT), it has no effect, and the answer to the I/O cycle continues the run. A HALT_NOW of the run before an I/O stop applies after the answer. Access: wo.
         pub const HALT_NOW: Field = Field {
             lsb: 6,
             width: 1,
@@ -1071,7 +1071,7 @@ pub mod ks10 {
             width: 1,
         };
 
-        /// Why the core stopped. IO_READ, WRU, VECTOR: a read, WRU or vector cycle waits for IO_REPLY; IO_WRITE: a write waits for it (note "I/O cycles"). HALT: HALT LOOP went from 0 to 1 in the microcycle. OPERATOR: CTRL.STOP or CTRL.HALT_NOW. STEP: the microcycle of CTRL.STEP. LIMIT: RUN_LIMIT. SCOPE: a microcycle left the scope of step R2d (SCOPE). The other values are those of the later steps (docs/pl-core.md, "Registers"). Access: ro.
+        /// Why the core stopped. IO_READ, WRU, VECTOR: the stop of a read, WRU or vector cycle, which waits for IO_REPLY while IO_WAIT is 1; IO_WRITE: the stop of a write, which waits for it (note "I/O cycles"). After a CTRL.MASTER_RESET ends a wait, CAUSE keeps its value and IO_WAIT is 0. HALT: HALT LOOP went from 0 to 1 in the microcycle. OPERATOR: CTRL.STOP or CTRL.HALT_NOW. STEP: the microcycle of CTRL.STEP. LIMIT: RUN_LIMIT. SCOPE: a microcycle left the scope of step R2d (SCOPE). The other values are those of the later steps (docs/pl-core.md, "Registers"). Access: ro.
         pub const CAUSE: Field = Field {
             lsb: 8,
             width: 5,

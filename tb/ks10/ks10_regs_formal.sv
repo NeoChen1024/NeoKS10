@@ -41,7 +41,9 @@
 //     (b) a waiting HALT_NOW ends the run in the clock after the end of the
 //     microcycle (ce_q), or after the answer to an I/O cycle (resume_q);
 //     (c) it waits only while a microcycle is in progress or an I/O cycle
-//     waits. The proof has no bound on the length of a microcycle.
+//     waits; (d) a HALT_NOW written while RUNNING is 0, also while an I/O
+//     cycle waits, sets no request (spec/regmap.toml, CTRL.HALT_NOW).
+//     The proof has no bound on the length of a microcycle.
 //   - P5: CAUSE and SCOPE do not change while RUNNING stays 0, except by an
 //     accepted start; SCOPE is 0 from the start of a run to its first step.
 //   - P6: BAD_WRITE rises only in the clock after a write beat.
@@ -366,6 +368,8 @@ module ks10_regs_formal (
             // P4b: HALT_NOW at the end of a microcycle, or after the answer
             // to an I/O cycle, stops the run.
             if ($past(halt_now_req && running && !busy && (ce_q || resume_q))) assert(!running);
+            // P4d: HALT_NOW acts only on a run.
+            if (halt_now_req && !$past(halt_now_req)) assert($past(running));
             // P5
             if (!$past(running) && !running)
                 assert(cause == $past(cause) && scope_st == $past(scope_st));
