@@ -138,7 +138,7 @@ impl Ch11 {
                     self.busy = true;
                     self.tdn = false;
                     self.tx_irq = false;
-                    events.push((now + XMT_TIME, Event::Chaos));
+                    events.push((now.wrapping_add(XMT_TIME), Event::Chaos));
                 }
                 self.address
             }
@@ -222,5 +222,18 @@ mod tests {
         let words: Vec<u16> = (0..5).map(|_| ch.read(c::RBF, 0, &mut ev)).collect();
         assert_eq!(words, [0o1, 0o2, 0o177002, 0o177002, 0]);
         assert_eq!(ch.read(c::RBC, 0, &mut ev), 0o7777);
+    }
+
+    // The device times wrap as `time_ns` of the time base wraps
+    // (docs/pl-core.md, decision 53): a transmission that starts near
+    // 2^64 ns gives no panic.
+    #[test]
+    fn the_device_times_wrap() {
+        let near = u64::MAX - 1;
+        let mut ch = Ch11::new(devregs::CHAOS, 0o177002);
+        let mut ev = Vec::new();
+        ch.write(c::MYN, 0o177002, 0o177777);
+        ch.read(c::XMT, near, &mut ev);
+        assert_eq!(ev, vec![(near.wrapping_add(XMT_TIME), Event::Chaos)]);
     }
 }

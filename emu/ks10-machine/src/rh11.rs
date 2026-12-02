@@ -469,7 +469,7 @@ impl Rh11 {
                 d.cmd = cmd as u16;
                 d.pip = true;
                 d.serial = d.serial.wrapping_add(1);
-                events.push((now + DELAY, Event::Disk(unit as u8, d.serial)));
+                events.push((now.wrapping_add(DELAY), Event::Disk(unit as u8, d.serial)));
             }
             c::WRITE | c::READ | c::WCHK | c::READ_HD => {
                 if cmd == c::WRITE && d.read_only {
@@ -482,7 +482,7 @@ impl Rh11 {
                 d.cmd = cmd as u16;
                 self.cs1 &= !(r::cs1::RDY as u16);
                 d.serial = d.serial.wrapping_add(1);
-                events.push((now + DELAY, Event::Disk(unit as u8, d.serial)));
+                events.push((now.wrapping_add(DELAY), Event::Disk(unit as u8, d.serial)));
             }
             _ => {
                 d.er1 |= r::er1::ILF as u16;
@@ -709,5 +709,23 @@ mod tests {
         );
         run(&mut rh, &uba, &mut mem, &mut ev);
         assert_eq!(rh.read(r::DS) & r::ds::PIP as u16, 0);
+    }
+
+    // The device times wrap as `time_ns` of the time base wraps
+    // (docs/pl-core.md, decision 53): a seek and a read that start near
+    // 2^64 ns give no panic.
+    #[test]
+    fn the_device_times_wrap() {
+        let near = u64::MAX - 1;
+        let (mut rh, uba, mut mem, mut ev) = disk();
+        let seek = r::cs1_cmd::SEEK as u16;
+        rh.write(r::CS1, seek, 0o177777, &uba, &mut mem, near, &mut ev);
+        assert_eq!(ev.len(), 1);
+        assert_eq!(ev[0].0, near.wrapping_add(DELAY));
+        run(&mut rh, &uba, &mut mem, &mut ev);
+        let read = r::cs1_cmd::READ as u16;
+        rh.write(r::CS1, read, 0o177777, &uba, &mut mem, near, &mut ev);
+        assert_eq!(ev.len(), 1);
+        assert_eq!(ev[0].0, near.wrapping_add(DELAY));
     }
 }

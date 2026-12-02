@@ -527,7 +527,10 @@ impl Tm03 {
             s.rewinding = true;
             s.tm = false;
             s.serial = s.serial.wrapping_add(1);
-            events.push((now + REWIND_TIME, Event::Rewind(n as u8, s.serial)));
+            events.push((
+                now.wrapping_add(REWIND_TIME),
+                Event::Rewind(n as u8, s.serial),
+            ));
             if f == c::UNLOAD {
                 // The tape goes off line when the rewind ends.
                 s.read_only = true;
@@ -539,7 +542,7 @@ impl Tm03 {
             self.cs1 &= !(t::cs1::RDY as u16);
         }
         self.serial = self.serial.wrapping_add(1);
-        events.push((now + DELAY, Event::Tape(self.serial)));
+        events.push((now.wrapping_add(DELAY), Event::Tape(self.serial)));
     }
 
     /// The end of a rewind of transport `n` (event number `serial`).
@@ -1142,5 +1145,33 @@ mod tests {
         r.wr(t::CS1, t::cs1_cmd::WRITE as u16);
         assert_eq!(r.tm.read(t::ER), t::er::NEF as u16);
         assert_ne!(r.tm.read(t::CS1) & t::cs1::TRE as u16, 0);
+    }
+
+    // The device times wrap as `time_ns` of the time base wraps
+    // (docs/pl-core.md, decision 53): a rewind and a read that start near
+    // 2^64 ns give no panic.
+    #[test]
+    fn the_device_times_wrap() {
+        let near = u64::MAX - 1;
+        let mut r = Rig::new("wrap", &record(&[0o377, 0, 0, 0, 0o17]), true);
+        r.tm.slaves[0].pos = 14;
+        let Rig {
+            tm, uba, mem, ev, ..
+        } = &mut r;
+        let rewind = t::cs1_cmd::REWIND as u16;
+        tm.write(t::CS1, rewind, 0o177777, uba, mem, near, ev);
+        assert_eq!(ev.len(), 1);
+        assert_eq!(ev[0].0, near.wrapping_add(REWIND_TIME));
+        r.run();
+        r.wr(t::WC, (-2i16) as u16);
+        r.wr(t::BA, 0o4000);
+        r.wr(t::FC, 0);
+        let Rig {
+            tm, uba, mem, ev, ..
+        } = &mut r;
+        let read = t::cs1_cmd::READF as u16;
+        tm.write(t::CS1, read, 0o177777, uba, mem, near, ev);
+        assert_eq!(ev.len(), 1);
+        assert_eq!(ev[0].0, near.wrapping_add(DELAY));
     }
 }

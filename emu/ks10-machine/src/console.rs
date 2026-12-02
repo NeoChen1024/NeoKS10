@@ -74,7 +74,7 @@ impl Console {
     /// time `now` (ns).
     pub fn doorbell(&mut self, now: u64) {
         if self.service_at.is_none() {
-            self.service_at = Some(now + OUTPUT_DELAY);
+            self.service_at = Some(now.wrapping_add(OUTPUT_DELAY));
         }
     }
 
@@ -151,7 +151,7 @@ impl Console {
         // last one, so that no character is lost.
         if !self.input.is_empty() && now >= self.next_input_at && word(CTYIN) == W36::ZERO {
             let c = self.input.pop_front()?;
-            self.next_input_at = now + INPUT_GAP;
+            self.next_input_at = now.wrapping_add(INPUT_GAP);
             return Some(Effect {
                 clear: None,
                 input: Some(W36::from_halves(
@@ -374,5 +374,20 @@ mod tests {
         );
         c.shift_time(4_000, 0);
         assert_eq!(c.next_input_at, 0);
+    }
+
+    // The device times wrap as `time_ns` of the time base wraps
+    // (docs/pl-core.md, decision 53): a doorbell and an input character
+    // near 2^64 ns give no panic.
+    #[test]
+    fn the_device_times_wrap() {
+        let near = u64::MAX - 1;
+        let mut c = Console::default();
+        c.doorbell(near);
+        assert_eq!(c.service_at, Some(near.wrapping_add(OUTPUT_DELAY)));
+        let mut c = Console::default();
+        c.input.extend(b"x");
+        assert!(c.poll(near, 0, words(0, 0)).is_some());
+        assert_eq!(c.next_input_at, near.wrapping_add(INPUT_GAP));
     }
 }

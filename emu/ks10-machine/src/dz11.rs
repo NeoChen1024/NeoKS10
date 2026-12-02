@@ -69,6 +69,18 @@ pub struct Dz11 {
     last_poll: u64,
     /// The receive interrupt condition at the last update.
     rx_cond: bool,
+    /// The period of the receive poll, in ns of device time:
+    /// [`CHAR_TIME`]. A test can set another period
+    /// ([`Dz11::set_poll_period`]). It is a setting of the test, not state
+    /// of a checkpoint (spec/state.toml): a restored checkpoint has
+    /// [`CHAR_TIME`].
+    #[serde(skip, default = "char_time")]
+    poll_period: u64,
+}
+
+/// The default of [`Dz11::poll_period`].
+fn char_time() -> u64 {
+    CHAR_TIME
 }
 
 impl Dz11 {
@@ -85,6 +97,7 @@ impl Dz11 {
             tick_pending: false,
             last_poll: 0,
             rx_cond: false,
+            poll_period: CHAR_TIME,
         }
     }
 
@@ -186,10 +199,18 @@ impl Dz11 {
         }
     }
 
+    /// Set the period of the receive poll to `ns` ns of device time, for a
+    /// test: with a long period, a missing device stop of the
+    /// co-simulation is not hidden by the poll (docs/pl-core.md, decision
+    /// 54). The default is [`CHAR_TIME`].
+    pub fn set_poll_period(&mut self, ns: u64) {
+        self.poll_period = ns;
+    }
+
     /// Move host input into the silo, one character for each line and
-    /// character time (a line cannot receive faster than its speed).
+    /// poll period (a line cannot receive faster than its speed).
     pub fn poll(&mut self, now: u64, events: &mut Vec<(u64, Event)>) {
-        if now >= self.last_poll + CHAR_TIME {
+        if now >= self.last_poll.wrapping_add(self.poll_period) {
             self.last_poll = now;
             for (k, l) in self.lines.iter_mut().enumerate() {
                 if l.lpr & d::rbuf::LPR_RXON as u16 == 0 {
@@ -213,7 +234,7 @@ impl Dz11 {
     /// the state, if the processor does no I/O: the next receive poll,
     /// or the end of a busy transmitter that the scanner waits for.
     pub fn deadline(&self) -> u64 {
-        let mut t = self.last_poll + CHAR_TIME;
+        let mut t = self.last_poll.wrapping_add(self.poll_period);
         if self.csr & d::csr::TRDY as u16 == 0 && self.csr & d::csr::MSE as u16 != 0 {
             for (n, l) in self.lines.iter().enumerate() {
                 if self.tcr & (1 << n) != 0 && !l.hold {
@@ -296,7 +317,7 @@ impl Dz11 {
                     let n = ((self.csr & d::csr::TLINE as u16) >> 8) as usize;
                     let l = &mut self.lines[n];
                     l.output.push((value & 0o377) as u8);
-                    l.busy_until = now + CHAR_TIME;
+                    l.busy_until = now.wrapping_add(CHAR_TIME);
                     self.csr &= !(d::csr::TRDY as u16);
                     self.tx_irq = false;
                     self.update_tx(now, events);
@@ -386,5 +407,45 @@ mod tests {
         assert_eq!(z.read(d::RBUF), 0o100000 | (5 << 8) | u16::from(b'x'));
         assert_eq!(z.read(d::RBUF) & d::rbuf::VALID as u16, 0);
         assert!(!z.rx_irq);
+    }
+
+    // The device times wrap as `time_ns` of the time base wraps
+    // (docs/pl-core.md, decision 53): the receive poll, its deadline and
+    // the busy time of a transmitter near 2^64 ns give no panic. After
+    // the wrap, the poll comes at once and starts again from its time.
+    #[test]
+    fn the_device_times_wrap() {
+        let near = u64::MAX - 1;
+        let mut z = Dz11::new(devregs::DZ0);
+        let mut ev = Vec::new();
+        z.poll(near, &mut ev);
+        assert_eq!(z.last_poll, near);
+        assert_eq!(z.deadline(), near.wrapping_add(CHAR_TIME));
+        z.poll(near, &mut ev);
+        assert_eq!(z.last_poll, near);
+        let on = (d::csr::TIE | d::csr::MSE) as u16;
+        z.write(d::CSR, on, 0o177777, near, &mut ev);
+        z.write(d::TCR, 1, 0o177777, near, &mut ev);
+        z.write(d::MSR, u16::from(b'A'), 0o377, near, &mut ev);
+        assert_eq!(z.lines[0].busy_until, near.wrapping_add(CHAR_TIME));
+    }
+
+    // The period of the receive poll is a setting of a test: the next
+    // poll comes after it, and a checkpoint does not keep it (a restored
+    // DZ11 polls each CHAR_TIME).
+    #[test]
+    fn the_poll_period_is_a_test_setting() {
+        let mut z = Dz11::new(devregs::DZ0);
+        let mut ev = Vec::new();
+        assert_eq!(z.deadline(), CHAR_TIME);
+        z.set_poll_period(50_000_000);
+        assert_eq!(z.deadline(), 50_000_000);
+        z.poll(CHAR_TIME, &mut ev);
+        assert_eq!(z.last_poll, 0, "no poll before the period");
+        z.poll(50_000_000, &mut ev);
+        assert_eq!(z.last_poll, 50_000_000);
+        let back: Dz11 = serde_json::from_str(&serde_json::to_string(&z).unwrap()).unwrap();
+        assert_eq!(back.poll_period, CHAR_TIME);
+        assert_eq!(back.deadline(), 50_000_000 + CHAR_TIME);
     }
 }
