@@ -537,8 +537,10 @@ give the behaviour of the model:
   (`INOUT.MIC`, `TOCK`, source lines 7019 to 7030): at each 1 ms tick
   the microcode counts down the time to go. When it reaches 0 or less,
   it reads the APR flags, ORs in 40 (flag 30) and loads them with
-  `SPEC/APR FLAGS`. No word clears the flag again. The ITS microcode has
-  the same words (`inout.50`, `TOCK`, "SET TIMER INTERRUPT FLAG").
+  `SPEC/APR FLAGS`. The cross-reference of the listing names three words
+  with `SPEC/APR FLAGS`: source lines 6852 and 6856 (`WRAPR2`) and 7029
+  (`TOCK`). So only WRAPR and the tick load the flags. The ITS microcode
+  has the same words (`inout.50`, `TOCK`, "SET TIMER INTERRUPT FLAG").
 - **[microcode]** V117 `WRAPR` (source lines 6826 to 6857): the flags
   that bits 24 to 31 select change only with CLR (bit 22) or SET (bit
   23). The enables change only with EN (bit 20) or DIS (bit 21). `CONO
@@ -548,7 +550,15 @@ give the behaviour of the model:
   Conditions", RDAPR (page 4-41): bit 32 means that "some flag in bits
   24-31 is set and has been enabled to interrupt". The microcode sets
   bit 30 at the end of an interval (4.6, "System Timing").
-  The model has the same rule (`apr_int_req`; M8621-0-DPMB rev B).
+- **[manual]** EK-OKS10-TM-002, 5.6.5 "Error Logic" and 5.6.6 "Priority
+  Interrupt" (page 5-56): "The setting of any APR flag can request an APR
+  interrupt if the program has set the corresponding enable". The PI
+  request lines go through flip-flops that the cycle clock loads, and
+  then through the flip-flop of the interrupt request of the microcode.
+  So the request reaches the microcode after a few clocks, and the
+  microcode takes it at the next instruction boundary. The model has the same rule (`apr_int_req`, with its
+  citation of M8621-0-DPMB rev B; this step did not read the sheet
+  again).
 - **[emulator]** KS10FPGA (commit 5090e7a, `fpga/ks10/cpu/apr.v`,
   `aprINTREQ`) has the same rule.
 
@@ -559,10 +569,13 @@ reference is two instructions later. DSKDA itself clears the flag in
 the same sequence in its other interrupt tests: `CONO
 APR,LAPRAL+LACLK(4)` after the wait for the clock (listing lines 3838
 and 4077, INTXX and BLTTST). NXMTST uses `LCNXER(4)` there, which does
-not clear it. No source of rank 1 to 3 shows another read-back of the
-flags, another gate of APR INT REQ or a later recognition of the
-interrupt. The project uses the microcode on the data path (rank 1).
-The model and the core do not change.
+not clear it. The sources read in this step (the V117 and ITS listings,
+the PRM and EK-OKS10-TM-002) show no other read-back of the flags, no
+other gate of APR INT REQ and no later recognition of the interrupt.
+The project uses the microcode on the data path (rank 1). The model and
+the core do not change. That NXMTST fails on a KS10 with less than 256
+Ki words is an inference **[estimate]** (basis: the sources above); no
+record of such a run was found.
 
 DSKDA thus runs with INHNXM below 256 Ki words: on the board, and on the
 model at 64 Ki words. `make cosim-long` runs it at 512 Ki words, where it

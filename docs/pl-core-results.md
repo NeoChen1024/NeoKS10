@@ -1891,10 +1891,11 @@ A test that fails without its change **[measured]** 2026-12-02:
 - A copy of `Io::vector` in which the vector does not drop the transmit
   request of the DZ11 gave 66 interrupts in the DZ11 program, not 1.
 
-DSKDA below 256 Ki words: the sources of rank 1 and 3 give the result of
-the model ([`discrepancies.md`](discrepancies.md), "DSKDA: the NXM test
-below 256 Ki words"). The model and the core do not change, and DSKDA
-runs with INHNXM below 256 Ki words.
+DSKDA below 256 Ki words: the sources read (the V117 and ITS listings,
+the PRM and EK-OKS10-TM-002) give the result of the model
+([`discrepancies.md`](discrepancies.md), "DSKDA: the NXM test below 256
+Ki words"). The model and the core do not change, and DSKDA runs with
+INHNXM below 256 Ki words.
 
 Rows: `make gen` (the C header and `capi.rs` change; `rtl/gen` does
 not), `make check` with 0 SKIPPED, `make -j verify` and `make csl` with
