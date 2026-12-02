@@ -1,3 +1,6 @@
 # Seeds of tb_ks10 --fuzz (make cosim) whose runs once differed: one
 # decimal seed on each line. The note after # names the fault of the core.
 360  # step R2d: a page fail word kept the copy of I/O LATCH (CRA2 E98); the model loads it (fill a5a5a5a5a5, CYCLE_CLOCKS 1)
+#    Since step R2e2 the random words have no bias against SPEC/APR FLAGS, and seed 360 no longer
+#    reaches that fault. Seed 574 does (a run of the builds with an empty control RAM), and the
+#    directed case "a page fail word loads the copy of I/O LATCH" tests it.
