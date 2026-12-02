@@ -2204,9 +2204,12 @@ PS part (the row `make cross` on the commit with the fix of
   to pass during a read. The mutant of `ks10_sys` differs only in the
   corner of a PL reset. 26 property mutants (BMC to depth 24): each new
   property fails on a mutant of the line that it guards.
-- `make cosim-long` (on the logic part): 29 jobs, 0 fail, 0 SKIPPED. The
-  ITS boot reaches IN OPERATION after 15 893 175 instructions and
-  126 122 504 microcycles, as in step R2e2.
+- `make cosim-long` ran with the logic part before the last change of
+  its commit message: its logs in `build/tb/ks10/long/` give 29 jobs with
+  exit status 0 and no SKIPPED. The ITS boot reaches IN OPERATION after
+  15 893 175 instructions and 126 122 504 microcycles, as in step R2e2.
+  The counts of the mutants above come from the result files of the
+  logic part; they did not run again.
 - `make cosim`: each line of `tb_ks10` is that of step R2e2, apart from
   the times (152 lines). `cosim-sys-quick` passes in each of the 6
   builds: the fast pass 427 equal; the quick step pass 61 equal; the
@@ -2227,10 +2230,25 @@ PS part (the row `make cross` on the commit with the fix of
   pass in 575.4 s (DSKEC 142.4 s, DSKEA 382.7 s;
   [`verification.md`](verification.md), "DEC diagnostics on the core in
   the PL", has the counts).
-- `make cosim-sys-quick` alone took 403 s, above the 4 min of the plan:
-  each of the 6 builds has its selftest, the fast session (3 s) and
-  three quick sessions of about 19 s each, as before the step. The
-  lockstep session of DSKAA adds 8 s.
+- `make cosim-sys-quick` alone took 403 s, above the 4 min of the plan.
+  Its 25 sessions of `ks10-pl` took 358.6 s in sum; before the step its
+  30 sessions took 437 s in sum (the log of `make cosim` before the step).
+  Each of the 6 builds has its selftest, the fast session (3 s) and three
+  quick sessions of about 19 s each. The lockstep session of DSKAA adds
+  8 s.
+- The expected texts do not depend on the timing of the AXI master: with
+  `--seed 2` of `tb_ks10_sys` (the delays of VALID and READY), the full
+  session with 3 clocks and the fill 0 and the lockstep session on ITS
+  give the texts of `make cosim-sys`, byte for byte.
+- The optional board sessions on the model of the block (`ks10-pl
+  dry-run lockstep --load-cram V117.mem`): DSKAI under SUBSM passes
+  ("END PASS 64.", 39 558 000 microcycles). DSKDA with the right half 014000 passes ("END PASS 1.", 22 383 988
+  instructions, 160 272 000 microcycles).
+- `tests/lockstep.rs` runs `lockstep` on `FakeKs10` with two small
+  images: a program that counts PASCNT, then a program that halts at
+  once. The second must fail with the halt. With the clear of the guest
+  memory removed, it passes with the PASCNT of the first, and the test
+  fails.
 
 The texts of `make cosim-sys` are the expected texts of the board
 sessions, and they change in this step:
@@ -2278,7 +2296,22 @@ The checks find a fault of the PS or of the core **[measured]**
   device registers fails the CTY program and DSKAA under `lockstep`:
   "STATUS.BAD_WRITE at the stop DEADLINE".
 
-Not done in this step yet: `make synth-ks10` with 3 clocks for both
-fills (three new paths of one clock: the decode of the master reset into
-the multiplexer of `sig_latches`, `reply_hold` into BVALID, and the
-strobe `sample` into `ks10_sig`), and the sessions on the board.
+Timing **[measured]** 2026-12-03, `make synth-ks10` with 3 clocks on
+the RTL of the logic part (the tree of the documents had changes; the
+bitstreams of the board come from a build of the final commit):
+
+| CYCLE_CLOCKS, fill | Setup slack | Hold slack | Worst path | Slice LUTs | Slice registers |
+|---|---|---|---|---|---|
+| 3, 0 | +0.245 ns | +0.035 ns | `regs/wv_q` to `regs/rmux[0]`, one clock, 9.678 ns, 7 levels | 6269 | 2024 |
+| 3, a5a5a5a5a5 | +0.348 ns | +0.032 ns | `regs/wa_q[3]` to `regs/rmux[28]`, one clock, 9.475 ns, 7 levels | 6273 | 2025 |
+
+- Step R2d had +0.485 ns and +0.624 ns. The worst path is now a path of
+  the register block into its read multiplexer, which version 6 makes
+  larger.
+- The worst path from the core into the register block and the
+  signature (`paths_ps.rpt`) is `i_bus/cmd_wait` into the trace memory,
+  +1.374 ns: the strobe `sample` of decision 49. The three new paths of
+  one clock (the decode of the master reset into `sig_latches`,
+  `reply_hold` into BVALID, and `sample` into `ks10_sig`) meet timing.
+
+Not done in this step yet: the sessions on the board.
