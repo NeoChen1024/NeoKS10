@@ -1,4 +1,4 @@
-// Verilator testbench of the system of steps R1c to R2d
+// Verilator testbench of the system of steps R1c to R2e
 // (rtl/ks10/ks10_sys.sv, docs/pl-core.md): the register block, the core,
 // the guest memory and the signature, without the PS7. An AXI3 master in the testbench takes the
 // place of M_AXI_GP0. Its VALID and READY delays and the idle clocks
@@ -27,6 +27,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -84,6 +85,8 @@ struct Master {
     Rng rng;
     uint64_t n = 0;  // clocks
     bool random_ready;
+    // Called in the clock of the handshake of each write response.
+    std::function<void()> on_b;
 
     Master(uint64_t seed, bool random) : d(new Vks10_sys(&ctx)), rng(seed), random_ready(random) {
         d->clk = 0;
@@ -197,6 +200,7 @@ struct Master {
             if (hs) {
                 CHECK(d->bresp == 0, "BRESP %u at %05x", unsigned(d->bresp), off);
                 CHECK(d->bid == id, "BID %03x, AWID %03x", unsigned(d->bid), unsigned(id));
+                if (on_b) on_b();
             }
             clock();
             if (hs) break;
@@ -488,7 +492,7 @@ struct Selftest {
         v = wait_stop();
         expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_IO_READ, "IORDI: CAUSE IO_READ");
         expect(FIELD(STATUS, IO_WAIT) == 1, "IORDI: IO_WAIT");
-        expect(FIELD(STATUS, SCOPE) == 0, "IORDI: no scope bit");
+        expect(!FIELD(STATUS, DEV_WAIT), "IORDI: no device wait");
         expect(m.d->irq, "IORDI: the interrupt of the stop");
         v = m.rd(R(IO_REQUEST));
         expect(FIELD(IO_REQUEST, ADDRESS) == 03763100, "IORDI: the address 3,,763100");
@@ -846,6 +850,685 @@ struct Selftest {
                     FILL, KS10_CYCLE_CLOCKS, before + held, before, held);
     }
 
+    // ---- The device side (step R2e; decisions 41 to 49 of docs/pl-core.md) ----------------
+
+    uint64_t stop_time() { return rd64(R(STOP_TIME_LO)); }
+    uint64_t microcycles() { return rd64(R(MICROCYCLES_LO)); }
+    uint64_t instructions() { return rd64(R(INSTRUCTIONS_LO)); }
+    void set_deadline(uint64_t d) { m.write(R(DEADLINE_LO), {uint32_t(d), uint32_t(d >> 32)}); }
+    void dev_reply(bool int10) { m.wr(R(DEV_REPLY), int10 ? KS10_DEV_REPLY_INT10_MASK : 0u); }
+    // The newest entry of TRACE (word 3: SIGNATURE after its microcycle).
+    std::vector<uint32_t> newest() { return m.read(KS10_TRACE_OFFSET + 4 * (4096 - 4), 4); }
+
+    // The registers of the device side (spec/regmap.toml, version 6):
+    // DEADLINE all ones, BUS_REQ, CTY_WATCH and STOP_TIME 0 at power on;
+    // DEADLINE, BUS_REQ and CTY_WATCH again after a PL reset. A write of
+    // DEADLINE_LO alone goes to the staging register. They are not state
+    // of the core: FRESH stays 1.
+    void dev_regs() {
+        expect(rd64(R(DEADLINE_LO)) == ~0ull && m.rd(R(BUS_REQ)) == 0 && m.rd(R(CTY_WATCH)) == 0 &&
+                   stop_time() == 0,
+               "DEADLINE all ones, BUS_REQ, CTY_WATCH and STOP_TIME 0 at power on");
+        m.wr(R(BUS_REQ), 0xFFFFFFFFu);
+        m.wr(R(CTY_WATCH), 0xFFFFFFFFu);
+        expect(m.rd(R(BUS_REQ)) == KS10_BUS_REQ_MASK, "BUS_REQ keeps LINES");
+        expect(m.rd(R(CTY_WATCH)) == KS10_CTY_WATCH_MASK, "CTY_WATCH keeps ADDRESS and ENABLE");
+        m.wr(R(DEADLINE_LO), 0x12345678u);
+        expect(rd64(R(DEADLINE_LO)) == ~0ull, "a write of DEADLINE_LO alone goes to the staging register");
+        m.wr(R(DEADLINE_HI), 0x9ABCDEF0u);
+        expect(rd64(R(DEADLINE_LO)) == 0x9ABCDEF012345678ull, "DEADLINE_HI stores both halves");
+        expect(status() == KS10_STATUS_RESET, "the device registers: FRESH stays 1, no BAD_WRITE");
+        reset_clocks(3);
+        expect(rd64(R(DEADLINE_LO)) == ~0ull && m.rd(R(BUS_REQ)) == 0 && m.rd(R(CTY_WATCH)) == 0,
+               "DEADLINE all ones, BUS_REQ and CTY_WATCH 0 after a PL reset");
+    }
+
+    // The ports of the state in a wait (decision 48): each write is lost,
+    // and the value stays. The words are the complements of the values.
+    void state_ports_lost(const std::string& wait) {
+        struct Port {
+            const char* name;
+            uint32_t off;
+            unsigned words;
+        };
+        const Port ports[] = {
+            {"CSL", R(CSL), 1},
+            {"FLAGS", R(FLAGS), 1},
+            {"RUN_LIMIT", R(RUN_LIMIT), 1},
+            {"MEM_WAIT", R(MEM_WAIT), 1},
+            {"ALU_REGS", KS10_ALU_REGS_OFFSET + 8 * 3, 2},
+            {"RAM_FILE", KS10_RAM_FILE_OFFSET + 8 * 01000, 2},
+            {"CRAM", KS10_CRAM_OFFSET + 16 * 03777, 4},
+            {"PAGE_TABLE", KS10_PAGE_TABLE_OFFSET + 4 * 0777, 1},
+        };
+        for (const Port& p : ports) {
+            auto before = m.read(p.off, p.words);
+            std::vector<uint32_t> w(before);
+            for (uint32_t& x : w) x = ~x;
+            m.write(p.off, w);
+            uint32_t v = status();
+            const std::string what = std::string(p.name) + " in " + wait + " is lost";
+            expect(FIELD(STATUS, BAD_WRITE) && m.read(p.off, p.words) == before, what.c_str());
+        }
+    }
+
+    // The writes of the PS in a read wait and in a write wait (decision 48;
+    // spec/regmap.toml, note "Writes in a wait"), from the halt loop: an
+    // IORDI or IOWRI 1,763100 at code + 40 and on, each with a JRST . after
+    // it. In a read wait, GUEST, BUS_REQ, DEADLINE, CTY_WATCH and IRQ_EN
+    // are accepted; CTRL.TICK, DEV_REPLY and the ports of the state are
+    // lost with BAD_WRITE. In a write wait, GUEST, DEV_REPLY, CTRL.TICK,
+    // CTRL.RUN, CTRL.STEP and the ports of the state are lost, and BUS_REQ,
+    // DEADLINE and CTY_WATCH are accepted. The microcycle of the write is
+    // in progress, so the ports of the state are compared after the answer;
+    // ALU_REGS is not among them, because the microcode of the IOWRI
+    // writes the 2901 registers. STOP_TIME is the
+    // device time of the word: 40 ns for each microcycle before it, from
+    // the time base of ks10_sys (decision 36). Returns the address of the
+    // JRST . that the last run ends in.
+    uint32_t io_wait_writes(const CaseFile& cf) {
+        uint32_t v;
+        uint32_t a = uint32_t(cf.code) + 040;
+        const uint32_t g = uint32_t(cf.code) + 0100;  // a guest word for the checks
+        const uint64_t iordi = (0710ull << 27) | (1ull << 23) | 0763100;
+        const uint64_t iowri = (0714ull << 27) | (1ull << 23) | 0763100;
+        bool first = true;
+        auto start = [&](uint64_t inst, uint32_t cause, const char* what) {
+            wr_word(KS10_GUEST_OFFSET, a + 1, (0254ull << 27) | (a + 1));
+            wr_word(KS10_GUEST_OFFSET, a, inst);
+            if (first) {
+                const uint64_t pc = uint64_t(a) << 2;
+                m.write(KS10_ALU_REGS_OFFSET + 8 * uint32_t(cf.pc), {uint32_t(pc), uint32_t(pc >> 32)});
+                m.wr(R(CSL), 3);
+                first = false;
+            }
+            a++;
+            m.wr(R(RUN_LIMIT), 20000);
+            m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+            v = wait_stop();
+            expect(FIELD(STATUS, CAUSE) == cause && FIELD(STATUS, IO_WAIT) && !FIELD(STATUS, BAD_WRITE) &&
+                       !FIELD(STATUS, DEV_WAIT),
+                   what);
+        };
+        auto reply = [&](const char* what) {
+            m.write(R(IO_REPLY_LO), {0u, 1u << 4});
+            v = wait_stop();
+            expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_LIMIT && !FIELD(STATUS, IO_WAIT), what);
+        };
+        auto dev_regs_accepted = [&](const char* what) {
+            m.wr(R(BUS_REQ), 0x2A);
+            m.wr(R(CTY_WATCH), KS10_CTY_WATCH_ENABLE_MASK | g);
+            set_deadline(0x0123456789ABCDEFull);
+            expect(m.rd(R(BUS_REQ)) == 0x2A && m.rd(R(CTY_WATCH)) == (KS10_CTY_WATCH_ENABLE_MASK | g) &&
+                       rd64(R(DEADLINE_LO)) == 0x0123456789ABCDEFull,
+                   what);
+            m.wr(R(BUS_REQ), 0);
+            m.wr(R(CTY_WATCH), 0);
+            set_deadline(~0ull);
+        };
+        // A read wait: STOP_TIME; CTRL.TICK is lost.
+        start(iordi, KS10_STATUS_CAUSE_IO_READ, "CTRL.TICK in a read wait: the stop");
+        expect(stop_time() == 40 * (microcycles() - 1), "a read stop: STOP_TIME is the time of the word");
+        m.wr(R(CTRL), KS10_CTRL_TICK_MASK);
+        v = status();
+        expect(FIELD(STATUS, BAD_WRITE) && FIELD(STATUS, IO_WAIT), "CTRL.TICK in a read wait is lost");
+        reply("CTRL.TICK in a read wait: the answer, then CAUSE LIMIT");
+        // DEV_REPLY in a read wait is lost.
+        start(iordi, KS10_STATUS_CAUSE_IO_READ, "DEV_REPLY in a read wait: the stop");
+        dev_reply(true);
+        v = status();
+        expect(FIELD(STATUS, BAD_WRITE) && FIELD(STATUS, IO_WAIT) && !FIELD(STATUS, DEV_WAIT) &&
+                   !(v & KS10_STATUS_RUNNING_MASK),
+               "DEV_REPLY in a read wait is lost");
+        reply("DEV_REPLY in a read wait: the answer, then CAUSE LIMIT");
+        // The accepted writes, then the ports of the state.
+        start(iordi, KS10_STATUS_CAUSE_IO_READ, "the writes in a read wait: the stop");
+        wr_word(KS10_GUEST_OFFSET, g, 0123456012345ull);
+        expect(rd_word(KS10_GUEST_OFFSET, g) == 0123456012345ull, "GUEST in a read wait is accepted");
+        dev_regs_accepted("BUS_REQ, CTY_WATCH and DEADLINE in a read wait are accepted");
+        m.wr(R(IRQ_EN), 0);
+        expect(m.rd(R(IRQ_EN)) == 0 && !m.d->irq, "IRQ_EN in a read wait is accepted");
+        m.wr(R(IRQ_EN), 1);
+        v = status();
+        expect(!FIELD(STATUS, BAD_WRITE) && FIELD(STATUS, IO_WAIT) && m.d->irq,
+               "the accepted writes in a read wait: no BAD_WRITE");
+        state_ports_lost("a read wait");
+        reply("the ports in a read wait: the answer, then CAUSE LIMIT");
+        // A write wait: STOP_TIME before the edge; DEV_REPLY and GUEST are
+        // lost; BUS_REQ, DEADLINE and CTY_WATCH are accepted.
+        start(iowri, KS10_STATUS_CAUSE_IO_WRITE, "the writes in a write wait: the stop");
+        expect(stop_time() == 40 * microcycles(), "a write stop: STOP_TIME is the time of the word");
+        dev_reply(false);
+        v = status();
+        expect(FIELD(STATUS, BAD_WRITE) && FIELD(STATUS, IO_WAIT), "DEV_REPLY in a write wait is lost");
+        dev_regs_accepted("BUS_REQ, CTY_WATCH and DEADLINE in a write wait are accepted");
+        wr_word(KS10_GUEST_OFFSET, g, 0765432076543ull);
+        expect(rd_word(KS10_GUEST_OFFSET, g) == 0123456012345ull, "GUEST in a write wait is lost");
+        reply("the writes in a write wait: the answer, then CAUSE LIMIT");
+        // CTRL.TICK in a write wait is lost.
+        start(iowri, KS10_STATUS_CAUSE_IO_WRITE, "CTRL.TICK in a write wait: the stop");
+        m.wr(R(CTRL), KS10_CTRL_TICK_MASK);
+        v = status();
+        expect(FIELD(STATUS, BAD_WRITE) && FIELD(STATUS, IO_WAIT), "CTRL.TICK in a write wait is lost");
+        reply("CTRL.TICK in a write wait: the answer, then CAUSE LIMIT");
+        // CTRL.RUN, CTRL.STEP and the ports of the state in a write wait.
+        struct Port {
+            const char* name;
+            uint32_t off;
+            unsigned words;
+        };
+        const Port ports[] = {
+            {"CSL", R(CSL), 1},
+            {"FLAGS", R(FLAGS), 1},
+            {"RUN_LIMIT", R(RUN_LIMIT), 1},
+            {"MEM_WAIT", R(MEM_WAIT), 1},
+            {"RAM_FILE", KS10_RAM_FILE_OFFSET + 8 * 01000, 2},
+            {"CRAM", KS10_CRAM_OFFSET + 16 * 03777, 4},
+            {"PAGE_TABLE", KS10_PAGE_TABLE_OFFSET + 4 * 0777, 1},
+        };
+        std::vector<std::vector<uint32_t>> before;
+        m.wr(R(RUN_LIMIT), 20000);
+        for (const Port& p : ports) before.push_back(m.read(p.off, p.words));
+        start(iowri, KS10_STATUS_CAUSE_IO_WRITE, "the ports in a write wait: the stop");
+        const uint64_t c0 = microcycles();
+        m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+        m.wr(R(CTRL), KS10_CTRL_STEP_MASK);
+        v = status();
+        expect(FIELD(STATUS, BAD_WRITE) && FIELD(STATUS, IO_WAIT) && !(v & KS10_STATUS_RUNNING_MASK) &&
+                   microcycles() == c0,
+               "CTRL.RUN and CTRL.STEP in a write wait are lost");
+        for (size_t k = 0; k < std::size(ports); k++) {
+            std::vector<uint32_t> w(before[k]);
+            for (uint32_t& x : w) x = ~x;
+            m.write(ports[k].off, w);
+        }
+        reply("the ports in a write wait: the answer, then CAUSE LIMIT");
+        for (size_t k = 0; k < std::size(ports); k++) {
+            const std::string what = std::string(ports[k].name) + " in a write wait is lost";
+            expect(m.read(ports[k].off, ports[k].words) == before[k], what.c_str());
+        }
+        return a;
+    }
+
+    // The device stops in a run of the ITS microcode (decisions 41 to 48;
+    // spec/regmap.toml, notes "Device stops" and "Writes in a wait"), from
+    // the JRST . at a that the last run ended in. Each new instruction
+    // takes the place of that JRST ., with a JRST . after it.
+    void device_stops(const CaseFile& cf, uint32_t a) {
+        uint32_t v;
+        const uint32_t g = uint32_t(cf.code) + 0100;
+        auto put = [&](uint64_t inst) {
+            wr_word(KS10_GUEST_OFFSET, a + 1, (0254ull << 27) | (a + 1));
+            wr_word(KS10_GUEST_OFFSET, a, inst);
+            a++;
+        };
+        // The doorbell: WRAPR 012000 sets APR flag 25 (cases.rs, "WRAPR
+        // doorbell"); the master reset of `ctrl_in_wait` cleared it. The run
+        // stops in DEV_WAIT with CAUSE DOORBELL inside the instruction. A
+        // STOP in the wait waits for DEV_REPLY, and then for the SPEC/NICOND
+        // word at the end of the WRAPR.
+        put((0700ull << 27) | (4ull << 23) | 012000);
+        m.wr(R(RUN_LIMIT), 20000);
+        m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+        v = wait_stop();
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_DOORBELL && FIELD(STATUS, DEV_WAIT) &&
+                   !(v & KS10_STATUS_RUNNING_MASK) && !FIELD(STATUS, IO_WAIT) && !FIELD(STATUS, BAD_WRITE) &&
+                   m.d->irq,
+               "WRAPR 012000: CAUSE DOORBELL in DEV_WAIT, with the interrupt");
+        expect(stop_time() == 40 * (microcycles() - 1), "the doorbell: STOP_TIME is the time of the word");
+        expect(newest()[3] == m.rd(R(SIGNATURE)), "the doorbell: the newest entry of TRACE has SIGNATURE");
+        uint64_t i0 = instructions(), c0 = microcycles();
+        m.wr(R(CTRL), KS10_CTRL_STOP_MASK);
+        v = status();
+        expect(FIELD(STATUS, DEV_WAIT) && !FIELD(STATUS, BAD_WRITE) &&
+                   FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_DOORBELL,
+               "STOP in DEV_WAIT: the wait stays");
+        dev_reply(false);
+        v = wait_stop();
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_OPERATOR && !FIELD(STATUS, DEV_WAIT) &&
+                   instructions() == i0 + 1 && microcycles() > c0,
+               "STOP in DEV_WAIT after a doorbell: CAUSE OPERATOR at the end of the WRAPR");
+        // CTY_WATCH: MOVEM 1,g with ENABLE and the address g. The run stops
+        // with CAUSE CTY at a SPEC/NICOND word; after DEV_REPLY it goes on in
+        // the JRST . with no other device stop.
+        m.wr(R(CTY_WATCH), KS10_CTY_WATCH_ENABLE_MASK | g);
+        put((0202ull << 27) | (1ull << 23) | g);
+        i0 = instructions();
+        m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+        v = wait_stop();
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_CTY && FIELD(STATUS, DEV_WAIT) &&
+                   instructions() > i0,
+               "MOVEM to the word of CTY_WATCH: CAUSE CTY in DEV_WAIT");
+        expect(stop_time() == 40 * (microcycles() - 1), "the watch: STOP_TIME is the time of the word");
+        dev_reply(false);
+        v = wait_stop();
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_LIMIT && !FIELD(STATUS, DEV_WAIT),
+               "CTY_WATCH: after DEV_REPLY, CAUSE LIMIT");
+        m.wr(R(CTY_WATCH), 0);
+        // DEADLINE 0 in steps: each SPEC/NICOND word stops in DEV_WAIT, and
+        // INSTRUCTIONS counts the word. In the wait, SIGNATURE and TRACE do
+        // not have the microcycle; DEV_REPLY ends the step with CAUSE STEP,
+        // and then they have it.
+        set_deadline(0);
+        bool seen = false;
+        for (int k = 0; k < 100 && !seen; k++) {
+            const uint32_t s0 = m.rd(R(SIGNATURE));
+            i0 = instructions();
+            c0 = microcycles();
+            m.wr(R(CTRL), KS10_CTRL_STEP_MASK);
+            v = wait_stop();
+            if (FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_STEP) {
+                expect(!FIELD(STATUS, DEV_WAIT) && m.rd(R(SIGNATURE)) != s0, "a step: SIGNATURE has the microcycle");
+                continue;
+            }
+            seen = true;
+            expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_DEADLINE && FIELD(STATUS, DEV_WAIT) &&
+                       !(v & KS10_STATUS_RUNNING_MASK),
+                   "DEADLINE 0 in steps: CAUSE DEADLINE in DEV_WAIT");
+            expect(microcycles() == c0 + 1 && instructions() == i0 + 1 && stop_time() == 40 * c0,
+                   "DEADLINE in steps: INSTRUCTIONS counts the word; STOP_TIME is its time");
+            expect(m.rd(R(SIGNATURE)) == s0 && newest()[3] == s0,
+                   "DEADLINE in steps: in DEV_WAIT, SIGNATURE and TRACE do not have the microcycle");
+            dev_reply(false);
+            v = wait_stop();
+            expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_STEP && !FIELD(STATUS, DEV_WAIT) &&
+                       microcycles() == c0 + 1,
+                   "DEADLINE in steps: DEV_REPLY ends the step with CAUSE STEP");
+            const uint32_t s1 = m.rd(R(SIGNATURE));
+            expect(s1 != s0 && newest()[3] == s1, "DEADLINE in steps: after DEV_REPLY SIGNATURE has the microcycle");
+        }
+        expect(seen, "DEADLINE 0 in steps: a stop within 100 microcycles");
+        // A run with DEADLINE 0 stops at the next SPEC/NICOND word. The end
+        // of each wait: HALT_NOW, which waits, then DEV_REPLY: CAUSE
+        // OPERATOR at once, with no other microcycle (the reset sequence of
+        // decision 48 up to the master reset).
+        auto dev_stop_run = [&](const char* what) {
+            m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+            v = wait_stop();
+            expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_DEADLINE && FIELD(STATUS, DEV_WAIT) &&
+                       !(v & KS10_STATUS_RUNNING_MASK) && !FIELD(STATUS, IO_WAIT) && !FIELD(STATUS, BAD_WRITE) &&
+                       m.d->irq,
+                   what);
+            expect(stop_time() == 40 * (microcycles() - 1), "DEADLINE: STOP_TIME is the time of the word");
+        };
+        auto dev_end = [&](const char* what) {
+            const uint64_t c = microcycles();
+            m.wr(R(CTRL), KS10_CTRL_HALT_NOW_MASK);
+            v = status();
+            expect(FIELD(STATUS, DEV_WAIT) && !(v & KS10_STATUS_RUNNING_MASK) &&
+                       FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_DEADLINE,
+                   "HALT_NOW in DEV_WAIT: the wait stays");
+            dev_reply(false);
+            v = wait_stop();
+            expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_OPERATOR && !FIELD(STATUS, DEV_WAIT) &&
+                       microcycles() == c,
+                   what);
+        };
+        // The accepted writes in DEV_WAIT.
+        dev_stop_run("the writes in DEV_WAIT: the stop");
+        wr_word(KS10_GUEST_OFFSET, g, 0111222333444ull);
+        expect(rd_word(KS10_GUEST_OFFSET, g) == 0111222333444ull, "GUEST in DEV_WAIT is accepted");
+        m.wr(R(BUS_REQ), 0x15);
+        m.wr(R(CTY_WATCH), KS10_CTY_WATCH_ENABLE_MASK | g);
+        set_deadline(0x00000001FFFFFFFFull);
+        expect(m.rd(R(BUS_REQ)) == 0x15 && m.rd(R(CTY_WATCH)) == (KS10_CTY_WATCH_ENABLE_MASK | g) &&
+                   rd64(R(DEADLINE_LO)) == 0x00000001FFFFFFFFull,
+               "BUS_REQ, CTY_WATCH and DEADLINE in DEV_WAIT are accepted");
+        m.wr(R(BUS_REQ), 0);
+        m.wr(R(CTY_WATCH), 0);
+        set_deadline(0);
+        m.wr(R(IRQ_EN), 0);
+        expect(m.rd(R(IRQ_EN)) == 0 && !m.d->irq, "IRQ_EN in DEV_WAIT is accepted");
+        m.wr(R(IRQ_EN), 1);
+        m.wr(R(IO_REPLY_LO), 0);
+        v = status();
+        expect(!FIELD(STATUS, BAD_WRITE) && FIELD(STATUS, DEV_WAIT) && m.d->irq,
+               "the accepted writes in DEV_WAIT: no BAD_WRITE");
+        dev_end("HALT_NOW, then DEV_REPLY: CAUSE OPERATOR at once");
+        // IO_REPLY_HI in DEV_WAIT is lost; then RUN, STEP, MASTER_RESET and
+        // the ports of the state, each by its missing effect.
+        dev_stop_run("the lost writes in DEV_WAIT: the stop");
+        m.write(R(IO_REPLY_LO), {0u, 0u});
+        v = status();
+        expect(FIELD(STATUS, BAD_WRITE) && FIELD(STATUS, DEV_WAIT) && !(v & KS10_STATUS_RUNNING_MASK),
+               "IO_REPLY_HI in DEV_WAIT is lost");
+        c0 = microcycles();
+        v = m.rd(R(S_UPC));
+        const uint32_t upc0 = v;
+        m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+        m.wr(R(CTRL), KS10_CTRL_STEP_MASK);
+        v = status();
+        expect(!(v & KS10_STATUS_RUNNING_MASK) && FIELD(STATUS, DEV_WAIT) && microcycles() == c0,
+               "RUN and STEP in DEV_WAIT are lost");
+        m.wr(R(CTRL), KS10_CTRL_MASTER_RESET_MASK);
+        v = status();
+        expect(FIELD(STATUS, DEV_WAIT) && m.rd(R(S_UPC)) == upc0, "MASTER_RESET in DEV_WAIT is lost");
+        state_ports_lost("DEV_WAIT");
+        dev_end("the lost writes in DEV_WAIT: HALT_NOW, then DEV_REPLY");
+        // CTRL.TICK, CTRL.MASTER_RESET and CTRL.RUN, each in a new wait:
+        // BAD_WRITE.
+        for (uint32_t bit : {KS10_CTRL_TICK_MASK, KS10_CTRL_MASTER_RESET_MASK, KS10_CTRL_RUN_MASK}) {
+            dev_stop_run("one lost CTRL bit in DEV_WAIT: the stop");
+            m.wr(R(CTRL), bit);
+            v = status();
+            expect(FIELD(STATUS, BAD_WRITE) && FIELD(STATUS, DEV_WAIT), "a CTRL bit in DEV_WAIT is lost: BAD_WRITE");
+            dev_end("one lost CTRL bit in DEV_WAIT: HALT_NOW, then DEV_REPLY");
+        }
+        // The reset sequence of decision 48: HALT_NOW, DEV_REPLY, RUNNING 0
+        // and DEV_WAIT 0, then CTRL.MASTER_RESET. It clears BUS_REQ, and
+        // DEADLINE and CTY_WATCH keep their values. The PS then writes them
+        // and the power-up runs to the halt loop.
+        dev_stop_run("the reset sequence: the stop");
+        m.wr(R(BUS_REQ), 0x41);
+        m.wr(R(CTY_WATCH), KS10_CTY_WATCH_ENABLE_MASK | g);
+        dev_end("the reset sequence: HALT_NOW, then DEV_REPLY");
+        m.wr(R(CTRL), KS10_CTRL_MASTER_RESET_MASK);
+        v = status();
+        expect(!FIELD(STATUS, BAD_WRITE) && !FIELD(STATUS, DEV_WAIT), "the reset sequence: the master reset");
+        v = m.rd(R(S_UPC));
+        expect(FIELD(S_UPC, UPC) == 0, "the reset sequence: upc 0");
+        expect(m.rd(R(BUS_REQ)) == 0 && rd64(R(DEADLINE_LO)) == 0 &&
+                   m.rd(R(CTY_WATCH)) == (KS10_CTY_WATCH_ENABLE_MASK | g),
+               "the master reset clears BUS_REQ, and keeps DEADLINE and CTY_WATCH");
+        set_deadline(~0ull);
+        m.wr(R(CTY_WATCH), 0);
+        wr_word(KS10_GUEST_OFFSET, 0, WORD_MASK);
+        m.wr(R(RUN_LIMIT), 100000);
+        m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+        v = wait_stop();
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_HALT, "the reset sequence: then a run to the halt loop");
+    }
+
+    // The writes while the core runs (spec/regmap.toml, note "Writes while
+    // the core runs"), in a run without a limit in the halt loop: each
+    // write of GUEST, BUS_REQ, CTY_WATCH, DEADLINE and the ports of the
+    // state is lost with BAD_WRITE, and the value stays. HALT_NOW stops each
+    // run, and the next RUN clears BAD_WRITE. A write of DEADLINE_LO in a
+    // run does not reach the staging register: a write of DEADLINE_HI
+    // after the run stores the staged half of the last accepted write.
+    // A write of BUS_REQ between DEADLINE_LO and DEADLINE_HI does not change
+    // the staged half.
+    void writes_in_run(const CaseFile& cf) {
+        struct Port {
+            const char* name;
+            uint32_t off;
+            unsigned words;
+        };
+        const Port ports[] = {
+            {"GUEST", KS10_GUEST_OFFSET + 8 * (uint32_t(cf.code) + 0100), 2},
+            {"BUS_REQ", R(BUS_REQ), 1},
+            {"CTY_WATCH", R(CTY_WATCH), 1},
+            {"DEADLINE", R(DEADLINE_LO), 2},
+            {"CSL", R(CSL), 1},
+            {"FLAGS", R(FLAGS), 1},
+            {"RUN_LIMIT", R(RUN_LIMIT), 1},
+            {"MEM_WAIT", R(MEM_WAIT), 1},
+            {"ALU_REGS", KS10_ALU_REGS_OFFSET + 8 * 3, 2},
+            {"RAM_FILE", KS10_RAM_FILE_OFFSET + 8 * 01000, 2},
+            {"CRAM", KS10_CRAM_OFFSET + 16 * 03777, 4},
+            {"PAGE_TABLE", KS10_PAGE_TABLE_OFFSET + 4 * 0777, 1},
+        };
+        uint32_t v = status();
+        expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_HALT && (v & KS10_STATUS_HALT_LOOP_MASK),
+               "the writes in a run: from the halt loop");
+        m.wr(R(RUN_LIMIT), 0);
+        for (const Port& p : ports) {
+            auto before = m.read(p.off, p.words);
+            std::vector<uint32_t> w(before);
+            for (uint32_t& x : w) x = ~x;
+            m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+            v = status();
+            expect((v & KS10_STATUS_RUNNING_MASK) && !FIELD(STATUS, BAD_WRITE), "the writes in a run: the run");
+            m.write(p.off, w);
+            v = status();
+            const std::string what = std::string(p.name) + " in a run is lost with BAD_WRITE";
+            expect(FIELD(STATUS, BAD_WRITE), what.c_str());
+            m.wr(R(CTRL), KS10_CTRL_HALT_NOW_MASK);
+            v = wait_stop();
+            expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_OPERATOR && m.read(p.off, p.words) == before,
+                   what.c_str());
+        }
+        // The staged half of DEADLINE: all ones from the last accepted
+        // write (`device_stops`).
+        m.wr(R(DEADLINE_HI), 0x00000002u);
+        expect(rd64(R(DEADLINE_LO)) == 0x00000002FFFFFFFFull,
+               "DEADLINE_LO in a run does not reach the staging register");
+        m.wr(R(DEADLINE_LO), 0x13572468u);
+        m.wr(R(BUS_REQ), 0x33);
+        m.wr(R(DEADLINE_HI), 0x00000003u);
+        expect(rd64(R(DEADLINE_LO)) == 0x0000000313572468ull && m.rd(R(BUS_REQ)) == 0x33,
+               "a write of BUS_REQ does not change the staged half of DEADLINE");
+        m.wr(R(BUS_REQ), 0);
+        set_deadline(~0ull);
+    }
+
+    // A SPEC/NICOND word that jumps to itself, at the address of the next
+    // microcycle (SPEC/NICOND = 15 [microcode] ks10.47, SPEC/): each
+    // microcycle is the end of an instruction, so with DEADLINE 0 each one
+    // stops.
+    void nicond_word() {
+        using u128 = unsigned __int128;
+        auto set = [](u128 w, int first, int last, uint64_t val) {
+            int n = last - first + 1;
+            u128 mask = ((u128(1) << n) - 1) << (107 - last);
+            return (w & ~mask) | ((u128(val) << (107 - last)) & mask);
+        };
+#define F(name) KS10_U_##name##_FIRST, KS10_U_##name##_LAST
+        uint32_t v = m.rd(R(S_UPC));
+        const uint32_t a = FIELD(S_UPC, UPC) & 03777;
+        u128 w = 0;
+        w = set(w, F(J), a);
+        w = set(w, F(DISP), 070);
+        w = set(w, F(SKIP), 070);
+        w = set(w, F(DEST), 3);
+        w = set(w, F(SPEC), 015);
+#undef F
+        m.write(KS10_CRAM_OFFSET + 16 * a, {uint32_t(w), uint32_t(w >> 32), uint32_t(w >> 64),
+                                             uint32_t(w >> 96) & 0xFFFu});
+    }
+
+    // A power on with a master reset (it clears the APR flags, which the
+    // fill a5a5a5a5a5 sets), the word of `nicond_word` and DEADLINE 0.
+    static void nicond_setup(Master& t, Selftest& s) {
+        t.wr(R(CTRL), KS10_CTRL_MASTER_RESET_MASK);
+        s.nicond_word();
+        s.set_deadline(0);
+        t.wr(R(IRQ_EN), 1);
+    }
+
+    // INT10 and the sample of the signature (decisions 45 and 49): two
+    // runs of two steps from `nicond_setup`. Each step stops with CAUSE
+    // DEADLINE in DEV_WAIT, at the time 0 and 40 ns, and INSTRUCTIONS
+    // counts it. In the wait, SIGNATURE does not have the microcycle (it is
+    // 0 at the first). DEV_REPLY ends the step with CAUSE STEP, and its
+    // write response comes in a clock with RUNNING 1 (the interrupt is 0).
+    // The first reply of one run has INT10: APR flag 31 sets, and the
+    // signatures of the two runs differ from the first microcycle on.
+    // Without the sample after the reply, or with a sample before the
+    // preset of INT10, they would be equal after the first microcycle.
+    void int10_sample(uint64_t seed) {
+        uint32_t sig[2][2];
+        for (int r = 0; r < 2; r++) {
+            Master t(seed, false);
+            Selftest s{t};
+            nicond_setup(t, s);
+            for (uint32_t k = 0; k < 2; k++) {
+                t.wr(R(CTRL), KS10_CTRL_STEP_MASK);
+                uint32_t v = s.wait_stop();
+                s.expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_DEADLINE && FIELD(STATUS, DEV_WAIT) && t.d->irq,
+                         "INT10: a SPEC/NICOND word with DEADLINE 0 stops in DEV_WAIT");
+                s.expect(s.microcycles() == k + 1 && s.instructions() == k + 1 && s.stop_time() == 40 * k,
+                         "INT10: MICROCYCLES, INSTRUCTIONS and STOP_TIME at the stop");
+                s.expect(t.rd(R(SIGNATURE)) == (k ? sig[r][0] : 0), "INT10: in DEV_WAIT SIGNATURE does not have the word");
+                bool b = false;
+                t.on_b = [&] {
+                    b = true;
+                    s.expect(!t.d->irq, "the write response of DEV_REPLY comes with RUNNING 1");
+                };
+                s.dev_reply(r == 0 && k == 0);
+                t.on_b = nullptr;
+                s.expect(b, "the write response of DEV_REPLY");
+                v = s.wait_stop();
+                s.expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_STEP && !FIELD(STATUS, DEV_WAIT),
+                         "INT10: DEV_REPLY ends the step with CAUSE STEP");
+                v = t.rd(R(S_APR));
+                s.expect(bool(FIELD(S_APR, APR_FLAGS) & 1) == (r == 0), "INT10 sets APR flag 31");
+                sig[r][k] = t.rd(R(SIGNATURE));
+                // With the fill 0, each record of the run without INT10 is
+                // 0, and its signature stays 0.
+                s.expect((sig[r][k] != (k ? sig[r][0] : 0) || r == 1) &&
+                             s.newest()[3] == sig[r][k],
+                         "INT10: after DEV_REPLY, SIGNATURE and TRACE have the word");
+            }
+            checks += s.checks;
+        }
+        expect(sig[0][0] != sig[1][0] && sig[0][1] != sig[1][1],
+               "INT10 is in the record of the word of the stop");
+        std::printf("tb_ks10_sys selftest fill %" PRIo64 " CYCLE_CLOCKS %d: INT10 at DEV_REPLY: signatures "
+                    "%08x and %08x after the first word\n",
+                    FILL, KS10_CYCLE_CLOCKS, sig[0][0], sig[1][0]);
+    }
+
+    // CTRL.HALT_NOW and CTRL.STOP at each clock of a run with a device stop
+    // (decision 48): `nicond_setup`, a run, and the write k clocks after
+    // the write of RUN, for each k up to 4 clocks after the stop. HALT_NOW
+    // stops the run before its first microcycle (CAUSE OPERATOR), or waits:
+    // the run stops with CAUSE DEADLINE in DEV_WAIT, and DEV_REPLY ends it
+    // at once with CAUSE OPERATOR after 1 microcycle. STOP always waits,
+    // and the word is a SPEC/NICOND word: DEV_REPLY ends the run in the
+    // same way.
+    void dev_ctrl_each_clock(uint64_t seed) {
+        uint32_t clocks = 0;
+        {
+            Master t(seed, false);
+            Selftest s{t};
+            nicond_setup(t, s);
+            t.wr(R(RUN_LIMIT), 100);
+            t.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+            for (; !t.d->irq; clocks++) {
+                if (clocks > 1000) FATAL("selftest: the run to the device stop does not stop");
+                t.clock();
+            }
+            uint32_t v = s.status();
+            s.expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_DEADLINE, "HALT_NOW and STOP at each clock: the stop");
+            checks += s.checks;
+        }
+        uint32_t before = 0, held = 0;
+        for (uint32_t bit : {KS10_CTRL_HALT_NOW_MASK, KS10_CTRL_STOP_MASK}) {
+            for (uint32_t k = 0; k <= clocks + 4; k++) {
+                Master t(seed, false);
+                Selftest s{t};
+                nicond_setup(t, s);
+                t.wr(R(RUN_LIMIT), 100);
+                t.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+                for (uint32_t j = 0; j < k; j++) t.clock();
+                t.wr(R(CTRL), bit);
+                uint32_t v = s.wait_stop();
+                if (bit == KS10_CTRL_HALT_NOW_MASK && FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_OPERATOR &&
+                    !FIELD(STATUS, DEV_WAIT) && s.microcycles() == 0) {
+                    before++;
+                } else {
+                    s.expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_DEADLINE && FIELD(STATUS, DEV_WAIT) &&
+                                 !FIELD(STATUS, BAD_WRITE) && s.microcycles() == 1,
+                             "HALT_NOW and STOP at each clock: the stop in DEV_WAIT");
+                    s.dev_reply(false);
+                    v = s.wait_stop();
+                    if (FIELD(STATUS, CAUSE) != KS10_STATUS_CAUSE_OPERATOR || FIELD(STATUS, DEV_WAIT) ||
+                        s.microcycles() != 1)
+                        FATAL("selftest: %s %u clocks after RUN (the stop after %u clocks): CAUSE %u after "
+                              "DEV_REPLY, not OPERATOR at once",
+                              bit == KS10_CTRL_STOP_MASK ? "STOP" : "HALT_NOW", k, clocks,
+                              unsigned(FIELD(STATUS, CAUSE)));
+                    held++;
+                }
+                checks += s.checks + 1;
+            }
+        }
+        std::printf("tb_ks10_sys selftest fill %" PRIo64 " CYCLE_CLOCKS %d: HALT_NOW and STOP at %u clocks of a "
+                    "run: %u stop the run before the device stop, %u after DEV_REPLY\n",
+                    FILL, KS10_CYCLE_CLOCKS, before + held, before, held);
+    }
+
+    // DPEB E167 in the record of a vector cycle (decisions 44 and 49): from
+    // power on, the words of `vector_words`, 5 steps, then a run to the
+    // stop for the vector cycle in the sixth microcycle. X is the request
+    // lines that the APR part of E167 does not have after the 5 steps. Two
+    // runs for each end of the wait: BUS_REQ = X before the run, or written
+    // in the wait. The device part of E167 loads X at the edge of the sixth
+    // microcycle, or at the answer or the master reset; the record of the
+    // microcycle has X in each case, so the signatures of the two runs are
+    // equal. The master reset in the wait gives the sample of the word;
+    // after it, BUS_REQ is 0 and E167 has X. The record of the word is the
+    // same at the master reset and after the answer (the answer of a vector
+    // cycle changes no field of the record), so SIGNATURE after the reset
+    // equals the entry of TRACE for the sixth microcycle after the answer.
+    // The write response of IO_REPLY_HI comes in a clock with RUNNING 1.
+    void e167_sample(uint64_t seed) {
+        uint32_t sig[2][2], word6[2] = {0, 0};
+        uint32_t x = 0;
+        for (int end = 0; end < 2; end++) {
+            for (int when = 0; when < 2; when++) {
+                Master t(seed, false);
+                Selftest s{t};
+                s.vector_words();
+                t.wr(R(IRQ_EN), 1);
+                uint32_t v = 0;
+                for (int k = 0; k < 5; k++) {
+                    t.wr(R(CTRL), KS10_CTRL_STEP_MASK);
+                    v = s.wait_stop();
+                    s.expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_STEP, "E167: the 5 steps");
+                }
+                v = t.rd(R(S_LATCHES));
+                x = ~(v >> 8) & 0x7F;
+                s.expect(x != 0, "E167: the APR part does not have all lines");
+                if (when == 0) t.wr(R(BUS_REQ), x);
+                t.wr(R(RUN_LIMIT), 100);
+                t.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+                v = s.wait_stop();
+                s.expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_VECTOR && FIELD(STATUS, IO_WAIT) &&
+                             s.microcycles() == 6,
+                         "E167: the stop for the vector cycle in the sixth microcycle");
+                const uint32_t s5 = t.rd(R(SIGNATURE));
+                if (when == 1) t.wr(R(BUS_REQ), x);
+                if (end == 0) {
+                    t.wr(R(CTRL), KS10_CTRL_MASTER_RESET_MASK);
+                    v = s.status();
+                    s.expect(!FIELD(STATUS, IO_WAIT) && !FIELD(STATUS, BAD_WRITE),
+                             "E167: the master reset ends the wait");
+                    s.expect(t.rd(R(SIGNATURE)) != s5 && s.newest()[3] == t.rd(R(SIGNATURE)),
+                             "E167: the master reset in the wait gives the sample of the word");
+                    v = t.rd(R(S_LATCHES));
+                    s.expect(t.rd(R(BUS_REQ)) == 0 && ((v >> 8) & x) == x,
+                             "E167: after the master reset, BUS_REQ is 0 and E167 has X");
+                } else {
+                    bool b = false;
+                    t.on_b = [&] {
+                        b = true;
+                        s.expect(!t.d->irq, "the write response of IO_REPLY_HI comes with RUNNING 1");
+                    };
+                    t.write(R(IO_REPLY_LO), {0u, 0u});
+                    t.on_b = nullptr;
+                    s.expect(b, "the write response of IO_REPLY_HI");
+                    v = s.wait_stop();
+                    s.expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_LIMIT, "E167: the answer, then CAUSE LIMIT");
+                    // Microcycle k is entry 1024 - n + k - 1 of TRACE (n < 1024).
+                    const uint64_t n = s.microcycles();
+                    s.expect(n < 1024, "E167: the run fits TRACE");
+                    word6[when] = t.rd(KS10_TRACE_OFFSET + 4 * (4 * uint32_t(1024 - n + 5) + 3));
+                }
+                sig[end][when] = t.rd(R(SIGNATURE));
+                checks += s.checks;
+            }
+            expect(sig[end][0] == sig[end][1], end == 0 ? "E167: the same record at the master reset"
+                                                        : "E167: the same record at the answer");
+        }
+        expect(word6[0] == sig[0][0] && word6[1] == sig[0][1],
+               "E167: the same record of the word at the master reset and at the answer");
+        std::printf("tb_ks10_sys selftest fill %" PRIo64 " CYCLE_CLOCKS %d: E167 %02x from BUS_REQ in the wait: "
+                    "the same signature at the master reset and at the answer\n",
+                    FILL, KS10_CYCLE_CLOCKS, x);
+    }
+
     // The time base of the system (decision 36 of docs/pl-core.md): device
     // time with the increments of the parameters of ks10_sys, ucycle_ns
     // 40 ns, from power on. The word at the address of the next microcycle
@@ -917,9 +1600,10 @@ struct Selftest {
         expect(status() == KS10_STATUS_RESET, "STATUS after a PL reset (FRESH)");
         expect(rd64(R(MICROCYCLES_LO)) == 0, "MICROCYCLES 0 at power on");
         expect(m.rd(R(SIGNATURE)) == 0, "SIGNATURE 0 at power on");
+        dev_regs();
         // Offsets that the block does not name read 0; writes to them do
         // nothing.
-        for (uint32_t off : {0x018u, 0x0B0u, 0x104u, 0x200u, 0x2FCu, 0x350u, 0x488u, 0x540u,
+        for (uint32_t off : {0x018u, 0x0B4u, 0x104u, 0x200u, 0x2FCu, 0x350u, 0x488u, 0x540u,
                              0x7FCu, 0x1000u, 0x3000u, 0x14000u, 0x40000u, 0x7FFFCu}) {
             m.wr(off, 0xFFFFFFFFu);
             expect(m.rd(off) == 0, "an offset that the block does not name reads 0");
@@ -1160,7 +1844,7 @@ struct Selftest {
             expect(FIELD(S_APR, APR_FLAGS) & 020, "MOVE 1,200000: APR flag 27");
         }
         // The master reset again, and the power-up to the halt loop; then
-        // the next run starts without the scope bits: JRST . at the code
+        // the next run starts without a device wait: JRST . at the code
         // and at the word after it, 5 microcycles, CAUSE LIMIT.
         m.wr(R(CTRL), KS10_CTRL_MASTER_RESET_MASK);
         v = m.rd(R(S_LATCHES));
@@ -1180,10 +1864,12 @@ struct Selftest {
         m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
         v = wait_stop();
         expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_LIMIT, "JRST .: CAUSE LIMIT");
-        expect(FIELD(STATUS, SCOPE) == 0, "JRST .: no scope bit");
+        expect(!FIELD(STATUS, DEV_WAIT), "JRST .: no device wait");
         io_stops(cf, pc);
         reset_in_wait(cf, pc);
         ctrl_in_wait(cf);
+        device_stops(cf, io_wait_writes(cf));
+        writes_in_run(cf);
         time_base();
         vector_cycle();
         std::printf("tb_ks10_sys selftest fill %" PRIo64 " CYCLE_CLOCKS %d: %d checks pass, %" PRIu64
@@ -1263,5 +1949,8 @@ int main(int argc, char** argv) {
     t.fresh_ports(seed);
     t.run_clocks_rule(seed);
     t.halt_now_at_io_stop(seed);
+    t.int10_sample(seed);
+    t.dev_ctrl_each_clock(seed);
+    t.e167_sample(seed);
     return 0;
 }

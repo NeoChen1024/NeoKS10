@@ -192,6 +192,9 @@ module ks10_core
     output logic         o_dev_watch,
     output logic         o_dev_done,
     output logic [63:0]  o_stop_time,
+    // The APR part of DPEB E167 (decision 44), for the record of a word
+    // whose read, WRU or vector wait a master reset ends (decision 49).
+    output logic [6:0]   o_bus_req_apr,
     // The load of the register of the long form (decision 26), for the
     // check of its clock in the co-simulation (tb/ks10/tb_ks10.cpp).
     output logic         o_early_load
@@ -534,6 +537,7 @@ module ks10_core
       .pi,
       .interrupt_req,
       .bus_requests,
+      .bus_requests_apr(o_bus_req_apr),
       .one_ms,
       .one_ms_sync,
       .trap_cycle,

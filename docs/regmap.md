@@ -150,16 +150,20 @@ Test design for the memory path between the PL and the PS DDR (docs/mem-path-exp
 
 ## Block `ks10`
 
-The first processor core in the PL: the KS10 data path with the ITS microcode (docs/pl-core.md). Version 5: the core of step R2d, with paging, the page table (PAGE_TABLE), nonexistent memory at MEM_WORDS, the master reset (CTRL.MASTER_RESET), the I/O cycles with their stops for the PS (IO_REQUEST, IO_DATA, IO_REPLY; decisions 6 and 34) and a guest memory of 64 Ki words in block RAM (docs/pl-core.md, "Step R1c"). The core does not count the ticks (decision 38). The registers of the later steps are in docs/pl-core.md, "Registers".
+The first processor core in the PL: the KS10 data path with the ITS microcode (docs/pl-core.md). Version 6: the core of step R2e, with paging, the page table (PAGE_TABLE), nonexistent memory at MEM_WORDS, the master reset (CTRL.MASTER_RESET), the I/O cycles with their stops for the PS (IO_REQUEST, IO_DATA, IO_REPLY; decisions 6 and 34), the device stops with their registers (STOP_TIME, BUS_REQ, DEV_REPLY, DEADLINE, CTY_WATCH, STATUS.DEV_WAIT; decisions 41 to 49 and 57) and a guest memory of 64 Ki words in block RAM (docs/pl-core.md, "Step R1c"). The core does not count the ticks (decision 38). The registers of the later steps are in docs/pl-core.md, "Registers".
 
-- ID: 0x4B533130. Version: 5.
+- ID: 0x4B533130. Version: 6.
 - Window: 0x100000 bytes.
 
 **Words of 36 bits.** A guest word takes two registers or two memory words. The register _LO (or the word 2n) has DEC bits 4 to 35 in bits 31:0; the register _HI (or the word 2n + 1) has DEC bits 0 to 3 in bits 3:0. A value of 40 bits (ALU_REGS) has bits 39:32 in bits 7:0 of the second word. For a write, the first word goes to a staging register, and the write of the second word stores the value. The registers of the state have no latch: the PS reads them only while STATUS.RUNNING is 0.
 
-**Values of 64 bits.** A 64-bit value (MICROCYCLES, INSTRUCTIONS, RUN_CLOCKS) takes two registers: _LO with bits 31:0, _HI with bits 63:32. A read of _LO latches _HI into a hold register of that value, and a read of _HI gives the hold register. These values can be read while the core runs.
+**Values of 64 bits.** A 64-bit value (MICROCYCLES, INSTRUCTIONS, RUN_CLOCKS, STOP_TIME, DEADLINE) takes two registers: _LO with bits 31:0, _HI with bits 63:32. For the values that the core changes (MICROCYCLES, INSTRUCTIONS, RUN_CLOCKS, STOP_TIME), a read of _LO latches _HI into a hold register of that value, and a read of _HI gives the hold register. These values can be read while the core runs. Only the PS changes DEADLINE: its two registers have no latch.
 
-**Writes while the core runs.** A write of a register of the state, of a memory word, or of CTRL.RUN, STEP, TICK or MASTER_RESET while STATUS.RUNNING is 1 or a microcycle is in progress is lost and sets STATUS.BAD_WRITE. An accepted RUN or STEP clears BAD_WRITE. CTRL.STOP and CTRL.HALT_NOW are always accepted: they never set BAD_WRITE, and from an accepted RUN or STEP to the end of the run, also while an I/O cycle waits, they wait until the run stops. A read while the core runs gets an answer; the value of a register of the state or of a memory word is then not defined.
+**Writes while the core runs.** A write of a register of the state, of a memory word, of BUS_REQ, DEADLINE or CTY_WATCH, or of CTRL.RUN, STEP, TICK or MASTER_RESET while STATUS.RUNNING is 1 or a microcycle is in progress is lost and sets STATUS.BAD_WRITE. While the core waits for the PS, the note "Writes in a wait" applies. An accepted RUN or STEP clears BAD_WRITE. CTRL.STOP and CTRL.HALT_NOW are always accepted: they never set BAD_WRITE, and from an accepted RUN or STEP to the end of the run, also while the core waits for the PS, they wait until the run stops. A read while the core runs gets an answer; the value of a register of the state or of a memory word is then not defined.
+
+**Writes in a wait.** The core waits for the PS while STATUS.IO_WAIT or STATUS.DEV_WAIT is 1; RUNNING is then 0 (docs/pl-core.md, decision 48). In each wait the PS can write BUS_REQ, DEADLINE, CTY_WATCH, IRQ_EN, CTRL.STOP and CTRL.HALT_NOW. It can write GUEST in the wait of a read, WRU or vector cycle and in DEV_WAIT, but not in the wait of an I/O write: that microcycle is in progress. IO_REPLY_LO and IO_REPLY_HI answer an I/O wait, and DEV_REPLY answers DEV_WAIT. CTRL.MASTER_RESET ends the wait of a read, WRU or vector cycle. Each other write is lost and sets BAD_WRITE: CTRL.RUN, CTRL.STEP and CTRL.TICK; CTRL.MASTER_RESET in the wait of a write and in DEV_WAIT; IO_REPLY_HI in DEV_WAIT; DEV_REPLY in an I/O wait; and CSL, FLAGS, RUN_LIMIT, MEM_WAIT, ALU_REGS, RAM_FILE, CRAM and PAGE_TABLE in each wait. Reads are accepted. The write response of IO_REPLY_HI or DEV_REPLY comes after the answer has reached the run control: a read of STATUS that the PS starts after it shows RUNNING 1, or the cause of a later stop.
+
+**Device stops.** A DOORBELL, DEADLINE or CTY stop comes after the edge of its microcycle (docs/pl-core.md, decisions 41 to 48). DOORBELL: SPEC/APR FLAGS sets APR flag 25 in a microcycle without a page fail. DEADLINE: a SPEC/NICOND word with no page fail and STOP_TIME >= DEADLINE. CTY: a SPEC/NICOND word with no page fail, at or after a processor write of the address of CTY_WATCH. The core then waits with STATUS.DEV_WAIT 1, RUNNING 0 and the CAUSE of the stop. The PS does its function with ks10_machine (docs/pl-core.md, "Run loop"). It writes the guest memory and each of BUS_REQ, DEADLINE and CTY_WATCH that changes, and then DEV_REPLY once. DEV_REPLY ends the wait, and DEV_REPLY.INT10 sets APR flag 31 in that clock. In the next clock the other stop conditions of the microcycle apply, as after the answer to a read; the microcycle has no second device stop. In a CTRL.STEP, the step then ends with CAUSE STEP. A CTRL.HALT_NOW in the wait stops the run after DEV_REPLY with CAUSE OPERATOR. A CTRL.STOP in the wait stops it after DEV_REPLY at a SPEC/NICOND word, or later at the next SPEC/NICOND word or in the halt loop. CTRL.MASTER_RESET in DEV_WAIT is lost. To reset, the PS writes CTRL.HALT_NOW, then DEV_REPLY, waits for RUNNING 0 and DEV_WAIT 0, and then writes CTRL.MASTER_RESET. After each master reset, the PS writes BUS_REQ, DEADLINE and CTY_WATCH of its devices before the next RUN or STEP. A PL reset does not end DEV_WAIT, as it does not end an I/O wait.
 
 **Other offsets.** An offset that this block does not name reads 0, and a write to it does nothing. The block answers each request (docs/pl-interface.md of the board repository, rule 3).
 
@@ -170,7 +174,7 @@ The first processor core in the PL: the KS10 data path with the ITS microcode (d
 | Offset | Name | Access | Reset | Description |
 |---|---|---|---|---|
 | 0x000 | ID | ro | 0x4B533130 | Constant. Identifies the design. Read it before any other register. |
-| 0x004 | VERSION | ro | 0x00000005 | Version of this register map. |
+| 0x004 | VERSION | ro | 0x00000006 | Version of this register map. |
 | 0x008 | BUILD | ro | 0x00000000 | The first 8 hexadecimal digits of the git commit of the build. |
 | 0x00C | CAPS | ro | 0x00000000 | What the design has. |
 | 0x010 | CTRL | wo | 0x00000000 | Commands. Write 1 to one bit. |
@@ -180,20 +184,27 @@ The first processor core in the PL: the KS10 data path with the ITS microcode (d
 | 0x028 | RUN_LIMIT | rw | 0x00000000 | The microcycles of one CTRL.RUN; 0: no limit. The core stops with CAUSE LIMIT after that many. |
 | 0x02C | MEM_WAIT | rw | 0x00000000 | Extra clocks before each answer of the guest memory. |
 | 0x030 | FLAGS | rw | 0x00000000 | The program flags (ks10_ucycle.flags, the form of ks10_uop_set_flags). A write sets them (docs/pl-core.md, decision 17). |
-| 0x034 | SIGNATURE | ro | 0x00000000 | The signature of all microcycles from power on (docs/pl-core.md, decision 23; the table signature of spec/capi.toml). |
+| 0x034 | SIGNATURE | ro | 0x00000000 | The signature of all microcycles from power on (docs/pl-core.md, decision 23; the table signature of spec/capi.toml). It takes a microcycle after its last wait (decision 49): in the clock that checks the stop conditions if the microcycle has no read, WRU, vector or device stop; else in the clock after the last answer (IO_REPLY_HI or DEV_REPLY), or in the clock of a CTRL.MASTER_RESET that ends a read, WRU or vector wait. So while the core waits after the edge, SIGNATURE and TRACE end at the microcycle before the stop. |
 | 0x040 | STATUS | ro | 0x00000024 | The state of the core, and the cause of the last stop. |
-| 0x04C | INSTRUCTIONS_LO | ro | 0x00000000 | The completed instructions (ks10_ucycle.instructions), bits 31:0. |
+| 0x044 | STOP_TIME_LO | ro | 0x00000000 | The device time of the microcycle of the last stop (docs/pl-core.md, decision 43), bits 31:0: TIME in whole nanoseconds at the start of that microcycle. The microcycle is the I/O write of an IO_WRITE stop; the microcycle after whose edge the core stopped for IO_READ, WRU, VECTOR, DOORBELL, DEADLINE and CTY; and the last microcycle for HALT, LIMIT, OPERATOR and STEP. The core loads it at the start of each microcycle. A read latches STOP_TIME_HI (note "Values of 64 bits"). |
+| 0x048 | STOP_TIME_HI | ro | 0x00000000 | The device time of the microcycle of the last stop, bits 63:32. |
+| 0x04C | INSTRUCTIONS_LO | ro | 0x00000000 | The completed instructions (ks10_ucycle.instructions), bits 31:0. At a DEADLINE or CTY stop, it counts the word of the stop. |
 | 0x050 | INSTRUCTIONS_HI | ro | 0x00000000 | The completed instructions, bits 63:32. |
 | 0x054 | IO_REQUEST | ro | 0x00000000 | The I/O cycle that waits for the PS (STATUS.IO_WAIT; note "I/O cycles"). The fields are those of the request in ks10_ucycle.io; the value is not defined while IO_WAIT is 0. |
 | 0x058 | IO_DATA_LO | ro | 0x00000000 | The word of the I/O write that waits (DP of the microcycle, ks10_ucycle.io_data), DEC bits 4 to 35. It keeps the word of the last write. |
 | 0x05C | IO_DATA_HI | ro | 0x00000000 | The word of the I/O write, DEC bits 0 to 3. |
 | 0x060 | IO_REPLY_LO | wo | 0x00000000 | The answer of the PS to a read, WRU or vector cycle (ks10_machine::bus::read): the word, DEC bits 4 to 35. It goes to a staging register; IO_REPLY_HI stores it. |
 | 0x064 | IO_REPLY_HI | wo | 0x00000000 | The answer of the PS: a write ends STATUS.IO_WAIT (note "I/O cycles"). It is lost and sets STATUS.BAD_WRITE while IO_WAIT is 0. |
+| 0x068 | BUS_REQ | rw | 0x00000000 | The bus request lines of the devices (Io::requests of the PS; docs/pl-core.md, decision 44). The device part of DPEB E167 loads them at each edge of a microcycle, at the answer to a read, WRU or vector cycle, and at a CTRL.MASTER_RESET that ends such a wait. A write is accepted while RUNNING is 0, also in each wait, and is lost with BAD_WRITE in a run. CTRL.MASTER_RESET clears it after the load of the same clock. 0 after the configuration and after a PL reset. |
+| 0x06C | DEV_REPLY | wo | 0x00000000 | The answer of the PS to a device stop: a write ends STATUS.DEV_WAIT (note "Device stops"). It is lost and sets STATUS.BAD_WRITE while DEV_WAIT is 0. |
 | 0x070 | CSL | rw | 0x00000000 | The inputs of the console board to the processor (docs/pl-core.md, decision 10; ks10_ucycle.csl bits 0 to 6). |
+| 0x080 | DEADLINE_LO | rw | 0xFFFFFFFF | The device time from which a SPEC/NICOND word stops with CAUSE DEADLINE (docs/pl-core.md, decision 42), bits 31:0: the word stops if STOP_TIME >= DEADLINE, unsigned. A write goes to a staging register, and the write of DEADLINE_HI stores both halves. A read gives the stored value. A write is accepted while RUNNING is 0, also in each wait, and is lost with BAD_WRITE in a run. All ones after the configuration and after a PL reset; CTRL.MASTER_RESET does not change it. |
+| 0x084 | DEADLINE_HI | rw | 0xFFFFFFFF | The deadline, bits 63:32. A write stores the deadline with the staged value of DEADLINE_LO. |
 | 0x094 | MICROCYCLES_LO | ro | 0x00000000 | The microcycles from power on (ks10_ucycle.cycles), bits 31:0. |
 | 0x098 | MICROCYCLES_HI | ro | 0x00000000 | The microcycles, bits 63:32. |
 | 0x0A4 | RUN_CLOCKS_LO | ro | 0x00000000 | The clocks with STATUS.RUNNING 1 from power on, bits 31:0. |
 | 0x0A8 | RUN_CLOCKS_HI | ro | 0x00000000 | The clocks with RUNNING 1, bits 63:32. |
+| 0x0B0 | CTY_WATCH | rw | 0x00000000 | The watch of the CTY service on a word of main memory (docs/pl-core.md, decision 47). A processor write of ADDRESS while ENABLE is 1 sets a pending hit: the write of a word that completes a write cycle, with no page fail and no NXM. The first SPEC/NICOND word from that word on stops with CAUSE CTY. The device stop of a SPEC/NICOND word and CTRL.MASTER_RESET clear the hit; a write of CTY_WATCH does not. A write is accepted while RUNNING is 0, also in each wait, and is lost with BAD_WRITE in a run. 0 after the configuration and after a PL reset. |
 | 0x100 | MEM_WORDS | ro | 0x00010000 | The words of the guest memory (GUEST). A memory cycle of the core to a word at MEM_WORDS or above is a nonexistent memory: NXM ERR and a page fail, as ks10_uop_set_memory_words of the model gives it. |
 | 0x300 | S_UPC | ro | 0x00000000 | The microcode address and the stack counter. |
 | 0x304 | S_DP_LO | ro | 0x00000000 | ks10_ucycle.dp, DEC bits 4 to 35. |
@@ -222,7 +233,7 @@ The first processor core in the PL: the KS10 data path with the ITS microcode (d
 | 0x2000 | DROM | ro | | 1024 words of 32 bits. The dispatch ROM: word n in the words 2n (bits 31:0) and 2n + 1 (bits 35:32 in 3:0). |
 | 0x4000 | RAM_FILE | rw | | 2048 words of 32 bits. The RAM file: word n in the words 2n and 2n + 1 (note "Words of 36 bits"). |
 | 0x8000 | CRAM | rw | | 8192 words of 32 bits. The control RAM, in the 108-bit form of rtl/gen/ks10_cram.mem and ks10_uop_new_cram (bit 0 of MICRO in bit 107): microword n in the words 4n (bits 31:0), 4n + 1 (63:32), 4n + 2 (95:64) and 4n + 3 (bits 107:96 in 11:0). A write of 4n + 3 stores the microword with the bits that the RAM file carries (CRAM_CARRIED); the other bits read 0. |
-| 0x10000 | TRACE | ro | | 4096 words of 32 bits. The last 1024 microcycles, 4 words each, the oldest first (docs/pl-core.md, "Step R1c"). Word 0: upc in 11:0, sp in 15:12, writes in 19:16, csl in 27:20, e603 bit 0 in 28. Word 1: DEC bits 4 to 35 of dp. Word 2: DEC bits 0 to 3 of dp in 3:0, mem_address in 25:4, e603 bits 1 to 4 in 29:26. Word 3: SIGNATURE after the microcycle. The valid entries are the last min(MICROCYCLES, 1024). |
+| 0x10000 | TRACE | ro | | 4096 words of 32 bits. The last 1024 microcycles, 4 words each, the oldest first (docs/pl-core.md, "Step R1c"). Word 0: upc in 11:0, sp in 15:12, writes in 19:16, csl in 27:20, e603 bit 0 in 28. Word 1: DEC bits 4 to 35 of dp. Word 2: DEC bits 0 to 3 of dp in 3:0, mem_address in 25:4, e603 bits 1 to 4 in 29:26. Word 3: SIGNATURE after the microcycle. An entry comes with each step of SIGNATURE (decision 49), so in a wait after the edge the newest entry is the microcycle before the stop. The valid entries are the last min(MICROCYCLES, 1024), and in such a wait min(MICROCYCLES - 1, 1024). |
 | 0x80000 | GUEST | rw | | 131072 words of 32 bits. The guest memory: word n in the words 2n and 2n + 1 (note "Words of 36 bits"), for n below MEM_WORDS. Its value after the configuration is FILL bits 37:2 in each word. |
 
 ### CAPS
@@ -242,12 +253,12 @@ The first processor core in the PL: the KS10 data path with the ITS microcode (d
 
 | Bits | Name | Access | Description |
 |---|---|---|---|
-| 0 | RUN | wo | Run microcycles until a stop condition (STATUS.CAUSE). Accepted only while RUNNING is 0. |
-| 1 | STOP | wo | Stop at the end of the next SPEC/NICOND word, or of a microcycle in the halt loop. CAUSE OPERATOR. From an accepted RUN or STEP to the end of the run, the request waits, also while an I/O cycle waits (STATUS.IO_WAIT): the answer continues the run, and the run stops at the first such word, the word of the I/O cycle included. While RUNNING and IO_WAIT are 0, it has no effect. |
-| 2 | STEP | wo | Run one microcycle, then stop with CAUSE STEP (or the cause of a stop condition of that microcycle). |
-| 3 | MASTER_RESET | wo | The master reset of docs/pl-core.md, decision 37, as ks10_uop_ctrl_master_reset of the model: the microcode address 0; RUN, CONTINUE, EXECUTE, 1 MSEC EN, CACHE EN, HALT LOOP, the APR flags, NXM ERR, BAD DATA ERR and PAGE WRITE EN 0; and the bus state of the core 0: I/O LATCH, its copy, the pending read and the wait for the PS. The page table and the other state keep their values. No microcycle runs; the PS then runs the microcode to the halt loop. Accepted only while RUNNING is 0 and no microcycle is in progress. While a read, WRU or vector cycle waits (STATUS.IO_WAIT), it ends the wait: IO_WAIT goes to 0, CAUSE keeps its value, and a STOP or HALT_NOW that waits is cleared. While a write waits, its microcycle is in progress: the write of MASTER_RESET is lost and sets BAD_WRITE. |
-| 5 | TICK | wo | One 1 ms tick of the timer (DPMC E1), as Machine::millisecond of the model. |
-| 6 | HALT_NOW | wo | Stop at the end of the microcycle in progress, or at once if none is in progress. CAUSE OPERATOR. From an accepted RUN or STEP to the end of the run, the request waits, also at an I/O stop and while the I/O cycle waits (STATUS.IO_WAIT). After the answer, the run stops at the end of the microcycle of a write, or at once after a read, WRU or vector cycle. While RUNNING and IO_WAIT are 0, it has no effect. |
+| 0 | RUN | wo | Run microcycles until a stop condition (STATUS.CAUSE). Accepted only while RUNNING is 0, no microcycle is in progress and the core does not wait for the PS (IO_WAIT and DEV_WAIT 0). |
+| 1 | STOP | wo | Stop at the end of the next SPEC/NICOND word, or of a microcycle in the halt loop. CAUSE OPERATOR. From an accepted RUN or STEP to the end of the run, the request waits, also while the core waits for the PS (STATUS.IO_WAIT or DEV_WAIT): the answer continues the run, and the run stops at the first such word, the word of the stop included. A DOORBELL stop is never in a SPEC/NICOND word. While RUNNING, IO_WAIT and DEV_WAIT are 0, it has no effect. |
+| 2 | STEP | wo | Run one microcycle, then stop with CAUSE STEP (or the cause of a stop condition of that microcycle). Accepted as RUN. After the answer to a read, WRU, vector or device stop of the microcycle, the step ends with CAUSE STEP. |
+| 3 | MASTER_RESET | wo | The master reset of docs/pl-core.md, decision 37, as ks10_uop_ctrl_master_reset of the model: the microcode address 0; RUN, CONTINUE, EXECUTE, 1 MSEC EN, CACHE EN, HALT LOOP, the APR flags, NXM ERR, BAD DATA ERR and PAGE WRITE EN 0; and the bus state of the core 0: I/O LATCH, its copy, the pending read and the wait for the PS. The page table and the other state keep their values. No microcycle runs; the PS then runs the microcode to the halt loop. It clears BUS_REQ after the load of DPEB E167 in the same clock, and the pending hit of CTY_WATCH; DEADLINE and CTY_WATCH keep their values. Accepted only while RUNNING is 0 and no microcycle is in progress. While a read, WRU or vector cycle waits (STATUS.IO_WAIT), it ends the wait: the device part of DPEB E167 takes BUS_REQ, SIGNATURE takes the microcycle of the wait, IO_WAIT goes to 0, CAUSE keeps its value, and a STOP or HALT_NOW that waits is cleared. While a write waits, its microcycle is in progress: the write of MASTER_RESET is lost and sets BAD_WRITE. While DEV_WAIT is 1, it is lost and sets BAD_WRITE (note "Device stops"). |
+| 5 | TICK | wo | One 1 ms tick of the timer (DPMC E1), as Machine::millisecond of the model. Accepted as RUN. |
+| 6 | HALT_NOW | wo | Stop at the end of the microcycle in progress, or at once if none is in progress. CAUSE OPERATOR. From an accepted RUN or STEP to the end of the run, the request waits, also at an I/O or device stop and while the core waits for the PS (STATUS.IO_WAIT or DEV_WAIT). After the answer, the run stops at the end of the microcycle of a write, or at once after a read, WRU, vector or device stop. While RUNNING, IO_WAIT and DEV_WAIT are 0, it has no effect. |
 
 ### IRQ_EN
 
@@ -278,8 +289,8 @@ The first processor core in the PL: the KS10 data path with the ITS microcode (d
 | 4 | BAD_WRITE | ro | A write was lost because the core ran (note "Writes while the core runs"). An accepted RUN or STEP clears it. |
 | 5 | FRESH | ro | 1 from the configuration of the PL until the first microcycle or the first accepted write of the state. A PL reset does not set it. |
 | 6 | IO_WAIT | ro | 1: an I/O cycle waits for the answer of the PS (IO_REQUEST; note "I/O cycles"). A write of IO_REPLY_HI ends the wait. |
-| 12:8 | CAUSE | ro | Why the core stopped. IO_READ, WRU, VECTOR: the stop of a read, WRU or vector cycle, which waits for IO_REPLY while IO_WAIT is 1; IO_WRITE: the stop of a write, which waits for it (note "I/O cycles"). After a CTRL.MASTER_RESET ends a wait, CAUSE keeps its value and IO_WAIT is 0. HALT: HALT LOOP went from 0 to 1 in the microcycle. OPERATOR: CTRL.STOP or CTRL.HALT_NOW. STEP: the microcycle of CTRL.STEP. LIMIT: RUN_LIMIT. SCOPE: a microcycle left the scope of step R2d (SCOPE). If a microcycle has more than one stop condition, CAUSE is the first of the I/O cycle, SCOPE, HALT, LIMIT, OPERATOR and STEP. The other values are those of the later steps (docs/pl-core.md, "Registers"). Values: NONE = 0, IO_READ = 1, IO_WRITE = 2, WRU = 3, VECTOR = 4, DEADLINE = 5, DOORBELL = 6, CTY = 7, BREAKPOINT = 8, WATCH = 9, STOP_COUNT = 10, HALT = 11, OPERATOR = 12, STEP = 13, BUS_ERROR = 14, ECC = 15, LIMIT = 16, SCOPE = 17. |
-| 17:16 | SCOPE | ro | The last run left the scope of step R2d: bit 1 the doorbell (SPEC/APR FLAGS sets APR flag 25). Bit 0 (an I/O cycle in steps R1c to R2c) is 0. |
+| 7 | DEV_WAIT | ro | 1: the core waits for DEV_REPLY after a DOORBELL, DEADLINE or CTY stop (note "Device stops"). |
+| 12:8 | CAUSE | ro | Why the core stopped. IO_READ, WRU, VECTOR: the stop of a read, WRU or vector cycle, which waits for IO_REPLY while IO_WAIT is 1; IO_WRITE: the stop of a write, which waits for it (note "I/O cycles"). After a CTRL.MASTER_RESET ends a wait, CAUSE keeps its value and IO_WAIT is 0. DOORBELL, DEADLINE, CTY: a device stop, which waits for DEV_REPLY while DEV_WAIT is 1 (note "Device stops"). HALT: HALT LOOP went from 0 to 1 in the microcycle. OPERATOR: CTRL.STOP or CTRL.HALT_NOW. STEP: the microcycle of CTRL.STEP. LIMIT: RUN_LIMIT. If a microcycle has more than one stop condition, CAUSE is the first of the I/O cycle, DOORBELL, DEADLINE, CTY, HALT, LIMIT, OPERATOR and STEP; IO_WRITE comes before the edge. DEADLINE and CTY in one microcycle give one stop with CAUSE DEADLINE. The stop of an I/O cycle or of a device waits, and the conditions after it apply after the answer. The other values are those of the later steps (docs/pl-core.md, "Registers"). Values: NONE = 0, IO_READ = 1, IO_WRITE = 2, WRU = 3, VECTOR = 4, DEADLINE = 5, DOORBELL = 6, CTY = 7, BREAKPOINT = 8, WATCH = 9, STOP_COUNT = 10, HALT = 11, OPERATOR = 12, STEP = 13, BUS_ERROR = 14, ECC = 15, LIMIT = 16. |
 
 ### IO_REQUEST
 
@@ -299,6 +310,18 @@ The first processor core in the PL: the KS10 data path with the ITS microcode (d
 | 3:0 | WORD_HI | wo | DEC bits 0 to 3 of the word of a read, WRU or vector cycle; a write keeps the word of the last read. |
 | 4 | LATCH | wo | 1: the answer sets I/O LATCH (decision 34): an answer with I/O DATA CYCLE, or a write that a controller took (ks10_machine::bus). |
 
+### BUS_REQ
+
+| Bits | Name | Access | Description |
+|---|---|---|---|
+| 6:0 | LINES | rw | The lines of the PI levels 1 to 7: level n in bit 7 - n (the form of Io::requests). |
+
+### DEV_REPLY
+
+| Bits | Name | Access | Description |
+|---|---|---|---|
+| 0 | INT10 | wo | 1: APR flag 31 (INT 10) sets in the clock of the answer, as Machine::int_10 of the model (docs/pl-core.md, decision 45): the result of Console::run. 0 at a DOORBELL stop. |
+
 ### CSL
 
 | Bits | Name | Access | Description |
@@ -310,6 +333,13 @@ The first processor core in the PL: the KS10 data path with the ITS microcode (d
 | 4 | ONE_MS_EN | rw | 1 MSEC EN. |
 | 5 | CACHE_EN | rw | CACHE EN. |
 | 6 | IO_DATA_CYCLE | rw | The console answers a read with I/O DATA CYCLE (register 114 bit 1 of the 8080). |
+
+### CTY_WATCH
+
+| Bits | Name | Access | Description |
+|---|---|---|---|
+| 21:0 | ADDRESS | rw | The physical address of the word (32 for the CTY input word). |
+| 31 | ENABLE | rw | 1: the watch is on. |
 
 ### S_UPC
 

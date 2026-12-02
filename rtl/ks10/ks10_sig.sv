@@ -2,12 +2,18 @@
 // The signature of the microcycles and the trace of the last 1024
 // microcycles (docs/pl-core.md, decision 23 and step R1c).
 //
-// The clock after each end of a microcycle (`ce_q`), the outputs of the
-// core hold the state after it. At the end of that clock the signature
-// takes one step over the packed record of the table signature of
-// spec/capi.toml (rtl/gen/ks10_sig_pkg.sv), and the trace takes one entry.
-// All paths start at registers and take one clock; they are outside the
-// core, so the multicycle constraint of the core does not cover them.
+// The register block gives `sample` once for each microcycle, after its
+// last wait (docs/pl-core.md, decision 49): in the clock after the end of
+// the microcycle if it has no read, WRU, vector or device stop; else in
+// the clock after the last answer of the PS, or in the clock of a master
+// reset that ends a read, WRU or vector wait. In that clock the outputs of
+// the core hold the state after the microcycle, with the presets of the
+// answers (I/O LATCH, the device part of DPEB E167, INT 10). At the end of
+// that clock the signature takes one step over the packed record of the
+// table signature of spec/capi.toml (rtl/gen/ks10_sig_pkg.sv), and the
+// trace takes one entry. All paths start at registers and take one clock;
+// they are outside the core, so the multicycle constraint of the core does
+// not cover them.
 //
 // A trace entry has 4 words: w0 upc in 11:0, sp in 15:12, writes in 19:16,
 // csl in 27:20, e603 bit 0 in 28; w1 DEC bits 4 to 35 of dp; w2 DEC bits 0
@@ -18,7 +24,7 @@ module ks10_sig
   import ks10_sig_pkg::*;
 (
     input  logic        clk,
-    input  logic        ce,
+    input  logic        sample,
     input  logic [11:0] upc,
     input  logic [3:0]  sp,
     input  logic [39:0] q,
@@ -47,7 +53,6 @@ module ks10_sig
     input  logic [11:0] trace_addr,
     output logic [31:0] trace_rdata
 );
-  logic ce_q = 1'b0;
   logic [9:0] ptr = '0;
   (* ram_style = "block" *) logic [127:0] trace[1024] = '{default: '0};
 
@@ -61,8 +66,7 @@ module ks10_sig
                   3'd0, e603[0], csl, writes, sp, upc};
 
   always_ff @(posedge clk) begin
-    ce_q <= ce;
-    if (ce_q) begin
+    if (sample) begin
       signature <= next;
       trace[ptr] <= entry;
       ptr <= ptr + 10'd1;

@@ -89,6 +89,7 @@ module ks10_apr
     output logic [35:0] pi = {36{P}},
     output logic        interrupt_req = P,
     output logic [6:0]  bus_requests,  // E167: the OR of its two parts
+    output logic [6:0]  bus_requests_apr,  // the APR part of E167
     output logic        one_ms = P,
     output logic        one_ms_sync = P,
     output logic        trap_cycle = P,
@@ -168,6 +169,7 @@ module ks10_apr
   // DPEB E167: the APR part and the device part (decision 44).
   logic [6:0] req_apr = {7{P}}, req_dev = {7{P}};
   assign bus_requests = req_apr | req_dev;
+  assign bus_requests_apr = req_apr;
 
   always_ff @(posedge clk) begin
     if (ce) begin

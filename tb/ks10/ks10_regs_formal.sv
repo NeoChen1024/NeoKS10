@@ -1,6 +1,6 @@
 // Formal properties of ks10_regs (rtl/ks10/ks10_regs.sv): the AXI3 slave on
 // M_AXI_GP0, the port writes into the core and the run control (steps R1c,
-// R2c and R2d of docs/pl-core.md). tb/ks10/ks10_regs.sby runs it.
+// R2c, R2d and R2e of docs/pl-core.md). tb/ks10/ks10_regs.sby runs it.
 //
 // The board interface requires that the design answers each request in the
 // register window; a request without an answer stops the PS. These
@@ -14,7 +14,13 @@
 //   - busy falls in the clock after ce;
 //   - settled is the idle count of ks10_seq: 0 for CYCLE_CLOCKS - 1 clocks
 //     without a microcycle after ce, then 1;
-//   - the scope bits change only at ce (o_dev_doorbell of ks10_core);
+//   - nicond and the doorbell (o_dev_doorbell) change only in the clock
+//     after ce; the pending hit of the watch (o_dev_watch) only in the
+//     clock after ce, the reply to a device stop or the master reset, and
+//     the master reset clears it; the deadline compare (o_dev_due) is free;
+//   - the flag of a served device stop (o_dev_done of ks10_seq) is 0 at
+//     power on, sets in the clock after dev_reply, clears in the clock
+//     after step or the master reset, and holds otherwise;
 //   - an I/O write waits (io_wwait) only in a microcycle and without ce; it
 //     holds until the clock after the answer (io_reply), then falls;
 //   - a read, WRU or vector cycle waits (io_cmd) from the clock after a ce,
@@ -33,7 +39,7 @@
 //     a port write, never while a read, WRU or vector cycle waits; the
 //     first step of a run only with settled.
 //   - P3: a run of CTRL.STEP that ends without HALT_NOW and without a PL
-//     reset had exactly one step; its I/O stops do not end it.
+//     reset had exactly one step; its I/O and device stops do not end it.
 //   - P4: after a write of HALT_NOW in a run, RUNNING falls in the clock
 //     after the end of the microcycle in progress, or 2 clocks after the
 //     beat if no microcycle is in progress; at an I/O stop, after the
@@ -52,8 +58,8 @@
 //     after a microcycle with NICOND or HALT LOOP (spec/regmap.toml,
 //     CTRL.STOP and CTRL.HALT_NOW). The proof has no bound on the length
 //     of a microcycle.
-//   - P5: CAUSE and SCOPE do not change while RUNNING stays 0, except by an
-//     accepted start; SCOPE is 0 from the start of a run to its first step.
+//   - P5: CAUSE does not change while RUNNING stays 0, except by an
+//     accepted start.
 //   - P6: BAD_WRITE rises only in the clock after a write beat.
 //   - P7: the interrupt is IRQ_EN.STOPPED and not RUNNING.
 //   - P8: a read of MICROCYCLES_HI after a read of MICROCYCLES_LO gives
@@ -63,6 +69,31 @@
 //     clock after a write beat, while the core was stopped and an I/O
 //     cycle waited; an I/O write in a run stops the run, and so does a
 //     read, WRU or vector cycle at the end of its microcycle.
+//   - P11 (step R2e, decision 48): the device stops.
+//     (a) DEV_WAIT rises only in the clock after a check of the stop
+//     conditions (ce_q or resume_q) with no read, WRU or vector cycle, no
+//     served device stop of the word, and a doorbell, or NICOND with the
+//     deadline or the watch; a run then stops with CAUSE DOORBELL,
+//     DEADLINE or CTY in that order. DEV_WAIT falls only after the reply.
+//     While DEV_WAIT is 1, RUNNING is 0 and no microcycle or I/O cycle is
+//     in progress.
+//     (b) The reply (dev_reply) comes only in the clock after a write beat
+//     of DEV_REPLY in DEV_WAIT, with its INT10; the run then goes on, and
+//     the next clock checks the stop conditions (resume_q).
+//     (c) P4c and P4d with DEV_WAIT: a HALT_NOW or STOP in the clock that
+//     decides a device stop, in each clock of DEV_WAIT (the clock of the
+//     write of DEV_REPLY and its pulse clock included) waits, and the reply
+//     continues the run with it.
+//     (d) CTRL.RUN, CTRL.STEP and CTRL.MASTER_RESET are lost in DEV_WAIT
+//     and set BAD_WRITE; the ports of the state are lost in each wait; a
+//     run starts only from a stopped core that does not wait.
+//     (e) A master reset in a read, WRU or vector wait gives the sample of
+//     the signature, and BUS_REQ is 0 after each master reset.
+//     (f) The write response of a reply (IO_REPLY_HI or DEV_REPLY) comes
+//     only after its pulse; in the clock after the pulse, RUNNING is 1.
+//   - P12 (decision 49): the signature takes each microcycle once: a
+//     sample comes only for a microcycle that ended and has no sample yet,
+//     and no microcycle starts or ends before the sample of the previous.
 module ks10_regs_formal (
     input logic        clk,
     input logic        rst,
@@ -80,7 +111,6 @@ module ks10_regs_formal (
     input logic [9:0]  sc, fe, ram_address,
     input logic [12:0] ir,
     input logic [4:0]  xr, cycle, e603,
-    input logic [1:0]  scope,
     input logic [5:0]  blocks,
     input logic [8:0]  vma_flags,
     input logic [17:0] flags,
@@ -98,7 +128,10 @@ module ks10_regs_formal (
     input logic        io_cmd, io_wwait, req_byte, req_wru, req_vector,
     input logic [21:0] req_address,
     input logic [2:0]  req_level, bus,
-    input logic [35:0] io_data
+    input logic [35:0] io_data,
+    // The device stops of the core: free, with the assumptions above.
+    input logic        dev_doorbell, dev_due, dev_watch, dev_done,
+    input logic [63:0] stop_time
 );
     localparam int FETCH = 5;
     localparam int CC = 3;
@@ -133,6 +166,10 @@ module ks10_regs_formal (
     logic [114:0] dbg_axi;
     logic        io_reply, io_reply_latch;
     logic [35:0] io_reply_word;
+    logic [63:0] deadline;
+    logic [6:0]  bus_req;
+    logic        watch_en, dev_reply, dev_reply_int10, sample;
+    logic [21:0] watch_addr;
 
     ks10_regs #(.FETCH(FETCH), .CYCLE_CLOCKS(CC)) dut (
         .clk(clk), .rst(rst),
@@ -146,11 +183,15 @@ module ks10_regs_formal (
         .sc(sc), .fe(fe), .ir(ir), .xr(xr), .blocks(blocks), .vma(vma), .vma_flags(vma_flags),
         .cycle(cycle), .mb(mb), .flags(flags), .apr_enables(apr_enables), .apr_flags(apr_flags),
         .pi(pi), .writes(writes), .ram_address(ram_address), .mem_address(mem_address),
-        .ram_word(ram_word), .csl(csl), .latches(latches), .e603(e603), .scope(scope),
+        .ram_word(ram_word), .csl(csl), .latches(latches), .e603(e603),
         .io_cmd(io_cmd), .io_wwait(io_wwait), .req_address(req_address), .req_byte(req_byte),
         .req_wru(req_wru), .req_vector(req_vector), .req_level(req_level), .io_data(io_data),
         .bus(bus), .io_reply(io_reply), .io_reply_word(io_reply_word),
         .io_reply_latch(io_reply_latch),
+        .dev_doorbell(dev_doorbell), .dev_due(dev_due), .dev_watch(dev_watch), .dev_done(dev_done),
+        .stop_time(stop_time), .deadline(deadline), .bus_req(bus_req), .watch_en(watch_en),
+        .watch_addr(watch_addr), .dev_reply(dev_reply), .dev_reply_int10(dev_reply_int10),
+        .sample(sample),
         .cram_we(cram_we), .cram_addr(cram_addr), .cram_wdata(cram_wdata), .cram_rdata(cram_rdata),
         .drom_addr(drom_addr), .drom_rdata(drom_rdata), .ram_we(ram_we), .ram_addr(ram_addr),
         .ram_wdata(ram_wdata), .ram_rdata(ram_rdata), .alu_we(alu_we), .alu_index(alu_index),
@@ -165,11 +206,10 @@ module ks10_regs_formal (
     );
 
     logic running, first, step_mode, bad_write, fresh, irq_en0, wv_q;
-    logic halt_now_req, stop_req, ce_q, resume_q;
+    logic halt_now_req, stop_req, ce_q, resume_q, dev_wait, rtake;
     logic [4:0] cause;
-    logic [1:0] scope_st;
-    assign {stop_req, resume_q, ce_q, halt_now_req, wv_q, irq_en0, scope_st, fresh, bad_write, cause, step_mode,
-            first, running} = dbg;
+    assign {stop_req, resume_q, ce_q, halt_now_req, wv_q, irq_en0, dev_wait, rtake, fresh, bad_write, cause,
+            step_mode, first, running} = dbg;
     logic io_waits;
     assign io_waits = io_cmd || io_wwait;
     // The AXI state of the block, for the invariants that tie it to the
@@ -199,15 +239,21 @@ module ks10_regs_formal (
     end
     always_ff @(posedge clk)
         if (!init) assume(busy == ($past(busy) ? !$past(ce) : $past(step)));
-    // The scope bits and the I/O cycles of the core.
+    // The I/O cycles and the device stops of the core.
     always_comb begin
-        if (init) assume(!io_cmd && !io_wwait);
+        if (init) assume(!io_cmd && !io_wwait && !dev_done);
         if (io_wwait) assume(busy && !ce);
         if (io_cmd) assume(!busy);
     end
     always_ff @(posedge clk)
         if (!init) begin
-            if (!$past(ce)) assume(scope == $past(scope));
+            if (!$past(ce)) assume(dev_doorbell == $past(dev_doorbell) && nicond == $past(nicond));
+            if ($past(master_reset)) assume(!dev_watch);
+            else if (!$past(ce) && !$past(dev_reply)) assume(dev_watch == $past(dev_watch));
+            if ($past(master_reset)) assume(!dev_done);
+            else if ($past(dev_reply)) assume(dev_done);
+            else if ($past(step)) assume(!dev_done);
+            else assume(dev_done == $past(dev_done));
             if ($past(io_wwait) && !$past(io_reply)) assume(io_wwait);
             if ($past(io_reply)) assume(!io_wwait);
             if (io_cmd && !$past(io_cmd)) assume($past(ce));
@@ -232,7 +278,7 @@ module ks10_regs_formal (
     logic [3:0]  r_len = '0, r_beat = '0, w_len = '0, w_beat = '0;
     logic [11:0] r_id = '0, w_id = '0;
     logic [3:0]  r_wait = '0;
-    logic [1:0]  b_wait = '0;
+    logic [2:0]  b_wait = '0;
     logic [19:0] r_addr = '0, w_addr = '0;
     // A PL reset does not end a request.
     always_ff @(posedge clk)
@@ -263,6 +309,21 @@ module ks10_regs_formal (
     always_comb
         if (wvalid && wr_act) assume(wlast == (w_beat == w_len));
 
+    // The write beats of the last clock that the properties of the waits
+    // name: DEV_REPLY (and its INT10), CTRL.RUN or CTRL.STEP, and
+    // CTRL.MASTER_RESET. Their effect comes in the clock after the beat
+    // (wv_q of the block).
+    logic dr_beat_q = 1'b0, dr_int10_q = 1'b0, run_beat_q = 1'b0, mr_beat_q = 1'b0;
+    logic beat_ctrl;
+    assign beat_ctrl = wvalid && wready && 32'(w_addr) == ks10_regmap_pkg::CTRL_OFFSET && wstrb[0];
+    always_ff @(posedge clk) begin
+        dr_beat_q  <= wvalid && wready && 32'(w_addr) == ks10_regmap_pkg::DEV_REPLY_OFFSET;
+        dr_int10_q <= wdata[ks10_regmap_pkg::DEV_REPLY_INT10_LSB] && wstrb[0];
+        run_beat_q <= beat_ctrl && (wdata[ks10_regmap_pkg::CTRL_RUN_LSB]
+                                    || wdata[ks10_regmap_pkg::CTRL_STEP_LSB]);
+        mr_beat_q  <= beat_ctrl && wdata[ks10_regmap_pkg::CTRL_MASTER_RESET_LSB];
+    end
+
     // ---- The run control ----------------------------------------------------------------
     // A write beat of HALT_NOW to CTRL; the steps of a run.
     logic hn_beat;
@@ -275,9 +336,9 @@ module ks10_regs_formal (
     always_ff @(posedge clk) cmd_stop <= st_beat && !rst;
     logic hn_seen = 1'b0, rst_seen = 1'b0;
     logic [1:0] steps = '0;
-    // A run goes on through its I/O stops.
+    // A run goes on through its I/O and device stops.
     always_ff @(posedge clk) begin
-        if (!running && !io_waits) begin
+        if (!running && !io_waits && !dev_wait) begin
             hn_seen <= 1'b0;
             rst_seen <= 1'b0;
             steps <= '0;
@@ -287,6 +348,26 @@ module ks10_regs_formal (
             if (step && steps != 2'd3) steps <= steps + 2'd1;
         end
     end
+
+    // The device stop of the block (decision 48), from its inputs.
+    logic dev_stop_f;
+    assign dev_stop_f = (ce_q || resume_q) && !io_cmd && !dev_done
+                        && (dev_doorbell || (nicond && (dev_due || dev_watch)));
+    logic [4:0] dev_cause;
+    assign dev_cause = dev_doorbell ? ks10_regmap_pkg::STATUS_CAUSE_DOORBELL
+                     : dev_due ? ks10_regmap_pkg::STATUS_CAUSE_DEADLINE
+                     : ks10_regmap_pkg::STATUS_CAUSE_CTY;
+    // The take of a reply one and two clocks ago (P11f).
+    logic rtake_1 = 1'b0, rtake_2 = 1'b0;
+    always_ff @(posedge clk) begin
+        rtake_1 <= rtake;
+        rtake_2 <= rtake_1;
+    end
+    // P12: a microcycle ended, and the signature has not taken it yet.
+    logic owed = 1'b0;
+    always_ff @(posedge clk)
+        if (ce) owed <= 1'b1;
+        else if (sample) owed <= 1'b0;
 
     // P8: the latched high half of MICROCYCLES.
     logic [31:0] exp_hi = '0;
@@ -318,7 +399,7 @@ module ks10_regs_formal (
             if (rd_act || wr_act) assert(!arready && !awready);
             assert(!(rd_act && wr_act));
             assert(r_wait <= 4'(FETCH));
-            assert(b_wait <= 2'd1);
+            assert(b_wait <= 3'd2);
             if (rvalid) assert(rid == r_id && rlast == (r_beat == r_len) && rresp == 2'b00);
             if (bvalid) assert(bid == w_id && bresp == 2'b00 && w_end);
             // P8
@@ -346,16 +427,30 @@ module ks10_regs_formal (
             // P1
             if (strobe) assert(!running && !busy);
             // P2
-            if (step) assert(!busy && !strobe && !io_cmd);
+            if (step) assert(!busy && !strobe && !io_cmd && !dev_wait);
             if (step && first) assert(settled);
             // P7
             assert(irq == (irq_en0 && !running));
             // P4c: a HALT_NOW waits only for the end of a microcycle, or for
             // the answer to an I/O cycle.
             if (halt_now_req && running && !busy) assert(ce_q || resume_q);
-            if (halt_now_req || stop_req) assert(running || io_waits);
-            // P5: a start clears SCOPE until the first end of a microcycle.
-            if (running && first) assert(scope_st == 2'd0);
+            if (halt_now_req || stop_req) assert(running || io_waits || dev_wait);
+            // P11a: no run, microcycle or I/O cycle in DEV_WAIT.
+            if (dev_wait) assert(!running && !busy && !io_waits);
+            // P11d: the ports of the state are lost in each wait; the
+            // master reset in the wait of a write and in DEV_WAIT.
+            if (dev_wait || io_waits)
+                assert(!(cram_we || ram_we || alu_we || flags_we || csl_we || tick || pt_we));
+            if (dev_wait || io_wwait) assert(!master_reset);
+            // P11e: the signature takes the microcycle of a read, WRU or
+            // vector wait that a master reset ends.
+            if (master_reset && io_cmd) assert(sample);
+            // P11f: the write response of a reply waits for its pulse.
+            if (rtake || rtake_1) assert(!bvalid);
+            // P12
+            if (sample) assert(owed);
+            if (ce) assert(!owed);
+            if (step) assert(!owed || sample);
         end
 
     // R and B hold until READY, also through a PL reset.
@@ -393,22 +488,56 @@ module ks10_regs_formal (
             if ($past(halt_now_req && io_reply)) assert(halt_now_req && running);
             if ($past(stop_req && io_reply)) assert(stop_req && running);
             if ($past(io_reply && io_cmd)) assert(resume_q && !busy);
-            if (halt_now_req && !$past(halt_now_req)) assert($past(running || io_waits));
-            if (stop_req && !$past(stop_req)) assert($past(running || io_waits));
+            if (halt_now_req && !$past(halt_now_req)) assert($past(running || io_waits || dev_wait || dev_stop_f));
+            if (stop_req && !$past(stop_req)) assert($past(running || io_waits || dev_wait || dev_stop_f));
             if ($past(master_reset)) assert(!halt_now_req && !stop_req);
             // P4e: a waiting STOP ends the run after a microcycle with
             // NICOND or HALT LOOP.
             if ($past(stop_req && running && !busy && (ce_q || resume_q) && (nicond || csl[7])))
                 assert(!running);
             // P5
-            if (!$past(running) && !running)
-                assert(cause == $past(cause) && scope_st == $past(scope_st));
+            if (!$past(running) && !running) assert(cause == $past(cause));
             // P6
             if (bad_write && !$past(bad_write)) assert($past(wv_q));
             // P10
             if (io_reply) assert($past(wv_q) && !$past(running) && $past(io_waits));
             if ($past(running && io_wwait)) assert(!running);
             if ($past(running && ce_q && io_cmd)) assert(!running);
+            // P11a: DEV_WAIT comes only after a word with a device
+            // condition, with the cause in the order of decision 48; it
+            // ends only with the reply.
+            if (dev_wait && !$past(dev_wait)) assert($past(dev_stop_f));
+            if (dev_wait && !$past(dev_wait) && $past(running))
+                assert(!running && cause == $past(dev_cause));
+            if (!dev_wait && $past(dev_wait)) assert($past(dev_reply));
+            // P11b: the reply to a device stop.
+            if (dev_reply)
+                assert($past(wv_q) && $past(dr_beat_q) && $past(dev_wait) && !$past(running)
+                       && dev_reply_int10 == $past(dr_int10_q));
+            if ($past(dev_reply)) assert(running && resume_q && !dev_wait);
+            // P11c: HALT_NOW and STOP wait in the clock that decides a
+            // device stop and in each clock of DEV_WAIT; the reply continues
+            // the run with them.
+            if ($past(cmd_halt_now && (dev_wait || dev_stop_f) && !master_reset)) assert(halt_now_req);
+            if ($past(cmd_stop && (dev_wait || dev_stop_f) && !master_reset)) assert(stop_req);
+            if ($past(halt_now_req && dev_stop_f && !master_reset)) assert(halt_now_req);
+            if ($past(stop_req && dev_stop_f && !master_reset)) assert(stop_req);
+            if ($past(halt_now_req && dev_wait)) assert(halt_now_req);
+            if ($past(stop_req && dev_wait)) assert(stop_req);
+            if ($past(halt_now_req && dev_reply)) assert(halt_now_req && running);
+            if ($past(stop_req && dev_reply)) assert(stop_req && running);
+            // P11d: RUN, STEP and MASTER_RESET in DEV_WAIT, and RUN and STEP
+            // in an I/O wait, are lost with BAD_WRITE; a run rises only by
+            // a start of a stopped core that does not wait, or by a reply.
+            if ($past(run_beat_q && wv_q && (dev_wait || io_waits))) assert(bad_write);
+            if ($past(mr_beat_q && wv_q && dev_wait)) assert(bad_write);
+            if (running && !$past(running))
+                assert($past(io_reply) || $past(dev_reply)
+                       || ($past(run_beat_q && wv_q) && !$past(busy || io_cmd || dev_wait)));
+            // P11e
+            if ($past(master_reset)) assert(bus_req == 7'd0);
+            // P11f: RUNNING in the clock after the pulse of a reply.
+            if (rtake_2 && !$past(rst)) assert(running);
             // P9
             assert(!(fresh && !$past(fresh)));
             if (!fresh && $past(fresh)) assert($past(step) || $past(strobe));
@@ -441,5 +570,23 @@ module ks10_regs_formal (
             cover(halt_now_req && io_reply && io_cmd);
             cover(stop_req && io_reply && io_wwait);
             cover(master_reset && stop_req);
+            // The device stops: each cause, the reply with and without
+            // INT10, HALT_NOW and STOP in the wait and at the reply, the
+            // response of a reply, the lost master reset, the sample at a
+            // master reset in a read wait and after a reply.
+            cover(dev_wait && !running && cause == ks10_regmap_pkg::STATUS_CAUSE_DOORBELL);
+            cover(dev_wait && !running && cause == ks10_regmap_pkg::STATUS_CAUSE_DEADLINE);
+            cover(dev_wait && !running && cause == ks10_regmap_pkg::STATUS_CAUSE_CTY);
+            cover(dev_reply && dev_reply_int10);
+            cover(dev_reply && !dev_reply_int10 && step_mode);
+            cover(cmd_halt_now && dev_wait);
+            cover(cmd_stop && dev_wait);
+            cover(cmd_halt_now && running && dev_stop_f);
+            cover(halt_now_req && dev_reply);
+            cover(stop_req && dev_reply);
+            cover(bvalid && rtake_2);
+            cover(mr_beat_q && wv_q && dev_wait);
+            cover(master_reset && io_cmd && sample);
+            cover(resume_q && sample && dev_done && !io_cmd);
         end
 endmodule

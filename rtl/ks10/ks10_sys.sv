@@ -1,5 +1,5 @@
 /* verilator lint_off PROCASSINIT */  // the power-on state is the initial values (ks10_core.sv)
-// The system of steps R1c to R2d (docs/pl-core.md): the register block on
+// The system of steps R1c to R2e (docs/pl-core.md): the register block on
 // M_AXI_GP0 (ks10_regs), the core (ks10_core), the guest memory of
 // MEM_WORDS words in block RAM (ks10_gmem), and the signature and trace
 // (ks10_sig). It is the design
@@ -113,14 +113,12 @@ module ks10_sys
   logic [9:0] sc, fe, ram_address;
   logic [12:0] ir;
   logic [4:0] xr, cycle, e603;
-  logic [1:0] scope;
-  logic doorbell;
   logic [5:0] blocks;
   logic [8:0] vma_flags;
   logic [17:0] flags;
   logic [7:0] apr_flags, csl;
   logic [21:0] log_mem_address;
-  logic [27:0] latches;
+  logic [27:0] latches, sig_latches;
   logic [15:0] gmem_addr;
   logic gmem_we;
   logic [35:0] gmem_wdata, gmem_rdata;
@@ -132,16 +130,18 @@ module ks10_sys
   logic [21:0] req_address;
   logic [2:0] req_level, bus;
   logic [35:0] io_data, io_reply_word;
+  // The device stops (decisions 41 to 49): the conditions of the core,
+  // the registers of the PS and the answer.
+  logic dev_doorbell, dev_due, dev_watch, dev_done, dev_reply, dev_reply_int10, watch_en, sample;
+  logic [63:0] stop_time, deadline;
+  logic [21:0] watch_addr;
+  logic [6:0] bus_req, bus_req_apr;
 
   /* verilator lint_off UNUSEDSIGNAL */
   logic [17:0] regs_dbg;  // for the formal proof of ks10_regs only
   logic io_hold;  // for the co-simulation of the core only
   logic [114:0] regs_dbg_axi;
   logic early_load;  // for the co-simulation of the core only
-  // The device stops of step R2e2 other than the doorbell: register map
-  // version 5 has no DEADLINE, BUS_REQ, CTY_WATCH and DEV_REPLY (step R2e3).
-  logic dev_due, dev_watch, dev_done;
-  logic [63:0] stop_time;
   // The time base: no register of the PS reads it before step R2f.
   logic [63:0] time_ns;
   logic [15:0] time_rem;
@@ -214,7 +214,6 @@ module ks10_sys
       .csl,
       .latches,
       .e603,
-      .scope,
       .io_cmd,
       .io_wwait,
       .req_address,
@@ -227,6 +226,17 @@ module ks10_sys
       .io_reply,
       .io_reply_word,
       .io_reply_latch,
+      .dev_doorbell,
+      .dev_due,
+      .dev_watch,
+      .dev_done,
+      .stop_time,
+      .deadline,
+      .bus_req,
+      .watch_en,
+      .watch_addr,
+      .dev_reply,
+      .dev_reply_int10,
       .cram_we,
       .cram_addr,
       .cram_wdata,
@@ -258,6 +268,7 @@ module ks10_sys
       .gmem_wdata,
       .gmem_rdata,
       .mem_wait,
+      .sample,
       .signature,
       .trace_addr,
       .trace_rdata,
@@ -285,15 +296,12 @@ module ks10_sys
       .io_reply,
       .io_reply_word,
       .io_reply_latch,
-      // Register map version 5 (step R2e2): DEADLINE all ones, BUS_REQ 0,
-      // the watch off and no DEV_REPLY. The doorbell stop goes to the run
-      // control as the scope bit 1 (decision 50; step R2e3 removes it).
-      .deadline(64'hffff_ffff_ffff_ffff),
-      .bus_req(7'd0),
-      .watch_en(1'b0),
-      .watch_addr(22'd0),
-      .dev_reply(1'b0),
-      .dev_reply_int10(1'b0),
+      .deadline,
+      .bus_req,
+      .watch_en,
+      .watch_addr,
+      .dev_reply,
+      .dev_reply_int10,
       .cram_we,
       .cram_addr,
       .cram_wdata,
@@ -372,11 +380,12 @@ module ks10_sys
       .o_req_vector(req_vector),
       .o_req_level(req_level),
       .o_io_data(io_data),
-      .o_dev_doorbell(doorbell),
+      .o_dev_doorbell(dev_doorbell),
       .o_dev_due(dev_due),
       .o_dev_watch(dev_watch),
       .o_dev_done(dev_done),
       .o_stop_time(stop_time),
+      .o_bus_req_apr(bus_req_apr),
       .o_time_ns(time_ns),
       .o_time_rem(time_rem),
       .o_msec(msec),
@@ -385,7 +394,11 @@ module ks10_sys
       .o_early_load(early_load)
   );
 
-  assign scope = {doorbell, 1'b0};
+  // The record of a microcycle whose read, WRU or vector wait a master
+  // reset ends (decision 49): the device part of DPEB E167 is BUS_REQ, which
+  // the core loads at the end of that clock; the APR part keeps its value.
+  assign sig_latches = master_reset && io_cmd
+                       ? {latches[27:15], bus_req_apr | bus_req, latches[7:0]} : latches;
 
   (* keep_hierarchy = "yes" *)
   ks10_gmem #(
@@ -409,7 +422,7 @@ module ks10_sys
   (* keep_hierarchy = "yes" *)
   ks10_sig sig (
       .clk,
-      .ce,
+      .sample,
       .upc,
       .sp,
       .q,
@@ -432,7 +445,7 @@ module ks10_sys
       .mem_address(log_mem_address),
       .ram_word,
       .csl,
-      .latches,
+      .latches(sig_latches),
       .e603,
       .signature,
       .trace_addr,
