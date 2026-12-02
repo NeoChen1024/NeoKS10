@@ -421,14 +421,21 @@ gives the count of each program.
 DSKEC, the paging diagnostic of the DEC microcode, runs on V117, V123
 and V130 only (the variable `KS10_DIAG_COSIM_SUBSM`). It runs under
 SUBSM with the switches of "DEC diagnostics on the DEC microcode", and
-its pass criterion is "END PASS 1." on the CTY. The CTY needs the
-doorbell of the 8080, which the core does not have before step R2e. So
-the run must end as NOT RUN at the first doorbell. On each microcode,
-it ends in the initialization of SUBSM, before the first test of
-DSKEC: after 484 instructions and 4680 microcycles (491 and 4679 on
-V130), with 514 page writes, all sweeps, and no page fail
-**[measured]** 2026-12-01, and the same with the core of step R2d
-**[measured]** 2026-12-02.
+its pass criterion is "END PASS 1." on the CTY with no "ERROR". The
+script of the CTY of the model answers the questions of SUBSM, and the
+testbench serves the device stops of the core with the model
+([`pl-core.md`](pl-core.md), decision 54).
+
+**[measured]** 2026-12-02, the core of step R2e2, `make cosim-diag`:
+
+| Microcode | Result | Instructions | Microcycles compared | Page writes (with VMA SWEEP) | Page fail words | Device stops: doorbell, deadline, CTY |
+|---|---|---|---|---|---|---|
+| V117 | "END PASS 1." | 2 729 156 | 18 140 835 | 576 659 (554 606) | 22 964 | 344, 1079, 8 |
+| V123 | "END PASS 1." | 2 729 156 | 18 140 835 | 576 659 (554 606) | 22 964 | 344, 1079, 8 |
+| V130 | "END PASS 1." | 2 841 586 | 18 127 347 | 576 659 (554 606) | 22 963 | 345, 1079, 8 |
+
+No microcycle differs, and each device stop of the core is the stop
+that the testbench predicts.
 
 ### DEC diagnostics on the DEC microcode
 
