@@ -161,7 +161,7 @@ test runs.
 | 2 | The same emulator runs on the PS of the board | It builds for the board and passes its tests in qemu-arm. It has not run on the board |
 | 3 | Measurements of the PS/PL memory path | Part B is measured, and Part A for the ITS boot. The PL cache is decided. Part C is open ([`mem-path-experiment.md`](mem-path-experiment.md)) |
 | 4a | The microcode-level model | Done. It boots ITS to a login. With the DEC microcode, it boots TOPS-10 7.04 to "Why reload:" ([`microcode-model.md`](microcode-model.md)) |
-| 4b | The processor core, which agrees with the model in co-simulation | Steps R0 to R2d are done in simulation: the core with paging and the I/O cycles agrees with the model, also in DSKAA to DSKAH on the ITS microcode and on the DEC microcodes V117, V123 and V130. The cores of steps R2c and R2d also agree on the board ([`pl-core.md`](pl-core.md), "Plan") |
+| 4b | The processor core, which agrees with the model in co-simulation | Steps R0 to R2d are done in simulation: the core with paging and the I/O cycles agrees with the model, also in DSKAA to DSKAH on the ITS microcode and on the DEC microcodes V117, V123 and V130. The cores of steps R2c and R2d also agree on the board. The design of step R2e (the device stops and the lockstep mode) is decided ([`pl-core.md`](pl-core.md), "Plan") |
 | 5 | The core runs on the board with the devices on the PS | Not started. The interface is designed ([`pl-core.md`](pl-core.md), "Interface to `neoks10`") |
 | 6 | Front panel on HDMI, Chaosnet, IMP interface | The CH11 and IMP registers are modelled with no network. The rest is not started |
 | 7 | The pipelined core ([`conformance.md`](conformance.md)) | Not started |

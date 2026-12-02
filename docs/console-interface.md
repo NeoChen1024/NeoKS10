@@ -16,9 +16,10 @@ checked only in the tests of `emu/ks10-csl`: there, the model of the
 ([`csl-model.md`](csl-model.md)).
 
 For the first core in the PL, each entry for `ks10-core-uop` applies
-through the registers `CSL`, `CSL_DATA_LO`, `CSL_DATA_HI` and `CTRL` and
-the memory `CRAM` of the register block ([`regmap.md`](regmap.md);
-[`pl-core.md`](pl-core.md), "Interface to `neoks10`").
+through the registers `CSL` and `CTRL` and the memory `CRAM` of the
+register block ([`regmap.md`](regmap.md); [`pl-core.md`](pl-core.md),
+"Interface to `neoks10`"). The console data word stays on the PS, and
+the PS answers its I/O read ([`pl-core.md`](pl-core.md), decision 51).
 
 This document lists each effect of the console that the KS10 side can
 see. For each effect it gives the source in the 8080 program and what the

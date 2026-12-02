@@ -1739,3 +1739,89 @@ its standard output was equal to the text of `make cosim-sys`:
 
 Not done in this step: the stop for an ECC event (step R3), and DSKEC
 (the doorbell and the CTY of step R2e).
+
+## Step R2e
+
+Step R2e builds decisions 41 to 57 of [`pl-core.md`](pl-core.md) in
+three sub-steps, R2e1 to R2e3 ("Plan" there). No sub-step is built yet.
+This section has the measurements that the decisions use. A decision
+cites a row by its label, for example M8.
+
+### Design measurements
+
+**[measured]** 2026-12-02 on copies of the tree at dfa77fc, on the model
+at fill 0 and 40 ns for each microcycle, unless a row says otherwise.
+The programs of the methods are not in the repository:
+
+- **Counters.** Counters added to a copy of the model for these runs
+  only. At each `SPEC/NICOND` word, they compare the device effects of
+  the model with the deadline D of the PS: the minimum of
+  `Console::deadline` and `Io::deadline` at the last stop of the PS.
+  A violation is a device effect at a NICOND word with a device time
+  below D and no pending hit of the watch of word 32 (decision 47).
+- **Protocol.** A program on `Stepper` of `ks10-core-uop` that keeps D,
+  the watch and the bus requests as the PS of decision 54 keeps them. A
+  miss is a microcycle in which the record has a device effect and the
+  protocol predicts no stop. It steps whole microcycles, so it has no
+  point before or after the edge of a word.
+- **Stop counts.** Counters at each stop of the rule of decisions 42, 46
+  and 47, and at each I/O cycle, in the ITS boot with `step_idle`.
+  "Active" instructions exclude the passes of the idle loop that the
+  model did at once.
+- **64 Ki words.** `tests/diag.rs` in a changed copy: the memory size
+  through `Machine::set_memory_words`, and the start of `tb_ks10 --diag`
+  in place of EXECUTE (the words, then PC through the 2901 register,
+  then the console bits 073).
+- **Rate.** Builds of `tb_ks10` that run `--diag DSKAH`, with the user
+  CPU time of each run.
+
+| # | Quantity | Value | Method and end point |
+|---|---|---|---|
+| M1 | ITS boot: instructions and microcycles | 15 893 175 and 126 122 504 to IN OPERATION; 520 610 247 and 3 202 967 443 to FREE BLOCKS | Counters and protocol. Equal to the counts of "Step R2d" |
+| M2 | Stops of the exact rule, ITS boot to the login (128.06 s of device time) | 217 451: I/O read 49 004, I/O write 23 986, WRU 11 690, vector 1226, deadline 130 498, doorbell 1021, processor write of word 32 22, request 4 | Stop counts |
+| M2a | Stops to IN OPERATION, and to the login | To IN OPERATION: 57 359 stops, 174.1 active instructions for each stop, 11 370 stops in each second of device time. To the login: 90.2 active instructions for each stop, 1698 stops in each second | Stop counts |
+| M2b | Deadline stops at which only the DZ poll is due and no device acts | 127 936 of the 217 451 stops to the login (58.8 %). In the quiet ITS after the login, 1000 of 1131 stops in each second | Stop counts |
+| M3 | Violations, with the watch | 0 in each run: the ITS boot to IN OPERATION and to FREE BLOCKS; DSKDA on V117 at 40 ns and at 250 ns; DSXLA; the TOPS-10 tape boot; the SMCPU programs on ITS (21) and on V117, V123 and V130 (23 each); DSMMB and DSMMC | Counters |
+| M4 | Violations without the watch | 1, in the ITS boot: instruction 1 150 222, microcycle 10 346 500, device time 413 860 000 ns, D = 414 832 720 ns. A CTY input character, INT 10 and a device write came 972 720 ns before D | Counters. The protocol gives microcycle 10 346 501: it counts from 1 |
+| M5 | Misses of the protocol | 0 for the ITS boot to IN OPERATION, DSKEC on V117, DSKAI on ITS, and at 512 Ki words DSKDA, DSMMB on V117 and DSKBA on ITS | Protocol |
+| M6 | Processor writes of word 32: all, and with host input pending | IN OPERATION 8 and 5; FREE BLOCKS 34 and 28; each SUBSM program 12 and 8; DSKDA 17 and 13; DSXLA 54 and 9; TOPS-10 8 and 5 | Counters |
+| M7 | Words that no run had | A NICOND word with an I/O cycle or with a write of word 32; a doorbell while a CTY service is pending; DZ receive input; IMP effects; an I/O read that changes the bus requests | Counters and protocol |
+| M8 | D at or before the device time when the PS computes it again; deadline stops at `TIME` − D = 0 | 31 and 545 to IN OPERATION; 76 and 2763 to FREE BLOCKS | Counters |
+| M9 | Device events to FREE BLOCKS | Disk 985, DZ 293, Chaos 246. 1 401 669 device words written at 1777 stops | Counters |
+| M10 | Changes of `Io::requests` by source, to IN OPERATION and to FREE BLOCKS | Devices at a NICOND word 303 and 1147; I/O write 268 and 644; vector cycle 317 and 915; I/O read 0 and 0 | Counters; the protocol gives the same 888 microcycles to IN OPERATION |
+| M11 | E167 latched before `io_command`, in a changed model | E167 differs in 317 words to IN OPERATION. The PI system is off in each of them, and INTERRUPT REQ and PI NEW of the next word do not differ. The end state is equal (IN OPERATION; the 21 SMCPU programs on ITS) | Counters |
+| M12 | `Console::deadline` without word 32, and a retry of the input after `INPUT_GAP`, without the watch | 0 violations (the ITS boot, the 21 SMCPU programs on ITS, DSXLA). The character "g" of the boot comes at instruction 1 154 627, 4405 instructions later. The end state is equal | Counters, `uop` only |
+| M13 | Sensitivity of the miss count | DSKEC on V117 without the doorbell stop: 0 misses with `CHAR_TIME` 1 ms, 331 misses with 50 ms. ITS boot without a new D after the I/O stops: many misses | Protocol |
+| M14 | I/O cycles to the console register (0,,200000) | Reads: one for each start of a program (ITS boot 1; SMCPU 21 or 23). Writes: 0 in every run | Stop counts |
+| M15 | WRU and vector cycles | ITS boot to the login: 11 690 WRU (5.4 % of the stops), 1226 vector (0.6 %), 100.9 WRU and vector cycles in each second of device time. From the login to FREE BLOCKS: 73 WRU in 0.059 s (1241 in each second). Quiet ITS: 66 in each second. DSKDA on V117: 35 252 WRU, 972 in each second. 89.6 % of the WRU cycles to FREE BLOCKS have a zero answer | Stop counts |
+| M16 | Page writes | ITS boot to IN OPERATION 605 694; DSKEC 576 659; DSKEA 3 147 627; DSKCG on V117 4 341 953 | Protocol |
+| M17 | `tb_ks10 --diag DSKAH` (1 471 411 microcycles, 0 page writes), user CPU time on a quiet host (load 2 to 8) | The build of `make cosim-diag` (3 clocks, `-O1`, all compares): 9.91 s, 148 500 microcycles/s. `-O3`: 8.67 s, 169 700/s. `-O3`, public arrays in place of the read ports of the 2901 registers, the stack and the page table, with the compares of the Q port, index 17 and the RAM file port: 5.50 s and 5.47 s, 268 500/s; without those compares 5.35 s. 1 clock, `-O3`, without the compare of the stack and the 2901 registers: 2.07 s, 711 000/s. On a loaded host (load 19 to 53), about 1.9 times slower | Rate |
+| M17a | Microcycles of the programs, with the master reset before each | DSKAI to DSKCF (64 passes): ITS 469.1 M, V117 469.5 M. DSKCG: ITS 18.1 M (tests 1 to 8), V117 319.2 M. DSKBA: ITS 614.7 M, V117 83.6 M. DSKEA V117 50.7 M; DSKEC V117 18.16 M; DSKDA V117 906.5 M; DSMMB V117 566.0 M | `tests/diag.rs` on the model. Its DSKAH (223 907 instructions, 1 471 474 microcycles) differs from the table of "Step R2d" (223 905, 1 471 411) because of the master reset |
+| M18 | 64 Ki words on the model | V117: every SMCPU program (DSKEB not run), DSMMB and DSMMC pass. V123 and V130: every SMCPU program passes; DSKEC prints "END PASS 1." after 2 729 156 (V123) and 2 841 586 (V130) instructions. DSKDA with the right half 010000 fails at 64 Ki and at 128 Ki words ([`discrepancies.md`](discrepancies.md), "DSKDA: the NXM test below 256 Ki words"), and passes with 014000 after 22 383 968 instructions. The SUBSM programs on ITS make no progress below 112 Ki words ([`unknowns.md`](unknowns.md)). With the EXECUTE start, every V117 program stops at 1065 at 64 Ki words | 64 Ki words |
+| M19 | The Verilator model of `ks10_sys` through `plio::sim` | One CTRL.RUN of 2 000 000 microcycles: 126.9 s (15 800 microcycles/s), with 929 713 reads of STATUS. The fast pass of `ks10-pl cases` (415 cases, 55 827 microcycles): 9.4 s | A script on the pipe protocol of `plio::sim` |
+
+**[estimate]** M20, the register time of a stop. Basis: the medians of
+"Stop cost" in [`pl-core.md`](pl-core.md) (a read 150 ns, a write 120
+ns) and the accesses of decisions 41 to 48:
+
+- A deadline stop has 5 reads and 3 writes (`DEADLINE_LO`, `DEADLINE_HI`,
+  `DEV_REPLY`): about 1.1 µs.
+- A doorbell stop has 3 reads and 3 writes: about 0.8 µs.
+- An I/O stop has 6 reads (`STATUS`, `STOP_TIME`, the block of
+  `IO_REQUEST`) and 2 writes of the reply: about 1.1 µs. With all four
+  device registers changed, it takes about 1.6 µs.
+- With the counts of M2, the ITS boot to the login takes about 1.9 to
+  2.2 ms of register time in each second of device time; to IN
+  OPERATION, about 12.5 to 18 ms in each second; the quiet ITS, about
+  1.2 to 1.4 ms in each second.
+- After a gap of more than 30 µs, the PS waits for the interrupt. This
+  is about 3.2 % of the stops to the login and 3.1 % in the quiet ITS.
+  Almost all of them come from the DZ poll.
+
+Two methods give different values for some counts. The decisions do not
+use them as equal:
+
+- Deadline stops with no effect to IN OPERATION: 4943 (counters; a
+  change of the last DZ poll counts as no effect) and 4976 (protocol).
+- I/O reads to IN OPERATION: 35 936 (counters) and 35 935 (protocol).
+- Deadline stops of DSKEC: 1081 (protocol) and 1078 (counters).

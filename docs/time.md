@@ -111,7 +111,7 @@ Examples:
 - In the PL, the clocks of a microcycle (`CYCLE_CLOCKS`, decision 13 of
   [`pl-core.md`](pl-core.md)) and `ucycle_ns` do not depend on each
   other. In device time, `--pace realtime` holds the core at this time
-  with `DEADLINE` (step R2e). In wall clock, the guest sees the speed of
+  with `DEADLINE` (step R2e3). In wall clock, the guest sees the speed of
   the core.
 
 ### Who reads the counters
@@ -201,9 +201,11 @@ microcycles at `PFTICK` on V117, V123 and V130).
 - The core in the PL has the counters in `ks10_time.sv`, with the
   increments Q, R, D, A, B and M as inputs, and `TICK_MODE` 1 (device
   time), 2 (wall clock), and 0 or 3 (off) ([`pl-core.md`](pl-core.md),
-  decision 36). Step R2f adds `TIME`, `TICK_MODE`, the MSEC counter and
-  the increments to the register block (`spec/regmap.toml`), and step
-  R2e adds `DEADLINE`.
+  decision 36). Step R2e3 adds `STOP_TIME`, the device time at the
+  start of the word of a stop, and `DEADLINE` to the register block
+  (`spec/regmap.toml`). Step R2f adds the live `TIME`, `TICK_MODE`, the
+  MSEC counter and the increments ([`pl-core.md`](pl-core.md),
+  decisions 43 and 57).
 
 ### Records and checkpoints
 

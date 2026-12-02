@@ -59,6 +59,22 @@ one of these kinds:
   differential run does not compare them ([`verification.md`](verification.md),
   "Differential runs"). The case `float-unnormalized` of
   [`impldef.md`](impldef.md) holds them.
+- **Answer not found.** Why the SUBSM programs on the ITS microcode make
+  no progress below 112 Ki words on the model **[measured]** 2026-12-02
+  (`tests/diag.rs` in a changed copy, with the memory size of
+  `Machine::set_memory_words`, runs of 3 million to 15 million
+  instructions). DSKAI prints
+  "SWITCHES =" and then loops at 20000 and 20001 (DIAMON, the empty
+  monitor start of SUBSM.SEQ) at 64 Ki, 80 Ki and 96 Ki words, with no
+  line "MEMORY MAP". At 112 Ki, 128 Ki and 512 Ki words, it prints the
+  memory map and runs its test code. DSKBA does the same at 64 Ki words.
+  The other programs were not run at each size; that they behave the
+  same is an **[estimate]** (basis: they have the same start in SUBSM).
+  The page at 400000 that SUBSM uses on the ITS microcode
+  ([`verification.md`](verification.md), "Which programs apply") is not
+  the cause: a run at 128 Ki words without that page runs. The board of
+  steps R2c to R2f has 64 Ki words, so it runs only DSKAA to DSKAH on
+  the ITS microcode ([`pl-core.md`](pl-core.md), decision 56).
 
 ## The microcode-level model
 

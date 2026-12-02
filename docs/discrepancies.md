@@ -32,6 +32,7 @@ case gives both statements and the source that the project uses.
 | Data path | Dispatch: the address bits of each group | microcode text; CRA1 | CRA1 | — |
 | Data path | The subroutine stack of the CRA: 15 or 16 places | technical manual; CRA3 | CRA3 | — |
 | Data path | The word in AC block 7 after bad data | microcode comment; microcode words and DPM1, DPM2 | microcode on the data path | — |
+| Data path | DSKDA: the NXM test below 256 Ki words | DSKDA; the model on V117 | open: step R2e1 analyses it | — |
 | Memory | Memory status register: the write of POWER FAIL | KSDEFS and reference card; technical manual and MMC5 | KSDEFS | `memstat-power-fail-write` |
 | Memory | The correction code of data bit 29 | Table 5-5; Figure 5-29 | Figure 5-29 | — |
 | Devices | TM03: a space that stops at a tape mark | KLH10; SIMH and the 8080 source | 8080 source | `tm03-space-tape-mark` |
@@ -483,6 +484,58 @@ The project uses the microcode on the data path (rank 1): AC block 7
 word 0 takes 0. `ks10-core-soft` stores 0 too
 (`emu/ks10-core-soft/src/machine.rs`, `read_word`). ITS reads the word in its
 scan of memory (`its.1652`, `PARSCN`, `UMOVE C,0` with `AC7CTX`).
+
+## DSKDA: the NXM test below 256 Ki words
+
+- **[manual]** DSKDA.SEQ of the KLAD sources (DSKDA version 0.2,
+  12-JUL-79), test NXMTST in DSKDAM.MAC (SEQ 0149 and 0150). The
+  expectation of a DEC diagnostic is rank 2 of the sources
+  ([`AGENTS.md`](../AGENTS.md), "Sources of truth"):
+  - Listing lines 3975 to 3977 (`MOVE MEMSIZ+1`, `CAIL 0,777777`, `JRST
+    NXM256`): the test runs only with less than 256 Ki words of memory.
+  - Line 3984 (`CONO APR,LAPRAL+LACLK`, 121640) clears the error flags
+    and enables the error flags and the interval timer flag. Lines 3985
+    and 3986 (`CONSO APR,LACLK`, `JRST .-1`) wait until the interval timer
+    flag is set.
+  - Line 3989 (`CONO APR,LCNXER(4)`) clears only the NXM flag and sets
+    the PI level from AC 4. Line 3990 (`CONO PI,2377`) turns on the
+    channels. Line 3993 (`CAM (1)`) then reads a nonexistent address.
+  - Lines 4006 to 4009 (NXMTRP, the trap of the error channel): if the
+    NXM flag is 0 (`CONSO APR,LNXMER`), the test prints "GOT NON-EX-MEM
+    INTERRUPT WITHOUT NXM FLOP SET".
+  - The symbols are in PARAM.KSM (SEQ 0065): `LAPRAL==121600` "CLR ALL
+    ERROR FLAGS & ENABLE", `LACLK==40` "INTERVAL TIMER", `LCNXER==020400`
+    "CLR NON-EXISTENT MEMORY", `LNXMER==400`.
+
+  So DSKDA expects that the first interrupt on the error channel after
+  line 3990 comes from the NXM flag.
+- **[measured]** 2026-12-02: the model `ks10-core-uop` at dfa77fc with
+  the DEC microcode V117, the right half of the switches 010000, 64 Ki
+  and 128 Ki words, and the start of `tb_ks10 --diag` (no EXECUTE).
+  DSKDA prints "ERROR IN NON-EX-MEM TEST - GOT NON-EX-MEM INTERRUPT
+  WITHOUT NXM FLOP SET" with PC 034215. At the first entry into NXMTRP,
+  the saved PC is 034203: the interrupt comes before the reference at
+  034204. The APR flags are 003 (flags 30 and 31), the interval timer
+  flag is enabled, the PI level is 5, and NXM ERR is 0.
+- The model requests the APR interrupt if an APR flag and its enable are
+  both set (`apr_int_req`, `emu/ks10-core-uop/src/machine.rs`:882, with
+  the source M8621-0-DPMB rev B, E131, E140, E135, E97 **[manual]**).
+  The interval timer flag of line 3985 is still set and enabled after
+  line 3989, so the model interrupts at line 3990.
+
+With the switch INHNXM (right half 014000; DSKDAT.MAC, SEQ 0050,
+`INHNXM==4000`), DSKDA passes at 64 Ki words on the model. At 512 Ki
+words it skips NXMTST, so the runs before step R2e never reached it
+([`pl-core-results.md`](pl-core-results.md), "Step R2e", M18).
+
+A DEC microcode that fails on the model points to an error of the data
+path ([`AGENTS.md`](../AGENTS.md), "Sources of truth", rank 1). No
+source is used yet. Step R2e1 analyses the case: the APR interrupt path
+of V117 and the KS10 documents of the interval timer. If a source shows
+that the data path of the model is wrong, the model and the core change.
+If no source decides it, the case stays open here. Until then, the
+board runs DSKDA with INHNXM, and `make cosim-long` runs it at 512 Ki
+words ([`pl-core.md`](pl-core.md), decision 55).
 
 ## Memory status register: the write of POWER FAIL
 
