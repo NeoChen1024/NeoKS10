@@ -2103,3 +2103,182 @@ Rows: `make gen` (no file changes), `make check` with 0 SKIPPED,
 step R2e1, line for line, apart from the times), `make cosim`, `make
 cosim-diag` with the disk, `make cosim-long` and `make cosim-sys`. No
 formal row: `ks10_regs` does not change.
+
+### Step R2e3
+
+The system and the PS for the device side (decisions 48 to 50, 56 and
+57). Step R2e3 has a logic part and a PS part. The board sessions are
+not done yet.
+
+The logic part:
+
+- Register map version 6: `STOP_TIME`, `BUS_REQ`, `DEV_REPLY`,
+  `DEADLINE`, `CTY_WATCH` and `STATUS.DEV_WAIT`. `STATUS.SCOPE` and
+  CAUSE SCOPE are gone.
+- `ks10_regs` has the state `DEV_WAIT`, the device stop of decision 48
+  in the run control, the writes in a wait in three classes, the reset
+  rules, and the write response of a reply after the reply reaches the
+  run control.
+- `ks10_sig` takes a microcycle at the sample point of decision 49.
+- `ks10_core` gets the output `o_bus_req_apr`, the APR part of E167. The
+  record at a master reset in a read wait needs the APR part OR
+  `BUS_REQ`, and `o_latches` has only the OR of both parts. Nothing in
+  the core behaves differently.
+- The proof of `ks10_regs` gets the groups P11a to P11f for the device
+  stops and P12, "one sample for each microcycle". The proof found three
+  faults, and each fails again when it is reverted: a write response on
+  BREADY alone, a lost sample at a PL reset, and a write of the state in
+  the clock that finds a device stop.
+- The selftest of `tb_ks10_sys` has the steps of `DEV_WAIT`, of the
+  writes in each wait and of the resets.
+
+The choices that the decisions leave open: a PL reset does not end
+`DEV_WAIT`, as it does not end an I/O wait; `resume_q` survives a PL
+reset; the clock that finds a device stop counts as a wait for the
+writes; `DEADLINE` has no read latch, because only the PS changes it;
+`CTY_WATCH` is 0 after a PL reset.
+
+The PS part:
+
+- `plio::sim` has the command "c N": the testbench reads `STATUS` until
+  `RUNNING` is 0, the interrupt is 1 or N clocks have passed, and answers
+  the last value (decision 56). `PlCore::wait_stop` uses it through
+  `Regs::clock_until_stop`.
+- `emu/ks10-pl/src/service.rs` is the stop service for `cases` and
+  `lockstep`. At an I/O stop: the answer of `ks10_machine::bus` at
+  `STOP_TIME`, then `BUS_REQ`, `DEADLINE` and `CTY_WATCH` if they
+  changed, then `IO_REPLY`. At a device stop: `Console::doorbell`, or
+  `Console::run`, `Io::poll` and `Io::run_events` with the words 32, 33
+  and 35 from `GUEST`; the device writes through `GUEST`; the device
+  registers; then `DEV_REPLY` with INT10. A disk or tape event of the PS
+  ends the session as NOT RUN.
+- The session steps the model to the microcycle of each stop that waits.
+  The cause must be the stop that the PS predicts from its `DEADLINE`,
+  its `CTY_WATCH` and the record. The request, `STOP_TIME`,
+  `INSTRUCTIONS`, `SIGNATURE` and the effects of the PS (the answer, the
+  latch, the device writes, INT10 and `BUS_REQ`) must be those of the
+  model. A microcycle without a wait must have no I/O cycle and no device
+  effect, and the PS must predict no stop there (`lockstep::device_effect`
+  replaces `in_scope`). `STATUS.BAD_WRITE` at a stop is a difference.
+- `cases` runs the doorbell case after a master reset at the end of the
+  cases, and the device programs after the programs. `--not-run-case`
+  replaces `--scope-case` and `--scope-as-normal`; the identifiers of
+  decision 50 are gone. With `--quick`, pass `step` leaves the device
+  programs out: the CTY program alone has about 25 000 microcycles, and
+  in step mode each is a CTRL.STEP with the read of the state.
+- `ks10-pl lockstep IMAGE... [--load-cram FILE] [--period N] [--switches
+  LH,RH] [--build HEX] [--sim TB]` (`diag.rs`). `cosim-lock-prep` of the
+  Makefile writes the images into `build/tb/ks10/lockstep/`.
+- Before each image, the guest memory goes to 0 on both sides. Decision
+  56 lists the start of `tb_ks10 --diag`, which starts with the memory
+  of the fill 0. Without the clear, PASCNT of DSKAA stays in memory, and
+  DSKAB passes at once **[measured]** 2026-12-02 (`ks10-pl dry-run
+  lockstep` on DSKAA to DSKAH: DSKAB "passes" after 1000 microcycles).
+- `FakeKs10` models version 6: the device stops from its own registers,
+  the writes in a wait, the signature at a wait, and the faults `Cause`
+  and `DeviceStop`. At a device stop, `GUEST` shows the words 32, 33 and
+  35 as they were before the devices of its model wrote them.
+- `make cross` failed in a test of `ks10-capi` from step R2e1: a cast of
+  `c_char` to `u8` is a cast to the same type on armv7. The test now
+  takes the byte with `to_ne_bytes`.
+
+**Results** **[measured]** 2026-12-02 and 2026-12-03. The rows of the
+logic part ran on its commit; the other rows ran on the commit of the
+PS part (the row `make cross` on the commit with the fix of
+`ks10-capi`).
+
+- `make formal MODULE=ks10_regs`: prove PASS and cover PASS, on the
+  commit of the logic part and again on the commit of the PS part.
+- The selftest of `tb_ks10_sys`: 506 checks in each of the 6 builds and
+  both seeds.
+- Mutants of the new lines of `ks10_regs` (`tb/mutate.py` with the
+  selftest in place of the session, and the proof on the survivors): 152
+  mutants, 137 killed (135 by the selftest, 2 by the proof), 15 survive.
+  The survivors are initial values of staging and hold registers and a
+  shift by 0 (equivalent); two staging enables, which only the order of
+  the two writes of a word hides; a debug output, whose mutant weakens
+  the proof and not the design; and a line of step R2d that the reset of
+  the testbench masks at power on. Of 21 hand mutants of lines with no
+  operator (the wiring of `ks10_sys`, `ks10_sig`, `ks10_regs`), 20 are
+  killed. The survivor is the latch of `STOP_TIME_HI`: it needs 2^32 ns
+  to pass during a read. The mutant of `ks10_sys` differs only in the
+  corner of a PL reset. 26 property mutants (BMC to depth 24): each new
+  property fails on a mutant of the line that it guards.
+- `make cosim-long` (on the logic part): 29 jobs, 0 fail, 0 SKIPPED. The
+  ITS boot reaches IN OPERATION after 15 893 175 instructions and
+  126 122 504 microcycles, as in step R2e2.
+- `make cosim`: each line of `tb_ks10` is that of step R2e2, apart from
+  the times (152 lines). `cosim-sys-quick` passes in each of the 6
+  builds: the fast pass 427 equal; the quick step pass 61 equal; the
+  quick sessions after the load of the control RAM and with 5 wait
+  clocks 125 equal; the NOT RUN session ends as NOT RUN with exit status
+  1. The lockstep session of DSKAA passes in 7.8 s. `make cosim` took
+  1339 s.
+- `make cosim-diag`: the counts of step R2e2 ([`verification.md`](verification.md)).
+- `make -j verify` with the disk: pass.
+- `make cross`: pass; the session tests of `ks10-pl` take 377 s under
+  qemu-arm.
+- `make cosim-sys` took 2784 s. In each of the 6 builds, the full
+  sessions with 0 and 5 wait clocks and after the load of the control
+  RAM give 854 equal, each in 115 s to 135 s; the quick NOT RUN session
+  gives 54 equal and 1 NOT RUN, with exit status 1, in 9 s. The
+  lockstep sessions on the build with 3 clocks and the fill 0: DSKAA to
+  DSKAH on ITS pass in 49.5 s; DSKAA to DSKAH, DSKEC and DSKEA on V117
+  pass in 575.4 s (DSKEC 142.4 s, DSKEA 382.7 s;
+  [`verification.md`](verification.md), "DEC diagnostics on the core in
+  the PL", has the counts).
+- `make cosim-sys-quick` alone took 403 s, above the 4 min of the plan:
+  each of the 6 builds has its selftest, the fast session (3 s) and
+  three quick sessions of about 19 s each, as before the step. The
+  lockstep session of DSKAA adds 8 s.
+
+The texts of `make cosim-sys` are the expected texts of the board
+sessions, and they change in this step:
+
+- Each session of `cases` has the lines "equal [master reset]" and
+  "equal [WRAPR doorbell]" after the cases, and one line for each device
+  program after the programs.
+- Each pass has a second line with its stops for the PS by kind. The
+  counts of the pass line change: the full sessions run 427 items in
+  each pass in place of 422, with 118 164 microcycles after pass `step`
+  in place of 63 718.
+- `RUN_CLOCKS` changes: the device stops wait, and the device programs
+  have long loops with memory cycles (4.902 clocks for each microcycle
+  in the fast pass at 3 clocks and fill 0, before 4.242).
+- The file `-doorbell.txt` is gone; `-notrun.txt` is the text of the NOT
+  RUN session. `sys-lockstep-its.txt` and `sys-lockstep-v117.txt` are
+  new.
+
+The speed of "c N" **[measured]** 2026-12-02, Verilator model with 3
+clocks and the fill 0: the fast pass of `cases` (427 items, 117 522
+microcycles, with the device stops) takes 2.8 s; M19 gives 9.4 s for
+the fast pass of 415 cases (55 827 microcycles) with a read of `STATUS`
+for each round trip of the pipe. Pass `step` of the full session takes
+114 s. The lockstep session on ITS (`make cosim-sys`, 2026-12-03)
+compares 4.90 M microcycles in 49.5 s, about 99 000 microcycles in each
+second, with the model on the same host. DSKEC on V117 takes 142.4 s for
+18.14 M microcycles.
+
+The checks find a fault of the PS or of the core **[measured]**
+2026-12-02:
+
+- Unit tests on `FakeKs10` (`tests/session.rs`): a core that does not
+  stop at its device stops (the fault `DeviceStop`) fails the doorbell
+  case, the CTY program and the CH11 program, in both passes; a wrong
+  CAUSE fails; a PS that writes `BUS_REQ`, `DEADLINE` and `CTY_WATCH`
+  after `DEV_REPLY` fails the CTY program in pass `fast`. In pass `step`
+  the order does not show: the step ends at `DEV_REPLY`.
+- On the Verilator model, a `ks10_regs` without the doorbell term of
+  `dev_stop` fails the doorbell case ("the PS predicts a DOORBELL stop
+  (t0 52200 ns, DEADLINE 1000000 ns), the core does not stop") and
+  DSKEC on V117 under `lockstep` at microcycle 5322. The DZ poll of 1
+  ms hides the missing doorbell from the effect check (decision 46),
+  and the prediction finds it.
+- On the Verilator model, a `ks10-pl` that writes `DEV_REPLY` before the
+  device registers fails the CTY program and DSKAA under `lockstep`:
+  "STATUS.BAD_WRITE at the stop DEADLINE".
+
+Not done in this step yet: `make synth-ks10` with 3 clocks for both
+fills (three new paths of one clock: the decode of the master reset into
+the multiplexer of `sig_latches`, `reply_hold` into BVALID, and the
+strobe `sample` into `ks10_sig`), and the sessions on the board.
