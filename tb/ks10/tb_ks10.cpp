@@ -1,5 +1,5 @@
 // Verilator co-simulation of the first core (rtl/ks10/ks10_core.sv, steps R1
-// to R2d of docs/pl-core.md) with the microcode-level model
+// to R2e2 of docs/pl-core.md) with the microcode-level model
 // emu/ks10-core-uop, through its C interface (spec/capi.toml, emu/ks10-capi).
 //
 // The model is the reference. After each microcycle the testbench compares
@@ -28,11 +28,37 @@
 // of clocks from the seed. The fill of the core is its parameter FILL; the
 // build gives the same value as KS10_FILL.
 //
-// A stop of the model ("not modelled"), a device event of the model (step
-// R2e) or a microcycle of the core outside the scope of step R2d (the
-// doorbell) ends a run, as NOT RUN. It is not a fault of the core, but it
-// is not a pass: the summary lists each such run, and the exit status is
-// 1.
+// A stop of the model ("not modelled") ends a run, as NOT RUN. It is not a
+// fault of the core, but it is not a pass: the summary lists each such
+// run, and the exit status is 1. A device read of corrected data (APR
+// flag 29, `events` bit 1 of the record) also ends a run as NOT RUN: the
+// core has no preset of flag 29 before it is decided (decision 45 of
+// docs/pl-core.md).
+//
+// The device side (step R2e2; decisions 41 to 47 and 54 of
+// docs/pl-core.md): the testbench plays the PS with the effects of the
+// model. It keeps t0, the device time at the start of the next microcycle,
+// and D, W and R: the deadline, the watch of CTY_WATCH and the bus
+// requests that it gave the core last (the inputs `deadline`, `watch_*`
+// and `bus_req`). They change only at a stop of the core, or at a change
+// of the model between microcycles (`set_time`, a deposit, a master reset,
+// an input of the script). At an I/O stop it writes R = `io_bus_req` and
+// D = `io_deadline` of the record before the answer. After the edge (and
+// after the answer of a read, WRU or vector cycle) the core gives a device
+// stop: DOORBELL, DEADLINE or CTY. The testbench predicts the stop of each
+// microcycle from t0, D, W and the records alone (the stop check): a rise
+// of APR flag 25 (the doorbell); a NICOND word with t0 >= D; a NICOND word
+// at or after a processor write of the address of W while W is enabled.
+// The cause and the microcycle of the core must be those of the
+// prediction. At a device stop it writes the device writes of the model
+// into its memory, R = `bus_req`, D and W of the model after the word,
+// and then answers with `dev_reply` and INT10 = `events` bit 0. In a
+// microcycle without a device stop the record must have no device effect
+// (the effect check): no event, no device write, and the requests R (or
+// `io_bus_req` after an I/O stop). At each stop, STOP_TIME of the core
+// must be t0. Between microcycles, when the instruction count changes, the
+// script of the CTY of the model runs (`ks10_uop_script_tick`), and an
+// input gives a new D and W.
 //
 // The I/O cycles (step R2d; decisions 6 and 34 of docs/pl-core.md): the
 // core stops for each of them, a read, WRU or vector cycle after the edge
@@ -77,7 +103,7 @@
 // microcycles compared; with --min-cycles it must reach a minimum.
 //
 // Usage: tb_ks10 --cases FILE [--seed N] [--quick] [--case TEXT] [--max-wait N]
-//                [--coverage CRAM] [--expect-scope MASK] [--load-cram CRAM]
+//                [--coverage CRAM] [--load-cram CRAM]
 //        tb_ks10 --fuzz SEED [--runs N] [--limit N] [--min-cycles N] [--max-wait N]
 //                [--seeds FILE] [--coverage X]
 //        tb_ks10 --directed [--limit N] [--coverage X]
@@ -94,11 +120,6 @@
 //                   --directed, the counts of `count_word` and
 //                   `count_paging` for each case; each run prints the I/O
 //                   counts of `count_io`
-//   --expect-scope  the check of the scope edge (the cases of
-//                   `scope_cases`): each case must end as NOT RUN, with a
-//                   bit of the octal MASK in the scope bits of the core,
-//                   and the model must have the same event in that
-//                   microcycle (bit 1: APR flag 25 rises, the doorbell)
 //   --load-cram     load the control RAM file CRAM (the form of
 //                   rtl/gen/ks10_cram.mem) through the port before each run;
 //                   with --diag, for example a DEC microcode
@@ -123,16 +144,17 @@
 //                   --limit microcycles (default 50 000 000); with
 //                   --load-cram, on that microcode: its HALTLP and the
 //                   register of the PC must be those of FILE. An image
-//                   with a `subsm` line is a program under SUBSM: it needs
-//                   the CTY, and ends as NOT RUN at the first doorbell
+//                   with a `subsm` line is a program under SUBSM: the
+//                   script of the CTY answers its questions with the
+//                   switches of the line, and it passes when the CTY of the
+//                   model has "END PASS 1." with no "ERROR"
 // With --load-cram, the loaded word at HALTLP must be the word of FILE
 // (`haltlp_check`), or the testbench stops before the first run.
 // In each run, each microcycle must take CYCLE_CLOCKS clocks without the
 // memory clocks, or 2 * CYCLE_CLOCKS for a word of the long form.
-// Exit status 0 if each run is equal at each microcycle (with
-// --expect-scope: if the power-up is equal and each case ends as
-// expected).
+// Exit status 0 if each run is equal at each microcycle.
 
+#include <algorithm>
 #include <cinttypes>
 #include <cstdint>
 #include <cstdio>
@@ -250,15 +272,17 @@ uint64_t g_long = 0;
 // words of a loaded control RAM, the words with SKIP/-IO BUSY by the value
 // of the copy of the latch that they read, and with CLR IO BUSY and CLR IO
 // LATCH. A run without a loaded control RAM has no copy of the words, so
-// it does not count the fields (`fields` 0).
+// it does not count the fields (`fields` 0). The device stops of the core
+// (step R2e2) by cause.
 struct IoCounts {
     uint64_t reads = 0, reads_answered = 0, reads_latch = 0;
     uint64_t wru = 0, wru_latch = 0, vector = 0, vector_answered = 0, vector_latch = 0;
     uint64_t writes = 0, writes_taken = 0;
     uint64_t skip_0 = 0, skip_1 = 0, clr_busy = 0, clr_latch = 0;
+    uint64_t doorbells = 0, deadlines = 0, ctys = 0, int10 = 0, device_writes = 0, new_requests = 0;
     bool fields = false;
     std::string text() const {
-        char t[512], f[256];
+        char t[768], f[256];
         if (fields)
             std::snprintf(f, sizeof f,
                           "SKIP/-IO BUSY with the copy 0 %" PRIu64 ", 1 %" PRIu64 "; CLR IO BUSY %" PRIu64
@@ -269,9 +293,12 @@ struct IoCounts {
         std::snprintf(t, sizeof t,
                       "I/O reads %" PRIu64 " (%" PRIu64 " answered, %" PRIu64 " set the latch), WRU %" PRIu64
                       " (%" PRIu64 " set the latch), vector %" PRIu64 " (%" PRIu64 " answered, %" PRIu64
-                      " set the latch), writes %" PRIu64 " (%" PRIu64 " taken); %s",
+                      " set the latch), writes %" PRIu64 " (%" PRIu64 " taken); %s; device stops: "
+                      "doorbell %" PRIu64 ", deadline %" PRIu64 ", CTY %" PRIu64 " (%" PRIu64
+                      " with INT 10, %" PRIu64 " with new requests, %" PRIu64 " device writes)",
                       reads, reads_answered, reads_latch, wru, wru_latch, vector, vector_answered,
-                      vector_latch, writes, writes_taken, f);
+                      vector_latch, writes, writes_taken, f, doorbells, deadlines, ctys, int10,
+                      new_requests, device_writes);
         return t;
     }
 };
@@ -347,13 +374,13 @@ Time random_time(Rng& r, const Inc& i) {
 // A random control RAM for --fuzz. Each word starts with 108 random bits,
 // the bits that the RAM file does not carry included. Then some fields get
 // values with a bias, so that the model runs many microcycles before a stop
-// ("not modelled") and the core stays longer in the scope of step R2d.
+// ("not modelled").
 // The values that the model does not handle come from emu/ks10-core-uop,
 // machine.rs: SPEC code 2 of groups 40 and 20 (`check_spec`), RAMADR 3 and
 // 5 (`ram_address`), DISP/MUL without J bit 10 (`next_address`), CALL with
 // RETURN, MULTI SHIFT with MEM, FMWRITE or a SPEC group (`step_cycle`).
-// APR FLAGS (the doorbell) is less frequent: it ends the scope of step R2d.
-// APR EN is less frequent too: with PAGE EN and an I/O flag in VMA the
+// SPEC/APR FLAGS keeps its frequency: the doorbell is a device stop of the
+// core (step R2e2). APR EN is less frequent: with PAGE EN and an I/O flag in VMA the
 // model stops. One word in 6 is a word of an I/O cycle (`io_word`). DISP input 3 of group 10 (the
 // page fail inputs, 0 since decision 33) keeps its random value. A MULTI
 // SHIFT word counts FE up, so that its loop ends. The word at 3777, where a page fail goes, completes no memory
@@ -452,7 +479,6 @@ u128 random_word(Rng& r, bool page_fail_entry) {
     uint64_t en = bit(2) ? 0 : 1 + r.below(7), low = r.below(8);
     if ((en & 6) && low == 2) low = 1;
     if ((en & 2) && low == 5 && !bit(2)) en &= ~2u;  // APR EN
-    if ((en & 2) && low == 3 && !bit(4)) en &= ~2u;  // APR FLAGS
     w = set_field(w, FIELD(SPEC), en << 3 | low);
     // DISP and SKIP: half of the words enable no group (70).
     uint64_t disp = bit(2) ? 070 : r.below(64);
@@ -531,6 +557,9 @@ struct Case {
     uint64_t ac[16] = {};
     uint64_t mem[2] = {};
     uint64_t flags = 0;
+    // The line `reset_case`: the case starts after CTRL.MASTER_RESET and
+    // the run to the halt loop (the doorbell case; cases::scope_cases).
+    bool reset = false;
 };
 
 // A program case (`cases::programs`): words of memory, the start address,
@@ -551,9 +580,6 @@ struct CaseFile {
     std::vector<uint64_t> fills;
     std::vector<Case> cases;
     std::vector<Prog> progs;
-    // The line `reset`: each case starts after CTRL.MASTER_RESET and the run
-    // to the halt loop (the scope cases; cases::scope_cases).
-    bool reset = false;
 };
 
 CaseFile read_cases(const char* path) {
@@ -584,13 +610,13 @@ CaseFile read_cases(const char* path) {
         } else if (key == "pc") s >> f.pc;
         else if (key == "code") s >> f.code;
         else if (key == "e") s >> f.e;
-        else if (key == "reset") f.reset = true;
         else if (key == "fill") {
             uint64_t v;
             s >> v;
             f.fills.push_back(v);
-        } else if (key == "case") {
+        } else if (key == "case" || key == "reset_case") {
             Case c;
+            c.reset = key == "reset_case";
             s >> c.inst;
             for (auto& a : c.ac) s >> a;
             s >> c.mem[0] >> c.mem[1] >> c.flags;
@@ -656,7 +682,9 @@ uint64_t d_input(uint64_t w) {
     return sign | (w << 2);
 }
 
-enum class End { Pass, Differ, Unmodelled, Scope, Limit };
+// NotRun: the model has a function that the comparison does not cover (a
+// memory error of the model, a device read of corrected data).
+enum class End { Pass, Differ, Unmodelled, NotRun, Limit };
 
 // The kind of the end of a run, for the counts of --fuzz: the text of a
 // stop of the model with each number as "n".
@@ -685,12 +713,29 @@ struct Run {
     int wait_left = -1;
     bool beyond = false;  // the core asked for a word at MEM_WORDS or above
     uint32_t beyond_address = 0;
-    unsigned scope_bits = 0;  // the scope bits of the core at the end of the run
-    // The scope bits that the events of the model give in the microcycle of
-    // the end of the run: bit 0 for a device event, bit 1 for the doorbell
-    // (APR flag 25 rises). An expected scope bit of the core counts only
-    // with the same bit here.
-    unsigned model_scope = 0;
+    // The device side of the PS (decision 54 of docs/pl-core.md): D, W and
+    // R as the core has them (the inputs `deadline`, `watch_*` and
+    // `bus_req`), t0 (the device time at the start of the microcycle), a
+    // processor write of the watched address since the last device stop of
+    // a NICOND word or master reset (`watch_hit`), and the APR flags and
+    // the instruction count before the microcycle.
+    uint64_t dl = ~0ull, watch = 0, req = 0, t0 = 0;
+    bool watch_hit = false;
+    uint64_t prev_flags = (FILL != 0) ? 0377 : 0, prev_count = 0;
+    // The device stops of the run by cause.
+    uint64_t doorbells = 0, deadlines = 0, ctys = 0;
+    // The directed cases (`fuzz`): before microcycle k (from 0) the PS
+    // writes DEADLINE, CTY_WATCH or the counters of the time base (TIME in
+    // ns, remainder 0); at the I/O stop of microcycle k it writes DEADLINE
+    // in place of `io_deadline`. These are writes that a PS may make: D is
+    // a bound, and the stop check predicts from the values written.
+    using At = std::vector<std::pair<uint64_t, uint64_t>>;
+    At deadline_at, watch_at, io_deadline_at, time_at;
+    uint64_t k_now = ~0ull;
+    // A program under SUBSM (--diag): the CTY output of the model after each
+    // device stop; the run ends at "END PASS 1.".
+    bool cty_check = false, cty_end = false;
+    std::string cty;
     // The answer of the PS to the last I/O cycle, as IO_REPLY of the
     // register block holds it: the word of the last read, WRU or vector
     // cycle, and the bit of the last answer.
@@ -739,6 +784,33 @@ struct Run {
         }
         if (cram) load(*cram);
         words = cram;
+        if (!refresh()) {
+            std::fprintf(stderr, "FATAL: ks10_uop_device_deadline or ks10_uop_bus_requests failed\n");
+            std::exit(2);
+        }
+    }
+
+    // D, W and R into the inputs of the core: the registers DEADLINE,
+    // CTY_WATCH and BUS_REQ of the PS.
+    void put_device_side() {
+        Vks10_core& k = *core;
+        k.deadline = dl;
+        k.bus_req = uint32_t(req) & 0177;
+        k.watch_en = (watch >> 31) & 1;
+        k.watch_addr = uint32_t(watch) & 0x3fffff;
+        k.eval();
+    }
+    // The PS reads D, W and R of the model after a change of the model
+    // between microcycles, and writes them.
+    bool refresh() {
+        uint64_t d = 0, w = 0, r = 0;
+        if (ks10_uop_device_deadline(m, &d, &w) != KS10_OK || ks10_uop_bus_requests(m, &r) != KS10_OK)
+            return false;
+        dl = d;
+        watch = w;
+        req = r;
+        put_device_side();
+        return true;
     }
 
     // ucycle_ns on both sides, in device time: the increments of the core.
@@ -768,7 +840,7 @@ struct Run {
         if (ks10_uop_set_time(m, t.ns, t.ns_rem, t.msec, t.msec_rem) != KS10_OK) return false;
         write_core_time(t);
         now = t;
-        return true;
+        return refresh();
     }
     void write_core_time(const Time& t) {
         Vks10_core& k = *core;
@@ -920,11 +992,26 @@ struct Run {
         c.eval();
         return true;
     }
+    // At each I/O stop (decision 54 of docs/pl-core.md): STOP_TIME of the
+    // core is t0, and the PS writes BUS_REQ = `io_bus_req` and DEADLINE =
+    // `io_deadline` of the record (the values after the I/O cycles of the
+    // word and before its devices); the watch does not change. The answer
+    // comes 0 to 19 clocks later (`answer`).
+    bool io_stop(const ks10_ucycle& u) {
+        if (io_differ("STOP_TIME at the I/O stop", t0, core->o_stop_time, u)) return false;
+        req = u.io_bus_req;
+        dl = u.io_deadline;
+        for (auto& [k, v] : io_deadline_at)
+            if (k == k_now) dl = v;
+        put_device_side();
+        return true;
+    }
     // An I/O write of the core against bits 16 to 18 of the record. IO_DATA
     // loads in the first clock of the wait, the clock in which the register
     // block stops the run.
     bool io_write(const ks10_ucycle& u) {
         clock();
+        if (!io_stop(u)) return false;
         const Req r = request();
         if (io_differ("the wait for the answer to the write", 1, r.wait, u)) return false;
         if (io_differ("a write (io bit 16)", (u.io >> 16) & 1, 1, u)) return false;
@@ -937,6 +1024,7 @@ struct Run {
     // record; the answer is the word and bit 8. With `hold_wait`, no
     // answer: the core keeps waiting, and `step` gives the master reset.
     bool io_read(const ks10_ucycle& u) {
+        if (!io_stop(u)) return false;
         const Req r = request();
         if (io_differ("a read, WRU or vector cycle (io bit 0)", u.io & 1, 1, u)) return false;
         if (io_differ("WRU", (u.io >> 1) & 1, r.wru, u)) return false;
@@ -1029,8 +1117,9 @@ struct Run {
         return true;
     }
 
-    // Compare the state of the core with the record of the model.
-    bool compare(const ks10_ucycle& u) {
+    // Compare the state of the core with the record of the model. With
+    // `latch_mask`, only those bits of `latches`.
+    bool compare(const ks10_ucycle& u, uint64_t latch_mask = ~0ull) {
         Vks10_core& c = *core;
         char f[32];
         if (differ("cycles", u.cycles, c.o_cycles, u)) return false;
@@ -1085,7 +1174,7 @@ struct Run {
         if (differ("mem_address", u.mem_address, c.o_mem_address, u)) return false;
         if (differ("ram_word", u.ram_word, c.o_ram_word, u)) return false;
         if (differ("csl", u.csl, c.o_csl, u)) return false;
-        if (differ("latches", u.latches, c.o_latches, u)) return false;
+        if (differ("latches", u.latches & latch_mask, c.o_latches & latch_mask, u)) return false;
         // E603: bits 0 to 4. Each line is defined (decision 30 of
         // docs/pl-core.md); bits 9 to 12 of the record are always 1.
         if (differ("e603", u.e603 & 037, c.o_e603, u)) return false;
@@ -1151,37 +1240,156 @@ struct Run {
             reason = "the master reset: settled after " + std::to_string(k) + " clocks";
             return false;
         }
+        // The reset clears BUS_REQ, the APR flags and the pending hit of
+        // the watch (decisions 44 and 47); the PS then writes BUS_REQ,
+        // DEADLINE and CTY_WATCH of its devices (decision 48).
+        req = 0;
+        put_device_side();
+        prev_flags = 0;
+        watch_hit = false;
+        if (c.o_dev_done || c.o_dev_watch) {
+            reason = "the master reset does not clear the flag of the device stop or the pending hit of the watch";
+            return false;
+        }
+        if (!refresh()) {
+            reason = "ks10_uop_device_deadline failed";
+            return false;
+        }
         return true;
     }
 
-    // The log of the devices: none in the scope of step R2d (INT 10, the
-    // bus requests and the device writes come in step R2e). The I/O cycles
-    // are in the scope. A tick of the time base is not a device event.
-    bool in_scope(const ks10_ucycle& u) {
-        char text[256];
-        if (u.events || u.bus_req || u.device_writes) {
+    // The device side of the microcycle `u` (decision 54 of docs/pl-core.md),
+    // after its I/O stops: the stop check, the service of a device stop, and
+    // the effect check.
+    enum Cause { NONE, DOORBELL, DEADLINE, CTY };
+    static const char* cause_name(Cause c) {
+        static const char* const names[] = {"no device stop", "DOORBELL", "DEADLINE", "CTY"};
+        return names[c];
+    }
+    End device_side(const ks10_ucycle& u) {
+        Vks10_core& c = *core;
+        char text[400];
+        if (u.events & 2) {
             std::snprintf(text, sizeof text,
                           "microcycle %" PRIu64 ", upc %04" PRIo64
-                          ": the model has device events (events %" PRIo64 " bus requests %" PRIo64
-                          " device writes %" PRIu64 ")",
-                          u.cycles, last_upc, u.events, u.bus_req, u.device_writes);
+                          ": the model reads corrected data in a device (APR flag 29, decision 45)",
+                          u.cycles, last_upc);
             reason = text;
-            kind = "the model has device events";
-            return false;
+            kind = "a device read of corrected data";
+            return End::NotRun;
         }
-        if (core->o_scope) {
-            static const char* const names[] = {"I/O", "the doorbell"};
+        const bool io = u.io & 0200001;
+        const bool nicond = u.instructions != prev_count;
+        // The prediction from t0, D, W and the records. A master reset in
+        // the wait of a read ends the word: it has no device stop.
+        if (((watch >> 31) & 1) && (u.writes & 2) && u.mem_address == (watch & 0x3fffff)) watch_hit = true;
+        Cause want = NONE, got = NONE;
+        if (!hold_wait) {
+            if (u.apr_flags & ~prev_flags & 0100) want = DOORBELL;
+            else if (nicond && t0 >= dl) want = DEADLINE;
+            else if (nicond && watch_hit) want = CTY;
+            // The term of the run control (decision 48).
+            if (!c.o_io_cmd && !c.o_dev_done) {
+                if (c.o_dev_doorbell) got = DOORBELL;
+                else if (c.o_nicond && c.o_dev_due) got = DEADLINE;
+                else if (c.o_nicond && c.o_dev_watch) got = CTY;
+            }
+        }
+        if (got != want) {
             std::snprintf(text, sizeof text,
-                          "microcycle %" PRIu64 ", upc %04" PRIo64 ": scope %02o of the core",
-                          u.cycles, last_upc, unsigned(core->o_scope));
+                          "microcycle %" PRIu64 ", upc %04" PRIo64
+                          ": the stop check: the PS predicts %s, the core gives %s (t0 %" PRIo64
+                          ", D %" PRIo64 ", W %" PRIo64 ", NICOND %d, a hit of the watch %d)",
+                          u.cycles, last_upc, cause_name(want), cause_name(got), t0, dl, watch,
+                          int(nicond), int(watch_hit));
             reason = text;
-            unsigned s = core->o_scope;
-            int b = 0;
-            while (!(s & 1)) s >>= 1, b++;
-            kind = std::string("scope bit ") + std::to_string(b) + ", " + names[b];
-            return false;
+            kind = "difference in the device stop";
+            return End::Differ;
         }
-        return true;
+        if (want == NONE) {
+            // The effect check.
+            const bool effect = u.events || u.device_writes;
+            const bool requests = io ? u.bus_req != u.io_bus_req : u.io_bus_req != req || u.bus_req != req;
+            if (effect || requests) {
+                std::snprintf(text, sizeof text,
+                              "microcycle %" PRIu64 ", upc %04" PRIo64
+                              ": a device effect of the model at a word where the core did not stop "
+                              "(events %" PRIo64 ", device writes %" PRIu64 ", requests %03" PRIo64
+                              " before the devices and %03" PRIo64 " after, R %03" PRIo64 ")",
+                              u.cycles, last_upc, u.events, u.device_writes, u.io_bus_req, u.bus_req, req);
+                reason = text;
+                kind = "a device effect without a device stop";
+                return End::Differ;
+            }
+            return End::Pass;
+        }
+        if (c.o_stop_time != t0) {
+            std::snprintf(text, sizeof text,
+                          "microcycle %" PRIu64 ", upc %04" PRIo64 ": STOP_TIME at the %s stop: model %" PRIo64
+                          " core %" PRIo64,
+                          u.cycles, last_upc, cause_name(want), t0, uint64_t(c.o_stop_time));
+            reason = text;
+            kind = "difference in STOP_TIME";
+            return End::Differ;
+        }
+        // The function of the PS: the device writes to guest memory, BUS_REQ,
+        // DEADLINE and CTY_WATCH of the model after the word, then DEV_REPLY
+        // with INT10 after 0 to 19 clocks.
+        if (u.device_writes) {
+            std::vector<uint64_t> a(u.device_writes), w(u.device_writes);
+            const size_t n = ks10_uop_device_writes(m, a.data(), w.data(), a.size());
+            if (n != u.device_writes) {
+                reason = "ks10_uop_device_writes gives another count than the record";
+                return End::Differ;
+            }
+            for (size_t k = 0; k < n; k++) {
+                if (a[k] >= MEM_WORDS) {
+                    std::snprintf(text, sizeof text, "a device write of the model at %" PRIo64
+                                  ", at MEM_WORDS or above", a[k]);
+                    reason = text;
+                    return End::Differ;
+                }
+                mem[a[k]] = w[k] & WORD_MASK;
+            }
+            g_io.device_writes += n;
+        }
+        g_io.new_requests += u.bus_req != req;
+        req = u.bus_req;
+        if (ks10_uop_device_deadline(m, &dl, &watch) != KS10_OK) return bad("device_deadline");
+        put_device_side();
+        for (uint32_t k = rng.below(4) ? 0 : rng.below(20); k > 0; k--) clock();
+        c.dev_reply = 1;
+        c.dev_reply_int10 = u.events & 1;
+        clock();
+        c.dev_reply = 0;
+        c.dev_reply_int10 = 0;
+        c.eval();
+        if (!c.o_dev_done || c.busy) {
+            std::snprintf(text, sizeof text,
+                          "microcycle %" PRIu64 ", upc %04" PRIo64 ": after DEV_REPLY the core %s",
+                          u.cycles, last_upc, c.busy ? "runs" : "does not mark the device stop done");
+            reason = text;
+            kind = "difference in the device stop";
+            return End::Differ;
+        }
+        if (nicond) watch_hit = false;
+        switch (want) {
+            case DOORBELL: doorbells++, g_io.doorbells++; break;
+            case DEADLINE: deadlines++, g_io.deadlines++; break;
+            default: ctys++, g_io.ctys++; break;
+        }
+        g_io.int10 += u.events & 1;
+        if (cty_check) {
+            char one[1];
+            const size_t n = ks10_uop_cty_output(m, one, sizeof one);
+            if (n != cty.size()) {
+                std::vector<char> t(n + 1);
+                ks10_uop_cty_output(m, t.data(), t.size());
+                cty.assign(t.data(), n);
+                cty_end = cty.find("END PASS 1.") != std::string::npos;
+            }
+        }
+        return End::Pass;
     }
 
     // One microcycle on both sides.
@@ -1189,6 +1397,7 @@ struct Run {
         last_upc = u.upc;
         const ks10_ucycle before = u;
         fe_before = core->o_fe;
+        t0 = now.ns;
         // The page table entry of VMA 18-26 before the microcycle, for the
         // counts of --coverage.
         uint64_t entry = 0;
@@ -1237,19 +1446,23 @@ struct Run {
             reason = "microcycle " + std::to_string(u.cycles) +
                      ": BAD DATA ERR of the model (the check bits of the memory, step R3)";
             kind = "the model has a memory error";
-            return End::Scope;
+            return End::NotRun;
         }
-        if (!in_scope(u)) {
-            scope_bits = core->o_scope;
-            model_scope = (u.events || u.bus_req || u.device_writes ? 01u : 0u) |
-                          ((u.apr_flags & ~before.apr_flags & 0100) ? 02u : 0u);
-            return End::Scope;
-        }
-        if (!compare(u)) return End::Differ;
+        End d = device_side(u);
+        if (d != End::Pass) return d;
+        // In a wait that a master reset ends, the core has E167 from before
+        // the answer: a vector cycle drops the request of its device in the
+        // model (decision 44). Its bits 8 to 14 are compared after the
+        // reset.
+        constexpr uint64_t E167 = 0177ull << 8;
+        if (!compare(u, hold_wait ? ~E167 : ~0ull)) return End::Differ;
         compared++;
+        prev_flags = u.apr_flags;
+        prev_count = u.instructions;
         // CTRL.MASTER_RESET in place of the answer (decision 37 of
         // docs/pl-core.md; spec/regmap.toml, CTRL.MASTER_RESET): it ends
-        // the wait of the core. The next microcycle compares the bus state.
+        // the wait of the core, and the device part of E167 takes BUS_REQ
+        // (`io_bus_req`). The next microcycle compares the bus state.
         if (hold_wait) {
             hold_wait = false;
             char text[200];
@@ -1271,6 +1484,9 @@ struct Run {
                 kind = "difference in the I/O request";
                 return End::Differ;
             }
+            if (differ("latches bits 8 to 14 (E167) after the master reset in the wait", u.latches & E167,
+                       core->o_latches & E167, u))
+                return End::Differ;
             cov.combinations["a master reset in a wait for the PS"]++;
         }
         if (u.writes & 4) {
@@ -1279,6 +1495,16 @@ struct Run {
         }
         if ((last_upc & 07777) == 07777) page_fails++;
         now = Time{u.time_ns, u.time_rem, u.msec, u.msec_rem};
+        // The script of the CTY at an instruction boundary: an input gives a
+        // new D and W.
+        if (u.instructions != before.instructions) {
+            const int t = ks10_uop_script_tick(m);
+            if (t < 0) return bad("script_tick");
+            if (t == 1) {
+                if (ks10_uop_device_deadline(m, &dl, &watch) != KS10_OK) return bad("device_deadline");
+                put_device_side();
+            }
+        }
         if (u.tick) ticks++;
         if (long_word) g_long++;
         count_io(before, u);
@@ -1326,12 +1552,13 @@ struct Run {
         ks10_ucycle u;
         End e = power_up(u);
         if (e != End::Pass) return e;
-        if (cf.reset) {
+        if (c.reset) {
             // CTRL.MASTER_RESET on both, all ones in word 0, and the run of
             // the microcode to the halt loop (`Machine::console_reset`).
             if (!master_reset()) return End::Differ;
             if (ks10_uop_deposit(m, 0, WORD_MASK) != KS10_OK) return bad("deposit");
             mem[0] = WORD_MASK;
+            if (!refresh()) return bad("device_deadline");
             const uint64_t c0 = u.cycles;
             e = run_until(u, 100000, [&](const ks10_ucycle& v) { return v.cycles > c0 && halted(v); });
             if (e != End::Pass) return e;
@@ -1409,6 +1636,7 @@ struct Run {
             if (ks10_uop_deposit(m, uint32_t(a), w) != KS10_OK) return bad("deposit");
             mem[a] = w;
         }
+        if (!refresh()) return bad("device_deadline");
         uint64_t pc = d_input(p.start);
         if (ks10_uop_set_alu(m, uint32_t(cf.pc), pc) != KS10_OK) return bad("set_alu");
         port([&](bool on) {
@@ -1463,12 +1691,15 @@ struct Run {
     // emu/ks10-core-uop/tests/diag.rs counts it; a halt fails.
     //
     // With `subsm`, the program runs under SUBSM (`How::Subsm` of
-    // tests/diag.rs). It passes when it prints "END PASS n." on the CTY
-    // with no error message. The CTY needs the doorbell of the 8080, which
-    // the core does not have before step R2d: such a run cannot pass, and
-    // it ends as NOT RUN at the first doorbell.
+    // tests/diag.rs): the script of the CTY of the model answers the
+    // questions of SUBSM with the switches `lh` and `rh`, as
+    // emu/ks10-core-uop/tests/deadline.rs does. It passes when the CTY of
+    // the model has "END PASS 1." with no "ERROR" (decision 50 of
+    // docs/pl-core.md). The CTY output reaches the model only at a device
+    // stop of the core, so the testbench reads it there.
     End diag(const std::vector<std::pair<uint64_t, uint64_t>>& words, uint64_t start,
-             uint64_t pascnt, uint64_t iterations, uint64_t limit, bool subsm) {
+             uint64_t pascnt, uint64_t iterations, uint64_t limit, bool subsm, const std::string& lh,
+             const std::string& rh) {
         ks10_ucycle u;
         End e = power_up(u);
         if (e != End::Pass) return e;
@@ -1477,6 +1708,15 @@ struct Run {
             if (ks10_uop_deposit(m, uint32_t(a), w) != KS10_OK) return bad("deposit");
             mem[a] = w;
         }
+        if (subsm) {
+            const std::string l = lh + "\r", r = rh + "\r";
+            if (ks10_uop_script_answer(m, "TTY SWITCH CONTROL", "Y\r") != KS10_OK ||
+                ks10_uop_script_answer(m, "LH SWITCHES", l.c_str()) != KS10_OK ||
+                ks10_uop_script_answer(m, "RH SWITCHES", r.c_str()) != KS10_OK)
+                return bad("script_answer");
+            cty_check = true;
+        }
+        if (!refresh()) return bad("device_deadline");
         uint64_t pc = d_input(start);
         if (ks10_uop_set_alu(m, uint32_t(cf.pc), pc) != KS10_OK) return bad("set_alu");
         port([&](bool on) {
@@ -1493,17 +1733,15 @@ struct Run {
         if (e != End::Pass) return e;
         auto done = [&](const ks10_ucycle& v) {
             const uint64_t n = mem[pascnt];
-            return halted(v) || (!subsm && n >= iterations && !(n >> 35));
+            return halted(v) || (subsm ? cty_end : n >= iterations && !(n >> 35));
         };
         e = run_until(u, limit, done);
         diag_instructions = u.instructions;
-        if (e == End::Scope && subsm && (scope_bits & 2)) {
-            // The CTY output word of the communication area (word 33).
-            char text[160];
-            std::snprintf(text, sizeof text, " (the doorbell; word 33 %" PRIo64 ")", mem[033]);
-            reason += text;
-        }
         if (e != End::Pass) return e;
+        if (subsm && cty.find("ERROR") != std::string::npos) {
+            reason = "an error message on the CTY of the model";
+            return End::Differ;
+        }
         if (halted(u)) {
             char text[128];
             std::snprintf(text, sizeof text, "a halt: code %" PRIo64 " PC %" PRIo64 ", PASCNT %" PRIo64,
@@ -1657,6 +1895,13 @@ struct Run {
             if (!set_page_entry(k, e)) return bad("set_page_table");
         if (!entries.empty() && !compare_page_table(u)) return End::Differ;
         for (uint64_t k = 0; k < limit; k++) {
+            k_now = k;
+            for (auto& [t, v] : time_at)
+                if (t == k && !set_time(Time{v, 0, now.msec, now.msec_rem})) return bad("set_time");
+            for (auto& [t, v] : deadline_at)
+                if (t == k) dl = v, put_device_side();
+            for (auto& [t, v] : watch_at)
+                if (t == k) watch = v, put_device_side();
             if (tick_at(k) && !set_time(before_tick(now, inc))) return bad("set_time");
             if (reset_at(k)) {
                 if (!master_reset()) return End::Differ;
@@ -1830,23 +2075,19 @@ struct Uw {
 
 // The directed cases of --directed: small control RAMs for words that the
 // random words reach seldom. Each must run to the limit of microcycles
-// without a stop of the model and in the scope of step R2d, or end the
-// scope with an expected scope bit. The microcode functions are those of
-// `Machine::step_word`.
-// The end of a run outside the scope with one of the scope bits of `mask`:
-// a scope bit of the core counts only if the model has the same event in
-// that microcycle (Run::model_scope).
-bool scope_end(End e, unsigned bits, unsigned model, unsigned mask) {
-    unsigned hit = bits & mask;
-    return e == End::Scope && hit && (hit & ~model) == 0;
+// without a stop of the model, with the device stops of `stops`. The
+// microcode functions are those of `Machine::step_word`.
+// The device stops of a directed run: the number of DOORBELL, DEADLINE and
+// CTY stops in octal digits 0, 1 and 2.
+constexpr unsigned stops(unsigned doorbell, unsigned deadline, unsigned cty) {
+    return doorbell | deadline << 3 | cty << 6;
 }
 
 struct Directed {
     const char* name;
     std::vector<std::pair<uint32_t, u128>> words;
-    // 0: equal to the limit; else the run must end outside the scope of
-    // step R2d with one of these scope bits of the core.
-    unsigned expect_scope = 0;
+    // The device stops of the run (`stops`); 0: none.
+    unsigned stops = 0;
     // The console inputs before the first microcycle (bits 0 to 6 of
     // ks10_ucycle.csl).
     uint64_t csl = 0;
@@ -1866,6 +2107,8 @@ struct Directed {
     // The microcycles (from 0) whose read, WRU or vector cycle gets
     // CTRL.MASTER_RESET on both sides in place of the answer.
     std::vector<uint64_t> resets_in_wait = {};
+    // The writes of the PS of `Run::deadline_at` and the others.
+    Run::At deadline_at = {}, watch_at = {}, io_deadline_at = {}, time_at = {};
 };
 
 // The directed cases of step R2c (decisions 33 and 37 of docs/pl-core.md):
@@ -2355,6 +2598,372 @@ void io_cases(std::vector<Directed>& v) {
     }
 }
 
+// The directed cases of the device side (step R2e2; decisions 41 to 47 and
+// 54 of docs/pl-core.md, "Verification", "The device side"). The words
+// that the cases share:
+//   - `prefix`, words 0 to 2, as in `io_cases`;
+//   - `num(r, n, j)`: 2901 register r takes n in both halves; `rh(r, n, j)`
+//     only in the right half;
+//   - `dp_of(r, j)`: DP is register r (0 OR A), DEST 3;
+//   - `nic(j)`: SPEC/NICOND, an instruction boundary of the model, where its
+//     devices run (`instruction_boundary`);
+//   - register 15 builds a VMA with its flags, as in `io_cases`: `flags(n,
+//     j)` the left half, `addr(n, j)` the right half, `start(j)` loads VMA
+//     with DP FUNC and starts the cycle, `wait(r, j)` completes it with DP
+//     of register r (SPEC/MEM WAIT), and `done(r, j)` completes it with
+//     the MEM field and WAIT, so that the word can have another SPEC;
+//   - `apr_flags(r, j)`: SPEC/APR FLAGS with DP of register r.
+// APR flag 25 is DEC bit 25 of DP (02000 in the right half). The deadline of
+// the model at power on is the 1 ms poll of the DZ11 (1 000 000 ns), so the
+// cases that do not move TIME end before it. The writes of DEADLINE,
+// CTY_WATCH and TIME are writes that the PS may make (Run::deadline_at).
+void device_cases(std::vector<Directed>& v) {
+    using Words = std::vector<std::pair<uint32_t, u128>>;
+    auto stay = [](uint64_t j) { return Uw(j).f(FIELD(DEST), 3).w; };
+    auto nic = [](uint64_t j) { return Uw(j).f(FIELD(DEST), 3).f(FIELD(SPEC), 015).w; };
+    auto load = [](uint64_t r, uint64_t n, bool left, uint64_t j) {
+        return Uw(j).f(FIELD(AD), 037).f(FIELD(RSRC), 7).f(FIELD(DEST), 1).f(FIELD(B), r)
+            .f(FIELD(CLKL), left).f(FIELD(CLKR), 1).f(FIELD(DBUS), 3).f(FIELD(DBM), 7)
+            .f(FIELD(NUM), n).w;
+    };
+    auto num = [&](uint64_t r, uint64_t n, uint64_t j) { return load(r, n, true, j); };
+    auto rh = [&](uint64_t r, uint64_t n, uint64_t j) { return load(r, n, false, j); };
+    auto dp_of = [](uint64_t r, uint64_t j) {
+        return Uw(j).f(FIELD(AD), 034).f(FIELD(RSRC), 4).f(FIELD(A), r).f(FIELD(DEST), 3);
+    };
+    auto half = [](bool left, uint64_t n, uint64_t j) {
+        return Uw(j).f(FIELD(AD), 037).f(FIELD(RSRC), 7).f(FIELD(DEST), 1).f(FIELD(B), 015)
+            .f(FIELD(CLKL), left).f(FIELD(CLKR), !left).f(FIELD(DBUS), 3).f(FIELD(DBM), 7)
+            .f(FIELD(NUM), n).w;
+    };
+    auto flags = [&](uint64_t n, uint64_t j) { return half(true, n, j); };
+    auto addr = [&](uint64_t n, uint64_t j) { return half(false, n, j); };
+    auto start_w = [&](uint64_t j) {
+        return dp_of(015, j).f(FIELD(MEM), 1).f(FIELD(DP_FUNC), 1).f(FIELD(LDVMA), 1).f(FIELD(WAIT), 1)
+            .f(FIELD(EXT_ADR), 1);
+    };
+    auto start = [&](uint64_t j) { return start_w(j).w; };
+    auto wait = [&](uint64_t r, uint64_t j) { return dp_of(r, j).f(FIELD(SPEC), 017).w; };
+    auto done = [&](uint64_t r, uint64_t j) { return dp_of(r, j).f(FIELD(MEM), 1).f(FIELD(WAIT), 1); };
+    auto apr_flags = [&](uint64_t r, uint64_t j) { return dp_of(r, j).f(FIELD(SPEC), 023).w; };
+    auto prefix = [&]() {
+        Words w;
+        w.push_back({0, Uw(1).f(FIELD(DEST), 3).f(FIELD(SPEC), 011).w});
+        w.push_back({1, Uw(2).f(FIELD(DEST), 3).f(FIELD(SPEC), 027).w});
+        w.push_back({2, Uw(3).f(FIELD(DEST), 3).f(FIELD(MEM), 1).f(FIELD(WAIT), 1).w});
+        return w;
+    };
+    // DEC 5 WRITE, 8 PHYSICAL (left half 011000); DEC 3 READ (041000); with
+    // DEC 10 I/O and controller 3 (011203, 041203); WRU and vector cycles of
+    // adapter 3 (`io_cases`).
+    const uint64_t write_phys = 011000, read_phys = 041000, write_virt = 010000;
+    const uint64_t write3 = 011203, read3 = 041203, wru = 041103, vector3 = 041043;
+    const uint64_t uba_sta = 0763100, dz_csr = 0760010;
+    const uint64_t enable = 1ull << 31;
+
+    // The deadline compare at NICOND words (decision 42). Words 3 to 6 are
+    // NICOND words; microcycle k starts at 40 k ns. With DEADLINE 161 the
+    // word at 160 ns (one ns before) does not stop, and the word at 200
+    // ns does; with DEADLINE 160 and 159 the word at 160 ns stops (equal,
+    // and after). After the stop, D is the deadline of the model (1 ms).
+    {
+        Words w = prefix();
+        w.push_back({3, nic(4)});
+        w.push_back({4, nic(5)});
+        w.push_back({5, nic(6)});
+        w.push_back({6, nic(6)});
+        for (uint64_t d : {161ull, 160ull, 159ull}) {
+            v.push_back({d == 161 ? "DEADLINE one ns after the time of a NICOND word"
+                         : d == 160 ? "DEADLINE equal to the time of a NICOND word"
+                                    : "DEADLINE one ns before the time of a NICOND word",
+                         w, stops(0, 1, 0)});
+            v.back().deadline_at = {{0, d}};
+        }
+    }
+    // The same at 10/3 ns: microcycle 3 starts at 10 ns, and the remainder
+    // of TIME carries at its start (3 1/3, 6 2/3, 10). With DEADLINE 10 it
+    // stops; microcycle 2 at 6 ns is not a NICOND word.
+    {
+        Words w = prefix();
+        w.push_back({3, nic(4)});
+        w.push_back({4, nic(4)});
+        v.push_back({"DEADLINE at a carry of the remainder of TIME", w, stops(0, 1, 0)});
+        v.back().inc = Inc{3, 1, 3};
+        v.back().deadline_at = {{0, 10}};
+    }
+    // A word past the deadline that is not a NICOND word does not stop;
+    // the next NICOND word does (DEADLINE 0, in the past when written).
+    {
+        Words w = prefix();
+        w.push_back({3, stay(4)});
+        w.push_back({4, stay(5)});
+        w.push_back({5, nic(6)});
+        w.push_back({6, stay(6)});
+        v.push_back({"DEADLINE in the past: no stop in a word that is not NICOND", w, stops(0, 1, 0)});
+        v.back().deadline_at = {{3, 0}};
+    }
+    // A DEADLINE that the PS writes at the read stop of a NICOND word counts
+    // in the same word: word 5 starts a read of UBASTA with SPEC/NICOND; the
+    // PS writes DEADLINE 0 at its read stop, and the device stop comes after
+    // the answer (`due_q` loads in each clock).
+    {
+        Words w = prefix();
+        w.push_back({3, flags(read3, 4)});
+        w.push_back({4, addr(uba_sta, 5)});
+        w.push_back({5, start_w(6).f(FIELD(SPEC), 015).w});
+        w.push_back({6, wait(015, 7)});
+        w.push_back({7, stay(7)});
+        v.push_back({"DEADLINE written at the read stop of a NICOND word", w, stops(0, 1, 0)});
+        v.back().io_deadline_at = {{5, 0}};
+    }
+    // TIME across the deadline of the model (the DZ11 poll at 1 ms), then a
+    // NICOND word that starts a read: the read stop, then the device stop
+    // with the devices of the model.
+    {
+        Words w = prefix();
+        w.push_back({3, flags(read3, 4)});
+        w.push_back({4, addr(uba_sta, 5)});
+        w.push_back({5, start_w(6).f(FIELD(SPEC), 015).w});
+        w.push_back({6, wait(015, 7)});
+        w.push_back({7, nic(010)});
+        w.push_back({010, stay(010)});
+        v.push_back({"set_time across the DZ11 deadline, then a read, NICOND and the deadline in one word", w,
+                     stops(0, 1, 0)});
+        v.back().time_at = {{3, 1000040}};
+    }
+    // STOP_TIME 2^64 - 1 with DEADLINE all ones: the NICOND word at that
+    // time stops (no special value); TIME then wraps. The start puts the
+    // model past its DZ11 deadline, so DEADLINE all ones comes before the
+    // first NICOND word.
+    {
+        Words w = prefix();
+        for (uint32_t a = 3; a < 010; a++) w.push_back({a, nic(a + 1)});
+        w.push_back({010, nic(010)});
+        v.push_back({"STOP_TIME 2^64 - 1 with DEADLINE all ones", w, stops(0, 1, 0)});
+        v.back().start = true;
+        v.back().time = Time{~0ull - 5 * 40, 0, 0, 0};
+        v.back().deadline_at = {{3, ~0ull}};
+    }
+
+    // The watch of CTY_WATCH (decision 47). Words 3 to 6 write word 32
+    // (physical) with DP of register 15; the watch has ENABLE and 32.
+    auto write_at = [&](uint64_t a) {
+        Words w = prefix();
+        w.push_back({3, flags(write_phys, 4)});
+        w.push_back({4, addr(a, 5)});
+        w.push_back({5, start(6)});
+        return w;
+    };
+    // A write of word 32, then a NICOND word two words later: CTY stop.
+    {
+        Words w = write_at(032);
+        w.push_back({6, wait(015, 7)});
+        w.push_back({7, stay(010)});
+        w.push_back({010, nic(011)});
+        w.push_back({011, nic(011)});
+        v.push_back({"CTY_WATCH: a write of word 32 before a NICOND word", w, stops(0, 0, 1)});
+        v.back().watch_at = {{0, enable | 032}};
+    }
+    // The NICOND word that completes the write: the stop in that word, and
+    // no second stop at the next NICOND word.
+    {
+        Words w = write_at(032);
+        w.push_back({6, done(015, 7).f(FIELD(SPEC), 015).w});
+        w.push_back({7, nic(7)});
+        v.push_back({"CTY_WATCH: a write of word 32 in a NICOND word", w, stops(0, 0, 1)});
+        v.back().watch_at = {{0, enable | 032}};
+    }
+    // A doorbell stop between the write of word 32 and the NICOND word does
+    // not clear the pending hit: the doorbell is never in a NICOND word.
+    {
+        Words w = write_at(032);
+        w.push_back({6, wait(015, 7)});
+        w.push_back({7, num(3, 0, 010)});
+        w.push_back({010, apr_flags(3, 011)});
+        w.push_back({011, num(2, 02000, 012)});
+        w.push_back({012, apr_flags(2, 013)});
+        w.push_back({013, nic(013)});
+        v.push_back({"CTY_WATCH: a doorbell stop between the write of word 32 and the NICOND word", w,
+                     stops(1, 0, 1)});
+        v.back().watch_at = {{0, enable | 032}};
+    }
+    // A NICOND word without a stop, then a write of word 32, then a NICOND
+    // word: the stop comes at the second NICOND word.
+    {
+        Words w = prefix();
+        w.push_back({3, nic(4)});
+        w.push_back({4, flags(write_phys, 5)});
+        w.push_back({5, addr(032, 6)});
+        w.push_back({6, start(7)});
+        w.push_back({7, wait(015, 010)});
+        w.push_back({010, nic(010)});
+        v.push_back({"CTY_WATCH: a NICOND word, a write of word 32, a NICOND word", w, stops(0, 0, 1)});
+        v.back().watch_at = {{0, enable | 032}};
+    }
+    // A write of another address (33), and a write of word 32 with ENABLE
+    // 0: no stop.
+    {
+        Words w = write_at(033);
+        w.push_back({6, wait(015, 7)});
+        w.push_back({7, nic(7)});
+        v.push_back({"CTY_WATCH: a write of another address", w});
+        v.back().watch_at = {{0, enable | 032}};
+        Words w2 = write_at(032);
+        w2.push_back({6, wait(015, 7)});
+        w2.push_back({7, nic(7)});
+        v.push_back({"CTY_WATCH: a write of word 32 with ENABLE 0", w2});
+        v.back().watch_at = {{0, 032}};
+    }
+    // A write of CTY_WATCH while a hit is pending does not clear it: the
+    // PS turns the watch off after the write of word 32, and the NICOND
+    // word stops with CTY.
+    {
+        Words w = write_at(032);
+        w.push_back({6, wait(015, 7)});
+        w.push_back({7, stay(010)});
+        w.push_back({010, nic(010)});
+        v.push_back({"CTY_WATCH: a write of the register while a hit is pending", w, stops(0, 0, 1)});
+        v.back().watch_at = {{0, enable | 032}, {7, 0}};
+    }
+    // The master reset clears a pending hit: no stop at the NICOND words
+    // after it.
+    {
+        Words w = write_at(032);
+        w.push_back({6, wait(015, 7)});
+        w.push_back({7, stay(7)});
+        v.push_back({"CTY_WATCH: the master reset clears a pending hit", w});
+        v.back().watch_at = {{0, enable | 032}};
+        v.back().resets_at = {7};
+    }
+    // A write in a page fail word: paging on (APR enable 23, words 3 and
+    // 4), and a virtual write of 1032 whose page table entry is 0 (not
+    // valid, page 0): the address of the bus cycle is 32, but the word
+    // page-fails and writes nothing. No stop.
+    {
+        Words w = prefix();
+        w.push_back({3, num(2, 010000, 4)});
+        w.push_back({4, dp_of(2, 5).f(FIELD(SPEC), 025).w});
+        w.push_back({5, flags(write_virt, 6)});
+        w.push_back({6, addr(001032, 7)});
+        w.push_back({7, start(010)});
+        w.push_back({010, wait(015, 011)});
+        w.push_back({011, nic(011)});
+        w.push_back({03777, nic(03777)});
+        v.push_back({"CTY_WATCH: a write of address 32 in a page fail word", w});
+        v.back().watch_at = {{0, enable | 032}};
+    }
+
+    // The doorbell (decision 46). Words 3 and 4 clear the APR flags; word 6
+    // sets flag 25 (DOORBELL), word 7 sets it again (no stop: the flag is
+    // 1). A master reset comes after the stop: it clears the flag of the
+    // device stop (Run::master_reset checks it).
+    {
+        Words w = prefix();
+        w.push_back({3, num(3, 0, 4)});
+        w.push_back({4, apr_flags(3, 5)});
+        w.push_back({5, num(2, 02000, 6)});
+        w.push_back({6, apr_flags(2, 7)});
+        w.push_back({7, apr_flags(2, 010)});
+        w.push_back({010, stay(010)});
+        v.push_back({"the doorbell: APR flag 25 rises, then a load with flag 25 already 1", w, stops(1, 0, 0)});
+        v.push_back({"the doorbell, then a master reset", w, stops(2, 0, 0)});
+        v.back().resets_at = {7};
+    }
+    // A page fail word with SPEC/APR FLAGS and DP 25: the DPE/M clock does
+    // not run, so the flag does not load and there is no doorbell. Words 5
+    // to 7 start a physical read of word MEM_WORDS; word 010 completes it
+    // with the MEM field and has SPEC/APR FLAGS: NXM gives a page fail.
+    {
+        Words w = prefix();
+        w.push_back({3, num(3, 0, 4)});
+        w.push_back({4, apr_flags(3, 5)});
+        w.push_back({5, num(2, 02000, 6)});
+        w.push_back({6, flags(read_phys, 7)});
+        w.push_back({7, addr(MEM_WORDS, 010)});
+        w.push_back({010, start(011)});
+        w.push_back({011, done(2, 012).f(FIELD(SPEC), 023).w});
+        w.push_back({012, stay(012)});
+        w.push_back({03777, stay(03777)});
+        v.push_back({"the doorbell: no stop in a page fail word", w});
+    }
+    // A NICOND word that writes a word that a device write of its stop
+    // also writes: the device value wins. Words 3 to 010 write 0 to word
+    // 35 (the KLINIK word of the 8080 must be 0) and set up word 33; words
+    // 011 to 014 ring the doorbell. Then the PS moves TIME past the time of
+    // the service of the CTY (1 ms after the doorbell). Word 017 completes
+    // the write of 501 ("A", code 1) to word 33 in a NICOND word: the
+    // service prints it and clears word 33 at the deadline stop, with INT
+    // 10. Words 020 to 023 read word 33 into MB.
+    {
+        Words w = prefix();
+        w.push_back({3, num(3, 0, 4)});
+        w.push_back({4, rh(1, 0, 5)});
+        w.push_back({5, num(1, 0, 6)});
+        w.push_back({6, rh(1, 0501, 7)});
+        w.push_back({7, flags(write_phys, 010)});
+        w.push_back({010, addr(035, 011)});
+        w.push_back({011, start(012)});
+        w.push_back({012, wait(3, 013)});
+        w.push_back({013, apr_flags(3, 014)});
+        w.push_back({014, num(2, 02000, 015)});
+        w.push_back({015, apr_flags(2, 016)});
+        w.push_back({016, addr(033, 017)});
+        w.push_back({017, start(020)});
+        w.push_back({020, done(1, 021).f(FIELD(SPEC), 015).w});
+        w.push_back({021, flags(read_phys, 022)});
+        w.push_back({022, start(023)});
+        w.push_back({023, wait(3, 024)});
+        w.push_back({024, stay(024)});
+        v.push_back({"a device write of the stop wins over the write of its NICOND word", w, stops(1, 1, 0)});
+        v.back().time_at = {{020, 3000000}};
+    }
+
+    // BUS_REQ and E167 (decision 44). PI CURRENT 3 (LOAD PI with DP 060000:
+    // levels 1 and 2 not in progress). The PS writes UBASTA of adapter 3
+    // with PIL 3, then the DZ11 of adapter 3: CSR with MSE, TCR with line 0,
+    // and CSR with TIE and MSE. The scanner has TRDY, so the DZ11 requests
+    // on BR5, level 3, at the last write stop (`io_bus_req`; E167 loads at
+    // this edge). A WRU cycle at level 3 gets the bit of adapter 3. The
+    // vector cycle gets 344 and drops the request of the transmitter
+    // (`Io::vector`): E167 loads BUS_REQ at the answer.
+    auto e167 = [&]() {
+        Words w = prefix();
+        uint32_t a = 3;
+        auto put = [&](u128 word) {
+            w.push_back({a, word});
+            a++;
+        };
+        auto io_write = [&](uint64_t address, uint64_t data) {
+            put(rh(5, data, a + 1));
+            put(addr(address, a + 1));
+            put(start(a + 1));
+            put(wait(5, a + 1));
+        };
+        put(num(4, 060000, a + 1));
+        put(dp_of(4, a + 1).f(FIELD(SPEC), 043).w);
+        put(num(5, 0, a + 1));
+        put(flags(write3, a + 1));
+        io_write(uba_sta, 3);
+        io_write(dz_csr, 040);
+        io_write(dz_csr + 4, 1);
+        io_write(dz_csr, 040040);
+        put(flags(wru, a + 1));
+        put(addr(0, a + 1));
+        put(start(a + 1));
+        put(wait(015, a + 1));
+        put(flags(vector3, a + 1));
+        put(start(a + 1));  // the vector cycle: microcycle 28
+        put(wait(015, a + 1));
+        put(stay(a));
+        return w;
+    };
+    v.push_back({"BUS_REQ at a write stop, a WRU stop and a vector stop that drops the request", e167()});
+    // The same with CTRL.MASTER_RESET in the wait of the vector cycle
+    // (microcycle 28): the device part of E167 takes BUS_REQ at the reset.
+    v.push_back({"a master reset in the wait of a vector cycle that dropped a request", e167()});
+    v.back().resets_in_wait = {28};
+}
+
 std::vector<Directed> directed_cases() {
     std::vector<Directed> v;
     // Words that several cases use. `ones(r, j)` sets 2901 register r to all
@@ -2648,6 +3257,7 @@ std::vector<Directed> directed_cases() {
 
     paging_cases(v);
     io_cases(v);
+    device_cases(v);
     return v;
 }
 
@@ -2667,6 +3277,10 @@ int directed_main(uint64_t limit, uint32_t max_wait, bool coverage) {
         Rng waits(1);
         Run r(none, waits, max_wait, d.name, cov, &c);
         r.resets_in_wait = d.resets_in_wait;
+        r.deadline_at = d.deadline_at;
+        r.watch_at = d.watch_at;
+        r.io_deadline_at = d.io_deadline_at;
+        r.time_at = d.time_at;
         auto in = [](const std::vector<uint64_t>& at, uint64_t k) {
             for (uint64_t t : at)
                 if (t == k) return true;
@@ -2678,13 +3292,17 @@ int directed_main(uint64_t limit, uint32_t max_wait, bool coverage) {
             [&](uint64_t k) { return in(d.resets_at, k); });
         compared += r.compared;
         ticks += r.ticks;
-        bool ok = d.expect_scope ? scope_end(e, r.scope_bits, r.model_scope, d.expect_scope)
-                                 : e == End::Limit;
-        if (!ok) {
+        const unsigned got = stops(unsigned(r.doorbells), unsigned(r.deadlines), unsigned(r.ctys));
+        const bool counts = r.doorbells < 8 && r.deadlines < 8 && r.ctys < 8 && got == d.stops;
+        if (e != End::Limit) {
             failed++;
-            std::printf("FAIL [%s] fill %" PRIo64 ": %s%s\n", d.name, FILL,
-                        d.expect_scope ? "not the expected end of the scope: " : "",
-                        r.reason.c_str());
+            std::printf("FAIL [%s] fill %" PRIo64 ": %s\n", d.name, FILL, r.reason.c_str());
+        } else if (!counts) {
+            failed++;
+            std::printf("FAIL [%s] fill %" PRIo64 ": device stops: %" PRIu64 " DOORBELL, %" PRIu64
+                        " DEADLINE, %" PRIu64 " CTY; expected %u, %u, %u\n",
+                        d.name, FILL, r.doorbells, r.deadlines, r.ctys, d.stops & 7, (d.stops >> 3) & 7,
+                        (d.stops >> 6) & 7);
         }
         if (coverage) {
             std::printf("directed coverage [%s]:", d.name);
@@ -2820,7 +3438,7 @@ int diag_main(const char* path, const char* cases_path, const char* load_path, u
         }
     }
     Run r(cf, rng, max_wait, name, cov, load_path ? &loaded : nullptr);
-    End e = r.diag(words, start, 030047, iterations, limit, subsm);
+    End e = r.diag(words, start, 030047, iterations, limit, subsm, lh, rh);
     const char* what = e == End::Pass ? "pass" : e == End::Differ || e == End::Limit ? "FAIL" : "NOT RUN";
     std::string under = subsm ? " under SUBSM, switches " + lh + " " + rh : "";
     std::printf("tb_ks10 diag %s%s fill %" PRIo64 " CYCLE_CLOCKS %d%s%s: %s; PASCNT %" PRIo64
@@ -2831,6 +3449,13 @@ int diag_main(const char* path, const char* cases_path, const char* load_path, u
                 r.page_writes, r.sweeps, r.page_fails, e == End::Pass ? "" : ": ",
                 e == End::Pass ? "" : r.reason.c_str());
     std::printf("tb_ks10 diag %s: %s\n", name.c_str(), g_io.text().c_str());
+    if (subsm) {
+        // The end of the CTY output of the model.
+        const size_t from = r.cty.size() > 600 ? r.cty.size() - 600 : 0;
+        std::string t = r.cty.substr(from);
+        t.erase(std::remove(t.begin(), t.end(), '\r'), t.end());
+        std::printf("tb_ks10 diag %s: the end of the CTY output of the model:\n%s\n", name.c_str(), t.c_str());
+    }
     return e == End::Pass ? 0 : 1;
 }
 
@@ -2897,8 +3522,6 @@ int main(int argc, char** argv) {
     const char* only = nullptr;
     uint32_t max_wait = 4;
     const char* coverage = nullptr;
-    bool expect = false;
-    unsigned expect_mask = 0;
     const char* load_path = nullptr;
     bool fuzz = false;
     uint64_t fuzz_seed = 1, fuzz_runs = 100, limit = 20000, min_cycles = 0;
@@ -2913,10 +3536,6 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--case") && i + 1 < argc) only = argv[++i];
         else if (!std::strcmp(argv[i], "--max-wait") && i + 1 < argc) max_wait = uint32_t(std::strtoul(argv[++i], nullptr, 0));
         else if (!std::strcmp(argv[i], "--coverage") && i + 1 < argc) coverage = argv[++i];
-        else if (!std::strcmp(argv[i], "--expect-scope") && i + 1 < argc) {
-            expect = true;
-            expect_mask = unsigned(std::strtoul(argv[++i], nullptr, 8));
-        }
         else if (!std::strcmp(argv[i], "--load-cram") && i + 1 < argc) load_path = argv[++i];
         else if (!std::strcmp(argv[i], "--fuzz") && i + 1 < argc) {
             fuzz = true;
@@ -2932,7 +3551,7 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--diag") && i + 1 < argc) diag_path = argv[++i];
         else if (argv[i][0] == '+') continue;  // Verilator arguments
         else {
-            std::fprintf(stderr, "usage: tb_ks10 --cases FILE [--seed N] [--quick] [--case TEXT] [--max-wait N] [--coverage CRAM] [--expect-scope MASK] [--load-cram CRAM]\n"
+            std::fprintf(stderr, "usage: tb_ks10 --cases FILE [--seed N] [--quick] [--case TEXT] [--max-wait N] [--coverage CRAM] [--load-cram CRAM]\n"
                                  "       tb_ks10 --fuzz SEED [--runs N] [--limit N] [--min-cycles N] [--max-wait N] [--seeds FILE]\n"
                                  "       tb_ks10 --directed [--limit N] [--coverage X]\n"
                                  "       tb_ks10 --wall [--seed N]\n"
@@ -3004,23 +3623,6 @@ int main(int argc, char** argv) {
         waits += r.waits;
     };
     std::vector<std::string> not_run;
-    int unexpected = 0;  // --expect-scope: cases that did not end as expected
-    // --expect-scope: a case must end outside the scope with a bit of the mask.
-    auto expected = [&](const std::string& name, End e, const std::string& why, unsigned bits,
-                        unsigned model) {
-        runs++;
-        if (scope_end(e, bits, model, expect_mask)) {
-            passed++;
-            std::printf("SCOPE [%s] fill %" PRIo64 ": scope bits %02o, of the model %02o: %s\n",
-                        name.c_str(), FILL, bits, model, why.c_str());
-        } else {
-            unexpected++;
-            std::printf("FAIL [%s] fill %" PRIo64 ": not the end outside the scope with scope bits %02o"
-                        " (end %d, scope bits %02o, of the model %02o): %s\n",
-                        name.c_str(), FILL, expect_mask, int(e), bits, model, why.c_str());
-        }
-        std::fflush(stdout);
-    };
     auto report = [&](const std::string& name, End e, const std::string& why) {
         runs++;
         switch (e) {
@@ -3031,7 +3633,7 @@ int main(int argc, char** argv) {
                 std::printf("FAIL [%s] fill %" PRIo64 ": %s\n", name.c_str(), FILL, why.c_str());
                 break;
             case End::Unmodelled:
-            case End::Scope:
+            case End::NotRun:
                 not_run.push_back(name + ": " + why);
                 break;
         }
@@ -3053,8 +3655,7 @@ int main(int argc, char** argv) {
         if (only && c.name.find(only) == std::string::npos) continue;
         Run r(cf, rng, max_wait, c.name, cov, cram);
         End e = r.single(c);
-        if (expect) expected(c.name, e, r.reason, r.scope_bits, r.model_scope);
-        else report(c.name, e, r.reason);
+        report(c.name, e, r.reason);
         count(r);
     }
     for (const Prog& p : cf.progs) {
@@ -3064,10 +3665,6 @@ int main(int argc, char** argv) {
         report(p.name, e, r.reason);
         count(r);
     }
-    if (expect && runs < 2) {
-        std::printf("FAIL: --expect-scope and no case of the case file is selected\n");
-        unexpected++;
-    }
     for (auto& s : not_run) std::printf("NOT RUN %s\n", s.c_str());
     if (coverage) print_coverage(coverage, cov);
     std::printf("tb_ks10 fill %" PRIo64 " CYCLE_CLOCKS %d seed %" PRIu64 "%s"
@@ -3075,10 +3672,10 @@ int main(int argc, char** argv) {
                 " microcycles compared, %" PRIu64 " of the long form, %" PRIu64 " with a tick; memory: %" PRIu64
                 " reads, %" PRIu64 " writes, %" PRIu64 " wait clocks\n",
                 FILL, KS10_CYCLE_CLOCKS, seed, load_path ? " (control RAM loaded)" : "", runs, passed,
-                expect ? "as expected" : "equal at each microcycle", differed + unexpected,
+                "equal at each microcycle", differed,
                 not_run.size(), microcycles, g_long, ticks, reads, writes, waits);
     std::printf("tb_ks10 fill %" PRIo64 " CYCLE_CLOCKS %d: %s\n", FILL, KS10_CYCLE_CLOCKS,
                 g_io.text().c_str());
     // NOT RUN is not a pass (AGENTS.md: a skip is not a pass).
-    return differed == 0 && unexpected == 0 && not_run.empty() ? 0 : 1;
+    return differed == 0 && not_run.empty() ? 0 : 1;
 }

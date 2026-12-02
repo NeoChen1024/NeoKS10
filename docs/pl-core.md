@@ -1653,10 +1653,11 @@ PS does its function, and then the microcycle continues:
 At a device stop, the PS writes its effects and then `DEV_REPLY`. Its
 bit INT10 sets APR flag 31 in that clock, as `Machine::int_10` sets the
 flag after the inputs of E167. In the clock after `DEV_REPLY`, the other
-stop conditions of the word apply. Step R2e2 builds the device stops.
-In the core of step R2d, a doorbell ends a run with CAUSE SCOPE
-(decision 24), and a device event of the model ends a comparison as NOT
-RUN.
+stop conditions of the word apply. The core of step R2e2 has the device
+stops, and `tb_ks10` serves them (decision 54). Until step R2e3,
+`ks10_sys` ties `DEADLINE` to all ones, `BUS_REQ` to 0 and the watch off,
+and its run control ends a run at a doorbell with CAUSE SCOPE (decision
+50).
 
 A new value of `BUS_REQ` reaches the device part of DPEB E167 at these
 edges (decision 44). The co-simulation checks the order (decision 54).
@@ -1686,12 +1687,12 @@ a word, and `ks10_cra.sv` has the dispatch ROM inputs of DPEA.
 | `ks10_ramfile.sv` | RAM file, its address (AC blocks, XR, VMA, the 74181) | DPE6 |
 | `ks10_scad.sv` | SCAD, SC, FE | DPM3, DPM4 |
 | `ks10_flags.sv` | Program flags, JFCL, overflow | DPE9 |
-| `ks10_mem.sv` | VMA, VMA flags, cycle type, MEM EN and MEM WAIT, PXCT, AC REF, the page table and its port for the PS, the page fail, PF DISP, NXM at `MEM_WORDS` (decision 33). From step R2e2, the hit of `CTY_WATCH` at the write request, here or in `ks10_core.sv` (decision 47) | DPM4, DPM5, DPM6, DPMA, DPMC |
-| `ks10_apr.sv` | APR flags and enables, PI, the 1 ms clock, the console inputs; from step R2e2, the device part and the APR part of E167, the gate of the doorbell and the preset of INT 10 (decisions 44 to 46) | DPMB, DPEB, DPMC, CSL4 |
+| `ks10_mem.sv` | VMA, VMA flags, cycle type, MEM EN and MEM WAIT, PXCT, AC REF, the page table and its port for the PS, the page fail, PF DISP, NXM at `MEM_WORDS` (decision 33). `mem_write` has the rule of a hit of `CTY_WATCH` (decision 47): no page fail, no NXM, no I/O cycle | DPM4, DPM5, DPM6, DPMA, DPMC |
+| `ks10_apr.sv` | APR flags and enables, PI, the 1 ms clock, the console inputs, the device part and the APR part of E167, the gate of the doorbell and the preset of INT 10 (decisions 44 to 46) | DPMB, DPEB, DPMC, CSL4 |
 | `ks10_bus.sv` | I/O LATCH and its copy for `SKIP/-IO BUSY`, the pending read, the request of an I/O cycle to the PS and the data of a write (decision 34) | CRA2 |
 | `ks10_time.sv` | The time base: `TIME`, the MSEC counter, their remainders, the 1 ms tick (decision 36) | DPMC |
-| `ks10_seq.sv` | The clock enable of the core, wait clocks, stops, the counts, the decisions of a word at the step (decision 27): the read, the write, the long form, the page fail, NXM and the I/O read and write; the wait of an I/O write for the PS. From step R2e2: `STOP_TIME`, the deadline compare `due_q` and the flag of the device stop of a word (decisions 42 and 43) | |
-| `ks10_core.sv` | The core without AXI. From step R2e2, the pending bit of the watch and the outputs of the device stops (decisions 41 and 47) | |
+| `ks10_seq.sv` | The clock enable of the core, wait clocks, stops, the counts, the decisions of a word at the step (decision 27): the read, the write, the long form, the page fail, NXM and the I/O read and write; the wait of an I/O write for the PS. `STOP_TIME`, the deadline compare `due_q` and the flag of the device stop of a word (decisions 42 and 43) | |
+| `ks10_core.sv` | The core without AXI. The compare of `CTY_WATCH` at the write of a word, the pending bit of the watch and the outputs of the device stops (decisions 41 and 47) | |
 | `ks10_bridge.sv` | PL cache, write queue, AXI3 master on HP0 | |
 | `ks10_regs.sv` | Register block on M_AXI_GP0, from `spec/regmap.toml` (version 5 since step R2d): the run control, the master reset, the ports of the PS, the stop causes, the I/O mailbox, the interrupt. Version 6 from step R2e3: `DEV_WAIT`, `DEV_REPLY` and the device registers (decisions 48 and 57) | |
 | `ks10_gmem.sv` | Step R1c: the guest memory of `MEM_WORDS` words in block RAM (64 Ki words since step R2c). Step R3 replaces it with the memory bridge | |
@@ -2015,11 +2016,12 @@ Results for the design **[estimate]**:
 - **Fill.** The model starts with a fill value for the state that no
   reset defines. The testbench writes the same value into the core. Both
   fills of the tests run.
-- **Model stops and the scope.** If the model stops ("unmodelled"), or
-  if a microcycle leaves the scope of the step (until step R2e3,
-  decision 50), the comparison ends there. The core gives some value; that is not a result. The run counts
-  as NOT RUN, and NOT RUN is not a pass: the testbench ends with exit
-  status 1.
+- **Model stops.** If the model stops ("unmodelled"), the comparison
+  ends there. The core gives some value; that is not a result. The run
+  counts as NOT RUN, and NOT RUN is not a pass: the testbench ends with
+  exit status 1. A device read of corrected data of the model also ends
+  a run as NOT RUN (decision 45). Until step R2e3, `ks10-pl` ends a run
+  at the doorbell as the scope (decision 50).
 - **Formal proofs.** The bridge: a read does not pass a queued write to
   the same line, and each request gets one answer. The register block:
   the AXI protocol. The stack of the CRA. From step R2e3, the proof of
@@ -2068,13 +2070,14 @@ Results for the design **[estimate]**:
   four runs with TRAP EN and 1 MSEC EN take 100 000 to 999 024 ns, so
   that the 1 ms ticks come often; the other runs spread over the range
   in powers of 2. One run in 8 starts `TIME` near its 64-bit wrap. A stop of
-  the model or the end of the scope ends such a run; it is not a failure.
+  the model ends such a run; it is not a failure.
   The result is the number of microcycles compared, with the ends counted
   by kind. Any difference fails. A seed whose run once differed goes into
   `tests/ks10-fuzz-seeds.txt`, which `make cosim` runs again.
 - **Directed cases.** `tb_ks10 --directed` runs small control RAMs for
   words that random words reach seldom. Each must be equal for 50
-  microcycles, or end the scope of the core with an expected scope bit.
+  microcycles, with the number of device stops of each cause that the
+  case gives.
   With `--coverage`, it prints the counts of each case, for example the
   page fails by kind.
 - **Paging.** After each microcycle with a page write, at the start of a
@@ -2104,9 +2107,9 @@ Results for the design **[estimate]**:
   the ITS microcode, and on the DEC microcodes V117, V123 and V130
   through the port of the PS (`--load-cram`). DSKAH has WRU cycles,
   and the testbench answers their stops. DSKEC, the paging diagnostic of
-  the DEC microcode, runs under SUBSM on the DEC microcodes. Its pass
-  criterion is the text "END PASS 1." on the CTY, so it must end at the
-  first doorbell as NOT RUN until step R2e2. From step R2e2, it must
+  the DEC microcode, runs under SUBSM on the DEC microcodes. The script
+  of the CTY of the model answers the questions of SUBSM, and the
+  testbench serves the device stops of the core with the model. It must
   print "END PASS 1." with no "ERROR" on V117, V123 and V130 (decision
   50).
 - **The time base.** After each microcycle, the testbench compares
@@ -2155,15 +2158,14 @@ Results for the design **[estimate]**:
   cycle, and a WRU answer with the bit of an adapter, need a device
   that requests an interrupt: the device programs of step R2e2
   ("The device side").
-- **The edge of the scope.** A second case file has the case that must
-  leave the scope of the core: the doorbell (WRAPR 012000, which sets
-  APR flag 25). It runs after the master reset of decision 37, which
-  clears the APR flags: the fill a5a5a5a5a5 sets flag 25 at power on.
-  Each build must end it with scope bit 1 (`tb_ks10 --expect-scope
-  2`). The model must set APR flag 25 in the same
-  microcycle. A run of that case without the option must fail. Step
-  R2e2 makes the doorbell a normal case, and a case that must end as
-  NOT RUN replaces this file (decision 50).
+- **The doorbell case and the NOT RUN case** (decision 50). The doorbell
+  case (WRAPR 012000, which sets APR flag 25) is a normal case. It runs
+  after the master reset of decision 37, which clears the APR flags: the
+  fill a5a5a5a5a5 sets flag 25 at power on. The core must stop with
+  DOORBELL in the microcycle in which the model sets the flag, and the
+  run then continues equal. A second case file has the NOT RUN case: an
+  I/O read of 0,,100, at which the model stops. Each build must end it
+  as NOT RUN with exit status 1, and `make cosim` checks that status.
 - **On the board.** `neoks10 run --cpu pl` records a run; the replay on
   `uop` must give the same CTY output and the same instruction count.
 
@@ -2431,10 +2433,9 @@ also wait in `DEV_WAIT`, and a master reset in `DEV_WAIT` is lost
   those of the record of the model; in pass `fast` the list of the I/O
   cycles of a run must be that of the model. With `--scope-case
   DOORBELL`, the doorbell case runs last, after a master reset, and must
-  end with scope bit 1.
-  The model must set APR flag 25 in the same microcycle, as in `tb_ks10
-  --expect-scope`. In pass `fast`, the entry of the trace of the
-  microcycle before the stop must also be equal. From step R2e3, the
+  end with scope bit 1. The model must set APR flag 25 in the same
+  microcycle. In pass `fast`, the entry of the trace of the microcycle
+  before the stop must also be equal. From step R2e3, the
   doorbell case is a normal case, `--not-run-case` replaces
   `--scope-case`, and one module serves the I/O and device stops for
   `cases` and `lockstep` (decisions 50 and 56).

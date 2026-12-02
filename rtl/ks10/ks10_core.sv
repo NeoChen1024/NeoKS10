@@ -1,8 +1,8 @@
 /* verilator lint_off PROCASSINIT */  // the power-on state is the initial values (ks10_core.sv)
 // The first core without AXI (docs/pl-core.md, "Parts of the core"), steps
-// R1 to R2d: the data path, the microsequencer, the time base, paging and
-// memory control, and the I/O cycles with their stops for the PS
-// (ks10_bus), on a memory port of the testbench. The control RAM has the assembled ITS
+// R1 to R2e2: the data path, the microsequencer, the time base, paging and
+// memory control, the I/O cycles with their stops for the PS (ks10_bus),
+// and the device stops for the PS, on a memory port of the testbench. The control RAM has the assembled ITS
 // microcode at power on (rtl/gen/ks10_cram.mem), and the PS can load other
 // microwords (step R1b); the dispatch ROM is rtl/gen/ks10_drom.mem. The
 // reference is the microcode-level model emu/ks10-core-uop: tb/ks10 compares
@@ -31,6 +31,23 @@
 // and the page table without a clock, and the control RAM and the dispatch ROM one clock
 // after the address. A microcycle starts at least one clock after the last
 // write of a port (docs/pl-core.md, "Step R1c").
+//
+// The device stops (step R2e2, decisions 41 to 47 of docs/pl-core.md). After
+// the edge of a word, the outputs give the conditions of a device stop:
+// `o_dev_doorbell` (the doorbell of the 8080 in the word), `o_dev_due`
+// (STOP_TIME >= DEADLINE) and `o_dev_watch` (a processor write of the
+// address of CTY_WATCH since the last device stop of a NICOND word), and
+// `o_dev_done` once the PS has answered a device stop of the word. The run
+// control stops after the edge if
+//   !o_io_cmd & !o_dev_done & (o_dev_doorbell | o_nicond & (o_dev_due | o_dev_watch))
+// with CAUSE DOORBELL, DEADLINE or CTY in that order (decision 48); after
+// an I/O answer, it tests the condition in the clock after the answer.
+// The PS does its function and answers with `dev_reply` for one clock, and
+// `dev_reply_int10` presets APR flag 31 (INT 10) in that clock. `deadline`,
+// `bus_req`, `watch_en` and `watch_addr` are the registers DEADLINE,
+// BUS_REQ and CTY_WATCH of the PS; they change only while the core is
+// stopped. `o_stop_time` is the device time at the start of the word of a
+// stop (decision 43).
 //
 // Sources. A comment that names a sheet and its chips reads that drawing of
 // MP00540 [manual]: M8616-0-CSL5 rev D, M8620-0-DPE5
@@ -63,6 +80,15 @@ module ks10_core
     input  logic         io_reply,
     input  logic [35:0]  io_reply_word,
     input  logic         io_reply_latch,
+    // The device side of the PS (decisions 41 to 47): DEADLINE (whole ns),
+    // BUS_REQ (level n in bit 7 - n), CTY_WATCH, and the answer to a device
+    // stop with its bit INT10.
+    input  logic [63:0]  deadline,
+    input  logic [6:0]   bus_req,
+    input  logic         watch_en,
+    input  logic [21:0]  watch_addr,
+    input  logic         dev_reply,
+    input  logic         dev_reply_int10,
     // The ports of the PS.
     input  logic         cram_we,
     input  logic [10:0]  cram_addr,
@@ -159,9 +185,13 @@ module ks10_core
     output logic         o_req_vector,
     output logic [2:0]   o_req_level,
     output logic [35:0]  o_io_data,
-    // The microcycle left the scope of step R2d: bit 1 the doorbell. Bit 0
-    // (an I/O cycle) is 0 since step R2d.
-    output logic [1:0]   o_scope = '0,
+    // The device stops after the edge of the last word (decisions 41, 42,
+    // 46 and 47), and STOP_TIME (decision 43).
+    output logic         o_dev_doorbell = 1'b0,
+    output logic         o_dev_due,
+    output logic         o_dev_watch,
+    output logic         o_dev_done,
+    output logic [63:0]  o_stop_time,
     // The load of the register of the long form (decision 26), for the
     // check of its clock in the co-simulation (tb/ks10/tb_ks10.cpp).
     output logic         o_early_load
@@ -496,6 +526,9 @@ module ks10_core
       .tick(time_tick),
       .msec_count_d,
       .time_we,
+      .bus_req,
+      .wait_load(o_io_cmd & (io_reply | master_reset)),
+      .int10(dev_reply & dev_reply_int10),
       .apr_enables,
       .apr_flags,
       .pi,
@@ -668,6 +701,9 @@ module ks10_core
       .pf_d,
       .nxm_d,
       .master_reset,
+      .time_ns(o_time_ns),
+      .deadline,
+      .dev_reply,
       .ce,
       .early_load,
       .busy,
@@ -684,7 +720,10 @@ module ks10_core
       .page_fail,
       .nxm,
       .cycles(o_cycles),
-      .instructions(o_instructions)
+      .instructions(o_instructions),
+      .stop_time(o_stop_time),
+      .due_q(o_dev_due),
+      .dev_done(o_dev_done)
   );
 
   // ---- The loads of DPEA and DPE5 at the end of the microcycle.
@@ -707,9 +746,19 @@ module ks10_core
     end
   end
 
-  // ---- The scope of step R2d: the doorbell (step R2e builds it).
-  logic [1:0] scope;
-  assign scope = {doorbell, 1'b0};
+  // ---- The watch of CTY_WATCH (decision 47). A hit is a processor write
+  // of a word that completes a write cycle at the address of the watch:
+  // `mem_write` of ks10_mem has no page fail, no NXM and no I/O cycle, and
+  // it has the write of an RPW cycle. A hit sets the pending bit at the
+  // edge of its word. The answer to the device stop of a NICOND word
+  // (DEADLINE or CTY; a doorbell is never in a NICOND word) and the master
+  // reset clear it. A write of CTY_WATCH does not change it.
+  logic watch_pending = 1'b0;
+  always_ff @(posedge clk) begin
+    if (ce && mem_write && watch_en && mem_address == watch_addr) watch_pending <= 1'b1;
+    if ((dev_reply && o_nicond) || master_reset) watch_pending <= 1'b0;
+  end
+  assign o_dev_watch = watch_pending;
 
   // ---- The log of the microcycle (CycleLog of the model). A page fail
   // writes nothing and gives DP 0. Bit 3 of the writes, the cache
@@ -722,7 +771,7 @@ module ks10_core
       o_ram_address <= ram_write && !page_fail ? ram_address : 10'd0;
       o_ram_word <= ram_write && !page_fail ? dbus : 36'h0;
       o_mem_address <= mem_write && !page_fail ? mem_address : 22'd0;
-      o_scope <= scope;
+      o_dev_doorbell <= doorbell;
       o_tick <= time_tick;
     end
   end

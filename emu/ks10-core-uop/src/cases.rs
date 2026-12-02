@@ -970,21 +970,39 @@ pub fn cosim_only_cases() -> Vec<Case> {
     }]
 }
 
-/// Cases that leave the scope of step R2d of docs/pl-core.md, for the
-/// check of the co-simulation that such a run fails: the doorbell of the
-/// 8080 (step R2e), which the load of APR flag 25 gives when it rises.
-/// WRAPR (700200) with E 012000 sets the APR flags of E bits 24 to 31 (E
-/// bit 23, "SET ANY FLAGS"), here flag 25, the interrupt of the 8080
-/// **[microcode]** (inout.50, WRAPR, WRAPR2: "TURN OFF INTERRUPT 8080"
-/// after the load). The fill a5a5a5a5a5 sets the flag at power on, so the
-/// case runs after the master reset of docs/pl-core.md, decision 37, which
-/// clears the APR flags (`cosim_cases --scope` writes the line `reset`).
+/// The doorbell case: the doorbell of the 8080, which the load of APR flag
+/// 25 gives when it rises. WRAPR (700200) with E 012000 sets the APR flags
+/// of E bits 24 to 31 (E bit 23, "SET ANY FLAGS"), here flag 25, the
+/// interrupt of the 8080 **[microcode]** (inout.50, WRAPR, WRAPR2: "TURN
+/// OFF INTERRUPT 8080" after the load). The fill a5a5a5a5a5 sets the flag
+/// at power on, so the case runs after the master reset of
+/// docs/pl-core.md, decision 37, which clears the APR flags. In the
+/// co-simulation it is a normal case since step R2e2: the core stops with
+/// DOORBELL in the microcycle in which the model sets the flag
+/// (`cosim_cases` writes it as a `reset_case` line). `ks10-pl` runs it as
+/// the scope case until step R2e3 (docs/pl-core.md, decision 50).
 pub fn scope_cases() -> Vec<Case> {
     vec![Case {
         name: "WRAPR doorbell".into(),
         inst: i(0o700, 4, 0o012000),
         ac: acs(&[]),
         mem: [0, 0],
+        flags: 0,
+    }]
+}
+
+/// The case that must end as NOT RUN in the co-simulation (docs/pl-core.md,
+/// decision 50): an I/O read of controller 0 at an address other than the
+/// console register (bit 19) and the memory status register (100000), at
+/// which the model stops (`ks10_machine::bus::read`). IORD (712) takes the
+/// address 0,,100 from E **[microcode]** (inout.50, "ITS IO
+/// INSTRUCTIONS": IORD and IOWR take the address from E).
+pub fn not_run_cases() -> Vec<Case> {
+    vec![Case {
+        name: "IORD of controller 0, address 100".into(),
+        inst: i(0o712, 1, E as u64),
+        ac: acs(&[]),
+        mem: [0o100, 0],
         flags: 0,
     }]
 }

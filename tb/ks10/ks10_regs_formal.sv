@@ -14,7 +14,7 @@
 //   - busy falls in the clock after ce;
 //   - settled is the idle count of ks10_seq: 0 for CYCLE_CLOCKS - 1 clocks
 //     without a microcycle after ce, then 1;
-//   - the scope bits change only at ce (o_scope of ks10_core);
+//   - the scope bits change only at ce (o_dev_doorbell of ks10_core);
 //   - an I/O write waits (io_wwait) only in a microcycle and without ce; it
 //     holds until the clock after the answer (io_reply), then falls;
 //   - a read, WRU or vector cycle waits (io_cmd) from the clock after a ce,

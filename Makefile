@@ -169,14 +169,15 @@ $(TB_HIST1): $(HIST_SRC)
 # Rust side (emu/ks10-core-uop/examples/cosim_cases.rs); they are build
 # output. The model gives values in them (the address of HALTLP), so they
 # are written again at each run, and replaced only if they change.
-# KS10_SCOPE_CASES has the cases that must leave the scope of the core.
+# KS10_NOT_RUN_CASES has the case that must end as NOT RUN (decision 50):
+# a run of it must fail.
 # The builds tb_ks10_load_* have an empty control RAM (CRAM_FILE ""): the
 # testbench loads it through the port of the PS (step R1b).
 KS10_FILLS = 0000000000 a5a5a5a5a5
 KS10_CYCLE_CLOCKS ?= 1 2 3 4
 KS10_SEEDS ?= 1 2 3
 KS10_CASES = $(BUILD_DIR)/tb/ks10/cases.txt
-KS10_SCOPE_CASES = $(BUILD_DIR)/tb/ks10/scope-cases.txt
+KS10_NOT_RUN_CASES = $(BUILD_DIR)/tb/ks10/not-run-cases.txt
 TB_KS10 = $(foreach c,$(KS10_CYCLE_CLOCKS),$(foreach f,$(KS10_FILLS),$(BUILD_DIR)/tb/ks10/tb_ks10_c$(c)_f$(f)))
 TB_KS10_LOAD = $(foreach c,$(KS10_CYCLE_CLOCKS),$(foreach f,$(KS10_FILLS),$(BUILD_DIR)/tb/ks10/tb_ks10_load_c$(c)_f$(f)))
 # The random microwords of `make cosim`: KS10_FUZZ_RUNS runs in each build,
@@ -193,10 +194,10 @@ KS10_FUZZ_SEEDS = tests/ks10-fuzz-seeds.txt
 KS10_FUZZ_SEED ?= 100001
 KS10_FUZZ_CAMPAIGN ?= 20000
 
-$(KS10_CASES) $(KS10_SCOPE_CASES): FORCE
+$(KS10_CASES) $(KS10_NOT_RUN_CASES): FORCE
 	mkdir -p $(dir $@)
 	cd emu && $(CARGO) run -q --locked --release -p ks10-core-uop --example cosim_cases \
-	    $(if $(filter $(KS10_SCOPE_CASES),$@),-- --scope) > $(abspath $@).new
+	    $(if $(filter $(KS10_NOT_RUN_CASES),$@),-- --not-run) > $(abspath $@).new
 	if cmp -s $@.new $@; then rm $@.new; else mv $@.new $@; fi
 
 # tb_ks10_c<CYCLE_CLOCKS>_f<FILL in hex> and tb_ks10_load_c<CYCLE_CLOCKS>_f<FILL>
@@ -254,14 +255,16 @@ $(BUILD_DIR)/tb/ks10/tb_ks10_sys_c%: $(KS10_SYS_RTL) rtl/gen/ks10_cram.mem rtl/g
 	    -CFLAGS -O1 -CFLAGS -std=c++17 -CFLAGS -DKS10_FILL=0x$(call ks10_f,$*)ull \
 	    -CFLAGS -DKS10_CYCLE_CLOCKS=$(call ks10_c,$*) $(KS10_SYS_RTL) tb/ks10/tb_ks10_sys.cpp
 
-# A run that ends as NOT RUN fails. The check of the scope edge: in each
-# build, the doorbell case must end with scope bit 1 (the doorbell, step
-# R2e), and a run of it without --expect-scope must fail. The builds with an empty control RAM run the cases after a load of
+# A run that ends as NOT RUN fails. The check of that rule: in each build,
+# the case of KS10_NOT_RUN_CASES (an I/O read at which the model stops)
+# must end as NOT RUN, and the run must fail. The case file has the
+# doorbell case and the device programs of step R2e2 as normal cases. The
+# builds with an empty control RAM run the cases after a load of
 # the ITS microcode through the port, the directed cases, the check of the
 # time base in wall clock (--wall) and the random microwords; the random
 # microwords also run on the other builds, where the load replaces the ITS
 # microcode.
-cosim: $(TB_CORE) $(TB_HIST4) $(TB_HIST1) $(TB_KS10) $(TB_KS10_LOAD) $(KS10_CASES) $(KS10_SCOPE_CASES) \
+cosim: $(TB_CORE) $(TB_HIST4) $(TB_HIST1) $(TB_KS10) $(TB_KS10_LOAD) $(KS10_CASES) $(KS10_NOT_RUN_CASES) \
        $(TB_KS10_SYS) $(KS10_PL) $(TB_KS10_GMEM)
 	for s in $(COSIM_SEEDS); do \
 	    $(NICE) $(TB_HIST4) --banks 4 --seed $$s || exit 1; \
@@ -274,10 +277,11 @@ cosim: $(TB_CORE) $(TB_HIST4) $(TB_HIST1) $(TB_KS10) $(TB_KS10_LOAD) $(KS10_CASE
 	    tail -n 40 $(BUILD_DIR)/tb/ks10/run.log; test $$rc -eq 0 || exit 1; \
 	done; done
 	for t in $(TB_KS10); do \
-	    $(NICE) $$t --cases $(KS10_SCOPE_CASES) --case WRAPR --expect-scope 2 || exit 1; \
-	    if $(NICE) $$t --cases $(KS10_SCOPE_CASES) --case WRAPR > $(BUILD_DIR)/tb/ks10/scope.log; then \
+	    if $(NICE) $$t --cases $(KS10_NOT_RUN_CASES) > $(BUILD_DIR)/tb/ks10/not-run.log; then \
 	        echo "cosim: $$t passes runs that end as NOT RUN" >&2; exit 1; \
 	    fi; \
+	    grep -q "^NOT RUN IORD of controller 0, address 100: the model stops: .*I/O read of controller 0" \
+	        $(BUILD_DIR)/tb/ks10/not-run.log || { cat $(BUILD_DIR)/tb/ks10/not-run.log; exit 1; }; \
 	done
 	for s in $(KS10_SEEDS); do for t in $(TB_KS10_LOAD); do \
 	    $(NICE) $$t --cases $(KS10_CASES) --seed $$s --load-cram rtl/gen/ks10_cram.mem \
@@ -646,9 +650,9 @@ diag-uop: $(DIAG_STAMP) $(UCODE_V123_STAMP) $(TOPS10_TAPE)
 # examples/cram_mem.rs writes their control RAM files.
 # KS10_DIAG_COSIM_SUBSM runs under SUBSM on the DEC microcodes only, with
 # the left half switches 0 of tests/diag.rs (`how_dec`; on ITS it does not
-# apply). Its pass criterion is the text "END PASS n." on the CTY, so it
-# must end as NOT RUN at the first doorbell until the core has the
-# doorbell (step R2e), and fails the target if it ends in another way.
+# apply). The testbench serves the device stops of the core with the
+# model (step R2e2), and the program must print "END PASS 1." on the CTY
+# of the model with no "ERROR".
 KS10_DIAG_COSIM ?= DSKAA DSKAB DSKAC DSKAD DSKAE DSKAF DSKAG DSKAH
 KS10_DIAG_COSIM_SUBSM ?= DSKEC
 KS10_DIAG_COSIM_UCODES ?= V117 V123 V130
@@ -680,11 +684,7 @@ cosim-diag: $(DIAG_STAMP) $(if $(filter V123,$(KS10_DIAG_COSIM_UCODES)),$(UCODE_
 	        $(NICE) $$t --diag $(KS10_DIAG_COSIM_DIR)/$$d.txt --cases $(KS10_CASES) $$l || exit 1; \
 	    done; \
 	    if [ $$u != its ]; then for d in $(KS10_DIAG_COSIM_SUBSM); do \
-	        if $(NICE) $$t --diag $(KS10_DIAG_COSIM_DIR)/$$d.txt --cases $(KS10_CASES) $$l \
-	            > $(KS10_DIAG_COSIM_DIR)/$$u-$$d.log; then \
-	            echo "cosim-diag: $$d passes on $$u without the CTY" >&2; exit 1; fi; \
-	        cat $(KS10_DIAG_COSIM_DIR)/$$u-$$d.log; \
-	        grep -q "NOT RUN.*scope 02 of the core (the doorbell" $(KS10_DIAG_COSIM_DIR)/$$u-$$d.log || exit 1; \
+	        $(NICE) $$t --diag $(KS10_DIAG_COSIM_DIR)/$$d.txt --cases $(KS10_CASES) $$l || exit 1; \
 	    done; fi; \
 	done
 

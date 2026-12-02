@@ -11,7 +11,25 @@
 // `Machine::ctrl_master_reset`. TRAP EN, I/O DATA CYCLE, the APR enables
 // and the latched bus requests keep their values.
 //
-// Step R1 has no I/O: the bus request lines of the devices are 0. The 1 ms
+// DPEB E167 has two parts (decision 44 of docs/pl-core.md); the latched
+// bus requests are their OR. The APR part loads the line of APR INT REQ at
+// each edge with the DPE/M clock. The device part loads BUS_REQ of the PS
+// (the lines of the devices, `Io::requests`) at each such edge, at the
+// answer of the PS to a read, WRU or vector cycle, and at a master reset
+// that ends the wait for such an answer (`wait_load`): the model takes the
+// requests at `bus_next`, after `io_command` of the word, and a vector
+// cycle drops the request of its device. A write of BUS_REQ at a device
+// stop reaches E167 at the next edge, as in the model, where
+// `run_devices` comes after `bus_next`.
+//
+// The doorbell (decision 46): SPEC/APR FLAGS with DP 25 = 1 and APR flag
+// 25 = 0, in a word with the DPE/M clock (`Machine::spec` returns before
+// the special function in a page fail). The core gives the device stop
+// after the edge (ks10_core). INT 10 (decision 45): DEV_REPLY with INT10
+// sets APR flag 31 in its clock, after the loads of the edge, as
+// `Machine::int_10` sets it after the inputs of E167.
+//
+// The 1 ms
 // flag E1 takes 1 MSEC EN at a tick of the time base (ks10_time; decision
 // 36 of docs/pl-core.md), at the end of the microcycle and after the copy
 // E3 <- E1 and CLR 1 MSEC of the word. The DPE/M clock does not hold it:
@@ -60,11 +78,17 @@ module ks10_apr
     input  logic        tick,
     input  logic [9:0]  msec_count_d,
     input  logic        time_we,
+    // The device side of the PS (decision 44): BUS_REQ, and the load of the
+    // device part of E167 at an answer or a master reset in a wait.
+    input  logic [6:0]  bus_req,
+    input  logic        wait_load,
+    // The answer to a device stop with INT10 (decision 45).
+    input  logic        int10,
     output logic [35:0] apr_enables = {36{P}},
     output logic [7:0]  apr_flags = {8{P}},
     output logic [35:0] pi = {36{P}},
     output logic        interrupt_req = P,
-    output logic [6:0]  bus_requests = {7{P}},
+    output logic [6:0]  bus_requests,  // E167: the OR of its two parts
     output logic        one_ms = P,
     output logic        one_ms_sync = P,
     output logic        trap_cycle = P,
@@ -75,7 +99,7 @@ module ks10_apr
     output logic [17:0] apr_right,   // DBM input 0, DEC bits 18-35
     output logic [9:0]  msec_count = '0,  // MSEC COUNT bits 11:2
     output logic        page_en,
-    output logic        doorbell     // SPEC/APR FLAGS sets flag 25: the R1 scope
+    output logic        doorbell     // the doorbell of the 8080 in this word (decision 46)
 );
   // The console inputs are 0 at power on (Csl::default).
   logic csl_run = 1'b0, csl_cont = 1'b0, csl_execute = 1'b0, csl_trap_en = 1'b0;
@@ -88,7 +112,8 @@ module ks10_apr
   logic apr_int_req;
   assign apr_int_req = |(apr_flags & apr_enables[11:4]) | apr_enables[3];
   // The BUS PI REQ lines [manual] (DPEB E173, E166): APR INT REQ on the level of APR
-  // enables 33-35; level 0 drives no line. The devices give none in R1.
+  // enables 33-35; level 0 drives no line. The lines of the devices are the
+  // device part of E167.
   logic [2:0] level;
   logic [6:0] bus_lines;
   assign level = apr_enables[2:0];
@@ -138,7 +163,11 @@ module ks10_apr
   // (DPMB, DPM5).
   logic [7:0] flags_load;
   assign flags_load = dp[11:4] | {3'd0, nxm_err & ~mem_wait, bad_data_err & ~mem_wait, 3'd0};
-  assign doorbell = spec_apr_flags & dp[35-25] & ~apr_flags[31-25];
+  assign doorbell = clock_en & spec_apr_flags & dp[35-25] & ~apr_flags[31-25];
+
+  // DPEB E167: the APR part and the device part (decision 44).
+  logic [6:0] req_apr = {7{P}}, req_dev = {7{P}};
+  assign bus_requests = req_apr | req_dev;
 
   always_ff @(posedge clk) begin
     if (ce) begin
@@ -165,7 +194,8 @@ module ks10_apr
         if (spec_clr_clk) one_ms <= 1'b0;
         // [manual] DPEB E167, from the registers before this clock.
         interrupt_req <= int_next;
-        bus_requests <= bus_lines;
+        req_apr <= bus_lines;
+        req_dev <= bus_req;
       end
       // NXM ERR presets APR flag 27 [manual] (M8621-0-DPMB rev B, E139).
       if (nxm) apr_flags[31-27] <= 1'b1;
@@ -192,6 +222,8 @@ module ks10_apr
         halt_loop <= 1'b0;
         apr_flags <= 8'd0;
       end
+      if (wait_load) req_dev <= bus_req;
+      if (int10) apr_flags[31-31] <= 1'b1;
     end
   end
 

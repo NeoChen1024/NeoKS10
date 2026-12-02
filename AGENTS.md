@@ -196,7 +196,8 @@ fails.
   (`KS10_CYCLE_CLOCKS`). It runs the cases again after a load of the
   control RAM through the port of the PS, the directed cases, and random
   microwords (`KS10_FUZZ_RUNS`, and the seeds of
-  `tests/ks10-fuzz-seeds.txt`). A run of random microwords that differs
+  `tests/ks10-fuzz-seeds.txt`). The case that must end as NOT RUN must
+  fail in each build. A run of random microwords that differs
   goes into that file with its seed. It also runs `make cosim-sys-quick`:
   the selftest of the Verilator model of `ks10_sys` and short sessions of
   `ks10-pl --sim` on it.
@@ -214,7 +215,7 @@ fails.
   microcode of `KS10_DIAG_COSIM_UCODES` (loaded with `--load-cram`). The
   programs of `KS10_DIAG_COSIM` must pass. Those of
   `KS10_DIAG_COSIM_SUBSM` (DSKEC) run under SUBSM on the DEC microcodes
-  only, and must end at the first doorbell until the core has the CTY.
+  only, and must print "END PASS 1." with no "ERROR".
 - `make formal MODULE=<name>` runs `tb/memprobe/<name>.sby` or
   `tb/ks10/<name>.sby`, for example `gen`, `regs` or `ks10_regs`. `make
   mutate MODULE=<file>` mutates `rtl/memprobe/<file>.sv` or

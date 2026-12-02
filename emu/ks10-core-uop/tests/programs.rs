@@ -10,7 +10,7 @@ mod common;
 
 use common::{FILLS, label, machine, run_until, symbol};
 use ks10_core_uop::alu;
-use ks10_core_uop::cases::{Program, device_programs, programs};
+use ks10_core_uop::cases::{CODE, E, Program, device_programs, not_run_cases, programs};
 use ks10_core_uop::machine::Machine;
 use pdp10::{Half, W36};
 
@@ -238,5 +238,32 @@ fn cty_output_after_the_doorbell() {
         let apr = word(&m, 0o1100);
         assert_ne!(apr & 0o20, 0, "flag 31 in {apr:o}");
         assert_eq!(apr & 0o2000, 0, "flag 25 in {apr:o}");
+    }
+}
+
+// The NOT RUN case (docs/pl-core.md, decision 50): IORD of 0,,100 is an I/O
+// read of controller 0 that is neither the console register nor the memory
+// status register, and the model stops there (ks10_machine::bus::read).
+#[test]
+fn the_not_run_case_stops_the_model() {
+    let haltlp = label("HALTLP");
+    for c in not_run_cases() {
+        for fill in FILLS {
+            let mut m = machine(fill);
+            run_until(&mut m, 100_000, |m| m.upc == haltlp && m.csl.halt_loop).unwrap();
+            m.memory.set(CODE, W36::wrap(c.inst));
+            m.memory.set(E, W36::wrap(c.mem[0]));
+            m.alu.reg[symbol("A", "PC")] = alu::d_input(W36::wrap(CODE as u64));
+            m.csl.cont = true;
+            let end = run_until(&mut m, 20_000, |m| {
+                m.upc == haltlp && m.cycles > 0 && !m.csl.cont
+            });
+            let text = end.expect_err("the model stops");
+            assert!(
+                text.contains("I/O read of controller 0"),
+                "{}: {text}",
+                c.name
+            );
+        }
     }
 }

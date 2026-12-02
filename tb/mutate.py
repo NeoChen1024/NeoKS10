@@ -169,8 +169,7 @@ def test_ks10_mutant(module, text, workdir):
         if rc is None:
             return f"killed: {name} timeout"
         if rc != 0:
-            # A run differs, or leaves the scope of R1 (NOT RUN: the model
-            # stops, or the core reports a scope bit).
+            # A run differs, or ends as NOT RUN (the model stops).
             return f"killed: {name}: {first_failure(out)}"
     for name in names:
         for args in (["--directed"], ["--wall"],

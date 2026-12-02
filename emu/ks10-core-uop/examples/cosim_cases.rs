@@ -17,35 +17,38 @@
 //! ```
 //!
 //! A `prog` line starts a program case (`cases::programs`); the `word` and
-//! `check` lines after it belong to it.
+//! `check` lines after it belong to it. A `reset_case` line has the form of
+//! a `case` line: the case runs after the master reset of decision 37 of
+//! docs/pl-core.md and the run to the halt loop.
 //!
 //! The flags have the form of the left half of a PC word
 //! (`record::flag_half`), the form of `ks10_uop_set_flags`.
 //!
 //! Without an argument, the cases are `all_cases` and `cosim_only_cases`,
-//! and the programs of `programs`.
-//! With `--scope`, they are `scope_cases`: each of them must leave the
-//! scope of step R2d, and the testbench checks that it reports this. The
-//! line `reset` then says that each case runs after the master reset of
-//! decision 37 of docs/pl-core.md and the run to the halt loop.
+//! the doorbell case of `scope_cases` (a `reset_case` line), and the
+//! programs of `programs` and `device_programs` (step R2e2: only the
+//! co-simulation runs the device programs before step R2e3).
+//! With `--not-run`, they are `not_run_cases`: each of them must end as
+//! NOT RUN, and the testbench must fail.
 
 use ks10_core_uop::cases::{
-    self, CODE, E, FILLS, all_cases, cosim_only_cases, programs, scope_cases,
+    self, CODE, E, FILLS, all_cases, cosim_only_cases, device_programs, not_run_cases, programs,
+    scope_cases,
 };
 use ks10_core_uop::{record, ucode};
 use pdp10::Half;
 
 fn main() {
-    let scope = match std::env::args().nth(1).as_deref() {
+    let not_run = match std::env::args().nth(1).as_deref() {
         None => false,
-        Some("--scope") => true,
+        Some("--not-run") => true,
         Some(a) => {
-            eprintln!("cosim_cases: unknown argument {a}; usage: cosim_cases [--scope]");
+            eprintln!("cosim_cases: unknown argument {a}; usage: cosim_cases [--not-run]");
             std::process::exit(2);
         }
     };
-    let cases = if scope {
-        scope_cases()
+    let cases = if not_run {
+        not_run_cases()
     } else {
         let mut v = all_cases();
         v.extend(cosim_only_cases());
@@ -69,20 +72,25 @@ fn main() {
     for fill in FILLS {
         println!("fill {:o}", fill.get());
     }
-    for c in cases {
+    let line = |key: &str, c: &cases::Case| {
         let flags = record::flag_half(record::flags_of_half(Half::wrap(u64::from(c.flags)))).get();
-        let mut line = format!("case {:o}", c.inst);
+        let mut line = format!("{key} {:o}", c.inst);
         for a in c.ac {
             line += &format!(" {a:o}");
         }
         line += &format!(" {:o} {:o} {flags:o} {}", c.mem[0], c.mem[1], c.name);
         println!("{line}");
+    };
+    for c in &cases {
+        line("case", c);
     }
-    if scope {
-        println!("reset");
+    if not_run {
         return;
     }
-    for p in programs() {
+    for c in &scope_cases() {
+        line("reset_case", c);
+    }
+    for p in programs().into_iter().chain(device_programs()) {
         let flags = record::flag_half(record::flags_of_half(Half::wrap(u64::from(p.flags)))).get();
         println!("prog {:o} {flags:o} {:o} {}", p.start, p.halt, p.name);
         for (a, w) in p.words {

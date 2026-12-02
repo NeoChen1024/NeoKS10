@@ -46,7 +46,19 @@
 // control RAM reloads the microinstruction register while the core is
 // stopped only then (ks10_cra), and the register block starts a STEP or a
 // RUN only then (docs/pl-core.md, decision 22). `nicond_q` is SPEC/NICOND
-// of the last microcycle, for CTRL.STOP.
+// of the last microcycle, for CTRL.STOP and the device stops.
+//
+// The device stops (step R2e2; decisions 41 to 43 of docs/pl-core.md).
+// `stop_time` loads TIME at the step of each microcycle: the device time
+// at the start of the word (`Machine::now` of the model in that
+// microcycle), the same for each stop of the word. `due_q` loads the
+// compare `stop_time >= deadline` (unsigned, 64 bits of whole ns) in each
+// clock, so a DEADLINE that the PS writes at a read stop of the word
+// counts in the clock after the answer. `dev_done` is 1 after the answer
+// of the PS to a device stop (`dev_reply`): the word has had its device
+// stop, and the run control does not test the doorbell, the deadline or
+// the watch of that word again. The next step and the master reset clear
+// it.
 module ks10_seq #(
     parameter int CYCLE_CLOCKS = 3
 ) (
@@ -63,6 +75,9 @@ module ks10_seq #(
     input  logic        pf_d,       // the word page-fails
     input  logic        nxm_d,      // the word asks for a nonexistent word
     input  logic        master_reset,
+    input  logic [63:0] time_ns,    // TIME of the time base (ks10_time)
+    input  logic [63:0] deadline,   // DEADLINE of the PS
+    input  logic        dev_reply,  // the PS answers a device stop
     output logic        ce,
     output logic        early_load,
     output logic        busy = 1'b0,  // a microcycle is in progress
@@ -80,7 +95,10 @@ module ks10_seq #(
     output logic        page_fail = 1'b0,
     output logic        nxm = 1'b0,
     output logic [63:0] cycles = '0,
-    output logic [63:0] instructions = '0
+    output logic [63:0] instructions = '0,
+    output logic [63:0] stop_time = '0,
+    output logic        due_q = 1'b0,
+    output logic        dev_done = 1'b0
 );
   localparam int CW = $clog2(2 * CYCLE_CLOCKS);
   logic [CW-1:0] count = '0;
@@ -121,6 +139,8 @@ module ks10_seq #(
         lq <= long_word;
         page_fail <= pf_d;
         nxm <= nxm_d;
+        stop_time <= time_ns;
+        dev_done <= 1'b0;
       end
     end else if (reading) begin
       if (mem_ack || iq) read_done <= 1'b1;
@@ -133,5 +153,8 @@ module ks10_seq #(
       count <= count + CW'(1);
     end
     if (io_reply && io_wait) io_done <= 1'b1;
+    if (dev_reply) dev_done <= 1'b1;
+    if (master_reset) dev_done <= 1'b0;
+    due_q <= stop_time >= deadline;
   end
 endmodule

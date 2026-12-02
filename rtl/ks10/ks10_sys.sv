@@ -114,6 +114,7 @@ module ks10_sys
   logic [12:0] ir;
   logic [4:0] xr, cycle, e603;
   logic [1:0] scope;
+  logic doorbell;
   logic [5:0] blocks;
   logic [8:0] vma_flags;
   logic [17:0] flags;
@@ -137,6 +138,10 @@ module ks10_sys
   logic io_hold;  // for the co-simulation of the core only
   logic [114:0] regs_dbg_axi;
   logic early_load;  // for the co-simulation of the core only
+  // The device stops of step R2e2 other than the doorbell: register map
+  // version 5 has no DEADLINE, BUS_REQ, CTY_WATCH and DEV_REPLY (step R2e3).
+  logic dev_due, dev_watch, dev_done;
+  logic [63:0] stop_time;
   // The time base: no register of the PS reads it before step R2f.
   logic [63:0] time_ns;
   logic [15:0] time_rem;
@@ -280,6 +285,15 @@ module ks10_sys
       .io_reply,
       .io_reply_word,
       .io_reply_latch,
+      // Register map version 5 (step R2e2): DEADLINE all ones, BUS_REQ 0,
+      // the watch off and no DEV_REPLY. The doorbell stop goes to the run
+      // control as the scope bit 1 (decision 50; step R2e3 removes it).
+      .deadline(64'hffff_ffff_ffff_ffff),
+      .bus_req(7'd0),
+      .watch_en(1'b0),
+      .watch_addr(22'd0),
+      .dev_reply(1'b0),
+      .dev_reply_int10(1'b0),
       .cram_we,
       .cram_addr,
       .cram_wdata,
@@ -358,7 +372,11 @@ module ks10_sys
       .o_req_vector(req_vector),
       .o_req_level(req_level),
       .o_io_data(io_data),
-      .o_scope(scope),
+      .o_dev_doorbell(doorbell),
+      .o_dev_due(dev_due),
+      .o_dev_watch(dev_watch),
+      .o_dev_done(dev_done),
+      .o_stop_time(stop_time),
       .o_time_ns(time_ns),
       .o_time_rem(time_rem),
       .o_msec(msec),
@@ -366,6 +384,8 @@ module ks10_sys
       .o_tick(time_tick),
       .o_early_load(early_load)
   );
+
+  assign scope = {doorbell, 1'b0};
 
   (* keep_hierarchy = "yes" *)
   ks10_gmem #(
