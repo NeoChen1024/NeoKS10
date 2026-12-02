@@ -17,9 +17,15 @@ use pdp10::{Half, W36};
 /// Run a program on the model from the halt loop after power-up, as the
 /// co-simulation does: the words, the PC, the flags, then CONTINUE and RUN.
 fn run(p: &Program, fill: alu::W40) -> Machine {
+    run_with(p, fill, |_| {})
+}
+
+/// `run` with a change of the machine at the halt loop, before the start.
+fn run_with(p: &Program, fill: alu::W40, setup: impl FnOnce(&mut Machine)) -> Machine {
     let haltlp = label("HALTLP");
     let mut m = machine(fill);
     run_until(&mut m, 100_000, |m| m.upc == haltlp && m.csl.halt_loop).unwrap();
+    setup(&mut m);
     for &(a, w) in &p.words {
         m.memory.set(a, W36::wrap(w));
     }
@@ -181,6 +187,20 @@ fn ch11_transmit_interrupts_twice() {
         assert_eq!(word(&m, 0o1300), W36::ONES.get());
         assert_eq!(word(&m, 0o1301), 0o177002, "the host number");
         assert!(m.io.chaos.tdn && !m.io.chaos.busy);
+    }
+}
+
+// The first interrupt of the CH11 program comes from the TCL of its CSR
+// write (ch11.defs1, %CATCL "MAKING IT READY"), not from the value of TDN
+// at reset: with TDN 0 before the start, the result is the same.
+#[test]
+fn ch11_program_sets_tdn_itself() {
+    let p = &device_programs()[0];
+    for fill in FILLS {
+        let m = run_with(p, fill, |m| m.io.chaos.tdn = false);
+        assert_eq!(word(&m, 0o1200), 0o1010, "the PC of the interrupt");
+        assert_eq!(word(&m, 0o1300), W36::ONES.get());
+        assert_eq!(word(&m, 0o1301), 0o177002, "the host number");
     }
 }
 

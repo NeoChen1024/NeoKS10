@@ -1206,10 +1206,15 @@ pub fn programs() -> Vec<Program> {
 /// address in EPT + 100 + adapter plus the vector divided by 4; it must be
 /// a JSR (inout.50, `PI10`, `VECINT`, `PIJSR`). So word 103 holds the
 /// pointer to a table.
-/// - "CH11 transmit interrupts": CSR with TEN while TDN is 1 (the state
-///   after reset) requests an interrupt at the I/O write (ch11.defs1:
-///   "interrupt on transmit done if TEN"). The vector is 270 (its.1652,
-///   UBAIIT), so the JSR 1200 is at 1400 + 56. The handler writes a word
+/// - "CH11 transmit interrupts": a CSR write of TCL and TEN (440). TCL
+///   sets TDN (ch11.defs1: %CATCL "CLEAR THE TRANSMITTER, MAKING IT
+///   READY", and at WBF "FIRST WAIT FOR TDONE. (OR SET IT VIA CSR)"), so
+///   the program does not depend on the state of TDN at reset. TEN is
+///   the transmit interrupt enable (%CATEN "XMT INT ENB"), and with TDN
+///   it requests an interrupt at the I/O write: ITS sets TEN to get the
+///   interrupt that starts a transmission (chaos.292, CHAXMT, "ENABLE
+///   TRANSMIT-DONE INTERRUPT"). The vector is 270 (its.1652, UBAIIT), so
+///   the JSR 1200 is at 1400 + 56. The handler writes a word
 ///   to WBF, which starts a new message and clears TDN, reads XMT, which
 ///   starts the transmission and gives the host number (ch11.defs1), and
 ///   dismisses with JEN. When the transmission is done, TDN sets and the
@@ -1249,9 +1254,9 @@ pub fn device_programs() -> Vec<Program> {
     let ch = Program {
         name: "CH11 transmit interrupts".into(),
         words: unibus(&[
-            (0o1006, i(0o201, 2, ch11::csr::TEN)), // MOVEI 2,TEN
-            (0o1007, i(0o714, 2, chaos + u64::from(ch11::CSR))), // IOWRI 2,CSR
-            (0o1010, i(0o254, 0, 0o1010)),         // JRST .
+            (0o1006, i(0o201, 2, ch11::csr::TCL | ch11::csr::TEN)), // MOVEI 2,TCL+TEN
+            (0o1007, i(0o714, 2, chaos + u64::from(ch11::CSR))),    // IOWRI 2,CSR
+            (0o1010, i(0o254, 0, 0o1010)),                          // JRST .
             (0o103, 0o1400),
             (0o1456, i(0o264, 0, 0o1200)), // JSR 1200: vector 270
             (0o1200, 0),

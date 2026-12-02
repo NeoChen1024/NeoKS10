@@ -20,7 +20,7 @@ typedef struct ks10_uop ks10_uop;
 #define KS10_STOP (2)
 /* ks10_uop_take_record: no record that a call did not take yet. */
 #define KS10_NONE (3)
-/* ks10_uop_attach_disk: the file does not open for reading and writing, or the text of the path is not valid. */
+/* ks10_uop_attach_disk: the file does not open for reading and writing. */
 #define KS10_FILE (-4)
 /* ks10_uop_boot_disk_load: the disk part of BT fails: no drive, a disk error, no home block, or a file pointer 0. The words that the load read stay in memory. */
 #define KS10_BOOT (-5)
@@ -197,7 +197,7 @@ size_t ks10_uop_cty_output(const ks10_uop *m, char *text, size_t size);
 int ks10_uop_script_answer(ks10_uop *m, const char *prompt, const char *text);
 /* The script of the CTY at the instruction count of the model; call it between microcycles when the count changed. 1 if it gave the console new input: the deadline and the watch can change (ks10_uop_device_deadline). 0 if not; a status below 0 for an error. No microcycle runs. */
 int ks10_uop_script_tick(ks10_uop *m);
-/* Attach the disk image path (a text with a final 0) to drive unit (0 to 7) of the disk RH11, for reading and writing: the model writes the file. BAD_ARG for another unit, FILE if the file does not open. */
+/* Attach the disk image path (a text with a final 0) to drive unit (0 to 7) of the disk RH11, for reading and writing: the model writes the file. The path is a text of bytes, with no check of an encoding. NULL for a NULL path, BAD_ARG for another unit, FILE if the file does not open. */
 int ks10_uop_attach_disk(ks10_uop *m, uint32_t unit, const char *path);
 /* The disk part of the console command BT for drive unit (ks10_machine::boot::boot_disk_load): the home block, the page of file pointers, the first page of the monitor pre-boot at 1000, and the words 36 to 40. No microcode load, no master reset, no start and no microcycle; the device writes of the load are not in the next ks10_uop_step. The requests and the deadline can change. BAD_ARG for a unit above 7, BOOT if the load fails. */
 int ks10_uop_boot_disk_load(ks10_uop *m, uint32_t unit);

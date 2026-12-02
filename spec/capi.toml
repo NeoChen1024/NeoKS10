@@ -36,7 +36,7 @@ doc = "ks10_uop_take_record: no record that a call did not take yet."
 [[status]]
 name = "FILE"
 value = -4
-doc = "ks10_uop_attach_disk: the file does not open for reading and writing, or the text of the path is not valid."
+doc = "ks10_uop_attach_disk: the file does not open for reading and writing."
 
 [[status]]
 name = "BOOT"
@@ -443,7 +443,7 @@ doc = "The script of the CTY at the instruction count of the model; call it betw
 name = "uop_attach_disk"
 returns = "int"
 args = [["ks10_uop *", "m"], ["uint32_t", "unit"], ["const char *", "path"]]
-doc = "Attach the disk image path (a text with a final 0) to drive unit (0 to 7) of the disk RH11, for reading and writing: the model writes the file. BAD_ARG for another unit, FILE if the file does not open."
+doc = "Attach the disk image path (a text with a final 0) to drive unit (0 to 7) of the disk RH11, for reading and writing: the model writes the file. The path is a text of bytes, with no check of an encoding. NULL for a NULL path, BAD_ARG for another unit, FILE if the file does not open."
 
 [[function]]
 name = "uop_boot_disk_load"

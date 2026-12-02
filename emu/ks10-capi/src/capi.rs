@@ -15,7 +15,7 @@ pub const KS10_LIMIT: c_int = 1;
 pub const KS10_STOP: c_int = 2;
 /// ks10_uop_take_record: no record that a call did not take yet.
 pub const KS10_NONE: c_int = 3;
-/// ks10_uop_attach_disk: the file does not open for reading and writing, or the text of the path is not valid.
+/// ks10_uop_attach_disk: the file does not open for reading and writing.
 pub const KS10_FILE: c_int = -4;
 /// ks10_uop_boot_disk_load: the disk part of BT fails: no drive, a disk error, no home block, or a file pointer 0. The words that the load read stay in memory.
 pub const KS10_BOOT: c_int = -5;
