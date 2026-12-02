@@ -1519,7 +1519,11 @@ mod tests {
             1
         );
         assert_eq!(
-            buf[..2].iter().map(|&c| c as u8).collect::<Vec<_>>(),
+            // c_char is i8 on x86 and u8 on ARM: the byte in both.
+            buf[..2]
+                .iter()
+                .map(|&c| c.to_ne_bytes()[0])
+                .collect::<Vec<_>>(),
             b"A\0"
         );
         assert_eq!(
