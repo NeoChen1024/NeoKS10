@@ -57,11 +57,30 @@ pub enum How {
     Alone,
     /// Under SUBSM with these left half switches.
     Subsm(&'static str),
-    /// DSKCG: under SUBSM, up to the first instruction of test 9.
+    /// DSKCG: under SUBSM with [`DSKCG_LH`] and the word [`DSKCG_FIXTURE`],
+    /// up to the first instruction of test 9 ([`DSKCG_END_PC`]).
     Dskcg,
     /// Not for the ITS microcode, with the reason.
     Skip(&'static str),
 }
+
+/// DSKCG on the ITS microcode ([`How::Dskcg`]): the left half switches.
+pub const DSKCG_LH: &str = "000100";
+
+/// DSKCG on the ITS microcode: a word that the test writes after the load
+/// (address, word). SUBSM clears UBR with DATAO PAG,[LLDUSB,,400000]
+/// (SUBSM.SEQ, line 1959; the literal is at 7103). In the DEC format the
+/// right half is a page number in bits 23 to 35, so 400000 is page 0. The
+/// ITS microcode takes bits 16 to 35 as the address (docs/discrepancies.md),
+/// so the test writes 100000,,0, the same UBR in the ITS format. DSKCG puts
+/// its MUUO handler at UPT 430 for a UPT at 0 (DSKCGM.MAC, MUUOHS).
+pub const DSKCG_FIXTURE: (usize, u64) = (0o7103, 0o100000_000000);
+
+/// DSKCG on the ITS microcode: the PC of the end. Test 9 (page fail
+/// recovery) needs the KI style paging of the DEC microcode (DSKCGM.MAC,
+/// PAGSET): the run ends at the first PAGSET (035223 in DSKCG.SEQ), after
+/// tests 1 to 8.
+pub const DSKCG_END_PC: u64 = 0o35223;
 
 /// The decision for each program of the run file. DSKEB tests the cache,
 /// and the reason not to run it depends on the processor. A program

@@ -33,7 +33,7 @@ use ks10_core_uop::cram::{self, Microword};
 use ks10_core_uop::machine::Machine;
 use ks10_machine::boot::Processor;
 use ks10_machine::console::Script;
-use ks10_machine::diag::{How, dir, how, load, run_file};
+use ks10_machine::diag::{DSKCG_END_PC, DSKCG_FIXTURE, DSKCG_LH, How, dir, how, load, run_file};
 use ks10_machine::time::{DEFAULT_UCYCLE_NS, Increment};
 
 // DSKEB tells cache hits from misses by time: RDTIME before and after a
@@ -153,15 +153,17 @@ fn one(
             }
         }
         How::Dskcg => {
-            // The fixture and the end of `emu/ks10-core-soft/tests/diag.rs`
-            // (`How::Dskcg`): the ITS form of the UBR of SUBSM at 7103, and
-            // the run ends at the first PAGSET (35223), after tests 1 to 8.
+            // The fixture and the end of `ks10_machine::diag` (DSKCG_LH,
+            // DSKCG_FIXTURE, DSKCG_END_PC): the ITS form of the UBR of
+            // SUBSM, and the run ends at the first PAGSET, after tests 1 to
+            // 8.
             let mut m = started(u, ucycle_ns, d, &["subsm", &lower]);
-            m.memory.set(0o7103, pdp10::W36::wrap(0o100000_000000));
+            let (a, w) = DSKCG_FIXTURE;
+            m.memory.set(a, pdp10::W36::wrap(w));
             let pc = symbol("A", "PC");
-            let mut script = subsm_script("000100", rh);
+            let mut script = subsm_script(DSKCG_LH, rh);
             let end = run(&mut m, haltlp, 50_000_000, &mut script, |m| {
-                alu::word(m.alu.reg[pc]).get() & 0o777777 == 0o35223
+                alu::word(m.alu.reg[pc]).get() & 0o777777 == DSKCG_END_PC
             });
             let out = String::from_utf8_lossy(&m.cty.output).replace('\r', "");
             if end != End::Done {

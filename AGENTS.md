@@ -145,6 +145,7 @@ fails.
 | The model of the CSL board (`emu/ks10-csl`) | `make check`, `make csl` |
 | A file in `rtl/` | `make check`, `make cosim`, and `make formal` for the changed module |
 | A new behaviour in `rtl/` | Also `make mutate` for the changed module |
+| Steps R2e and R2f of `docs/pl-core.md`, or a change in `rtl/ks10` to the stops, the bus, E167, the APR flags or the time base | Also `make -j8 cosim-long KS10_ITS_DISK=<rp0.dsk>` |
 | Before a merge | `make diag` and `make its-boot` |
 | A milestone, or a possible fault in a full system | `make its-build` |
 | A file in `fpga/`, or a timing claim | `make synth` (100 MHz; other clocks optional), and read the timing report |
@@ -216,6 +217,18 @@ fails.
   programs of `KS10_DIAG_COSIM` must pass. Those of
   `KS10_DIAG_COSIM_SUBSM` (DSKEC) run under SUBSM on the DEC microcodes
   only, and must print "END PASS 1." with no "ERROR".
+- `make -j8 cosim-long KS10_ITS_DISK=<rp0.dsk>` runs the long programs
+  on one build of `tb_ks10` against the model at each microcycle
+  (`docs/pl-core.md`, decision 55): the ITS boot to "IN OPERATION" on a
+  copy of the disk image, the SMCPU programs that run under SUBSM on the
+  ITS microcode and on V117 with the ends of
+  `emu/ks10-core-uop/tests/diag.rs`, and DSKDA on V117. The build has 3
+  clocks, the fill 0 and 512 Ki words of memory. The 29 jobs run in
+  parallel and take about 70 min at `-j8`. The target prints the result
+  of each job and the rate of the ITS boot, and fails if a job fails.
+  `KS10_COSIM_LONG_PASSES=1` ends each SUBSM program at "END PASS 1.".
+  Without the disk image or the files of `make diag`, a job prints
+  SKIPPED.
 - `make formal MODULE=<name>` runs `tb/memprobe/<name>.sby` or
   `tb/ks10/<name>.sby`, for example `gen`, `regs` or `ks10_regs`. `make
   mutate MODULE=<file>` mutates `rtl/memprobe/<file>.sv` or

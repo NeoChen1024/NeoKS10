@@ -1,0 +1,10 @@
+`verilator_config
+// The build of `make cosim-long` (docs/pl-core.md, decision 55): the arrays
+// of the 2901 registers, the subroutine stack and the page table are
+// readable from the testbench (tb_ks10.cpp with KS10_TB_PUBLIC), so the
+// comparison after each microcycle needs no `eval` of their read ports.
+// The RTL does not change.
+public_flat_rd -module "ks10_alu" -var "r"
+public_flat_rd -module "ks10_cra" -var "stack"
+public_flat_rd -module "ks10_mem" -var "pt_left"
+public_flat_rd -module "ks10_mem" -var "pt_right"

@@ -6,7 +6,7 @@ CARGO     ?= cargo
 VERILATOR ?= verilator
 NICE      ?= nice -n 19
 
-.PHONY: FORCE gen check check-gen check-py check-rust check-rtl check-capi check-cachesim check-oracle mem-trace cosim cosim-sys cosim-sys-quick cosim-fuzz cosim-diag formal mutate synth synth-memprobe synth-ks10 synth-ks10-path cross references its-boot its-boot-soft its-boot-neoks10 its-checkpoint mips its-build microcode microcode-test diag diag-soft diag-uop csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
+.PHONY: FORCE gen check check-gen check-py check-rust check-rtl check-capi check-cachesim check-oracle mem-trace cosim cosim-sys cosim-sys-quick cosim-fuzz cosim-diag cosim-long formal mutate synth synth-memprobe synth-ks10 synth-ks10-path cross references its-boot its-boot-soft its-boot-neoks10 its-checkpoint mips its-build microcode microcode-test diag diag-soft diag-uop csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
 
 # The targets that need these give them to cargo themselves. Without this,
 # a variable on the command line reaches every recipe, and `cargo test` of
@@ -687,6 +687,89 @@ cosim-diag: $(DIAG_STAMP) $(if $(filter V123,$(KS10_DIAG_COSIM_UCODES)),$(UCODE_
 	        $(NICE) $$t --diag $(KS10_DIAG_COSIM_DIR)/$$d.txt --cases $(KS10_CASES) $$l || exit 1; \
 	    done; fi; \
 	done
+
+# The long programs at each microcycle (docs/pl-core.md, decision 55): one
+# build of tb_ks10 with 3 clocks, the fill 0, MEM_WORDS 524288 (512 Ki
+# words) in the core and in the testbench, -O3, and the arrays of
+# tb/ks10/cosim_long.vlt, which the testbench reads without an `eval` of
+# their read ports. The jobs are the runs of "Verification" in
+# docs/pl-core.md, in that order (the longest first), one process each:
+# run them as `make -j8 cosim-long KS10_ITS_DISK=<rp0.dsk>`. The ITS boot
+# runs on a copy of the disk image. The SUBSM programs end as
+# tests/diag.rs ends them: "END PASS n." with n the iterations of SMCPU.CMD
+# (KS10_COSIM_LONG_PASSES=1: "END PASS 1."), and DSKCG on ITS at test 9.
+# DSKDA has the right half switches of tests/diag.rs. Each job writes
+# build/tb/ks10/long/<job>.log and never stops the others; the target
+# prints the result of each job and fails if one fails. Without
+# KS10_ITS_DISK or the files of `make diag`, a job prints SKIPPED: a skip
+# is not a pass.
+KS10_LONG_TB = $(BUILD_DIR)/tb/ks10/tb_ks10_long
+KS10_LONG_WORDS = 524288
+KS10_LONG_DIR = $(BUILD_DIR)/tb/ks10/long
+KS10_LONG_LIMIT = 2000000000
+KS10_COSIM_LONG_PASSES ?=
+KS10_LONG_SMCPU = DSKAI DSKAJ DSKAK DSKAL DSKAM DSKCA DSKCB DSKCC DSKCD DSKCE DSKCF
+KS10_LONG_JOBS = v117-DSKDA its-DSKBA its-boot $(addprefix its-,$(KS10_LONG_SMCPU) DSKCG) \
+                 $(addprefix v117-,$(KS10_LONG_SMCPU) DSKCG DSKBA DSKEA)
+KS10_LONG_RUNS = $(addprefix cosim-long-,$(KS10_LONG_JOBS))
+.PHONY: cosim-long-prep $(KS10_LONG_RUNS)
+
+$(KS10_LONG_TB): $(KS10_TB_DEPS) tb/ks10/cosim_long.vlt
+	rm -f $@
+	mkdir -p $(BUILD_DIR)/tb/ks10/obj_long
+	$(NICE) $(VERILATOR) --cc --exe --build -j 0 -Wall --top-module ks10_core \
+	    -GCYCLE_CLOCKS=3 -GFILL=40\'h0000000000 -GMEM_WORDS=$(KS10_LONG_WORDS) \
+	    -Mdir $(BUILD_DIR)/tb/ks10/obj_long -o ../tb_ks10_long \
+	    -CFLAGS -O3 -CFLAGS -std=c++17 -CFLAGS -DKS10_FILL=0x0000000000ull \
+	    -CFLAGS -DKS10_CYCLE_CLOCKS=3 -CFLAGS -DKS10_TB_MEM_WORDS=$(KS10_LONG_WORDS) \
+	    -CFLAGS -DKS10_TB_PUBLIC \
+	    -LDFLAGS "$(abspath $(CAPI_LIB)) -lgcc_s -lutil -lrt -lpthread -lm -ldl" \
+	    tb/ks10/cosim_long.vlt $(KS10_RTL) tb/ks10/tb_ks10.cpp
+
+# The images of the programs and the control RAM file of V117, if the
+# files of `make diag` exist.
+cosim-long-prep: $(KS10_LONG_TB) $(KS10_CASES) $(if $(wildcard $(DIAG_TAPE)),$(DIAG_STAMP))
+	rm -rf $(KS10_LONG_DIR) && mkdir -p $(KS10_LONG_DIR)
+	@if [ ! -f $(DIAG_DIR)/files/diagnostics..smcpu.cmd ]; then \
+	    echo "cosim-long: no files of make diag in $(DIAG_DIR)/files"; exit 0; fi; \
+	img() { (cd emu && $(CARGO) run -q --locked --release -p ks10-core-uop --example diag_image -- \
+	    $(DIAG_DIR)/files "$$@") > $(KS10_LONG_DIR)/$$o.txt || exit 1; }; \
+	o=v117-DSKDA; img DSKDA --subsm 000000 --rh 010000 --iterations 1; \
+	for d in DSKBA $(KS10_LONG_SMCPU) DSKCG; do o=its-$$d; img $$d --its; done; \
+	for d in $(KS10_LONG_SMCPU) DSKCG DSKBA DSKEA; do o=v117-$$d; img $$d --subsm 000000; done; \
+	(cd emu && $(CARGO) run -q --locked --release -p ks10-core-uop --example cram_mem -- \
+	    "$(KS10_DIAG_UCODE_V117)") > $(KS10_LONG_DIR)/V117.mem || exit 1
+
+$(KS10_LONG_RUNS): cosim-long-%: cosim-long-prep
+	@j=$*; d=$(KS10_LONG_DIR); log=$$d/$$j.log; \
+	if [ $$j = its-boot ]; then \
+	    if [ -z "$(KS10_ITS_DISK)" ]; then \
+	        echo "cosim-long $$j: SKIPPED, KS10_ITS_DISK is not set" > $$log; echo 0 > $$d/$$j.status; \
+	    else \
+	        cp "$(KS10_ITS_DISK)" $$d/rp0.dsk; \
+	        $(NICE) $(KS10_LONG_TB) --its-boot $$d/rp0.dsk --cases $(KS10_CASES) > $$log 2>&1; \
+	        echo $$? > $$d/$$j.status; rm -f $$d/rp0.dsk; \
+	    fi; \
+	elif [ ! -f $$d/$$j.txt ]; then \
+	    echo "cosim-long $$j: SKIPPED, no files of make diag" > $$log; echo 0 > $$d/$$j.status; \
+	else \
+	    case $$j in v117-*) l="--load-cram $$d/V117.mem";; *) l="";; esac; \
+	    $(NICE) $(KS10_LONG_TB) --diag $$d/$$j.txt --cases $(KS10_CASES) $$l --limit $(KS10_LONG_LIMIT) \
+	        $(if $(KS10_COSIM_LONG_PASSES),--passes $(KS10_COSIM_LONG_PASSES)) > $$log 2>&1; \
+	    echo $$? > $$d/$$j.status; \
+	fi; \
+	grep -E "^(tb_ks10 [a-z-]+ [^:]*:|cosim-long)" $$log | head -n 1 | sed "s/^/$$j: /"
+
+cosim-long: $(KS10_LONG_RUNS)
+	@d=$(KS10_LONG_DIR); fail=0; skip=0; \
+	for j in $(KS10_LONG_JOBS); do \
+	    grep -E "^(tb_ks10 [a-z-]+ [^:]*:|cosim-long)" $$d/$$j.log | head -n 1 | sed "s/^/$$j: /"; \
+	    grep -E "^tb_ks10 .*: [0-9]+ microcycles compared in" $$d/$$j.log | sed "s/^/$$j: /"; \
+	    grep -q SKIPPED $$d/$$j.log && skip=$$((skip + 1)); \
+	    test "$$(cat $$d/$$j.status 2>/dev/null)" = 0 || { fail=$$((fail + 1)); echo "$$j: FAIL, see $$d/$$j.log"; }; \
+	done; \
+	echo "cosim-long: $(words $(KS10_LONG_JOBS)) jobs, $$fail fail, $$skip SKIPPED"; \
+	test $$fail -eq 0
 
 # The DEC 8080 console program for the model of the CSL board
 # (emu/ks10-csl, docs/csl-model.md, "The program"): the ROM images

@@ -109,7 +109,8 @@
 //        tb_ks10 --directed [--limit N] [--coverage X]
 //        tb_ks10 --wall [--seed N]
 //        tb_ks10 --long-words CRAM
-//        tb_ks10 --diag IMAGE --cases FILE [--limit N] [--load-cram CRAM]
+//        tb_ks10 --diag IMAGE --cases FILE [--limit N] [--load-cram CRAM] [--passes N]
+//        tb_ks10 --its-boot DISK --cases FILE [--limit N]
 //   --quick         only the power-up and every eighth case
 //   --case          only the cases whose name contains TEXT
 //   --coverage      print the values of the dispatch, skip, special, RAM
@@ -147,7 +148,26 @@
 //                   with a `subsm` line is a program under SUBSM: the
 //                   script of the CTY answers its questions with the
 //                   switches of the line, and it passes when the CTY of the
-//                   model has "END PASS 1." with no "ERROR"
+//                   model has "END PASS n." (n the iterations of the image,
+//                   or N of --passes) with no error message. An image with
+//                   an `end_pc` line ends at the first instruction boundary
+//                   with that PC (DSKCG on the ITS microcode, `How::Dskcg`
+//                   of ks10_machine::diag)
+//   --its-boot      the ITS boot to "IN OPERATION" on the CTY of the model
+//                   (`Run::its_boot`), from the disk image DISK, which the
+//                   model writes: give it a copy. At most --limit
+//                   microcycles (default 400 000 000)
+// The runs of --diag and --its-boot end as a difference after 10 000 000
+// microcycles without an instruction (STALL_CYCLES of the tests of
+// emu/ks10-core-uop), and print the CPU time and the rate of the
+// comparison (microcycles in each second).
+//
+// The build of `make cosim-long` (decision 55 of docs/pl-core.md) gives
+// KS10_TB_MEM_WORDS, the MEM_WORDS of the core (-GMEM_WORDS), and
+// KS10_TB_PUBLIC: Verilator makes the arrays of the 2901 registers, the
+// stack and the page table readable (tb/ks10/cosim_long.vlt), and the
+// testbench reads them without an `eval` of their read ports. It still
+// compares Q through its port, index 17 and the RAM file port.
 // With --load-cram, the loaded word at HALTLP must be the word of FILE
 // (`haltlp_check`), or the testbench stops before the first run.
 // In each run, each microcycle must take CYCLE_CLOCKS clocks without the
@@ -155,11 +175,13 @@
 // Exit status 0 if each run is equal at each microcycle.
 
 #include <algorithm>
+#include <chrono>
 #include <cinttypes>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <map>
 #include <memory>
@@ -169,6 +191,9 @@
 
 #include "Vks10_core.h"
 #include "verilated.h"
+#ifdef KS10_TB_PUBLIC
+#include "Vks10_core___024root.h"
+#endif
 
 #include "../gen/ks10_capi.h"
 // regmap.h also has KS10_CRAM_WIDTH, the width of the memory CRAM of the
@@ -188,8 +213,12 @@ namespace {
 
 constexpr uint64_t FILL = KS10_FILL;
 // The words of main memory: MEM_WORDS of spec/regmap.toml, the default of
-// the parameter MEM_WORDS of ks10_core.
+// the parameter MEM_WORDS of ks10_core, or KS10_TB_MEM_WORDS of the build.
+#ifdef KS10_TB_MEM_WORDS
+constexpr uint32_t MEM_WORDS = KS10_TB_MEM_WORDS;
+#else
 constexpr uint32_t MEM_WORDS = KS10_MEM_WORDS_RESET;
+#endif
 constexpr uint32_t PAGE_ENTRIES = KS10_PAGE_TABLE_DEPTH;
 constexpr uint64_t WORD_MASK = (1ull << 36) - 1;
 
@@ -682,6 +711,24 @@ uint64_t d_input(uint64_t w) {
     return sign | (w << 2);
 }
 
+// The most microcycles without an instruction in a run of --diag or
+// --its-boot: STALL_CYCLES of emu/ks10-core-uop/tests/diag.rs and
+// tests/deadline.rs.
+constexpr uint64_t STALL_CYCLES = 10000000;
+
+// An error message in the CTY output (`has_error` of
+// emu/ks10-core-uop/tests/diag.rs). The help text of DSKDA has the word
+// too: "^E PRINT ERROR PC AND TOTAL ERRORS" (DSKDAM.MAC).
+bool has_error(const std::string& out) {
+    const std::string help = "PRINT ERROR PC AND TOTAL ERRORS";
+    std::string rest;
+    size_t from = 0;
+    for (size_t p; (p = out.find(help, from)) != std::string::npos; from = p + help.size())
+        rest.append(out, from, p - from);
+    rest.append(out, from, std::string::npos);
+    return rest.find("ERROR") != std::string::npos;
+}
+
 // NotRun: the model has a function that the comparison does not cover (a
 // memory error of the model, a device read of corrected data).
 enum class End { Pass, Differ, Unmodelled, NotRun, Limit };
@@ -732,10 +779,14 @@ struct Run {
     using At = std::vector<std::pair<uint64_t, uint64_t>>;
     At deadline_at, watch_at, io_deadline_at, time_at;
     uint64_t k_now = ~0ull;
-    // A program under SUBSM (--diag): the CTY output of the model after each
-    // device stop; the run ends at "END PASS 1.".
+    // A program under SUBSM (--diag) and the ITS boot (--its-boot): the CTY
+    // output of the model after each device stop; the run ends when it has
+    // the text `cty_want`.
     bool cty_check = false, cty_end = false;
-    std::string cty;
+    std::string cty, cty_want;
+    // With a value, run_until ends as a difference after so many
+    // microcycles without an instruction.
+    uint64_t stall_limit = 0;
     // The answer of the PS to the last I/O cycle, as IO_REPLY of the
     // register block holds it: the word of the last read, WRU or vector
     // cycle, and the bit of the last answer.
@@ -1127,7 +1178,18 @@ struct Run {
         if (differ("upc", u.upc, c.o_upc, u)) return false;
         if (differ("sp", u.sp, c.o_sp, u)) return false;
         // The stack, the 2901 registers and Q through the read ports of the
-        // PS, without a clock.
+        // PS, without a clock; in the long build the arrays themselves.
+#ifdef KS10_TB_PUBLIC
+        const auto* rp = c.rootp;
+        for (int k = 0; k < 16; k++) {
+            std::snprintf(f, sizeof f, "stack[%o]", k);
+            if (differ(f, u.stack[k], rp->ks10_core__DOT__i_cra__DOT__stack[k], u)) return false;
+        }
+        for (int k = 0; k < 16; k++) {
+            std::snprintf(f, sizeof f, "r[%o]", k);
+            if (differ(f, u.r[k], rp->ks10_core__DOT__i_alu__DOT__r[k], u)) return false;
+        }
+#else
         for (int k = 0; k < 16; k++) {
             std::snprintf(f, sizeof f, "stack[%o]", k);
             c.dbg_stack_index = k;
@@ -1140,6 +1202,7 @@ struct Run {
             c.eval();
             if (differ(f, u.r[k], c.dbg_alu_data, u)) return false;
         }
+#endif
         if (differ("q", u.q, c.o_q, u)) return false;
         c.dbg_alu_index = 16;
         c.eval();
@@ -1190,7 +1253,9 @@ struct Run {
     }
 
     // The entries of the page table of the core, through its port of the
-    // PS, against the model.
+    // PS, against the model. In the long build the arrays of the halves:
+    // entry k is entry k mod 400 (octal) of the left half below 400, else
+    // of the right half (the index of the port).
     uint64_t page_table_reads = 0;
     bool compare_page_table(const ks10_ucycle& u) {
         Vks10_core& c = *core;
@@ -1201,10 +1266,17 @@ struct Run {
                 reason = "ks10_uop_page_table failed";
                 return false;
             }
+            std::snprintf(f, sizeof f, "page table [%o]", k);
+#ifdef KS10_TB_PUBLIC
+            const auto* rp = c.rootp;
+            const uint64_t got = (k & 0400) ? rp->ks10_core__DOT__i_mem__DOT__pt_right[k & 0377]
+                                            : rp->ks10_core__DOT__i_mem__DOT__pt_left[k & 0377];
+            if (differ(f, e, got, u)) return false;
+#else
             c.pt_addr = k;
             c.eval();
-            std::snprintf(f, sizeof f, "page table [%o]", k);
             if (differ(f, e, c.pt_rdata, u)) return false;
+#endif
         }
         page_table_reads++;
         return true;
@@ -1379,16 +1451,7 @@ struct Run {
             default: ctys++, g_io.ctys++; break;
         }
         g_io.int10 += u.events & 1;
-        if (cty_check) {
-            char one[1];
-            const size_t n = ks10_uop_cty_output(m, one, sizeof one);
-            if (n != cty.size()) {
-                std::vector<char> t(n + 1);
-                ks10_uop_cty_output(m, t.data(), t.size());
-                cty.assign(t.data(), n);
-                cty_end = cty.find("END PASS 1.") != std::string::npos;
-            }
-        }
+        if (cty_check) read_cty();
         return End::Pass;
     }
 
@@ -1517,14 +1580,39 @@ struct Run {
         return End::Pass;
     }
 
+    // The CTY output of the model, and whether it has `cty_want`. The
+    // search looks only at the new text and the end of the old text.
+    void read_cty() {
+        char one[1];
+        const size_t n = ks10_uop_cty_output(m, one, sizeof one);
+        if (n == cty.size()) return;
+        const size_t old = cty.size(), w = cty_want.size();
+        std::vector<char> t(n + 1);
+        ks10_uop_cty_output(m, t.data(), t.size());
+        cty.assign(t.data(), n);
+        if (!cty_want.empty())
+            cty_end |= cty.find(cty_want, old > w ? old - w : 0) != std::string::npos;
+    }
+
     bool halted(const ks10_ucycle& u) const { return u.upc == cf.haltlp && (u.csl & 0200); }
 
     // Step until `done` (checked before each step), at most `limit` microcycles.
     template <typename F>
     End run_until(ks10_ucycle& u, uint64_t limit, F done) {
+        uint64_t last_count = u.instructions, last_k = 0;
         for (uint64_t k = 0; !done(u); k++) {
             if (k >= limit) {
                 reason = "no end after " + std::to_string(limit) + " microcycles";
+                return End::Limit;
+            }
+            if (u.instructions != last_count) {
+                last_count = u.instructions;
+                last_k = k;
+            } else if (stall_limit && k - last_k > stall_limit) {
+                char text[160];
+                std::snprintf(text, sizeof text, "no instruction in %" PRIu64 " microcycles, at upc %04" PRIo64,
+                              stall_limit, uint64_t(u.upc));
+                reason = text;
                 return End::Limit;
             }
             End e = step(u);
@@ -1694,15 +1782,18 @@ struct Run {
     // tests/diag.rs): the script of the CTY of the model answers the
     // questions of SUBSM with the switches `lh` and `rh`, as
     // emu/ks10-core-uop/tests/deadline.rs does. It passes when the CTY of
-    // the model has "END PASS 1." with no "ERROR" (decision 50 of
-    // docs/pl-core.md). The CTY output reaches the model only at a device
+    // the model has "END PASS n." (n = `passes`) with no error message
+    // (decision 50 of docs/pl-core.md; `has_error` of tests/diag.rs). With
+    // `end_pc`, it passes at the first instruction boundary with that PC
+    // (`How::Dskcg`). The CTY output reaches the model only at a device
     // stop of the core, so the testbench reads it there.
     End diag(const std::vector<std::pair<uint64_t, uint64_t>>& words, uint64_t start,
              uint64_t pascnt, uint64_t iterations, uint64_t limit, bool subsm, const std::string& lh,
-             const std::string& rh) {
+             const std::string& rh, uint64_t passes, const uint64_t* end_pc) {
         ks10_ucycle u;
         End e = power_up(u);
         if (e != End::Pass) return e;
+        stall_limit = STALL_CYCLES;
         Vks10_core& k = *core;
         for (auto& [a, w] : words) {
             if (ks10_uop_deposit(m, uint32_t(a), w) != KS10_OK) return bad("deposit");
@@ -1715,6 +1806,7 @@ struct Run {
                 ks10_uop_script_answer(m, "RH SWITCHES", r.c_str()) != KS10_OK)
                 return bad("script_answer");
             cty_check = true;
+            cty_want = "END PASS " + std::to_string(passes) + ".";
         }
         if (!refresh()) return bad("device_deadline");
         uint64_t pc = d_input(start);
@@ -1731,14 +1823,25 @@ struct Run {
         });
         e = run_until(u, 50, [&](const ks10_ucycle& v) { return !(v.csl & 0200); });
         if (e != End::Pass) return e;
+        // The PC of the record at an instruction boundary: the 2901
+        // register of the PC holds the word in bits 2 to 37 (`d_input`).
+        uint64_t count = u.instructions;
+        auto at_end_pc = [&](const ks10_ucycle& v) {
+            if (v.instructions == count) return false;
+            count = v.instructions;
+            return ((v.r[cf.pc] >> 2) & 0777777) == *end_pc;
+        };
         auto done = [&](const ks10_ucycle& v) {
             const uint64_t n = mem[pascnt];
-            return halted(v) || (subsm ? cty_end : n >= iterations && !(n >> 35));
+            if (halted(v)) return true;
+            if (end_pc) return at_end_pc(v);
+            return subsm ? cty_end : n >= iterations && !(n >> 35);
         };
         e = run_until(u, limit, done);
         diag_instructions = u.instructions;
+        read_cty();
         if (e != End::Pass) return e;
-        if (subsm && cty.find("ERROR") != std::string::npos) {
+        if (subsm && has_error(cty)) {
             reason = "an error message on the CTY of the model";
             return End::Differ;
         }
@@ -1753,6 +1856,71 @@ struct Run {
         return End::Pass;
     }
     uint64_t diag_instructions = 0;
+
+    // The ITS boot (--its-boot; docs/pl-core.md, "Verification", "The
+    // device side"), with the start of its_boot_to_in_operation of
+    // emu/ks10-core-uop/tests/deadline.rs, step for step: power on to HALT
+    // LOOP; CTRL.MASTER_RESET, all ones in word 0, and the run to HALT
+    // LOOP; the disk part of BT on the model (ks10_uop_attach_disk,
+    // ks10_uop_boot_disk_load), then a copy of the memory of the model into
+    // the memory of the testbench and R, D and W of the model; EXECUTE of
+    // JRST 1000 (the console data word) with CONTINUE and I/O DATA CYCLE,
+    // to CONTINUE 0 and then to HALT LOOP; then RUN, CONTINUE, TRAP EN, 1
+    // MSEC EN and CACHE EN. The script of the CTY answers "DSKDMP" with
+    // "its" and then ESC g. It passes when the CTY of the model has "IN
+    // OPERATION".
+    End its_boot(const char* disk, uint64_t limit) {
+        ks10_ucycle u;
+        std::memset(&u, 0, sizeof u);
+        stall_limit = STALL_CYCLES;
+        auto halt_loop = [](const ks10_ucycle& v) { return (v.csl & 0200) != 0; };
+        End e = run_until(u, 100000, halt_loop);
+        if (e != End::Pass) return e;
+        if (!master_reset()) return End::Differ;
+        if (ks10_uop_deposit(m, 0, WORD_MASK) != KS10_OK) return bad("deposit");
+        mem[0] = WORD_MASK;
+        if (!refresh()) return bad("device_deadline");
+        // The master reset clears HALT LOOP; the record before it still
+        // has the bit, so each wait looks at the records after the action.
+        uint64_t c0 = u.cycles;
+        e = run_until(u, 100000, [&](const ks10_ucycle& v) { return v.cycles > c0 && halt_loop(v); });
+        if (e != End::Pass) return e;
+        if (ks10_uop_attach_disk(m, 0, disk) != KS10_OK) return bad("attach_disk");
+        if (ks10_uop_boot_disk_load(m, 0) != KS10_OK) return bad("boot_disk_load");
+        for (uint32_t a = 0; a < MEM_WORDS; a++)
+            if (ks10_uop_examine(m, a, &mem[a]) != KS10_OK) return bad("examine");
+        if (!refresh()) return bad("device_deadline");
+        if (ks10_uop_set_console_data(m, 0254000001000ull) != KS10_OK) return bad("set_console_data");
+        Vks10_core& k = *core;
+        auto console = [&](uint64_t bits) {
+            if (ks10_uop_set_console(m, bits) != KS10_OK) return false;
+            port([&](bool on) {
+                k.csl_we = on;
+                k.csl_wdata = uint32_t(bits);
+            });
+            return true;
+        };
+        // EXECUTE, CONTINUE and I/O DATA CYCLE (bits of ks10_ucycle.csl).
+        if (!console(0106)) return bad("set_console");
+        c0 = u.cycles;
+        e = run_until(u, 100000, [&](const ks10_ucycle& v) { return v.cycles > c0 && !(v.csl & 2); });
+        if (e != End::Pass) return e;
+        e = run_until(u, 100000, halt_loop);
+        if (e != End::Pass) return e;
+        // RUN, CONTINUE, TRAP EN, 1 MSEC EN and CACHE EN.
+        if (!console(073)) return bad("set_console");
+        if (ks10_uop_script_answer(m, "DSKDMP", "its\r") != KS10_OK ||
+            ks10_uop_script_answer(m, "\r", "\x1bg") != KS10_OK)
+            return bad("script_answer");
+        cty_check = true;
+        cty_want = "IN OPERATION";
+        e = run_until(u, limit, [&](const ks10_ucycle&) { return cty_end; });
+        diag_instructions = u.instructions;
+        read_cty();
+        if (e != End::Pass) return e;
+        if (!compare_page_table(u)) return End::Differ;
+        return End::Pass;
+    }
 
     // The I/O counts of the microcycle from `b` to `u` (g_io).
     void count_io(const ks10_ucycle& b, const ks10_ucycle& u) {
@@ -3393,18 +3561,37 @@ int fuzz_main(const std::vector<uint64_t>& seeds, uint64_t limit, uint64_t min_c
     return differed == 0 ? 0 : 1;
 }
 
+// The CPU time and the wall time of a long run, and the rate of the
+// comparison: the microcycles compared in each second of CPU time.
+struct Timer {
+    std::clock_t cpu0 = std::clock();
+    std::chrono::steady_clock::time_point wall0 = std::chrono::steady_clock::now();
+    std::string text(uint64_t compared) const {
+        const double cpu = double(std::clock() - cpu0) / CLOCKS_PER_SEC;
+        const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - wall0).count();
+        char t[200];
+        std::snprintf(t, sizeof t,
+                      "%" PRIu64 " microcycles compared in %.1f s of CPU time (%.1f s of wall time): "
+                      "%.0f microcycles/s",
+                      compared, cpu, wall, cpu > 0 ? compared / cpu : 0.0);
+        return t;
+    }
+};
+
 // --diag: a DEC diagnostic from the image of examples/diag_image.rs, on
-// both sides at each microcycle (`Run::diag`).
+// both sides at each microcycle (`Run::diag`). `passes`: with a value,
+// the run of a program under SUBSM ends at "END PASS passes." in place of
+// the iterations of the image.
 int diag_main(const char* path, const char* cases_path, const char* load_path, uint32_t max_wait,
-              uint64_t limit) {
+              uint64_t limit, uint64_t passes) {
     std::ifstream in(path);
     if (!in) {
         std::fprintf(stderr, "FATAL: cannot read %s\n", path);
         return 2;
     }
     std::string line, name, lh, rh;
-    uint64_t iterations = 0, start = 0;
-    bool subsm = false;
+    uint64_t iterations = 0, start = 0, end_pc = 0;
+    bool subsm = false, has_end_pc = false;
     std::vector<std::pair<uint64_t, uint64_t>> words;
     while (std::getline(in, line)) {
         if (line.empty() || line[0] == '#') continue;
@@ -3415,6 +3602,9 @@ int diag_main(const char* path, const char* cases_path, const char* load_path, u
         else if (key == "subsm") {
             s >> lh >> rh;
             subsm = true;
+        } else if (key == "end_pc") {
+            s >> end_pc;
+            has_end_pc = true;
         } else if (key == "word") {
             uint64_t a, w;
             s >> a >> w;
@@ -3438,9 +3628,18 @@ int diag_main(const char* path, const char* cases_path, const char* load_path, u
         }
     }
     Run r(cf, rng, max_wait, name, cov, load_path ? &loaded : nullptr);
-    End e = r.diag(words, start, 030047, iterations, limit, subsm, lh, rh);
+    const Timer timer;
+    End e = r.diag(words, start, 030047, iterations, limit, subsm, lh, rh, passes ? passes : iterations,
+                   has_end_pc ? &end_pc : nullptr);
+    const std::string time = timer.text(r.compared);
     const char* what = e == End::Pass ? "pass" : e == End::Differ || e == End::Limit ? "FAIL" : "NOT RUN";
     std::string under = subsm ? " under SUBSM, switches " + lh + " " + rh : "";
+    if (subsm && !has_end_pc) under += ", to \"" + r.cty_want + "\"";
+    if (has_end_pc) {
+        char t[64];
+        std::snprintf(t, sizeof t, ", to PC %06" PRIo64, end_pc);
+        under += t;
+    }
     std::printf("tb_ks10 diag %s%s fill %" PRIo64 " CYCLE_CLOCKS %d%s%s: %s; PASCNT %" PRIo64
                 " of %" PRIo64 ", %" PRIu64 " instructions, %" PRIu64 " microcycles compared (%" PRIu64
                 " page writes, %" PRIu64 " with VMA SWEEP, %" PRIu64 " page fail words)%s%s\n",
@@ -3449,6 +3648,7 @@ int diag_main(const char* path, const char* cases_path, const char* load_path, u
                 r.page_writes, r.sweeps, r.page_fails, e == End::Pass ? "" : ": ",
                 e == End::Pass ? "" : r.reason.c_str());
     std::printf("tb_ks10 diag %s: %s\n", name.c_str(), g_io.text().c_str());
+    std::printf("tb_ks10 diag %s: %s\n", name.c_str(), time.c_str());
     if (subsm) {
         // The end of the CTY output of the model.
         const size_t from = r.cty.size() > 600 ? r.cty.size() - 600 : 0;
@@ -3456,6 +3656,31 @@ int diag_main(const char* path, const char* cases_path, const char* load_path, u
         t.erase(std::remove(t.begin(), t.end(), '\r'), t.end());
         std::printf("tb_ks10 diag %s: the end of the CTY output of the model:\n%s\n", name.c_str(), t.c_str());
     }
+    return e == End::Pass ? 0 : 1;
+}
+
+// --its-boot: the ITS boot to IN OPERATION (`Run::its_boot`) from the disk
+// image `disk`, which the model writes.
+int its_boot_main(const char* disk, const char* cases_path, uint32_t max_wait, uint64_t limit) {
+    CaseFile cf = read_cases(cases_path);
+    Coverage cov;
+    Rng rng(1);
+    Run r(cf, rng, max_wait, "ITS boot", cov);
+    const Timer timer;
+    End e = r.its_boot(disk, limit);
+    const std::string time = timer.text(r.compared);
+    const char* what = e == End::Pass ? "pass" : e == End::Differ || e == End::Limit ? "FAIL" : "NOT RUN";
+    std::printf("tb_ks10 its-boot fill %" PRIo64 " CYCLE_CLOCKS %d MEM_WORDS %o: %s; \"IN OPERATION\" after %" PRIu64
+                " instructions, %" PRIu64 " microcycles compared (%" PRIu64 " page writes, %" PRIu64
+                " with VMA SWEEP, %" PRIu64 " page fail words)%s%s\n",
+                FILL, KS10_CYCLE_CLOCKS, MEM_WORDS, what, r.diag_instructions, r.compared, r.page_writes,
+                r.sweeps, r.page_fails, e == End::Pass ? "" : ": ", e == End::Pass ? "" : r.reason.c_str());
+    std::printf("tb_ks10 its-boot: %s\n", g_io.text().c_str());
+    std::printf("tb_ks10 its-boot: %s\n", time.c_str());
+    const size_t from = r.cty.size() > 600 ? r.cty.size() - 600 : 0;
+    std::string t = r.cty.substr(from);
+    t.erase(std::remove(t.begin(), t.end(), '\r'), t.end());
+    std::printf("tb_ks10 its-boot: the end of the CTY output of the model:\n%s\n", t.c_str());
     return e == End::Pass ? 0 : 1;
 }
 
@@ -3529,6 +3754,8 @@ int main(int argc, char** argv) {
     bool directed = false, wall = false;
     const char* long_path = nullptr;
     const char* diag_path = nullptr;
+    const char* its_disk = nullptr;
+    uint64_t passes = 0;
     for (int i = 1; i < argc; i++) {
         if (!std::strcmp(argv[i], "--cases") && i + 1 < argc) cases_path = argv[++i];
         else if (!std::strcmp(argv[i], "--seed") && i + 1 < argc) seed = std::strtoull(argv[++i], nullptr, 0);
@@ -3549,6 +3776,8 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--wall")) wall = true;
         else if (!std::strcmp(argv[i], "--long-words") && i + 1 < argc) long_path = argv[++i];
         else if (!std::strcmp(argv[i], "--diag") && i + 1 < argc) diag_path = argv[++i];
+        else if (!std::strcmp(argv[i], "--passes") && i + 1 < argc) passes = std::strtoull(argv[++i], nullptr, 0);
+        else if (!std::strcmp(argv[i], "--its-boot") && i + 1 < argc) its_disk = argv[++i];
         else if (argv[i][0] == '+') continue;  // Verilator arguments
         else {
             std::fprintf(stderr, "usage: tb_ks10 --cases FILE [--seed N] [--quick] [--case TEXT] [--max-wait N] [--coverage CRAM] [--load-cram CRAM]\n"
@@ -3556,7 +3785,8 @@ int main(int argc, char** argv) {
                                  "       tb_ks10 --directed [--limit N] [--coverage X]\n"
                                  "       tb_ks10 --wall [--seed N]\n"
                                  "       tb_ks10 --long-words CRAM\n"
-                                 "       tb_ks10 --diag IMAGE --cases FILE [--limit N] [--load-cram CRAM]\n");
+                                 "       tb_ks10 --diag IMAGE --cases FILE [--limit N] [--load-cram CRAM] [--passes N]\n"
+                                 "       tb_ks10 --its-boot DISK --cases FILE [--limit N]\n");
             return 2;
         }
     }
@@ -3578,7 +3808,14 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "tb_ks10: --diag needs --cases\n");
             return 2;
         }
-        return diag_main(diag_path, cases_path, load_path, max_wait, limit == 20000 ? 50000000 : limit);
+        return diag_main(diag_path, cases_path, load_path, max_wait, limit == 20000 ? 50000000 : limit, passes);
+    }
+    if (its_disk) {
+        if (!cases_path) {
+            std::fprintf(stderr, "tb_ks10: --its-boot needs --cases\n");
+            return 2;
+        }
+        return its_boot_main(its_disk, cases_path, max_wait, limit == 20000 ? 400000000 : limit);
     }
     if (directed) return directed_main(limit == 20000 ? 50 : limit, max_wait, coverage != nullptr);
     if (wall) return wall_main(seed, max_wait);

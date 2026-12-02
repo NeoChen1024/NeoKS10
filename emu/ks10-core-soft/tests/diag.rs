@@ -20,7 +20,7 @@
 
 use ks10_core_soft::{Machine, Stop};
 use ks10_machine::console::Script;
-use ks10_machine::diag::{How, dir, how, load, run_file};
+use ks10_machine::diag::{DSKCG_END_PC, DSKCG_FIXTURE, DSKCG_LH, How, dir, how, load, run_file};
 use pdp10::Half;
 
 const DSKEB: &str = "the cache, which this emulator does not have";
@@ -122,27 +122,18 @@ fn one(name: &str, how: &How, rh: &str, iterations: u64) -> Result<String, Strin
             Ok(format!("{name}: \"{want}\" after {} instructions", m.count))
         }
         How::Dskcg => {
-            // SUBSM clears UBR with DATAO PAG,[LLDUSB,,400000] (SUBSM.SEQ,
-            // line 1959; the literal is at 7103). In the DEC format the
-            // right half is a page number in bits 23 to 35, so 400000 is
-            // page 0. The ITS microcode takes bits 16 to 35 as the address
-            // (docs/discrepancies.md), so the test writes 100000,,0, the
-            // same UBR in the ITS format. DSKCG puts its MUUO handler at UPT
-            // 430 for a UPT at 0 (DSKCGM.MAC, MUUOHS). Test 9 (page fail
-            // recovery) needs the KI style paging of the DEC microcode
-            // (DSKCGM.MAC, PAGSET): the run ends at the first PAGSET (035223
-            // in DSKCG.SEQ), after tests 1 to 8.
-            let fixture = [(0o7103, 0o100000_000000)];
+            // The fixture and the end of `ks10_machine::diag` (DSKCG_LH,
+            // DSKCG_FIXTURE, DSKCG_END_PC).
             let (m, stop, out) = subsm_run(
                 "dskcg",
-                ("000100", rh),
+                (DSKCG_LH, rh),
                 50_000_000,
                 "",
-                Some(0o35223),
-                &fixture,
+                Some(DSKCG_END_PC as u32),
+                &[(DSKCG_FIXTURE.0 as u32, DSKCG_FIXTURE.1)],
             )
             .expect("KS10_DIAG_DIR");
-            if stop != Stop::Limit || m.pc.get() != 0o35223 {
+            if stop != Stop::Limit || m.pc.get() != DSKCG_END_PC {
                 return Err(format!(
                     "{name}: {stop:?} at PC {}, not at test 9\n{out}",
                     m.pc
