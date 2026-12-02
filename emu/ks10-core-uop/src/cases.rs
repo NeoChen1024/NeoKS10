@@ -1211,13 +1211,14 @@ pub fn programs() -> Vec<Program> {
 ///   READY", and at WBF "FIRST WAIT FOR TDONE. (OR SET IT VIA CSR)"), so
 ///   the program does not depend on the state of TDN at reset. TEN is
 ///   the transmit interrupt enable (%CATEN "XMT INT ENB"), and with TDN
-///   it requests an interrupt at the I/O write: ITS sets TEN to get the
-///   interrupt that starts a transmission (chaos.292, CHAXMT, "ENABLE
-///   TRANSMIT-DONE INTERRUPT"). The vector is 270 (its.1652, UBAIIT), so
-///   the JSR 1200 is at 1400 + 56. The handler writes a word
-///   to WBF, which starts a new message and clears TDN, reads XMT, which
-///   starts the transmission and gives the host number (ch11.defs1), and
-///   dismisses with JEN. When the transmission is done, TDN sets and the
+///   it requests an interrupt at the I/O write. ITS sets TEN after it
+///   queues a packet (chaos.292, CHAXMT, "ENABLE TRANSMIT-DONE
+///   INTERRUPT"); that an idle transmitter with TDN then interrupts at
+///   once is an inference [estimate] from that use. The vector is 270
+///   (its.1652, UBAIIT), so the JSR 1200 is at 1400 + 56. The handler
+///   writes a word to WBF, which starts a new message and clears TDN,
+///   reads XMT, which starts the transmission and gives the host number
+///   (ch11.defs1), and dismisses with JEN. When the transmission is done, TDN sets and the
 ///   CH11 requests again: a deadline stop that changes the requests. The
 ///   second interrupt halts at 1202.
 /// - "DZ11 transmit interrupt": MSE, then line 0 in TCR: the scanner sets

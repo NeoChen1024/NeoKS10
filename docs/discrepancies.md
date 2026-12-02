@@ -575,16 +575,13 @@ other gate of APR INT REQ and no later recognition of the interrupt.
 No source read shows that the data path of the model is wrong, so the
 model and the core do not change. The case stays open:
 
-- The microcode gives the flags and the enables. The rule of the
-  interrupt request comes from the manuals (rank 3) and from KS10FPGA
-  (rank 4). These ranks cannot overrule the expectation of DSKDA (rank
-  2).
 - If the sources above are complete, NXMTST fails on a KS10 with less
   than 256 Ki words **[estimate]** (basis: the sources above). DSKDA
   expects the opposite.
-- The sheets of the APR interrupt request in M8621-0-DPMB rev B
-  (MP00540), or a record of a run of NXMTST on a KS10 with less than 256
-  Ki words, can decide the case. KS10FPGA runs DSKDA in its testbench
+- Step R2e1 did not read the sheets of the APR interrupt request in
+  M8621-0-DPMB rev B (MP00540), and found no record of a run of NXMTST
+  on a KS10 with less than 256 Ki words. Each of the two can decide the
+  case. KS10FPGA runs DSKDA in its testbench
   (`test_dskda.vh`), but the memory size of that run is not known.
 
 Until then, the narrowed check applies. DSKDA runs with INHNXM (014000)
