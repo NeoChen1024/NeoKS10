@@ -1188,6 +1188,143 @@ pub fn programs() -> Vec<Program> {
     vec![paging, nxm, io, no_device, console, wru]
 }
 
+/// The device programs of step R2e (docs/pl-core.md, decision 54,
+/// "Verification", "The device side"), for the ITS microcode. They are not
+/// in [`programs`]: the core of step R2d has no device stop, so
+/// `tb_ks10` runs them from step R2e2 and `ks10-pl` from step R2e3.
+///
+/// Each program first clears the APR flags and the PI system, because the
+/// state at power on depends on the fill: WRAPR 67760 disables and clears
+/// the flags 24 to 31 with PI assignment 0, and WRPI 10000 clears the PI
+/// system (ksrefRev4, WRAPR; ks10, `PI.CLR`). The two Unibus programs set
+/// EBR 0 (WREBR 0), the low PI level 3 of adapter 3 in UBASTA (ksdefs,
+/// %UBPIL: the level of BR5 and BR4), and turn on level 3 and the PI
+/// system (WRPI 2220: `PI.TCN`, `PI.TSN`, level 3). The CH11 and the DZ11
+/// are on adapter 3 with BR5 (spec/devices.toml, `chaos` and `dz0`;
+/// its.1652, UBAIIT). A vectored interrupt takes the WRU bit of the
+/// adapter, then the vector cycle, and executes the instruction at the
+/// address in EPT + 100 + adapter plus the vector divided by 4; it must be
+/// a JSR (inout.50, `PI10`, `VECINT`, `PIJSR`). So word 103 holds the
+/// pointer to a table.
+/// - "CH11 transmit interrupts": CSR with TEN while TDN is 1 (the state
+///   after reset) requests an interrupt at the I/O write (ch11.defs1:
+///   "interrupt on transmit done if TEN"). The vector is 270 (its.1652,
+///   UBAIIT), so the JSR 1200 is at 1400 + 56. The handler writes a word
+///   to WBF, which starts a new message and clears TDN, reads XMT, which
+///   starts the transmission and gives the host number (ch11.defs1), and
+///   dismisses with JEN. When the transmission is done, TDN sets and the
+///   CH11 requests again: a deadline stop that changes the requests. The
+///   second interrupt halts at 1202.
+/// - "DZ11 transmit interrupt": MSE, then line 0 in TCR: the scanner sets
+///   TRDY with TLINE 0. A CSR write of MSE and TIE then requests the
+///   transmitter interrupt (EK-DZ110-UG-002, 3.3.7, Table 3-1 bits 14
+///   and 15). The vector is 344, the transmitter vector of 340 (its.1652,
+///   UBAIIT), so the JSR 1200 is at 1500 + 71; 1500 + 70 has a JSR to a
+///   HALT for the receiver vector. The handler counts, reads CSR and
+///   dismisses. The main program runs a loop of 100 and halts at 1016.
+/// - "CTY output": 501 (code 1 with "A") in word 33, then the doorbell
+///   WRAPR 12000 (set flag 25, 80INT), then a loop until word 33 is 0,
+///   RDAPR 1100 and HALT (ksdefs, "8080 communication area"; hcore.m80,
+///   CTYONLY and TTOCOM). Word 35, the KLINIK output, is 0: the 8080
+///   serves a KLINIK word first and then not word 33 (hcore.m80, CHRRDY).
+pub fn device_programs() -> Vec<Program> {
+    let sta = u64::from(ks10_machine::devregs::uba::STA);
+    let chaos = u64::from(ks10_machine::devregs::CHAOS.base);
+    let dz = u64::from(ks10_machine::devregs::DZ0.base);
+    use ks10_machine::devregs::{ch11, dz11};
+    // The start of the two Unibus programs, at 1000 to 1004.
+    let unibus = |rest: &[(usize, u64)]| {
+        let mut v = vec![
+            (0o1000, i(0o700, 4, 0o67760)),    // WRAPR 67760
+            (0o1001, i(0o700, 0o14, 0o10000)), // WRPI 10000: clear
+            (0o1002, i(0o701, 4, 0)),          // WREBR 0
+            (0o1003, i(0o201, 1, 3)),          // MOVEI 1,3
+            (0o1004, i(0o714, 1, sta)),        // IOWRI 1,UBASTA: PIL 3
+            (0o1005, i(0o700, 0o14, 0o2220)),  // WRPI 2220
+        ];
+        v.extend_from_slice(rest);
+        v
+    };
+    let jen = i(0o254, 0o12, 0o1200) | 1 << 22; // JEN @1200
+    let ch = Program {
+        name: "CH11 transmit interrupts".into(),
+        words: unibus(&[
+            (0o1006, i(0o201, 2, ch11::csr::TEN)), // MOVEI 2,TEN
+            (0o1007, i(0o714, 2, chaos + u64::from(ch11::CSR))), // IOWRI 2,CSR
+            (0o1010, i(0o254, 0, 0o1010)),         // JRST .
+            (0o103, 0o1400),
+            (0o1456, i(0o264, 0, 0o1200)), // JSR 1200: vector 270
+            (0o1200, 0),
+            (0o1201, i(0o332, 0, 0o1300)), // SKIPE 1300
+            (0o1202, i(0o254, 4, 0o1202)), // HALT 1202
+            (0o1203, i(0o476, 0, 0o1300)), // SETOM 1300
+            (0o1204, i(0o201, 3, 1)),      // MOVEI 3,1
+            (0o1205, i(0o714, 3, chaos + u64::from(ch11::MYN))), // IOWRI 3,WBF
+            (0o1206, i(0o710, 4, chaos + u64::from(ch11::XMT))), // IORDI 4,XMT
+            (0o1207, i(0o202, 4, 0o1301)), // MOVEM 4,1301
+            (0o1210, jen),
+            (0o1300, 0),
+            (0o1301, 0),
+        ]),
+        start: 0o1000,
+        flags: 0,
+        halt: 0o1202,
+        check: vec![0o1200, 0o1300, 0o1301],
+    };
+    let tie_mse = dz11::csr::TIE | dz11::csr::MSE;
+    let dzp = Program {
+        name: "DZ11 transmit interrupt".into(),
+        words: unibus(&[
+            (0o1006, i(0o201, 2, dz11::csr::MSE)),            // MOVEI 2,MSE
+            (0o1007, i(0o714, 2, dz + u64::from(dz11::CSR))), // IOWRI 2,CSR
+            (0o1010, i(0o201, 3, 1)),                         // MOVEI 3,1: line 0
+            (0o1011, i(0o714, 3, dz + u64::from(dz11::TCR))), // IOWRI 3,TCR
+            (0o1012, i(0o201, 2, tie_mse)),                   // MOVEI 2,TIE+MSE
+            (0o1013, i(0o714, 2, dz + u64::from(dz11::CSR))), // IOWRI 2,CSR
+            (0o1014, i(0o201, 6, 0o100)),                     // MOVEI 6,100
+            (0o1015, i(0o367, 6, 0o1015)),                    // SOJG 6,.
+            (0o1016, i(0o254, 4, 0o1016)),                    // HALT 1016
+            (0o103, 0o1500),
+            (0o1570, i(0o264, 0, 0o1210)), // JSR 1210: vector 340
+            (0o1571, i(0o264, 0, 0o1200)), // JSR 1200: vector 344
+            (0o1200, 0),
+            (0o1201, i(0o350, 0, 0o1300)), // AOS 1300
+            (0o1202, i(0o710, 5, dz + u64::from(dz11::CSR))), // IORDI 5,CSR
+            (0o1203, i(0o202, 5, 0o1301)), // MOVEM 5,1301
+            (0o1204, jen),
+            (0o1210, 0),
+            (0o1211, i(0o254, 4, 0o1211)), // HALT 1211
+            (0o1300, 0),
+            (0o1301, 0),
+        ]),
+        start: 0o1000,
+        flags: 0,
+        halt: 0o1016,
+        check: vec![0o1200, 0o1210, 0o1300, 0o1301],
+    };
+    let cty = Program {
+        name: "CTY output".into(),
+        words: vec![
+            (0o1000, i(0o700, 4, 0o67760)), // WRAPR 67760
+            (0o1001, i(0o201, 1, 0o501)),   // MOVEI 1,501: "A"
+            (0o1002, i(0o202, 1, 0o33)),    // MOVEM 1,33
+            (0o1003, i(0o700, 4, 0o12000)), // WRAPR 12000: 80INT
+            (0o1004, i(0o332, 0, 0o33)),    // SKIPE 33
+            (0o1005, i(0o254, 0, 0o1004)),  // JRST 1004
+            (0o1006, i(0o700, 5, 0o1100)),  // RDAPR 1100
+            (0o1007, i(0o254, 4, 0o1007)),  // HALT 1007
+            (0o33, 0),
+            (0o35, 0),
+            (0o1100, 0),
+        ],
+        start: 0o1000,
+        flags: 0,
+        halt: 0o1007,
+        check: vec![0o33, 0o35, 0o1100],
+    };
+    vec![ch, dzp, cty]
+}
+
 pub fn all_cases() -> Vec<Case> {
     let mut v = cases();
     v.extend(random_shifts());

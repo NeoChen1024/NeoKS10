@@ -1,14 +1,16 @@
-//! The program cases of `cases::programs` on the model (docs/pl-core.md,
-//! steps R2c and R2d): each runs from the halt loop with CONTINUE and RUN
-//! to its HALT. The expected words come from the ITS microcode sources and
-//! the instructions of each program (the comments of `cases::programs`),
-//! not from a run of the model.
+//! The program cases of `cases::programs` (docs/pl-core.md, steps R2c and
+//! R2d) and `cases::device_programs` (step R2e) on the model: each runs
+//! from the halt loop with CONTINUE and RUN to its HALT. The expected
+//! words come from the ITS microcode and system sources, the device
+//! manuals and the instructions of each program (the comments of
+//! `cases::programs` and `cases::device_programs`), not from a run of the
+//! model.
 
 mod common;
 
 use common::{FILLS, label, machine, run_until, symbol};
 use ks10_core_uop::alu;
-use ks10_core_uop::cases::{Program, programs};
+use ks10_core_uop::cases::{Program, device_programs, programs};
 use ks10_core_uop::machine::Machine;
 use pdp10::{Half, W36};
 
@@ -149,5 +151,72 @@ fn a_program_interrupt_takes_a_wru_cycle() {
     for fill in FILLS {
         let m = run(p, fill);
         assert_eq!(word(&m, 0o1200), 0o1002);
+    }
+}
+
+#[test]
+fn each_device_program_halts_at_its_halt() {
+    for p in device_programs() {
+        for fill in FILLS {
+            let m = run(&p, fill);
+            assert_eq!(word(&m, 0), 1, "{}: the halt code", p.name);
+            assert_eq!(word(&m, 1) & 0o777777, p.halt as u64, "{}: the PC", p.name);
+        }
+    }
+}
+
+// The CH11 interrupts twice through the JSR of vector 270 (inout.50,
+// `VECINT`, `PIJSR`): the second time halts at 1202 (the program). Each
+// interrupt stores the PC of the JRST . loop at 1010 with the flags 0. The
+// handler ran once to its end (1300 is all ones), and XMT gave the host
+// number 177002 (ITS config.202: MYCHAD; ch11.defs1, CAIXMT). The
+// transmission is done: TDN is 1 and the transmitter is not busy
+// (ch11.defs1).
+#[test]
+fn ch11_transmit_interrupts_twice() {
+    let p = &device_programs()[0];
+    for fill in FILLS {
+        let m = run(p, fill);
+        assert_eq!(word(&m, 0o1200), 0o1010, "the PC of the interrupt");
+        assert_eq!(word(&m, 0o1300), W36::ONES.get());
+        assert_eq!(word(&m, 0o1301), 0o177002, "the host number");
+        assert!(m.io.chaos.tdn && !m.io.chaos.busy);
+    }
+}
+
+// The DZ11 interrupts once to the transmitter vector 344 (its.1652, UBAIIT:
+// 340 receive, 344 transmit), not to 340: the handler at 1200 ran once and
+// the HALT at 1211 did not. One interrupt for the setting of TRDY with
+// TIE: TRDY stays set until a TBUF load, a CLR or a clear of the line
+// enable bit (EK-DZ110-UG-002, 3.3.7 and Table 3-1 bit 15), so CSR in the
+// handler has TRDY, TIE, MSE and TLINE 0 (100000 + 40000 + 40). The PC of
+// the interrupt is in the main program after the CSR write at 1013.
+#[test]
+fn dz11_transmit_interrupt_once() {
+    let p = &device_programs()[1];
+    for fill in FILLS {
+        let m = run(p, fill);
+        assert_eq!(word(&m, 0o1300), 1, "one interrupt");
+        assert_eq!(word(&m, 0o1210), 0, "no receiver interrupt");
+        assert_eq!(word(&m, 0o1301), 0o140040, "CSR in the handler");
+        let pc = word(&m, 0o1200);
+        assert!((0o1014..=0o1016).contains(&pc), "the PC {pc:o}");
+    }
+}
+
+// The 8080 prints "A" after the doorbell, clears word 33 and interrupts the
+// KS10 (hcore.m80, CTYONLY, TTOCOM, POKE10): RDAPR has flag 31 (8080
+// INTERRUPT, bit 31 of the right half) and not flag 25, which a WRAPR that
+// sets it also clears (ksrefRev4, RDAPR; inout.50, `WRAPR2`).
+#[test]
+fn cty_output_after_the_doorbell() {
+    let p = &device_programs()[2];
+    for fill in FILLS {
+        let m = run(p, fill);
+        assert_eq!(m.cty.output, b"A");
+        assert_eq!(word(&m, 0o33), 0);
+        let apr = word(&m, 0o1100);
+        assert_ne!(apr & 0o20, 0, "flag 31 in {apr:o}");
+        assert_eq!(apr & 0o2000, 0, "flag 25 in {apr:o}");
     }
 }

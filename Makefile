@@ -544,7 +544,9 @@ its-build:
 # spec/micro.py compares its assembly with the listing, line by line. The
 # test emu/ks10-core-uop/tests/ram_file.rs reads the RAM file from the disk as
 # the 8080 does and compares it with the assembly (ucode.rs), and
-# its_boot.rs boots ITS from the disk on the model. The listing is
+# its_boot.rs boots ITS from the disk on the model. tests/deadline.rs runs
+# the protocol of the PS for the device stops of the core on the ITS boot
+# to IN OPERATION (docs/pl-core.md, decision 54). The listing is
 # extracted again only if output.tape is newer.
 MICROCODE_DIR = $(abspath $(BUILD_DIR))/microcode
 MICROCODE_LISTING = $(MICROCODE_DIR)/mcr.262
@@ -567,6 +569,8 @@ microcode-test: $(if $(KS10_ITS_DISK),$(MICROCODE_LISTING))
 	$(PYTHON) spec/micro.py --its $(ITS_TREE) --compare $(MICROCODE_LISTING)
 	cd emu && KS10_ITS_DISK="$(abspath $(KS10_ITS_DISK))" \
 	    $(NICE) $(CARGO) test --locked -p ks10-core-uop --test ram_file --test its_boot --test resume -- --nocapture
+	cd emu && KS10_ITS_DISK="$(abspath $(KS10_ITS_DISK))" \
+	    $(NICE) $(CARGO) test --locked -p ks10-core-uop --test deadline -- --nocapture its_boot
 
 # The DEC KS10 processor diagnostics (docs/verification.md, "Diagnostics").
 # The tape comes from `make references`. t10backup of tapeutils (the
@@ -580,6 +584,9 @@ microcode-test: $(if $(KS10_ITS_DISK),$(MICROCODE_LISTING))
 # boots the TOPS-10 7.04 KS tape BB-X138C-BB with MT, up to the monitor.
 # tests/dsxla.rs makes the diagnostic magtape DSXLA from the files of the
 # diagnostic tape and runs SMCPU.CMD under its monitor SMMAG.
+# tests/deadline.rs runs the protocol of the PS for the device stops of
+# the core on DSKEC with V117 and on DSKAI with the ITS microcode
+# (docs/pl-core.md, decision 54); its ITS boot runs in `make microcode`.
 # The files are extracted again only if the tape is newer than the stamp.
 DIAG_DIR = $(abspath $(BUILD_DIR))/diag
 DIAG_TAPE = references/trailing-edge/tapes/ks_diag_gs.tap.bz2
@@ -623,6 +630,8 @@ diag-uop: $(DIAG_STAMP) $(UCODE_V123_STAMP) $(TOPS10_TAPE)
 	    KS10_UCODE_V123=$(UCODE_V123_DIR)/files/ks10.ram KS10_TOPS10_TAPE=$(TOPS10_TAPE) \
 	    $(NICE) $(CARGO) test --locked --release -p ks10-core-uop \
 	    --test diag --test tops10_tape --test dsxla -- --nocapture
+	cd emu && KS10_DIAG_DIR=$(DIAG_DIR)/files $(NICE) $(CARGO) test --locked --release -p ks10-core-uop \
+	    --test deadline -- --nocapture --skip its_boot
 
 # DEC diagnostics in the co-simulation (docs/pl-core.md, step R2c): the
 # programs that run alone (DSKAA to DSKAH of SMCPU.CMD), each at each
