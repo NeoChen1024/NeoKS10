@@ -758,12 +758,12 @@ $(KS10_LONG_RUNS): cosim-long-%: cosim-long-prep
 	        $(if $(KS10_COSIM_LONG_PASSES),--passes $(KS10_COSIM_LONG_PASSES)) > $$log 2>&1; \
 	    echo $$? > $$d/$$j.status; \
 	fi; \
-	grep -E "^(tb_ks10 [a-z-]+ [^:]*:|cosim-long)" $$log | head -n 1 | sed "s/^/$$j: /"
+	grep -E "^(tb_ks10 [a-z-]+ [^:]*:|cosim-long)" $$log | head -n 1 | sed "/^cosim-long/!s/^/$$j: /"
 
 cosim-long: $(KS10_LONG_RUNS)
 	@d=$(KS10_LONG_DIR); fail=0; skip=0; \
 	for j in $(KS10_LONG_JOBS); do \
-	    grep -E "^(tb_ks10 [a-z-]+ [^:]*:|cosim-long)" $$d/$$j.log | head -n 1 | sed "s/^/$$j: /"; \
+	    grep -E "^(tb_ks10 [a-z-]+ [^:]*:|cosim-long)" $$d/$$j.log | head -n 1 | sed "/^cosim-long/!s/^/$$j: /"; \
 	    grep -E "^tb_ks10 .*: [0-9]+ microcycles compared in" $$d/$$j.log | sed "s/^/$$j: /"; \
 	    grep -q SKIPPED $$d/$$j.log && skip=$$((skip + 1)); \
 	    test "$$(cat $$d/$$j.status 2>/dev/null)" = 0 || { fail=$$((fail + 1)); echo "$$j: FAIL, see $$d/$$j.log"; }; \
