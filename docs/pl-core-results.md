@@ -2044,12 +2044,26 @@ copy of the tree of the core part, d3a0ea5):
 | `ks10_core` | 12 | 8 | 4 | 0 |
 | `ks10_sys` (`assign scope`) | 1 | 1 (the selftest) | 0 | 0 |
 
-- `ks10_mem` did not change, so it has no mutants. The tie-offs of
-  `ks10_sys` drive outputs that nothing reads in this step.
-- The operators of `tb/mutate.py` cannot remove a term. Hand mutants
-  cover the gate of the doorbell by `clock_en` and the load of E167 at a
-  reset in a wait. Each fails a directed case: "the doorbell: no stop in
-  a page fail word", and E167 after the master reset in the vector wait.
+- `ks10_mem` did not change, so it has no mutants.
+- On the tie-offs of `ks10_sys`, `tb/mutate.py` makes three mutants:
+  `1'b0` to `1'b1` in `watch_en`, `dev_reply` and `dev_reply_int10`.
+  Each is equivalent. `watch_en` alone sets the pending hit of the
+  watch. `dev_reply` alone sets the flag of a served device stop and
+  clears the hit. These reach only `o_dev_watch` and `o_dev_done`, and
+  `ks10_sys` does not read them in this step. INT10 needs `dev_reply`
+  and `dev_reply_int10` together. `BUS_REQ`, which reaches E167,
+  `DEADLINE` and the address of the watch have no operator.
+- The operators of `tb/mutate.py` cannot remove a term. Two hand mutants
+  remove a term, and each fails a directed case:
+  - The gate of the doorbell without `clock_en` fails "the doorbell: no
+    stop in a page fail word". The gate has two halves: no page fail,
+    and no `MULTI SHIFT` with the clock off. This case tests only the
+    page fail half. The model stops on a `MULTI SHIFT` word with a
+    special function (`Machine::microcycle` in `ks10-core-uop`, "MULTI
+    SHIFT with a memory or special function"), so no case can test the
+    other half.
+  - E167 without its load at a reset in a wait fails the case of the
+    master reset in the vector wait.
 - Other hand mutants with the testbench of the step: without the
   doorbell, 2 cases and 4 directed cases fail; without the deadline
   stop, 2 cases and 9 directed cases; with the deadline always due, 425
@@ -2061,6 +2075,20 @@ Fuzz seed 360 of `tests/ks10-fuzz-seeds.txt` no longer reaches the fault
 of step R2d: without the bias, the control RAM of each seed changes.
 Seed 574 and the directed case "a page fail word loads the copy of I/O
 LATCH" fail with that fix of `ks10_bus` removed, so the file names them.
+
+Directed cases of the list of [`pl-core.md`](pl-core.md),
+"Verification", "Directed cases", that step R2e2 has not built:
+
+- A plain I/O read stop that changes the requests. The case of E167
+  changes `BUS_REQ` at a write stop, a WRU stop and a vector stop.
+- `BUS_REQ` and E167 at a device stop. The directed cases have no
+  device stop with new requests. The cases of each build have 1, in a
+  device program.
+- The cases in `tb_ks10_sys`: these belong to step R2e3.
+
+A read uses the same load of E167 as the answers to WRU and vector
+cycles: `wait_load` of `ks10_core`. The CH11 and DZ11 programs kill the
+two mutants of that term.
 
 Rows: `make gen` (no file changes), `make check` with 0 SKIPPED,
 `make -j verify` with the disk (its counts are those of the same row in

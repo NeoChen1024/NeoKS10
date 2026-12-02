@@ -2158,10 +2158,13 @@ Results for the design **[estimate]**:
   instructions on an adapter, the disk RH11, the memory status register,
   a register with no device (the page fail `%PFNXI`), the console
   register and a program interrupt with a WRU cycle. No vector cycle of
-  the cases or of the random runs has an answer. An answered vector
-  cycle, and a WRU answer with the bit of an adapter, need a device
-  that requests an interrupt: the device programs of step R2e2
-  ("The device side").
+  `cases::programs` or of the random runs has an answer. An answered
+  vector cycle, and a WRU answer with the bit of an adapter, need a
+  device that requests an interrupt. The device programs of step R2e2
+  ("The device side") are in the case file of `make cosim`. In each
+  build, its cases answer 3 vector cycles **[measured]** 2026-12-02
+  (the coverage line of `tb_ks10`;
+  [`pl-core-results.md`](pl-core-results.md), "Step R2e2").
 - **The doorbell case and the NOT RUN case** (decision 50). The doorbell
   case (WRAPR 012000, which sets APR flag 25) is a normal case. It runs
   after the master reset of decision 37, which clears the APR flags: the
@@ -2238,7 +2241,9 @@ with the effects of the model. For each microcycle N:
   device stop. A `set_time` across the DZ deadline, then a NICOND word.
   In `tb_ks10_sys`: CTRL.MASTER_RESET in `DEV_WAIT`, the reset sequence
   of decision 48, STOP and HALT_NOW in `DEV_WAIT`, and a write of a
-  state port in each wait.
+  state port in each wait. [`pl-core-results.md`](pl-core-results.md),
+  "Step R2e2", gives the cases of this list that step R2e2 has not
+  built.
 - **Device programs** (`cases::device_programs`, beside
   `cases::programs`). `tests/programs.rs` checks each first on the model
   against the device sources. `tb_ks10` runs them from step R2e2, and
@@ -2584,8 +2589,11 @@ same sessions against the files `sys-c3_fa5a5a5a5a5-*.txt`.
   the tape on the PS in the lockstep mode, a NICOND word with an I/O
   cycle or with a write of word 32, a doorbell while a CTY service is
   pending, and a read that changes the requests (M7). The directed cases
-  of step R2e2 cover the words. The devices wait for step R5, with DMA
-  through the reserved region of step R3.
+  of step R2e2 have a NICOND word with an I/O read, a NICOND word with a
+  write of word 32, and a doorbell while a CTY service is pending. No
+  directed case has a read that changes the requests
+  ([`pl-core-results.md`](pl-core-results.md), "Step R2e2"). The devices
+  wait for step R5, with DMA through the reserved region of step R3.
 - The timing of step R2e3. Step R2d meets timing with 3 clocks by 0.485
   ns (fill 0) and 0.624 ns (fill a5a5a5a5a5) **[measured]**
   ([`pl-core-results.md`](pl-core-results.md), "Step R2d", "Timing").
