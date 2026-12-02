@@ -1890,9 +1890,8 @@ core is stopped.
 **The stop record.** The registers that the PS reads at a stop are one
 block, from `STATUS` (0x040) to `IO_DATA_HI` (0x05C): the cause, the
 device time, the instruction count, the I/O request and the data of an
-I/O write. In version 5, `STATUS`, `INSTRUCTIONS`, `IO_REQUEST` and
-`IO_DATA` have their places in the block, and 0x044 and 0x048 are free
-for `STOP_TIME` (version 6). A deadline stop reads `STATUS`,
+I/O write: `STATUS`, `STOP_TIME` (0x044, 0x048), `INSTRUCTIONS`,
+`IO_REQUEST` and `IO_DATA`. A deadline stop reads `STATUS`,
 `STOP_TIME` and `INSTRUCTIONS`: 5 reads. A stop has 3 to 6 reads and 1
 to 6 writes. With the times of "Stop cost", a stop takes about 0.8 to
 1.6 µs of register time **[estimate]** (M20 of
@@ -1902,7 +1901,7 @@ to 6 writes. With the times of "Stop cost", a stop takes about 0.8 to
 reads and loads each item of the processor state
 ([`checkpoint.md`](checkpoint.md), "What a core in the PL must have").
 The RAM file, the 2901 registers, the console inputs, the program flags
-and the page table (`PAGE_TABLE`) have registers in version 5; the
+and the page table (`PAGE_TABLE`) have registers in version 6; the
 memory controller gets them in step R3.
 The copies in the hardware (APR enables and flags, the PI registers, the
 current and previous AC block, the microcode address and the stack, SC
@@ -2041,12 +2040,14 @@ Results for the design **[estimate]**:
   - `DEV_WAIT` comes only after a word with a device condition;
   - CTRL.RUN, CTRL.STEP and CTRL.MASTER_RESET are lost in `DEV_WAIT`,
     and the state ports are lost in each wait;
-  - a master reset in a read wait loads the device part of E167 and
+  - a master reset in a read wait gives the sample of the signature and
     clears `BUS_REQ`;
   - after the write response of `IO_REPLY_HI` or `DEV_REPLY`, `running`
     is 1 or a stop has come.
   The selftest of `tb_ks10_sys` gives HALT_NOW and STOP at each clock of
-  a run with a device stop, as step R2d does for the vector cycle.
+  a run with a device stop, as step R2d does for the vector cycle. The
+  load of the device part of E167 at that master reset is in `ks10_apr`,
+  outside the proof of `ks10_regs`: the selftest checks it.
 - **Mutants.** `make mutate` for each module with new behaviour.
 - **The system of step R1c.** `tb/ks10/tb_ks10_sys.cpp` is the Verilator
   model of `ks10_sys` without the PS7. Its AXI master answers the protocol
@@ -2243,9 +2244,9 @@ with the effects of the model. For each microcycle N:
   device stop. A `set_time` across the DZ deadline, then a NICOND word.
   In `tb_ks10_sys`: CTRL.MASTER_RESET in `DEV_WAIT`, the reset sequence
   of decision 48, STOP and HALT_NOW in `DEV_WAIT`, and a write of a
-  state port in each wait. [`pl-core-results.md`](pl-core-results.md),
-  "Step R2e2", gives the cases of this list that step R2e2 has not
-  built.
+  state port in each wait; the selftest has these cases from step R2e3.
+  [`pl-core-results.md`](pl-core-results.md), "Step R2e2", gives the
+  cases of `tb_ks10` in this list that are not built.
 - **Device programs** (`cases::device_programs`, beside
   `cases::programs`). `tests/programs.rs` checks each first on the model
   against the device sources. `tb_ks10` runs them from step R2e2, and
@@ -2357,7 +2358,11 @@ Ki words").
 
 A lockstep session passes on its own compare: exit status 0 and each
 stop equal. If `make cosim-sys` ran the same session, the standard
-output must also be equal. `make cosim` stays at about 4 min, so
+output must also be equal. Of the sessions of the board, only the
+session on V117 has CTY stops: DSKEC and DSKEA have 8 each, and the
+texts of `cases` and of the session on ITS have none **[measured]**
+(the texts of `make cosim-sys`, 2026-12-03). So that session is the
+check of `CTY_WATCH` on the board. `make cosim` stays at about 4 min, so
 `cosim-sys-quick` gets at most the DSKAA session on one build. SUBSM on
 the ITS microcode does not run at 64 Ki words
 ([`unknowns.md`](unknowns.md)), so the board runs DSKAA to DSKAH only on
@@ -2374,7 +2379,7 @@ checks on the host come before the run on the board. The results are in
 **The design.** `ks10_top` has the PS7 cell and `ks10_sys`:
 
 - `ks10_regs`: the register block on M_AXI_GP0, block `ks10` of
-  `spec/regmap.toml`, version 2 (version 5 since step R2d). It takes one
+  `spec/regmap.toml`, version 6 since step R2e3. It takes one
   request at a time and answers each one. It has the run control
   (CTRL.RUN, STEP, STOP, HALT_NOW, TICK, MASTER_RESET, RUN_LIMIT), the
   stop causes, the ports of the state, the reads of the state after the
@@ -2400,18 +2405,18 @@ and no microcycle is in progress. The first microcycle of a run waits for
 `settled` (decision 22). In a run, the clock after the end of each
 microcycle checks the stop conditions, from registers only: a read,
 WRU or vector cycle that waits for the PS (CAUSE IO_READ, WRU or
-VECTOR), a scope bit (CAUSE SCOPE), the halt rule (HALT), RUN_LIMIT
-(LIMIT), and HALT_NOW or CTRL.STOP at a SPEC/NICOND word or in the halt
-loop (OPERATOR). Without a condition, the next microcycle starts in that
-clock. An I/O write stops the run in the last clock of its microcycle
-(CAUSE IO_WRITE). The answer of the PS (`IO_REPLY_HI`) continues the
-run: after a read, the clock after the answer checks the other stop
-conditions of the microcycle, and the next microcycle waits for
-`settled`. So a microcycle of a run takes CYCLE_CLOCKS + 1 clocks plus the
+VECTOR), a device stop that waits in `DEV_WAIT` (CAUSE DOORBELL,
+DEADLINE or CTY, in the order of decision 48), the halt rule (HALT),
+RUN_LIMIT (LIMIT), and HALT_NOW or CTRL.STOP at a SPEC/NICOND word or in
+the halt loop (OPERATOR). Without a condition, the next microcycle
+starts in that clock. An I/O write stops the run in the last clock of its
+microcycle (CAUSE IO_WRITE). The answer of the PS (`IO_REPLY_HI`)
+continues the run: after a read, the clock after the answer checks the
+other stop conditions of the microcycle, and the next microcycle waits
+for `settled`. `DEV_REPLY` ends a device stop in the same way (decision
+48). So a microcycle of a run takes CYCLE_CLOCKS + 1 clocks plus the
 memory clocks, and a word of the long form 2 × CYCLE_CLOCKS + 1 clocks
-(decision 26). From step R2e3, the check clock also tests the device
-stops, which wait in `DEV_WAIT`, in the order of decision 48, and CAUSE
-SCOPE goes away (decision 50).
+(decision 26).
 
 A CTRL.STOP or CTRL.HALT_NOW from an accepted RUN or STEP to the end of
 the run waits in a request. An I/O stop does not end the run: the wait
@@ -2576,7 +2581,7 @@ file of V117 are those of `make cosim-sys` in
   at least about 48 000 microcycles in each second **[estimate]**. At
   that rate, DSKEC on V117 takes about 6.3 min **[estimate]**. On the
   Verilator model, where the model and the core share the host, it took
-  143.6 s **[measured]** ([`pl-core-results.md`](pl-core-results.md),
+  142.4 s **[measured]** ([`pl-core-results.md`](pl-core-results.md),
   "Step R2e3"). The first action of step R2e3 on the board is `ks10-pl
   lockstep` on DSKAA, with the times on standard error. If it is too
   slow, the board records the stops and the host replays them (the

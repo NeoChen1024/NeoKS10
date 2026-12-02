@@ -1598,6 +1598,13 @@ struct Selftest {
         expect(m.rd(R(FILL_LO)) == uint32_t(FILL) && m.rd(R(FILL_HI)) == uint32_t(FILL >> 32),
                "FILL");
         expect(m.rd(R(MEM_WORDS)) == KS10_MEM_WORDS_RESET, "MEM_WORDS");
+        // The _HI register of each 64-bit value reads its reset value 0
+        // after the configuration, before any read of its _LO register
+        // (spec/regmap.toml, note "Values of 64 bits").
+        expect(m.rd(R(STOP_TIME_HI)) == 0, "STOP_TIME_HI 0 after the configuration");
+        expect(m.rd(R(INSTRUCTIONS_HI)) == 0, "INSTRUCTIONS_HI 0 after the configuration");
+        expect(m.rd(R(MICROCYCLES_HI)) == 0, "MICROCYCLES_HI 0 after the configuration");
+        expect(m.rd(R(RUN_CLOCKS_HI)) == 0, "RUN_CLOCKS_HI 0 after the configuration");
         expect(status() == KS10_STATUS_RESET, "STATUS after the configuration (FRESH)");
         reset_checks();
         expect(status() == KS10_STATUS_RESET, "STATUS after a PL reset (FRESH)");

@@ -88,7 +88,9 @@
 //     and set BAD_WRITE; the ports of the state are lost in each wait; a
 //     run starts only from a stopped core that does not wait.
 //     (e) A master reset in a read, WRU or vector wait gives the sample of
-//     the signature, and BUS_REQ is 0 after each master reset.
+//     the signature, and BUS_REQ is 0 after each master reset. The load of
+//     E167 at that master reset is in ks10_apr, outside this proof: the
+//     selftest of tb_ks10_sys checks it.
 //     (f) The write response of a reply (IO_REPLY_HI or DEV_REPLY) comes
 //     only after its pulse; in the clock after the pulse, RUNNING is 1.
 //   - P12 (decision 49): the signature takes each microcycle once: a
@@ -310,10 +312,12 @@ module ks10_regs_formal (
         if (wvalid && wr_act) assume(wlast == (w_beat == w_len));
 
     // The write beats of the last clock that the properties of the waits
-    // name: DEV_REPLY (and its INT10), CTRL.RUN or CTRL.STEP, and
-    // CTRL.MASTER_RESET. Their effect comes in the clock after the beat
-    // (wv_q of the block).
+    // name: DEV_REPLY (and its INT10), CTRL.RUN or CTRL.STEP,
+    // CTRL.MASTER_RESET, and CSL (a port of the state, for the covers of
+    // P11d). Their effect comes in the clock after the beat (wv_q of the
+    // block).
     logic dr_beat_q = 1'b0, dr_int10_q = 1'b0, run_beat_q = 1'b0, mr_beat_q = 1'b0;
+    logic sp_beat_q = 1'b0;
     logic beat_ctrl;
     assign beat_ctrl = wvalid && wready && 32'(w_addr) == ks10_regmap_pkg::CTRL_OFFSET && wstrb[0];
     always_ff @(posedge clk) begin
@@ -322,6 +326,7 @@ module ks10_regs_formal (
         run_beat_q <= beat_ctrl && (wdata[ks10_regmap_pkg::CTRL_RUN_LSB]
                                     || wdata[ks10_regmap_pkg::CTRL_STEP_LSB]);
         mr_beat_q  <= beat_ctrl && wdata[ks10_regmap_pkg::CTRL_MASTER_RESET_LSB];
+        sp_beat_q  <= wvalid && wready && 32'(w_addr) == ks10_regmap_pkg::CSL_OFFSET;
     end
 
     // ---- The run control ----------------------------------------------------------------
@@ -588,5 +593,17 @@ module ks10_regs_formal (
             cover(mr_beat_q && wv_q && dev_wait);
             cover(master_reset && io_cmd && sample);
             cover(resume_q && sample && dev_done && !io_cmd);
+            // The antecedents of P11c and P11d: STOP and HALT_NOW that
+            // wait in the clock that decides a device stop; CTRL.RUN or
+            // CTRL.STEP in DEV_WAIT and in an I/O wait; a write of a port
+            // of the state in DEV_WAIT, in a read wait and in a write wait.
+            cover(cmd_stop && dev_stop_f);
+            cover(halt_now_req && dev_stop_f);
+            cover(stop_req && dev_stop_f);
+            cover(run_beat_q && wv_q && dev_wait);
+            cover(run_beat_q && wv_q && io_waits);
+            cover(sp_beat_q && wv_q && dev_wait);
+            cover(sp_beat_q && wv_q && io_cmd);
+            cover(sp_beat_q && wv_q && io_wwait);
         end
 endmodule

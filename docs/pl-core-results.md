@@ -2136,7 +2136,22 @@ The choices that the decisions leave open: a PL reset does not end
 `DEV_WAIT`, as it does not end an I/O wait; `resume_q` survives a PL
 reset; the clock that finds a device stop counts as a wait for the
 writes; `DEADLINE` has no read latch, because only the PS changes it;
-`CTY_WATCH` is 0 after a PL reset.
+`CTY_WATCH` is 0 after a PL reset. These choices, the output
+`o_bus_req_apr` below, and the clear of the guest memory and the pass
+`step` of `--quick` of the PS part are not yet design decisions in
+[`pl-core.md`](pl-core.md).
+
+A consequence of the first choice: if a PL reset comes in the clock
+that finds a device stop, `DEV_WAIT` goes to 1, and CAUSE keeps the
+value of the last stop. The reset clears RUNNING, and CAUSE loads only
+at the stop of a run. So `STATUS` can show `DEV_WAIT` 1 with a CAUSE
+that is not DOORBELL, DEADLINE or CTY, and the stop service of
+`ks10-pl` reports such a stop as a difference. `DEV_REPLY` then ends the
+wait and continues the run, as `IO_REPLY_HI` does after a PL reset in an
+I/O wait. A cover task on a copy of the proof of `ks10_regs` reaches this
+state in 7 steps, with the PL reset in the clock of the stop. Without a
+PL reset, it does not reach it within 30 steps **[measured]** 2026-12-03
+(SymbiYosys, task cover, depth 30).
 
 The PS part:
 
@@ -2194,19 +2209,33 @@ PS part (the row `make cross` on the commit with the fix of
 - Mutants of the new lines of `ks10_regs` (`tb/mutate.py` with the
   selftest in place of the session, and the proof on the survivors): 152
   mutants, 137 killed (135 by the selftest, 2 by the proof), 15 survive.
-  The survivors are initial values of staging and hold registers and a
-  shift by 0 (equivalent); two staging enables, which only the order of
-  the two writes of a word hides; a debug output, whose mutant weakens
-  the proof and not the design; and a line of step R2d that the reset of
-  the testbench masks at power on. Of 21 hand mutants of lines with no
+  These counts come from the selftest before its last 48 lines of checks
+  (TICK, RUN, STEP and the state ports in a write wait), on the same RTL;
+  they are a lower bound. The survivors:
+  - the initial values of the three staging registers and a shift by 0
+    (4): equivalent, because no register shows them;
+  - the initial values of the four hold registers of the 64-bit values
+    (4): a read of a `_HI` register before the read of its `_LO`
+    register shows them, and the selftest did not read it. The selftest
+    now reads each `_HI` register after the configuration, and kills
+    each of the four (below);
+  - two staging enables (5), which only the order of the two writes of a
+    word hides;
+  - a debug output (1), whose mutant weakens the proof and not the
+    design;
+  - a line of step R2d (1) that the reset of the testbench masks at
+    power on.
+
+  Of 21 hand mutants of lines with no
   operator (the wiring of `ks10_sys`, `ks10_sig`, `ks10_regs`), 20 are
   killed. The survivor is the latch of `STOP_TIME_HI`: it needs 2^32 ns
   to pass during a read. The mutant of `ks10_sys` differs only in the
   corner of a PL reset. 26 property mutants (BMC to depth 24): each new
   property fails on a mutant of the line that it guards.
-- `make cosim-long` ran with the logic part before the last change of
-  its commit message: its logs in `build/tb/ks10/long/` give 29 jobs with
-  exit status 0 and no SKIPPED. The ITS boot reaches IN OPERATION after
+- `make cosim-long` ran on the RTL of the logic part, before the commit
+  added the last 48 lines of the selftest of `tb_ks10_sys`, which
+  `cosim-long` does not use: its logs in `build/tb/ks10/long/` give 29
+  jobs with exit status 0 and no SKIPPED. The ITS boot reaches IN OPERATION after
   15 893 175 instructions and 126 122 504 microcycles, as in step R2e2.
   The counts of the mutants above come from the result files of the
   logic part; they did not run again.
@@ -2313,5 +2342,24 @@ bitstreams of the board come from a build of the final commit):
   +1.374 ns: the strobe `sample` of decision 49. The three new paths of
   one clock (the decode of the master reset into `sig_latches`,
   `reply_hold` into BVALID, and `sample` into `ks10_sig`) meet timing.
+
+Fixes after a review **[measured]** 2026-12-03:
+
+- The selftest of `tb_ks10_sys` reads `STOP_TIME_HI`,
+  `INSTRUCTIONS_HI`, `MICROCYCLES_HI` and `RUN_CLOCKS_HI` after the
+  configuration, before any read of a `_LO` register: each reads its
+  reset value 0. The four mutants of the initial values of the hold
+  registers (`'0` to `'1`) pass the selftest without this check (506
+  checks) and fail with it ("STOP_TIME_HI 0 after the configuration",
+  and the same for the other three), on the build with 3 clocks and the
+  fill 0. The selftest now has 510 checks.
+- The proof of `ks10_regs` has a cover statement for each antecedent of
+  P11c and P11d: STOP and HALT_NOW in the clock that decides a device
+  stop, CTRL.RUN or CTRL.STEP in `DEV_WAIT` and in an I/O wait, and a
+  write of a port of the state (`CSL`) in `DEV_WAIT`, in a read wait and
+  in a write wait. The cover task reaches 44 of 44 cover statements.
+  The load of E167 at a master reset in a read wait is in `ks10_apr`,
+  outside this proof; two hand mutants of `ks10_sys` show that the
+  selftest checks it.
 
 Not done in this step yet: the sessions on the board.
