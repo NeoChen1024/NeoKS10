@@ -1950,7 +1950,9 @@ doorbell stop to the run control as SCOPE.
   microcycle (384 594 microcycles at the fill 0, 384 882 at the fill
   a5a5a5a5a5). The 4 new runs are the doorbell case and the three device
   programs. The cases of each build have 2 doorbell and 4 deadline
-  stops: 1 with INT 10, 1 with new requests, and 1 device write. The 65
+  stops: 1 with INT 10, 1 with new requests, and 1 device write. They
+  have 3 vector cycles, and each has an answer (before the step: 0). The
+  random microwords have no answered vector cycle. The 65
   directed cases pass in each build with an
   empty control RAM. The NOT RUN case ends as NOT RUN with exit status 1
   in each build. The random microwords give no difference, for example
@@ -2089,6 +2091,12 @@ Directed cases of the list of [`pl-core.md`](pl-core.md),
 A read uses the same load of E167 as the answers to WRU and vector
 cycles: `wait_load` of `ks10_core`. The CH11 and DZ11 programs kill the
 two mutants of that term.
+
+In the directed case "the doorbell, then a master reset", the second
+doorbell comes while the CTY service of the first is pending.
+`Machine::ctrl_master_reset` does not change the console of the model,
+and the case ends long before the service time of 1 ms. This comes from
+the code; no counter of `tb_ks10` shows it.
 
 Rows: `make gen` (no file changes), `make check` with 0 SKIPPED,
 `make -j verify` with the disk (its counts are those of the same row in
