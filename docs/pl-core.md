@@ -49,8 +49,8 @@ is done.
 | R2b | The time base of decision 36 in the model, `ks10-machine`, `neoks10`, `ks10-csl` and the core. Done ([`pl-core-results.md`](pl-core-results.md), "Step R2b") | `make verify`, with the counts of `make diag-soft` and the CTY output of the soft ITS boot unchanged; DSKDA with all switches 0 at 250 ns fails before and passes after; DSKEC at 40 ns on V117, V123 and V130; `make its-checkpoint`; random `ucycle_ns` and directed ticks in the co-simulation |
 | R2c | Paging and memory control: the page table of decision 33, the page fail, NXM against `MEM_WORDS`, `PAGE_TABLE`, the master reset of decision 37, a guest memory of 64 Ki words. Done in co-simulation and on the board ([`pl-core-results.md`](pl-core-results.md), "Step R2c"): DSKAA to DSKAG pass on ITS, and on V117, V123 and V130 through `--load-cram`. DSKEC on V117, V123 and V130 ends at the first doorbell, before its first test. The sessions of `ks10-pl` on the board are equal to the co-simulation. The paging cases on V117 are open ("Open items") | Paging cases on ITS and on V117 (`--load-cram`); directed words; random words with paging; DSKAA to DSKAH in co-simulation; the paging cases of `ks10-pl` on the board |
 | R2d | The I/O cycles of decision 34 and the I/O mailbox; the memory status register on the PS (decision 39). Done in co-simulation and on the board ([`pl-core-results.md`](pl-core-results.md), "Step R2d"): the I/O programs, WRU and vector cycles, and DSKAA to DSKAH on ITS, V117, V123 and V130 agree with the model. `make its-build` passes. The sessions of `ks10-pl` on the board agree with `make cosim-sys` for both fills. The stop for an ECC event comes with the memory bridge of step R3 | The I/O instructions on adapter registers, the console register, the memory status register and an address with no device; WRU and vector cycles; `make its-boot`; `make its-build` once; I/O sessions on the board |
-| R2e1 | The model and the C interface for the device side (decisions 53 and 54): `Machine::device_deadline` public; the record fields `io_bus_req` and `io_deadline`; `ks10_uop_device_deadline`, `ks10_uop_bus_requests`, `ks10_uop_cty_output`, `ks10_uop_script_answer` and `ks10_uop_script_tick`, `ks10_uop_attach_disk`, `ks10_uop_boot_disk_load`, `ks10_uop_set_console_data`; the split of `boot_disk_with`; the wrapping additions of device times; the test setting of the DZ poll period; the test `tests/deadline.rs`; the device programs on the model (`tests/programs.rs`); the analysis of DSKDA below 256 Ki words ([`discrepancies.md`](discrepancies.md)). Done ([`pl-core-results.md`](pl-core-results.md), "Step R2e1"): `tests/deadline.rs` gives no miss on the three runs and misses in each negative run, the device programs pass on the model with both fills, and the counts of the documents do not change. The sources of the data path give the result of the model for DSKDA, so DSKDA runs with INHNXM below 256 Ki words | `make gen`, `make -j verify` with the counts of the documents unchanged; `tests/deadline.rs`: 0 on the ITS boot to IN OPERATION, DSKEC on V117 and DSKAI on ITS, and misses in each of the three negative runs |
-| R2e2 | The core and `tb_ks10`: decisions 41 to 47 in `ks10_core`, `ks10_seq`, `ks10_apr` and `ks10_mem`; `tb_ks10` as the PS with the stop check, the effect check and the time t0 (decision 54); the directed cases and the three device programs in `tb_ks10` only; the NOT RUN case in place of the scope case; no bias against `SPEC/APR FLAGS` in the random words; `make cosim-long` and its row in [`AGENTS.md`](../AGENTS.md) (decision 55). Register map version 5 stays: `ks10_sys` ties `DEADLINE` to all ones, `BUS_REQ` to 0 and the watch off, and gives the doorbell stop to the run control as SCOPE | `make cosim` (all builds; the doorbell case as a normal case; the NOT RUN case fails as expected); `make cosim-diag` with DSKEC "END PASS 1." on V117, V123 and V130; `make cosim-long`: the ITS boot to IN OPERATION, SMCPU on ITS and on V117 with the ends of `tests/diag.rs`, and DSKDA on V117, each equal at each microcycle, and the rate on the ITS boot (DSKDA runs at 512 Ki words, where it skips its NXM test, unless step R2e1 makes that test pass at 64 Ki words); mutants of the new lines of `ks10_apr`, `ks10_seq`, `ks10_mem` and `ks10_core`; the texts of `make cosim-sys` unchanged. In `ks10_sys` of this step, no field of the signature changes after the check clock, so `ks10_sig` does not change yet |
+| R2e1 | The model and the C interface for the device side (decisions 53 and 54): `Machine::device_deadline` public; the record fields `io_bus_req` and `io_deadline`; `ks10_uop_device_deadline`, `ks10_uop_bus_requests`, `ks10_uop_cty_output`, `ks10_uop_script_answer` and `ks10_uop_script_tick`, `ks10_uop_attach_disk`, `ks10_uop_boot_disk_load`, `ks10_uop_set_console_data`; the split of `boot_disk_with`; the wrapping additions of device times; the test setting of the DZ poll period; the test `tests/deadline.rs`; the device programs on the model (`tests/programs.rs`); the analysis of DSKDA below 256 Ki words ([`discrepancies.md`](discrepancies.md)). Done ([`pl-core-results.md`](pl-core-results.md), "Step R2e1"): `tests/deadline.rs` gives no miss on the three runs and misses in each negative run, the device programs pass on the model with both fills, and the counts of the documents do not change. For DSKDA below 256 Ki words, no source read shows that the data path of the model is wrong. The case stays open, and the narrowed check applies: 512 Ki words in `make cosim-long`, INHNXM on the board | `make gen`, `make -j verify` with the counts of the documents unchanged; `tests/deadline.rs`: 0 on the ITS boot to IN OPERATION, DSKEC on V117 and DSKAI on ITS, and misses in each of the three negative runs |
+| R2e2 | The core and `tb_ks10`: decisions 41 to 47 in `ks10_core`, `ks10_seq`, `ks10_apr` and `ks10_mem`; `tb_ks10` as the PS with the stop check, the effect check and the time t0 (decision 54); the directed cases and the three device programs in `tb_ks10` only; the NOT RUN case in place of the scope case; no bias against `SPEC/APR FLAGS` in the random words; `make cosim-long` and its row in [`AGENTS.md`](../AGENTS.md) (decision 55). Register map version 5 stays: `ks10_sys` ties `DEADLINE` to all ones, `BUS_REQ` to 0 and the watch off, and gives the doorbell stop to the run control as SCOPE | `make cosim` (all builds; the doorbell case as a normal case; the NOT RUN case fails as expected); `make cosim-diag` with DSKEC "END PASS 1." on V117, V123 and V130; `make cosim-long`: the ITS boot to IN OPERATION, SMCPU on ITS and on V117 with the ends of `tests/diag.rs`, and DSKDA on V117, each equal at each microcycle, and the rate on the ITS boot (DSKDA runs at 512 Ki words, where it skips its NXM test); mutants of the new lines of `ks10_apr`, `ks10_seq`, `ks10_mem` and `ks10_core`; the texts of `make cosim-sys` unchanged. In `ks10_sys` of this step, no field of the signature changes after the check clock, so `ks10_sig` does not change yet |
 | R2e3 | The system and the board: register map version 6 (decision 57); `ks10_regs` with `DEV_WAIT`, `DEV_REPLY`, the new registers, the writes in a wait and the reset rules of decision 48; the sample point of decision 49 in `ks10_sig` and `ks10_sys`; `STATUS.SCOPE` removed (decision 50); the `plio::sim` command "clock until a stop"; the stop service of `ks10-pl` and the device programs in `cases`; `ks10-pl lockstep` (decision 56) and the removal of the scope options; `STOP_TIME` for the I/O stops of `psbus.rs` | `make gen`, `make check`, `make cosim` (with `cosim-sys-quick` at about 4 min), `make formal MODULE=ks10_regs` (the properties of decision 48), mutants of `ks10_regs` and `ks10_sig`, the selftest of `tb_ks10_sys` with the steps of `DEV_WAIT` and the resets, `make cosim-sys` with the lockstep sessions on 3 clocks and fill 0 and their times, `make synth-ks10` with 3 clocks (both fills), `make cross`; on the board: `info`, the three `cases` sessions and the NOT RUN session for both fills, and the lockstep sessions of decision 56 (DSKAA to DSKAH on ITS; the V117 programs under SUBSM; DSKDA with INHNXM) |
 | R2f | The time base registers in register map version 7: `TICK_MODE`, the live `TIME` and MSEC counters, the increments, the writes of the four counters; the decision on CTRL.TICK | `make formal MODULE=ks10_regs`, mutants of the new lines, `make cosim`, `make cosim-sys`, `make cosim-long`, `make synth` with 3 clocks (2 clocks for the record); the sessions on the board, with a lockstep session of DSKEC at a second increment, chosen after a run of the model with that increment |
 | R3 | The memory bridge with an AXI model of random latency | Co-simulation, formal proof of the order |
@@ -919,6 +919,15 @@ measurements".
     run (it loses HALT and LIMIT of the word); CTRL.RESUME with a
     separate INT10 register, or the write of `DEADLINE_HI` as the
     resume (more writes, or two functions on one write).
+    Changes:
+    - The model: none; the C interface comes with decision 54.
+    - `ks10_core`: the registered outputs `o_dev_doorbell` and
+      `o_dev_watch`, valid after the edge, and `o_dev_due` (decision 42);
+      the inputs `dev_reply` and `dev_reply_int10`. `ks10_seq` keeps a
+      flag "the device stop of this word is done", and the next step
+      clears it.
+    - `ks10_regs`: the state `DEV_WAIT` (decision 48). `ks10-pl`:
+      `PlCore` gets `dev_reply`. `tb_ks10` plays the wait (decision 54).
 42. **The deadline: `STOP_TIME >= DEADLINE` at a NICOND word** (step
     R2e2).
     - A DEADLINE stop comes only at a `SPEC/NICOND` word that completes
@@ -965,6 +974,10 @@ measurements".
     and the core; one random run in 8 starts near the wrap); the compare
     in `ks10_regs` only (`tb_ks10` tests the core without it); a compare
     at the edge only (it misses a `DEADLINE` written at a read stop).
+    Changes: `ks10_seq` gets `due_q` (the output `o_dev_due`) and the
+    flag of decision 41, and `ks10_core` the input `deadline[63:0]`.
+    `ks10_regs` gets the register, the write rule and the cause.
+    `tb_ks10` predicts the stop (decision 54).
 43. **`STOP_TIME` is the device time of a stop** (step R2e2 in the core,
     step R2e3 in the register map).
     - A 64-bit register loads `TIME` (whole nanoseconds) at the step of
@@ -999,6 +1012,11 @@ measurements".
     the microcycles before the I/O microcycle times 40 ns (`psbus.rs`,
     `session.rs`). Rejected: the PS computes the time from `TIME`; a load
     at the edge.
+    Changes: `ks10_seq` loads the register at the step, and `ks10_core`
+    gets the output `o_stop_time`. `ks10_sys` already has the time
+    outputs of the core. `ks10-pl` takes the time of a stop from
+    `STOP_TIME` (`psbus.rs`, `session.rs`). `tb_ks10` checks
+    `o_stop_time` at each stop (decision 54).
 44. **DPEB E167 has a device part and an APR part** (step R2e2).
     - The APR part loads the APR line at each edge with `clock_en`, as in
       step R2d. E167 (`latches` bits 8 to 14) is the OR of the two parts.
@@ -1041,6 +1059,12 @@ measurements".
     WE ARE DONE"). But the DEC microcodes were not read, and no run had a
     read that changes the requests with the PI system on. So it is not
     shown that no supported microcode sees a difference.
+    Changes: `ks10_apr` gets the two parts, the loads at `io_reply` and
+    at the reset in a wait, and the input `bus_req[6:0]`; `latches` stays
+    the OR. `tb_ks10` writes `io_bus_req` of the record at an I/O stop.
+    `ks10-pl` writes `Io::requests` of the PS before each `IO_REPLY_HI`
+    and `DEV_REPLY`, if it changed. "Registers" has the load of E167 at
+    a checkpoint.
 45. **The effects at a DEADLINE or CTY stop** (step R2e2 in `tb_ks10`,
     step R2e3 in `ks10-pl`).
     - In `DEV_WAIT` after a NICOND word, the PS does what
@@ -1064,6 +1088,11 @@ measurements".
     counted the word. `Console::run` uses the count only for
     `last_output_at`. INT 10 is the only effect of the CTY service on the
     state of the processor.
+    Changes: `ks10_apr` presets flag 31 at `dev_reply` with
+    `dev_reply_int10`. The register map gives `DEV_REPLY.INT10` (bit 0),
+    and the note of `INSTRUCTIONS`: at a DEADLINE or CTY stop, it counts
+    the word of the stop. `ks10-pl` gets the stop service (decision 56).
+    `tb_ks10` takes INT10 from `events` bit 0 of the record.
 46. **The doorbell stop** (step R2e2).
     - The condition is `SPEC/APR FLAGS` with DP 25 = 1 and APR flag 25 =
       0, in a word with `clock_en`. The flag loads at the edge, and the
@@ -1089,6 +1118,9 @@ measurements".
       `CHAR_TIME` are both 1 ms. DSKEC without the doorbell stop has 0
       misses with a poll of 1 ms, and 331 with 50 ms (M13). So the
       co-simulation checks each stop, not only the effects (decision 54).
+    Changes: `ks10_apr` gets the gate, and `ks10_core` gives
+    `o_dev_doorbell` in place of `o_scope`. CAUSE DOORBELL (6) exists in
+    version 5.
 47. **`CTY_WATCH` stops after a processor write of word 32** (step R2e2).
     - `CTY_WATCH` (0x0B0) has ADDRESS (bits 21:0, physical) and ENABLE
       (bit 31). The PS sets ENABLE 1 and ADDRESS 32 only while host input
@@ -1123,6 +1155,12 @@ measurements".
     so the console timing of `ks10-core-soft` and the documented counts
     of the boot change: the "g" of the boot comes 4405 instructions
     later. A poll of word 32 at a fixed period is not exact.
+    Changes: the compare at the write request of `ks10_seq` (in
+    `ks10_mem` or `ks10_core`), the pending bit, the output
+    `o_dev_watch`, and the inputs `watch_en` and `watch_addr`. CAUSE CTY
+    (7) exists; CAUSE WATCH (9) stays for the watch of the operator (step
+    R5). `tb_ks10` predicts a hit from `writes` bit 1 and `mem_address`
+    of the record.
 48. **The order of the causes, and the run control in a wait** (step
     R2e2 in the core, step R2e3 in `ks10_regs`).
     - In the check clock after an edge, or in the clock after an answer,
@@ -1135,7 +1173,14 @@ measurements".
       write, the read command, the doorbell, the devices.
     - The term of the device stop is combinational from registers, so
       the wait is in force from the check clock that finds the condition:
-      `in_run` includes it, as it includes a read stop in step R2d. STOP
+      `dev_stop = after & !io_cmd & !dev_done & (o_dev_doorbell |
+      o_nicond & (o_dev_due | o_dev_watch))`. `in_run` includes it, as
+      it includes a read stop in step R2d: `in_run = io_waiting |
+      dev_wait | (running & !stop_here) | (after & dev_stop)`. The clear
+      of the held requests at a stop takes the condition `!(after &&
+      (io_stop || dev_stop))`. The register `dev_wait` sets in the clock
+      that finds the condition, and clears in the clock of the pulse of
+      `DEV_REPLY`; `STATUS.DEV_WAIT` shows it. STOP
       and HALT_NOW are held in each clock of `DEV_WAIT`, in the clock
       that decides the device stop, in the clock of the write of
       `DEV_REPLY` and in its pulse clock. After `DEV_REPLY`, HALT_NOW
@@ -1184,6 +1229,13 @@ measurements".
     Rejected: a master reset that ends `DEV_WAIT` (the PS function is
     still necessary before it, and a second sample rule); a master reset
     lost in each wait (it changes the rule and the tests of step R2d).
+    Changes: `ks10_regs` (`dev_wait`, `dev_stop`, `in_run`, the clear
+    rule, the writes in a wait, the reset in a wait, the write response
+    of a reply); the register map (the text of CAUSE, of CTRL and of each
+    register of the table in "Registers", and the rule of the STATUS
+    read after a reply); the proof of `ks10_regs` ("Verification",
+    "Formal proofs"); the selftest of `tb_ks10_sys`; `FakeKs10` of
+    `ks10-pl`.
 49. **The signature and the trace take a microcycle after its last
     wait** (step R2e3).
     - `ks10_sig` takes the record of a microcycle in the check clock if
@@ -1205,6 +1257,9 @@ measurements".
       not change, except for the doorbell case (decision 50).
     - A master reset in a wait has no answer clock. Without the third
       rule, the chain of the core would lack that word.
+    Changes: `ks10_sig` and `ks10_sys` (the sample strobe, and the value
+    of E167 from `ks10_regs`), and the selftest of `tb_ks10_sys`. The
+    device programs of decision 54 are the tests of the gate.
 50. **The scope goes away** (a revision of decision 24; step R2e2 in the
     core and `tb_ks10`, step R2e3 in the register map and `ks10-pl`).
     - Step R2e2 replaces `o_scope` of `ks10_core` with `o_dev_doorbell`.
@@ -1227,8 +1282,19 @@ measurements".
       `make cosim-diag` that must pass: "END PASS 1." with no "ERROR". It
       passes at 64 Ki words on the model (M18).
     - `ks10-pl` loses the scope options (`--scope-case`,
-      `--scope-as-normal`) and their functions. A device effect of the
-      model at a word where the core did not stop is a difference.
+      `--scope-as-normal`) and their functions: `ScopeCase`,
+      `expect_scope`, `scope()`, `model_scope()`, `scope_event()`,
+      `case_fast_scope()`, `Status.scope` and `Target::Scope` of
+      `fake.rs`, with their uses in `tests/session.rs`. The doorbell case
+      joins the normal list. `lockstep::in_scope` becomes the check "a
+      device effect of the model only at a device stop of the core": a
+      device effect of the model at a word where the core did not stop
+      is a difference. `Target::Scope` becomes a fault on CAUSE or on a
+      device effect.
+    - `make cosim-sys` and `cosim-sys-quick` replace `--quick
+      --scope-case DOORBELL` and `--scope-as-normal` with `--quick
+      --not-run-case`, with its own expected text, and with the lockstep
+      sessions (decision 56).
     - The random words of `tb_ks10` lose their bias against `SPEC/APR
       FLAGS`. The coverage report counts the doorbell stops and the
       answered vector cycles.
@@ -1360,22 +1426,25 @@ measurements".
       `rtl/ks10` to the stops, the bus, E167, the APR flags or the time
       base.
     - It has one build of `tb_ks10`: 3 clocks and the fill 0 (the board
-      build), `MEM_WORDS` 524 288 in the core and in the testbench, `-O3`,
-      and a Verilator control file `tb/ks10/cosim_long.vlt`. That file
-      makes the arrays of the 2901 registers, the stack and the page
-      table public, and the testbench reads them without an `eval` of the
-      read ports. The RTL does not change. The long build still compares
-      the Q port, index 17 and the RAM file port; `make cosim` and
-      `ks10-pl` test the other ports.
+      build), `MEM_WORDS` 524 288 in the core (`-GMEM_WORDS=524288`) and
+      in the testbench (`-DKS10_TB_MEM_WORDS`, an override of
+      `MEM_WORDS` in `tb_ks10.cpp`), `-O3`, and a Verilator control file
+      `tb/ks10/cosim_long.vlt`. That file gives `public_flat_rd` to the
+      arrays of the 2901 registers (`r` of `ks10_alu`), the stack (`stack`
+      of `ks10_cra`) and the page table (`pt_left`, `pt_right`), and the
+      testbench reads them without an `eval` of the read ports. The RTL
+      does not change. The long build still compares the Q port, index
+      17 and the RAM file port; `make cosim` and `ks10-pl` test the
+      other ports.
     - The runs are parallel jobs ("Verification" has the table): about
       3060 million microcycles in 29 jobs. `KS10_COSIM_LONG_PASSES=1`
       ends each SUBSM program at "END PASS 1.". Without `KS10_ITS_DISK`
       or the files of `make diag`, a run prints SKIPPED.
-    - DSKDA runs at 512 Ki words. Below 256 Ki words its NXM test
-      fails on the model, and step R2e1 found the sources of the data
-      path in agreement with the model
-      ([`discrepancies.md`](discrepancies.md)). So no run at 64 Ki words
-      joins the table.
+    - DSKDA runs at 512 Ki words, where it skips its NXM test. Below 256
+      Ki words that test fails on the model. Step R2e1 found no source
+      that shows the data path of the model wrong, so the case stays
+      open ([`discrepancies.md`](discrepancies.md)), and the narrowed
+      check applies: 512 Ki words here, INHNXM on the board.
     Reasons:
     - At 268 500 microcycles in each second (M17), the runs take about
       3.2 CPU hours **[estimate]**. At `-j8` on a quiet host, the wall
@@ -2168,10 +2237,10 @@ with the effects of the model. For each microcycle N:
   `cases::programs`). `tests/programs.rs` checks each first on the model
   against the device sources. `tb_ks10` runs them from step R2e2, and
   `ks10-pl` from step R2e3, when it has the stop service (decision 56):
-  - CH11: a write of the CSR with TEN while TDN is 1 requests an
-    interrupt at the I/O write. It covers `BUS_REQ` at a write stop, the
-    WRU bit of an adapter, an answered vector cycle, and a deadline stop
-    with a change of the requests.
+  - CH11: a write of the CSR with TCL and TEN. TCL sets TDN, and TEN
+    with TDN requests an interrupt at the I/O write. It covers
+    `BUS_REQ` at a write stop, the WRU bit of an adapter, an answered
+    vector cycle, and a deadline stop with a change of the requests.
   - DZ11 transmit interrupt: a CSR write that sets TIE while TRDY is 1,
     with a line enabled. The PI system is on, with a handler. The
     answered vector cycle drops the request, so E167 changes at the
@@ -2265,7 +2334,7 @@ Ki words").
 |---|---|---|---|
 | DSKAA to DSKAH, ITS | Yes | DSKAA only | Yes |
 | DSKAA to DSKAH, then DSKEC and DSKEA under SUBSM, V117 (`--load-cram`) | Yes | No | Yes |
-| DSKAI on V117; DSKDA on V117 with the right half 014000 (INHNXM) | No | No | Optional |
+| DSKAI on V117; DSKDA on V117 with the right half 014000 (INHBLT and INHNXM) | No | No | Optional |
 
 A lockstep session passes on its own compare: exit status 0 and each
 stop equal. If `make cosim-sys` ran the same session, the standard
@@ -2496,9 +2565,10 @@ same sessions against the files `sys-c3_fa5a5a5a5a5-*.txt`.
 - The memory of the system of 64 Ki words in block RAM. On V117, each
   SMCPU program, DSMMB and DSMMC pass at 64 Ki words on the model, and
   DSKDA passes with INHNXM (M18). DSKDA with its NXM test fails below 256
-  Ki words, and the sources of the data path agree with the model
+  Ki words on the model. Step R2e1 found no source that shows the data
+  path of the model wrong, and the case stays open
   ([`discrepancies.md`](discrepancies.md), "DSKDA: the NXM test below 256
-  Ki words"; step R2e1). So DSKDA runs with INHNXM there. The SUBSM programs on the
+  Ki words"). So DSKDA runs with INHNXM there. The SUBSM programs on the
   ITS microcode make no progress below 112 Ki words
   ([`unknowns.md`](unknowns.md)). The ITS boot on the board waits for
   step R3: 512 Ki words do not fit in block RAM.

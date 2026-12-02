@@ -32,7 +32,7 @@ case gives both statements and the source that the project uses.
 | Data path | Dispatch: the address bits of each group | microcode text; CRA1 | CRA1 | — |
 | Data path | The subroutine stack of the CRA: 15 or 16 places | technical manual; CRA3 | CRA3 | — |
 | Data path | The word in AC block 7 after bad data | microcode comment; microcode words and DPM1, DPM2 | microcode on the data path | — |
-| Data path | DSKDA: the NXM test below 256 Ki words | DSKDA; microcode V117 and ITS, PRM, DPMB | microcode on the data path | — |
+| Data path | DSKDA: the NXM test below 256 Ki words | DSKDA; microcode V117 and ITS, PRM, EK-OKS10-TM-002 | open | — |
 | Memory | Memory status register: the write of POWER FAIL | KSDEFS and reference card; technical manual and MMC5 | KSDEFS | `memstat-power-fail-write` |
 | Memory | The correction code of data bit 29 | Table 5-5; Figure 5-29 | Figure 5-29 | — |
 | Devices | TM03: a space that stops at a tape mark | KLH10; SIMH and the 8080 source | 8080 source | `tm03-space-tape-mark` |
@@ -518,13 +518,13 @@ scan of memory (`its.1652`, `PARSCN`, `UMOVE C,0` with `AC7CTX`).
   034204. The APR flags are 003 (flags 30 and 31), the interval timer
   flag is enabled, the PI level is 5, and NXM ERR is 0.
 - The model requests the APR interrupt if an APR flag and its enable are
-  both set (`apr_int_req`, `emu/ks10-core-uop/src/machine.rs`:882, with
+  both set (`apr_int_req` in `emu/ks10-core-uop/src/machine.rs`, with
   the source M8621-0-DPMB rev B, E131, E140, E135, E97 **[manual]**).
   The interval timer flag of line 3985 is still set and enabled after
   line 3989, so the model interrupts at line 3990.
 
-With the switch INHNXM (right half 014000; DSKDAT.MAC, SEQ 0050,
-`INHNXM==4000`), DSKDA passes at 64 Ki words on the model. At 512 Ki
+With the switches INHBLT and INHNXM (right half 014000; DSKDAT.MAC, SEQ
+0050, `INHNXM==4000`), DSKDA passes at 64 Ki words on the model. At 512 Ki
 words it skips NXMTST, so the runs before step R2e never reached it
 ([`pl-core-results.md`](pl-core-results.md), "Step R2e", M18).
 
@@ -534,12 +534,12 @@ Step R2e1 analysed the case (2026-12-02). The sources of rank 1 and 3
 give the behaviour of the model:
 
 - **[microcode]** V117 listing `KS10.MCR` of the diagnostic tape
-  (`INOUT.MIC`, `TOCK`, source lines 7019 to 7030): at each 1 ms tick
-  the microcode counts down the time to go. When it reaches 0 or less,
-  it reads the APR flags, ORs in 40 (flag 30) and loads them with
-  `SPEC/APR FLAGS`. The cross-reference of the listing names three words
-  with `SPEC/APR FLAGS`: source lines 6852 and 6856 (`WRAPR2`) and 7029
-  (`TOCK`). So only WRAPR and the tick load the flags. The ITS microcode
+  (`INOUT.MIC`, `TOCK2` and `TOCK3`, source lines 7019 to 7030; `TOCK`
+  is at line 7008): at each 1 ms tick the microcode counts down the time
+  to go. When it reaches 0 or less, it reads the APR flags, ORs in 40
+  (flag 30) and loads them with `SPEC/APR FLAGS`. The cross-reference of
+  the listing names three words with `SPEC/APR FLAGS`: source lines 6852
+  and 6856 (`WRAPR2`) and 7029 (the timer code after `TOCK2`). So only WRAPR and the tick load the flags. The ITS microcode
   has the same words (`inout.50`, `TOCK`, "SET TIMER INTERRUPT FLAG").
 - **[microcode]** V117 `WRAPR` (source lines 6826 to 6857): the flags
   that bits 24 to 31 select change only with CLR (bit 22) or SET (bit
@@ -555,10 +555,9 @@ give the behaviour of the model:
   interrupt if the program has set the corresponding enable". The PI
   request lines go through flip-flops that the cycle clock loads, and
   then through the flip-flop of the interrupt request of the microcode.
-  So the request reaches the microcode after a few clocks, and the
-  microcode takes it at the next instruction boundary. The model has the same rule (`apr_int_req`, with its
-  citation of M8621-0-DPMB rev B; this step did not read the sheet
-  again).
+  So the request reaches the microcode after a few clocks.
+- The model has the same rule (`apr_int_req`, with its citation of
+  M8621-0-DPMB rev B). Step R2e1 did not read that sheet again.
 - **[emulator]** KS10FPGA (commit 5090e7a, `fpga/ks10/cpu/apr.v`,
   `aprINTREQ`) has the same rule.
 
@@ -572,14 +571,26 @@ and 4077, INTXX and BLTTST). NXMTST uses `LCNXER(4)` there, which does
 not clear it. The sources read in this step (the V117 and ITS listings,
 the PRM and EK-OKS10-TM-002) show no other read-back of the flags, no
 other gate of APR INT REQ and no later recognition of the interrupt.
-The project uses the microcode on the data path (rank 1). The model and
-the core do not change. That NXMTST fails on a KS10 with less than 256
-Ki words is an inference **[estimate]** (basis: the sources above); no
-record of such a run was found.
 
-DSKDA thus runs with INHNXM below 256 Ki words: on the board, and on the
-model at 64 Ki words. `make cosim-long` runs it at 512 Ki words, where it
-skips NXMTST ([`pl-core.md`](pl-core.md), decision 55).
+No source read shows that the data path of the model is wrong, so the
+model and the core do not change. The case stays open:
+
+- The microcode gives the flags and the enables. The rule of the
+  interrupt request comes from the manuals (rank 3) and from KS10FPGA
+  (rank 4). These ranks cannot overrule the expectation of DSKDA (rank
+  2).
+- If the sources above are complete, NXMTST fails on a KS10 with less
+  than 256 Ki words **[estimate]** (basis: the sources above). DSKDA
+  expects the opposite.
+- The sheets of the APR interrupt request in M8621-0-DPMB rev B
+  (MP00540), or a record of a run of NXMTST on a KS10 with less than 256
+  Ki words, can decide the case. KS10FPGA runs DSKDA in its testbench
+  (`test_dskda.vh`), but the memory size of that run is not known.
+
+Until then, the narrowed check applies. DSKDA runs with INHNXM (014000)
+below 256 Ki words: on the board, and on the model at 64 Ki words. `make
+cosim-long` runs it at 512 Ki words, where it skips NXMTST
+([`pl-core.md`](pl-core.md), decision 55).
 
 ## Memory status register: the write of POWER FAIL
 

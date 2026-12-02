@@ -1890,12 +1890,17 @@ A test that fails without its change **[measured]** 2026-12-02:
   had 394 misses: page fail words while a request was pending.
 - A copy of `Io::vector` in which the vector does not drop the transmit
   request of the DZ11 gave 66 interrupts in the DZ11 program, not 1.
+- The CH11 program writes TCL with TEN, so its first interrupt does not
+  depend on TDN at reset. With TEN alone and TDN 0 before the start,
+  `ch11_program_sets_tdn_itself` found no end after 200 000
+  microcycles.
 
 DSKDA below 256 Ki words: the sources read (the V117 and ITS listings,
-the PRM and EK-OKS10-TM-002) give the result of the model
-([`discrepancies.md`](discrepancies.md), "DSKDA: the NXM test below 256
-Ki words"). The model and the core do not change, and DSKDA runs with
-INHNXM below 256 Ki words.
+the PRM and EK-OKS10-TM-002) show no error of the data path of the
+model ([`discrepancies.md`](discrepancies.md), "DSKDA: the NXM test
+below 256 Ki words"). The model and the core do not change. The case
+stays open, and the narrowed check applies: 512 Ki words in `make
+cosim-long`, INHNXM below 256 Ki words on the board.
 
 Rows: `make gen` (the C header and `capi.rs` change; `rtl/gen` does
 not), `make check` with 0 SKIPPED, `make -j verify` and `make csl` with
@@ -1904,6 +1909,6 @@ csl` are those before the step, line for line, and the CTY output of the
 ITS boot of `make its-boot` is the same, byte for byte, for both
 processors. `make mips MIPS_CPU=uop` with `nice -n 19`, 3 runs each, the
 same 23 982 048 instructions: 1.27 to 1.29 MIPS before the step (8704ec7),
-and after it (892b817) 1.18, 1.29 and 1.29 MIPS in a first set that
+and after it (e732513) 1.18, 1.29 and 1.29 MIPS in a first set that
 started at a load average of 8.7, and 1.30 to 1.31 MIPS in a second set.
 

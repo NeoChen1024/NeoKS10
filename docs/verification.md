@@ -507,15 +507,16 @@ DSKDA, the processor and memory reliability test, is not in SMCPU.CMD.
 - With the right half switch `INHBLT` (010000, `DSKDAT.MAC`), which skips
   that test, DSKDA printed `END PASS 1.` with no error message after
   122497972 instructions at 40 ns **[measured]** 2026-11-30. Its random
-  instructions, arithmetic, interrupt, NXM and memory tests passed.
+  instructions, arithmetic, interrupt and memory tests passed. It ran at
+  512 Ki words, so it skipped its NXM test (`DSKDAM.MAC`, `NXM256`).
 - At 512 Ki words, DSKDA skips its NXM test NXMTST: the test runs only
   below 256 Ki words (`DSKDAM.MAC`, `NXMTST`). Below 256 Ki words the
   test fails on the model with "GOT NON-EX-MEM INTERRUPT WITHOUT NXM
-  FLOP SET": the interval timer flag interrupts first. The sources of the
-  data path agree with the model, and the expectation of the test does
-  not ([`discrepancies.md`](discrepancies.md), "DSKDA: the NXM test below
-  256 Ki words"). So DSKDA runs with `INHNXM` (014000) below 256 Ki
-  words.
+  FLOP SET": the interval timer flag interrupts first. No source read
+  shows that the data path of the model is wrong, and the case stays
+  open ([`discrepancies.md`](discrepancies.md), "DSKDA: the NXM test
+  below 256 Ki words"). So DSKDA runs with `INHBLT` and `INHNXM` (014000)
+  below 256 Ki words.
 
 ### Second round: memory and device diagnostics
 
