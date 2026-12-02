@@ -140,6 +140,34 @@ int main() {
     ks10_uop_free(m);
     ks10_uop_free(nullptr);
 
+    // The functions of the device side (docs/pl-core.md, decision 54),
+    // each once, after a master reset. No device requests and no host
+    // input waits: BUS_REQ 0 and the watch off. The DZ11 polls each
+    // millisecond (ks10_machine::dz11, CHAR_TIME), so a deadline is due.
+    // The CTY printed nothing. A script tick gives no input without its
+    // prompt. A word of more than 36 bits is no console data word. A path
+    // that does not exist does not open, and BT finds no drive 0.
+    m = ks10_uop_new(0);
+    check(m != nullptr && ks10_uop_master_reset(m) == KS10_OK, "fourth model");
+    if (m == nullptr) {
+        return 1;
+    }
+    uint64_t deadline = 0, watch = 1, lines = 1;
+    check(ks10_uop_device_deadline(m, &deadline, &watch) == KS10_OK && watch == 0 &&
+              deadline != ~0ull,
+          "the deadline and the watch");
+    check(ks10_uop_bus_requests(m, &lines) == KS10_OK && lines == 0, "no bus requests");
+    check(ks10_uop_cty_output(m, text, sizeof text) == 0 && text[0] == 0, "no CTY output");
+    check(ks10_uop_script_answer(m, "DSKDMP", "its\r") == KS10_OK, "a script answer");
+    check(ks10_uop_script_tick(m) == 0, "no input before the prompt");
+    check(ks10_uop_set_console_data(m, 0254000001000ull) == KS10_OK, "the console data word");
+    check(ks10_uop_set_console_data(m, 1ull << 36) == KS10_BAD_ARG, "a data word of 37 bits");
+    check(ks10_uop_attach_disk(m, 0, "/nonexistent/rp0.dsk") == KS10_FILE, "a missing image");
+    check(ks10_uop_boot_disk_load(m, 0) == KS10_BOOT, "BT without a drive");
+    check(ks10_uop_step(m, &u) == KS10_OK && u.io_deadline == 0 && u.io_bus_req == 0,
+          "a word without an I/O cycle");
+    ks10_uop_free(m);
+
     // A model with a given control RAM: word 0 has J 1234 and DISP and
     // SKIP 70 (no group enabled), the other words are 0. The bits of the
     // fields come from the ITS microcode source (ks10, "MICROCODE

@@ -7,11 +7,20 @@
 //! The fields have the forms of `ks10_ucycle`; guest words are [`W36`],
 //! the 2901 registers and Q are [`W40`].
 
+use std::path::Path;
+
 use crate::alu::W40;
 use crate::machine::{CycleLog, Machine, RAM_FILE_WORDS};
 use crate::record;
+use ks10_machine::boot::{self, BootError, PreBoot};
 use ks10_machine::bus::ReadCycle;
+use ks10_machine::console::{CTYIN, Script};
 use pdp10::{Half, W36};
+
+/// The watch of the CTY input in the form of the register `CTY_WATCH` of
+/// the core (docs/pl-core.md, decision 47): ENABLE (bit 31) with the
+/// address of word 32 in bits 21 to 0.
+pub const CTY_WATCH_ENABLE: u32 = 1 << 31;
 
 /// The record of a microcycle: the state after it and its log. Each field
 /// is the field of the same name of `ks10_ucycle` (spec/capi.toml).
@@ -50,6 +59,8 @@ pub struct UCycle {
     pub io_data: W36,
     pub events: u32,
     pub bus_req: u32,
+    pub io_bus_req: u32,
+    pub io_deadline: u64,
     pub device_writes: u64,
     pub ram_word: W36,
     pub csl: u32,
@@ -146,6 +157,8 @@ impl UCycle {
             io_data,
             events: bit(log.int_10, 0) | bit(log.corrected, 1),
             bus_req: u32::from(m.io.requests()),
+            io_bus_req: u32::from(log.io_bus_req),
+            io_deadline: log.io_deadline,
             device_writes: device_writes as u64,
             ram_word: log
                 .ram_write
@@ -223,6 +236,8 @@ impl UCycle {
             "io_data" => self.io_data.get(),
             "events" => self.events.into(),
             "bus_req" => self.bus_req.into(),
+            "io_bus_req" => self.io_bus_req.into(),
+            "io_deadline" => self.io_deadline,
             "device_writes" => self.device_writes,
             "ram_word" => self.ram_word.get(),
             "csl" => self.csl.into(),
@@ -249,6 +264,8 @@ pub struct Stepper {
     logging: bool,
     /// The device writes of the last step: address and word.
     device: Vec<(u32, W36)>,
+    /// The answers that the host types on the CTY ([`Stepper::script_tick`]).
+    script: Script,
 }
 
 impl Stepper {
@@ -259,6 +276,7 @@ impl Stepper {
             stop: None,
             logging: false,
             device: Vec::new(),
+            script: Script::default(),
         }
     }
 
@@ -309,7 +327,13 @@ impl Stepper {
             return Err(s.clone());
         }
         self.log_device_writes(true);
-        self.m.log = CycleLog::default();
+        // A word that does not reach the step of the data path (a page
+        // fail) has no I/O cycle and no devices: its requests are those
+        // before it.
+        self.m.log = CycleLog {
+            io_bus_req: self.m.io.requests(),
+            ..CycleLog::default()
+        };
         let r = self.m.step();
         self.device.clear();
         for a in self.m.memory.take_device_log() {
@@ -399,5 +423,79 @@ impl Stepper {
         (c.run, c.cont, c.execute, c.trap_en) = (on(0), on(1), on(2), on(3));
         (c.one_ms_en, c.cache_en, c.io_data_cycle) = (on(4), on(5), on(6));
         true
+    }
+
+    /// The deadline and the watch that the PS gives the core
+    /// (docs/pl-core.md, decisions 42 and 47): [`Machine::device_deadline`],
+    /// and [`CTY_WATCH_ENABLE`] with the address of word 32 while host
+    /// input waits (`Console::input` not empty), else 0. The model reads
+    /// word 32 for the next input only then (`Console::deadline`).
+    pub fn device_deadline(&self) -> (u64, u32) {
+        let watch = if self.m.cty.input.is_empty() {
+            0
+        } else {
+            CTY_WATCH_ENABLE | CTYIN
+        };
+        (self.m.device_deadline(), watch)
+    }
+
+    /// The bus request lines of the devices now (`Io::requests`): level n
+    /// in bit 7 − n.
+    pub fn bus_requests(&self) -> u8 {
+        self.m.io.requests()
+    }
+
+    /// The text that the 8080 printed on the CTY.
+    pub fn cty_output(&self) -> &[u8] {
+        &self.m.cty.output
+    }
+
+    /// Type `text` on the CTY after `prompt` appears in its output
+    /// (`Script::answer`).
+    pub fn script_answer(&mut self, prompt: &str, text: &str) {
+        self.script.answer(prompt, text);
+    }
+
+    /// The script between instructions, at the instruction count of the
+    /// model (`Script::tick`). True if it gave the console new input: the
+    /// deadline and the watch can change.
+    pub fn script_tick(&mut self) -> bool {
+        let m = &mut self.m;
+        let n = m.cty.input.len();
+        self.script.tick(m.instructions, &mut m.cty);
+        m.cty.input.len() != n
+    }
+
+    /// Attach the disk image `path` to drive `unit` of the disk RH11, for
+    /// reading and writing. An error if the file does not open or the
+    /// unit does not exist.
+    pub fn attach_disk(&mut self, unit: usize, path: &Path) -> Result<(), String> {
+        if unit >= ks10_machine::rh11::DRIVES {
+            return Err(format!("no drive {unit}"));
+        }
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        self.m.io.disk.attach(unit, f, false);
+        Ok(())
+    }
+
+    /// The disk part of the console command BT for drive `unit`
+    /// (`boot::boot_disk_load`): the pre-boot of the monitor at 1000 and
+    /// the words 36 to 40. No microcode load, no master reset, no start
+    /// and no microcycle. The device writes of the load are not writes of
+    /// the next step.
+    pub fn boot_disk_load(&mut self, unit: u16) -> Result<(), BootError> {
+        let r = boot::boot_disk_load(&mut self.m, unit, PreBoot::Monitor);
+        self.m.memory.take_device_log();
+        r
+    }
+
+    /// Set the console data word: the console instruction register, I/O
+    /// address 0,,200000, which EXECUTE reads.
+    pub fn set_console_data(&mut self, w: W36) {
+        self.m.csl.data = w;
     }
 }

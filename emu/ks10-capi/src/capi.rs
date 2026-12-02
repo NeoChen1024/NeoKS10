@@ -15,6 +15,10 @@ pub const KS10_LIMIT: c_int = 1;
 pub const KS10_STOP: c_int = 2;
 /// ks10_uop_take_record: no record that a call did not take yet.
 pub const KS10_NONE: c_int = 3;
+/// ks10_uop_attach_disk: the file does not open for reading and writing, or the text of the path is not valid.
+pub const KS10_FILE: c_int = -4;
+/// ks10_uop_boot_disk_load: the disk part of BT fails: no drive, a disk error, no home block, or a file pointer 0. The words that the load read stay in memory.
+pub const KS10_BOOT: c_int = -5;
 /// A pointer argument is NULL.
 pub const KS10_NULL: c_int = -1;
 /// An address outside memory, or a word with bits above bit 0 (more than 36 bits).
@@ -112,6 +116,10 @@ pub struct Ks10Ucycle {
     pub events: u64,
     /// The bus request lines of the devices after the microcycle: level n (1 to 7) in bit 7 - n.
     pub bus_req: u64,
+    /// The bus request lines of the devices after the I/O cycles of the microcycle and before its devices (docs/pl-core.md, decisions 44 and 54): level n in bit 7 - n. The PS writes it as BUS_REQ at an I/O stop. Equal to bus_req if the devices did not run or changed no request.
+    pub io_bus_req: u64,
+    /// In a microcycle with an I/O cycle (io bit 0 or bit 16): the deadline of ks10_uop_device_deadline after the I/O cycles and before the devices of the microcycle; the PS writes it as DEADLINE at an I/O stop (docs/pl-core.md, decision 54). 0 without an I/O cycle.
+    pub io_deadline: u64,
     /// The main memory words that the devices wrote in the microcycle; ks10_uop_device_writes gives them.
     pub device_writes: u64,
     /// The word of the RAM file write (the DBus); 0 if the microcycle wrote none.
@@ -178,3 +186,19 @@ pub type UopSetMemoryWords = unsafe extern "C" fn(*mut Ks10Uop, u32) -> c_int;
 pub type UopPageTable = unsafe extern "C" fn(*const Ks10Uop, u32, *mut u64) -> c_int;
 /// `ks10_uop_set_page_table`.
 pub type UopSetPageTable = unsafe extern "C" fn(*mut Ks10Uop, u32, u32) -> c_int;
+/// `ks10_uop_device_deadline`.
+pub type UopDeviceDeadline = unsafe extern "C" fn(*const Ks10Uop, *mut u64, *mut u64) -> c_int;
+/// `ks10_uop_bus_requests`.
+pub type UopBusRequests = unsafe extern "C" fn(*const Ks10Uop, *mut u64) -> c_int;
+/// `ks10_uop_cty_output`.
+pub type UopCtyOutput = unsafe extern "C" fn(*const Ks10Uop, *mut c_char, usize) -> usize;
+/// `ks10_uop_script_answer`.
+pub type UopScriptAnswer = unsafe extern "C" fn(*mut Ks10Uop, *const c_char, *const c_char) -> c_int;
+/// `ks10_uop_script_tick`.
+pub type UopScriptTick = unsafe extern "C" fn(*mut Ks10Uop) -> c_int;
+/// `ks10_uop_attach_disk`.
+pub type UopAttachDisk = unsafe extern "C" fn(*mut Ks10Uop, u32, *const c_char) -> c_int;
+/// `ks10_uop_boot_disk_load`.
+pub type UopBootDiskLoad = unsafe extern "C" fn(*mut Ks10Uop, u32) -> c_int;
+/// `ks10_uop_set_console_data`.
+pub type UopSetConsoleData = unsafe extern "C" fn(*mut Ks10Uop, u64) -> c_int;

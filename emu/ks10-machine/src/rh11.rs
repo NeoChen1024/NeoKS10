@@ -196,6 +196,9 @@ impl Default for Rp06 {
     }
 }
 
+/// The drives of the controller: units 0 to 7.
+pub const DRIVES: usize = 8;
+
 /// The RH11 controller.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Rh11 {
@@ -205,7 +208,7 @@ pub struct Rh11 {
     pub wc: u16,
     pub ba: u16,
     pub cs2: u16,
-    pub drives: [Option<Rp06>; 8],
+    pub drives: [Option<Rp06>; DRIVES],
     /// The interrupt request (BR).
     pub irq: bool,
 }

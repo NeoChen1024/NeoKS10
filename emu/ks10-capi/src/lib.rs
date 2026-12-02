@@ -13,7 +13,8 @@
 #[rustfmt::skip]
 pub mod capi;
 
-use std::ffi::{c_char, c_int};
+use std::ffi::{CStr, OsStr, c_char, c_int};
+use std::os::unix::ffi::OsStrExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 pub use capi::*;
@@ -57,6 +58,14 @@ const _: UopCtrlMasterReset = ks10_uop_ctrl_master_reset;
 const _: UopSetMemoryWords = ks10_uop_set_memory_words;
 const _: UopPageTable = ks10_uop_page_table;
 const _: UopSetPageTable = ks10_uop_set_page_table;
+const _: UopDeviceDeadline = ks10_uop_device_deadline;
+const _: UopBusRequests = ks10_uop_bus_requests;
+const _: UopCtyOutput = ks10_uop_cty_output;
+const _: UopScriptAnswer = ks10_uop_script_answer;
+const _: UopScriptTick = ks10_uop_script_tick;
+const _: UopAttachDisk = ks10_uop_attach_disk;
+const _: UopBootDiskLoad = ks10_uop_boot_disk_load;
+const _: UopSetConsoleData = ks10_uop_set_console_data;
 
 impl From<&UCycle> for Ks10Ucycle {
     /// The record of the C interface: each field of the record of the model.
@@ -95,6 +104,8 @@ impl From<&UCycle> for Ks10Ucycle {
             io_data: u.io_data.get(),
             events: u.events.into(),
             bus_req: u.bus_req.into(),
+            io_bus_req: u.io_bus_req.into(),
+            io_deadline: u.io_deadline,
             device_writes: u.device_writes,
             ram_word: u.ram_word.get(),
             csl: u.csl.into(),
@@ -143,6 +154,50 @@ unsafe fn with_mut(m: *mut Ks10Uop, f: impl FnOnce(&mut Ks10Uop) -> c_int) -> c_
             KS10_PANIC
         }
     }
+}
+
+/// Run `f` on the machine of `m` for reading, without a panic across the
+/// interface. A panic gives `KS10_PANIC`; the caller frees the machine.
+///
+/// # Safety
+/// As for the functions of the interface.
+unsafe fn with_ref(m: *const Ks10Uop, f: impl FnOnce(&Ks10Uop) -> c_int) -> c_int {
+    // SAFETY: `m` is NULL or a pointer from `ks10_uop_new` that the caller
+    // has not freed and does not change in another thread at the same time.
+    let Some(u) = (unsafe { m.as_ref() }) else {
+        return KS10_NULL;
+    };
+    if u.broken {
+        return KS10_PANIC;
+    }
+    catch_unwind(AssertUnwindSafe(|| f(u))).unwrap_or(KS10_PANIC)
+}
+
+/// Copy `bytes` with a final 0 into `text`, cut to `size` bytes; returns
+/// the length of `bytes`.
+///
+/// # Safety
+/// `text` is NULL or points to `size` bytes of the caller.
+unsafe fn copy_text(bytes: &[u8], text: *mut c_char, size: usize) -> usize {
+    if !text.is_null() && size > 0 {
+        let n = bytes.len().min(size - 1);
+        // SAFETY: `text` points to `size` bytes of the caller, and n + 1 <=
+        // size.
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr().cast::<c_char>(), text, n);
+            text.add(n).write(0);
+        }
+    }
+    bytes.len()
+}
+
+/// The text of a C string of the caller; `None` for NULL.
+///
+/// # Safety
+/// `p` is NULL or points to a text with a final 0.
+unsafe fn c_text<'a>(p: *const c_char) -> Option<&'a CStr> {
+    // SAFETY: the contract of this function.
+    (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) })
 }
 
 /// Take a stop that `master_reset` or `start_at` left for the next step.
@@ -652,16 +707,188 @@ pub unsafe extern "C" fn ks10_uop_stop_text(
     let Some(s) = u.s.stop_text() else {
         return 0;
     };
-    if !text.is_null() && size > 0 {
-        let n = s.len().min(size - 1);
-        // SAFETY: `text` points to `size` bytes of the caller, and n + 1 <=
-        // size.
-        unsafe {
-            std::ptr::copy_nonoverlapping(s.as_ptr().cast::<c_char>(), text, n);
-            text.add(n).write(0);
-        }
+    // SAFETY: the contract of this function.
+    unsafe { copy_text(s.as_bytes(), text, size) }
+}
+
+/// `ks10_uop_device_deadline` (spec/capi.toml).
+///
+/// # Safety
+/// Each pointer is NULL or valid: `m` from `ks10_uop_new` and not freed,
+/// and not used by another thread at the same time; an output pointer to
+/// memory of the caller of the size of its type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ks10_uop_device_deadline(
+    m: *const Ks10Uop,
+    deadline: *mut u64,
+    watch: *mut u64,
+) -> c_int {
+    if deadline.is_null() || watch.is_null() {
+        return KS10_NULL;
     }
-    s.len()
+    let get = |u: &Ks10Uop| {
+        let (d, w) = u.s.device_deadline();
+        // SAFETY: neither pointer is NULL, and each points to a uint64_t of
+        // the caller (the contract of this function).
+        unsafe {
+            deadline.write(d);
+            watch.write(u64::from(w));
+        }
+        KS10_OK
+    };
+    // SAFETY: the contract of this function.
+    unsafe { with_ref(m, get) }
+}
+
+/// `ks10_uop_bus_requests` (spec/capi.toml).
+///
+/// # Safety
+/// Each pointer is NULL or valid: `m` from `ks10_uop_new` and not freed,
+/// and not used by another thread at the same time; an output pointer to
+/// memory of the caller of the size of its type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ks10_uop_bus_requests(m: *const Ks10Uop, lines: *mut u64) -> c_int {
+    if lines.is_null() {
+        return KS10_NULL;
+    }
+    let get = |u: &Ks10Uop| {
+        // SAFETY: `lines` is not NULL and points to a uint64_t of the
+        // caller (the contract of this function).
+        unsafe { lines.write(u64::from(u.s.bus_requests())) };
+        KS10_OK
+    };
+    // SAFETY: the contract of this function.
+    unsafe { with_ref(m, get) }
+}
+
+/// `ks10_uop_cty_output` (spec/capi.toml).
+///
+/// # Safety
+/// Each pointer is NULL or valid: `m` from `ks10_uop_new` and not freed,
+/// and not used by another thread at the same time; `text` points to
+/// `size` bytes of the caller.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ks10_uop_cty_output(
+    m: *const Ks10Uop,
+    text: *mut c_char,
+    size: usize,
+) -> usize {
+    // SAFETY: as in `with_mut`, for reading.
+    let Some(u) = (unsafe { m.as_ref() }) else {
+        return 0;
+    };
+    // SAFETY: the contract of this function.
+    unsafe { copy_text(u.s.cty_output(), text, size) }
+}
+
+/// `ks10_uop_script_answer` (spec/capi.toml).
+///
+/// # Safety
+/// Each pointer is NULL or valid: `m` from `ks10_uop_new` and not freed,
+/// and not used by another thread at the same time; `prompt` and `text`
+/// point to texts with a final 0.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ks10_uop_script_answer(
+    m: *mut Ks10Uop,
+    prompt: *const c_char,
+    text: *const c_char,
+) -> c_int {
+    // SAFETY: the contract of this function.
+    let (Some(p), Some(t)) = (unsafe { c_text(prompt) }, unsafe { c_text(text) }) else {
+        return KS10_NULL;
+    };
+    let (Ok(p), Ok(t)) = (p.to_str(), t.to_str()) else {
+        return KS10_BAD_ARG;
+    };
+    // SAFETY: the contract of this function.
+    unsafe {
+        with_mut(m, |u| {
+            u.s.script_answer(p, t);
+            KS10_OK
+        })
+    }
+}
+
+/// `ks10_uop_script_tick` (spec/capi.toml).
+///
+/// # Safety
+/// Each pointer is NULL or valid: `m` from `ks10_uop_new` and not freed,
+/// and not used by another thread at the same time.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ks10_uop_script_tick(m: *mut Ks10Uop) -> c_int {
+    // SAFETY: the contract of this function.
+    unsafe { with_mut(m, |u| c_int::from(u.s.script_tick())) }
+}
+
+/// `ks10_uop_attach_disk` (spec/capi.toml).
+///
+/// # Safety
+/// Each pointer is NULL or valid: `m` from `ks10_uop_new` and not freed,
+/// and not used by another thread at the same time; `path` points to a
+/// text with a final 0.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ks10_uop_attach_disk(
+    m: *mut Ks10Uop,
+    unit: u32,
+    path: *const c_char,
+) -> c_int {
+    // SAFETY: the contract of this function.
+    let Some(p) = (unsafe { c_text(path) }) else {
+        return KS10_NULL;
+    };
+    let path = std::path::Path::new(OsStr::from_bytes(p.to_bytes()));
+    // SAFETY: the contract of this function.
+    unsafe {
+        with_mut(m, |u| {
+            if unit as usize >= ks10_machine::rh11::DRIVES {
+                return KS10_BAD_ARG;
+            }
+            match u.s.attach_disk(unit as usize, path) {
+                Ok(()) => KS10_OK,
+                Err(_) => KS10_FILE,
+            }
+        })
+    }
+}
+
+/// `ks10_uop_boot_disk_load` (spec/capi.toml).
+///
+/// # Safety
+/// Each pointer is NULL or valid: `m` from `ks10_uop_new` and not freed,
+/// and not used by another thread at the same time.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ks10_uop_boot_disk_load(m: *mut Ks10Uop, unit: u32) -> c_int {
+    // SAFETY: the contract of this function.
+    unsafe {
+        with_mut(m, |u| {
+            if unit as usize >= ks10_machine::rh11::DRIVES {
+                return KS10_BAD_ARG;
+            }
+            match u.s.boot_disk_load(unit as u16) {
+                Ok(()) => KS10_OK,
+                Err(_) => KS10_BOOT,
+            }
+        })
+    }
+}
+
+/// `ks10_uop_set_console_data` (spec/capi.toml).
+///
+/// # Safety
+/// Each pointer is NULL or valid: `m` from `ks10_uop_new` and not freed,
+/// and not used by another thread at the same time.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ks10_uop_set_console_data(m: *mut Ks10Uop, word: u64) -> c_int {
+    // SAFETY: the contract of this function.
+    unsafe {
+        with_mut(m, |u| match W36::new(word) {
+            Some(w) => {
+                u.s.set_console_data(w);
+                KS10_OK
+            }
+            None => KS10_BAD_ARG,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -1221,6 +1448,207 @@ mod tests {
         assert_eq!(buf.map(|c| u8::from_ne_bytes(c.to_ne_bytes())), *b"abc\0");
         let mut r = Ks10Record::default();
         assert_eq!(unsafe { ks10_uop_next_record(m, 10, &mut r) }, KS10_STOP);
+        // SAFETY: from ks10_uop_new, freed once.
+        unsafe { ks10_uop_free(m) };
+    }
+
+    /// The deadline and the watch of the model.
+    fn deadline(m: *const Ks10Uop) -> (u64, u64) {
+        let (mut d, mut w) = (0, 0);
+        assert_eq!(
+            unsafe { ks10_uop_device_deadline(m, &mut d, &mut w) },
+            KS10_OK
+        );
+        (d, w)
+    }
+
+    // The functions of the device side (docs/pl-core.md, decision 54) on
+    // the program of `microcycle_records`:
+    // - A word with an I/O cycle gives the deadline after its I/O cycles
+    //   (io_deadline): here no device runs in it, so it is the deadline
+    //   after the word. A word without one gives 0. No device requests
+    //   (the program enables no interrupt), so io_bus_req and bus_req are
+    //   0.
+    // - The doorbell (WRAPR 12000) asks the 8080 for its service at the
+    //   time of the word plus OUTPUT_DELAY, unless an earlier time is due
+    //   (ks10_machine::console). After the service the CTY has "A"
+    //   (hcore.m80, CTYONLY: code 1 in bits 20-27 prints bits 28-35).
+    // - The script types "x" after the prompt "A" when the output is
+    //   quiet; then the watch is on word 32 (decision 47) and the input
+    //   is due at once, because word 32 is 0.
+    #[test]
+    fn the_device_side() {
+        let m = ks10_uop_new(0);
+        assert_eq!(unsafe { ks10_uop_master_reset(m) }, KS10_OK);
+        for (a, w) in ucycle_program() {
+            assert_eq!(unsafe { ks10_uop_deposit(m, a, w) }, KS10_OK);
+        }
+        assert_eq!(unsafe { ks10_uop_start(m, 0o1000) }, KS10_OK);
+        assert_eq!(deadline(m).1, 0, "no watch without input");
+        let mut lines = 9;
+        assert_eq!(unsafe { ks10_uop_bus_requests(m, &mut lines) }, KS10_OK);
+        assert_eq!(lines, 0);
+        let mut u = Ks10Ucycle::default();
+        let (mut ios, mut doorbell) = (0, false);
+        let mut prev_flags = 0;
+        for _ in 0..200_000 {
+            let (before, _) = deadline(m);
+            let t0 = u.time_ns;
+            assert_eq!(unsafe { ks10_uop_step(m, &mut u) }, KS10_OK);
+            assert_eq!((u.io_bus_req, u.bus_req), (0, 0));
+            let (after, _) = deadline(m);
+            if u.io & (1 | 1 << 16) != 0 {
+                assert_eq!(u.io_deadline, after, "the deadline of an I/O word");
+                ios += 1;
+            } else {
+                assert_eq!(u.io_deadline, 0);
+            }
+            if u.apr_flags & !prev_flags & 0o100 != 0 && t0 != 0 {
+                assert_eq!(after, before.min(t0 + ks10_machine::console::OUTPUT_DELAY));
+                doorbell = true;
+            }
+            prev_flags = u.apr_flags;
+            if u.device_writes != 0 {
+                break;
+            }
+        }
+        assert!(ios >= 2 && doorbell);
+        let mut buf: [c_char; 8] = [0x7f; 8];
+        assert_eq!(
+            unsafe { ks10_uop_cty_output(m, buf.as_mut_ptr(), buf.len()) },
+            1
+        );
+        assert_eq!(
+            buf[..2].iter().map(|&c| c as u8).collect::<Vec<_>>(),
+            b"A\0"
+        );
+        assert_eq!(
+            unsafe { ks10_uop_cty_output(m, std::ptr::null_mut(), 0) },
+            1
+        );
+        let (prompt, text) = (c"A", c"x");
+        assert_eq!(
+            unsafe { ks10_uop_script_answer(m, prompt.as_ptr(), text.as_ptr()) },
+            KS10_OK
+        );
+        assert_eq!(
+            unsafe { ks10_uop_script_answer(m, std::ptr::null(), text.as_ptr()) },
+            KS10_NULL
+        );
+        let mut typed = false;
+        for _ in 0..1_000_000 {
+            let count = u.instructions;
+            assert_eq!(unsafe { ks10_uop_step(m, &mut u) }, KS10_OK);
+            if u.instructions != count {
+                match unsafe { ks10_uop_script_tick(m) } {
+                    0 => {}
+                    1 => {
+                        typed = true;
+                        break;
+                    }
+                    s => panic!("ks10_uop_script_tick: {s}"),
+                }
+            }
+        }
+        assert!(typed, "the script typed its answer");
+        let (d, w) = deadline(m);
+        assert_eq!(w, 1 << 31 | 0o32);
+        assert!(d <= u.time_ns, "the input is due: {d} {}", u.time_ns);
+        // SAFETY: from ks10_uop_new, freed once.
+        unsafe { ks10_uop_free(m) };
+    }
+
+    // The arguments of the functions of the device side.
+    #[test]
+    fn the_device_side_checks_its_arguments() {
+        let null = std::ptr::null_mut();
+        let mut v = 0;
+        assert_eq!(
+            unsafe { ks10_uop_device_deadline(null, &mut v, &mut v) },
+            KS10_NULL
+        );
+        assert_eq!(unsafe { ks10_uop_bus_requests(null, &mut v) }, KS10_NULL);
+        assert_eq!(unsafe { ks10_uop_script_tick(null) }, KS10_NULL);
+        assert_eq!(unsafe { ks10_uop_set_console_data(null, 0) }, KS10_NULL);
+        let m = ks10_uop_new(0);
+        assert_eq!(
+            unsafe { ks10_uop_device_deadline(m, std::ptr::null_mut(), &mut v) },
+            KS10_NULL
+        );
+        assert_eq!(
+            unsafe { ks10_uop_bus_requests(m, std::ptr::null_mut()) },
+            KS10_NULL
+        );
+        assert_eq!(
+            unsafe { ks10_uop_set_console_data(m, 1 << 36) },
+            KS10_BAD_ARG
+        );
+        let jrst = 0o254000_001000;
+        assert_eq!(unsafe { ks10_uop_set_console_data(m, jrst) }, KS10_OK);
+        // SAFETY: from ks10_uop_new.
+        assert_eq!(unsafe { (*m).s.machine().csl.data.get() }, jrst);
+        let path = c"/nonexistent/rp0.dsk";
+        assert_eq!(
+            unsafe { ks10_uop_attach_disk(m, 8, path.as_ptr()) },
+            KS10_BAD_ARG
+        );
+        assert_eq!(
+            unsafe { ks10_uop_attach_disk(m, 0, path.as_ptr()) },
+            KS10_FILE
+        );
+        assert_eq!(
+            unsafe { ks10_uop_attach_disk(m, 0, std::ptr::null()) },
+            KS10_NULL
+        );
+        assert_eq!(unsafe { ks10_uop_boot_disk_load(m, 8) }, KS10_BAD_ARG);
+        assert_eq!(unsafe { ks10_uop_boot_disk_load(m, 0) }, KS10_BOOT);
+        // SAFETY: from ks10_uop_new, freed once.
+        unsafe { ks10_uop_free(m) };
+    }
+
+    // The disk part of BT on a small image (ks10_machine::boot, after
+    // cmds.m80): the home block in block 1 with SIXBIT /HOM/ and the
+    // pointer to the page of file pointers in word 103; its word 4 points
+    // to the monitor pre-boot, whose first page goes to 1000. Words 36 to
+    // 40 get the disk RH11 (1,,776700), the unit and 0. The pointers have
+    // the cylinder in bits 0 to 11 and the track and sector in bits 20 to
+    // 35. The device writes of the load are not in the next step.
+    #[test]
+    fn boot_disk_load_reads_the_pre_boot() {
+        let sector = |s: u64| s * 128 * 8;
+        let mut img = vec![0u8; sector(24) as usize];
+        let mut put = |at: u64, w: u64| {
+            let a = at as usize;
+            img[a..a + 8].copy_from_slice(&w.to_le_bytes());
+        };
+        put(sector(1), 0o505755_000000);
+        put(sector(1) + 0o103 * 8, 0o10);
+        put(sector(0o10) + 4 * 8, 0o20);
+        for k in 0..512 {
+            put(sector(0o20) + k * 8, 0o123_000_000 + k);
+        }
+        let path = std::env::temp_dir().join(format!("ks10-capi-boot-{}.dsk", std::process::id()));
+        std::fs::write(&path, &img).unwrap();
+        let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        let m = ks10_uop_new(0);
+        assert_eq!(unsafe { ks10_uop_master_reset(m) }, KS10_OK);
+        let mut u = Ks10Ucycle::default();
+        // A step first: the log of the device writes is on after it.
+        assert_eq!(unsafe { ks10_uop_step(m, &mut u) }, KS10_OK);
+        assert_eq!(unsafe { ks10_uop_attach_disk(m, 0, c.as_ptr()) }, KS10_OK);
+        assert_eq!(unsafe { ks10_uop_boot_disk_load(m, 0) }, KS10_OK);
+        let _ = std::fs::remove_file(&path);
+        let mut w = 0;
+        for k in 0..512 {
+            assert_eq!(unsafe { ks10_uop_examine(m, 0o1000 + k, &mut w) }, KS10_OK);
+            assert_eq!(w, 0o123_000_000 + u64::from(k));
+        }
+        for (a, want) in [(0o36, 0o1_776700), (0o37, 0), (0o40, 0)] {
+            assert_eq!(unsafe { ks10_uop_examine(m, a, &mut w) }, KS10_OK);
+            assert_eq!(w, want, "word {a:o}");
+        }
+        assert_eq!(unsafe { ks10_uop_step(m, &mut u) }, KS10_OK);
+        assert_eq!(u.device_writes, 0);
         // SAFETY: from ks10_uop_new, freed once.
         unsafe { ks10_uop_free(m) };
     }

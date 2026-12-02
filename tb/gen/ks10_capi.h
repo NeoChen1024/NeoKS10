@@ -20,6 +20,10 @@ typedef struct ks10_uop ks10_uop;
 #define KS10_STOP (2)
 /* ks10_uop_take_record: no record that a call did not take yet. */
 #define KS10_NONE (3)
+/* ks10_uop_attach_disk: the file does not open for reading and writing, or the text of the path is not valid. */
+#define KS10_FILE (-4)
+/* ks10_uop_boot_disk_load: the disk part of BT fails: no drive, a disk error, no home block, or a file pointer 0. The words that the load read stay in memory. */
+#define KS10_BOOT (-5)
 /* A pointer argument is NULL. */
 #define KS10_NULL (-1)
 /* An address outside memory, or a word with bits above bit 0 (more than 36 bits). */
@@ -113,6 +117,10 @@ typedef struct ks10_ucycle {
     uint64_t events;
     /* The bus request lines of the devices after the microcycle: level n (1 to 7) in bit 7 - n. */
     uint64_t bus_req;
+    /* The bus request lines of the devices after the I/O cycles of the microcycle and before its devices (docs/pl-core.md, decisions 44 and 54): level n in bit 7 - n. The PS writes it as BUS_REQ at an I/O stop. Equal to bus_req if the devices did not run or changed no request. */
+    uint64_t io_bus_req;
+    /* In a microcycle with an I/O cycle (io bit 0 or bit 16): the deadline of ks10_uop_device_deadline after the I/O cycles and before the devices of the microcycle; the PS writes it as DEADLINE at an I/O stop (docs/pl-core.md, decision 54). 0 without an I/O cycle. */
+    uint64_t io_deadline;
     /* The main memory words that the devices wrote in the microcycle; ks10_uop_device_writes gives them. */
     uint64_t device_writes;
     /* The word of the RAM file write (the DBus); 0 if the microcycle wrote none. */
@@ -179,6 +187,22 @@ int ks10_uop_set_memory_words(ks10_uop *m, uint32_t words);
 int ks10_uop_page_table(const ks10_uop *m, uint32_t index, uint64_t *entry);
 /* Write entry index of the page table, in the form of ks10_uop_page_table, as a write of the memory PAGE_TABLE of the core does. No microcycle runs. BAD_ARG for an index above 777 (octal) or an entry with a bit above bit 13. */
 int ks10_uop_set_page_table(ks10_uop *m, uint32_t index, uint32_t entry);
+/* The deadline and the watch that the PS gives the core now (docs/pl-core.md, decisions 42 and 47). deadline: the first device time in whole ns at which the CTY service of the 8080 or a device can change its state, if the processor does not (Console::deadline with word 32, Io::deadline); all ones for none. watch: the form of CTY_WATCH, bit 31 ENABLE and the physical address 32 (octal) in bits 21 to 0 while host input waits, else 0. */
+int ks10_uop_device_deadline(const ks10_uop *m, uint64_t *deadline, uint64_t *watch);
+/* The bus request lines of the devices now, as ks10_ucycle.bus_req: for BUS_REQ after a change of the model between microcycles (a master reset, a disk load). */
+int ks10_uop_bus_requests(const ks10_uop *m, uint64_t *lines);
+/* The characters that the 8080 printed on the CTY since power on, with a final 0, cut to size bytes. Returns the length of the whole output without the 0. */
+size_t ks10_uop_cty_output(const ks10_uop *m, char *text, size_t size);
+/* Add an answer to the script of the CTY: text is typed when prompt has appeared in the CTY output after the last answer, and the output is quiet (ks10_machine::console::Script). Each is a text with a final 0. No microcycle runs. */
+int ks10_uop_script_answer(ks10_uop *m, const char *prompt, const char *text);
+/* The script of the CTY at the instruction count of the model; call it between microcycles when the count changed. 1 if it gave the console new input: the deadline and the watch can change (ks10_uop_device_deadline). 0 if not; a status below 0 for an error. No microcycle runs. */
+int ks10_uop_script_tick(ks10_uop *m);
+/* Attach the disk image path (a text with a final 0) to drive unit (0 to 7) of the disk RH11, for reading and writing: the model writes the file. BAD_ARG for another unit, FILE if the file does not open. */
+int ks10_uop_attach_disk(ks10_uop *m, uint32_t unit, const char *path);
+/* The disk part of the console command BT for drive unit (ks10_machine::boot::boot_disk_load): the home block, the page of file pointers, the first page of the monitor pre-boot at 1000, and the words 36 to 40. No microcode load, no master reset, no start and no microcycle; the device writes of the load are not in the next ks10_uop_step. The requests and the deadline can change. BAD_ARG for a unit above 7, BOOT if the load fails. */
+int ks10_uop_boot_disk_load(ks10_uop *m, uint32_t unit);
+/* Set the console data word: the console instruction register at I/O address 0,,200000, which the microcode reads at EXECUTE (docs/pl-core.md, decision 51). No microcycle runs. BAD_ARG for a word of more than 36 bits. */
+int ks10_uop_set_console_data(ks10_uop *m, uint64_t word);
 
 #ifdef __cplusplus
 }

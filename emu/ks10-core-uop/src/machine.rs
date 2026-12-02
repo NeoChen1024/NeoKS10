@@ -300,6 +300,14 @@ pub struct CycleLog {
     /// The MSEC counter carried at the end of the microcycle: the 1 ms
     /// tick (docs/time.md, "Who reads the counters").
     pub tick: bool,
+    /// The requests of the devices (`Io::requests`) after the I/O cycles
+    /// of the microcycle and before its devices. A word without the step
+    /// of the data path (a page fail) keeps the value that the caller set
+    /// before it ([`crate::ucycle::Stepper`]).
+    pub io_bus_req: u8,
+    /// [`Machine::device_deadline`] after the I/O cycles of the
+    /// microcycle and before its devices, if it has an I/O cycle; else 0.
+    pub io_deadline: u64,
 }
 
 /// The most microcycles of a pass of the idle loop that
@@ -884,17 +892,18 @@ impl Machine {
         self.apr_flags & en != 0 || self.apr_enables.bit(32)
     }
 
-    /// The BUS PI REQ lines: the adapters, and APR INT REQ on the level of
-    /// DP 33–35 of the last `SPEC/APR EN` **[manual]** (M8620-0-DPEB rev
-    /// B, E173, E166). Level 0 selects an output that drives no line.
-    fn bus_request_lines(&self) -> u8 {
+    /// The BUS PI REQ lines: the adapters (`devices`, the lines of
+    /// `Io::requests`), and APR INT REQ on the level of DP 33–35 of the
+    /// last `SPEC/APR EN` **[manual]** (M8620-0-DPEB rev B, E173, E166).
+    /// Level 0 selects an output that drives no line.
+    fn bus_request_lines(&self, devices: u8) -> u8 {
         let level = self.apr_enables.field(33, 35) as u8;
         let apr = if level != 0 && self.apr_int_req() {
             level_bit(level)
         } else {
             0
         };
-        self.io.requests() | apr
+        devices | apr
     }
 
     fn unmodelled(&self, what: impl Into<String>) -> Stop {
@@ -1061,8 +1070,11 @@ impl Machine {
     }
 
     /// The first device time (ns) at which the 8080 or a device can do
-    /// something, if the processor does not change their state.
-    fn device_deadline(&self) -> u64 {
+    /// something, if the processor does not change their state: the
+    /// minimum of `Console::deadline` with word 32 and `Io::deadline`. The
+    /// PS writes it as `DEADLINE` of the core (docs/pl-core.md, decision
+    /// 42).
+    pub fn device_deadline(&self) -> u64 {
         let cty = self
             .cty
             .deadline(self.memory[ks10_machine::console::CTYIN as usize]);
@@ -1571,8 +1583,12 @@ impl Machine {
         // DPM9 MIX: DP in the data phase). DPMA WRITE CYCLE needs NOT MEM
         // READ (DPMA E17, E21, E14).
         let mut io_taken = false;
+        // The word has an I/O cycle: a write that sends its data, or a
+        // read, WRU or vector cycle that sends its command.
+        let mut io_now = false;
         if bus_cycle && self.cycle.write && !self.cycle.read {
             if io_cycle {
+                io_now = true;
                 // An I/O write: the data goes to the controller in this
                 // word. If the controller takes it, I/O LATCH sets at the
                 // clock (docs/pl-core.md, decision 34).
@@ -1679,11 +1695,21 @@ impl Machine {
         }
         let f = self.vma_flags;
         if started && self.cycle.read && (f.io || f.wru || f.vector) {
+            io_now = true;
             self.io_command()?;
+        }
+        // The requests and the deadline after the I/O cycles of the word
+        // and before its devices: the PS gives them to the core at an I/O
+        // stop (docs/pl-core.md, decision 54). The deadline only in a word
+        // with an I/O cycle.
+        let devices = self.io.requests();
+        self.log.io_bus_req = devices;
+        if io_now {
+            self.log.io_deadline = self.device_deadline();
         }
         // DPEB E167 at each clock: the bus request lines and INTERRUPT EN,
         // from the registers before this clock.
-        let bus_next = self.bus_request_lines();
+        let bus_next = self.bus_request_lines(devices);
         let int_next = self.interrupt_request();
         self.spec(mw, spec_en, spec_low, &out, nicond);
         if w.load_pi {

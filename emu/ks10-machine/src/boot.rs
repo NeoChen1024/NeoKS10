@@ -271,6 +271,18 @@ pub fn boot_disk_with(
         load_microcode(m, &words)?;
     }
     m.master_reset();
+    boot_disk_load(m, unit, pre)?;
+    m.start_at(0o1000);
+    Ok(())
+}
+
+/// The disk part of `BT` and `LB` for disk unit `unit`, after the master
+/// reset and before the start (LBINT: FILEINIT, then BT.GO): the home
+/// block, the page of file pointers, and the first page of the pre-boot
+/// `pre` at 1000; then the words 36 to 40 (PASSSRC). The co-simulation
+/// runs the master reset and the start on both sides (docs/pl-core.md,
+/// "Verification", "The device side").
+pub fn boot_disk_load(m: &mut impl Processor, unit: u16, pre: PreBoot) -> Result<(), BootError> {
     read_page(m, unit, 0, 1)?;
     if m.bus().0[0o1000].get() != HOM {
         read_page(m, unit, 0, 0o10)?;
@@ -286,7 +298,6 @@ pub fn boot_disk_with(
         .set(0o36, W36::wrap(u64::from((d.adapter << 18) | d.base)));
     m.bus().0.set(0o37, W36::wrap(u64::from(unit)));
     m.bus().0.set(0o40, W36::ZERO);
-    m.start_at(0o1000);
     Ok(())
 }
 
