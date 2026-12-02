@@ -1743,8 +1743,8 @@ Not done in this step: the stop for an ECC event (step R3), and DSKEC
 ## Step R2e
 
 Step R2e builds decisions 41 to 57 of [`pl-core.md`](pl-core.md) in
-three sub-steps, R2e1 to R2e3 ("Plan" there). Step R2e1 is built
-("Step R2e1" below). This section also has the measurements that the
+three sub-steps, R2e1 to R2e3 ("Plan" there). Steps R2e1 and R2e2 are
+built ("Step R2e1" and "Step R2e2" below). This section also has the measurements that the
 decisions use. A decision cites a row by its label, for example M8.
 
 ### Design measurements
@@ -1912,3 +1912,158 @@ same 23 982 048 instructions: 1.27 to 1.29 MIPS before the step (8704ec7),
 and after it (e732513) 1.18, 1.29 and 1.29 MIPS in a first set that
 started at a load average of 8.7, and 1.30 to 1.31 MIPS in a second set.
 
+### Step R2e2
+
+The core and `tb_ks10` for the device side (decisions 41 to 47, 50, 54
+and 55). The register map stays at version 5: `ks10_sys` ties
+`DEADLINE` to all ones, `BUS_REQ` to 0 and the watch off, and gives the
+doorbell stop to the run control as SCOPE.
+
+- `ks10_seq` loads `STOP_TIME` at the step, compares TIME with the
+  deadline at each clock, and has the flag of a served device stop.
+- `ks10_apr` splits E167 into the APR part and the device part. The
+  device part loads `BUS_REQ` at each edge and at the end of a wait for
+  the PS. The doorbell is a rise of APR flag 25 in a word that is not a
+  page fail. INT10 of `DEV_REPLY` presets APR flag 31.
+- `ks10_core` has the inputs of the device side, the compare of the
+  watch, and the outputs of the stop causes, the flag and `STOP_TIME`.
+  `ks10_mem` does not change: decision 47 allows the compare of the
+  watch in `ks10_core`.
+- `tb_ks10` plays the PS with the effects of the model, with the stop
+  check and the effect check ([`pl-core.md`](pl-core.md),
+  "Verification", "The device side"). The CH11, DZ11 and CTY output
+  programs of `cases::device_programs` are program cases of its case
+  file. The NOT RUN case (an I/O read of 0,,100) is in a second case
+  file. The random words have no bias against `SPEC/APR FLAGS`.
+- 23 new directed cases, 65 in all, each with its counts of device stops
+  by cause.
+- `tb_ks10 --its-boot` and `make cosim-long` (decision 55). The long
+  build reads the arrays of the 2901 registers, the stack and the page
+  table through `tb/ks10/cosim_long.vlt`. `examples/diag_image.rs`
+  writes the images of `tests/diag.rs` on the ITS microcode (`--its`)
+  and of DSKDA (`--rh`, `--iterations`). The fixture and the end of
+  DSKCG on the ITS microcode are constants of `ks10_machine::diag`.
+
+**Results** **[measured]** 2026-12-02:
+
+- `make cosim`: in each build, 426 runs of the cases, each equal at each
+  microcycle (384 594 microcycles at the fill 0, 384 882 at the fill
+  a5a5a5a5a5). The 4 new runs are the doorbell case and the three device
+  programs. The cases of each build have 2 doorbell and 4 deadline
+  stops: 1 with INT 10, 1 with new requests, and 1 device write. The 65
+  directed cases pass in each build with an
+  empty control RAM. The NOT RUN case ends as NOT RUN with exit status 1
+  in each build. The random microwords give no difference, for example
+  3 038 459 microcycles at the fill 0 and 1 clock. The end "scope bit 1,
+  the doorbell" is gone, and no new end appears.
+- `make cosim-diag`: DSKAA to DSKAH pass on ITS, V117, V123 and V130 as
+  in step R2d. DSKEC under SUBSM ends "END PASS 1." with no "ERROR" on
+  V117, V123 and V130 ([`verification.md`](verification.md), "DEC
+  diagnostics on the core in the PL").
+- `make cosim-sys`: the 24 texts of the sessions are the same as before
+  the step, byte for byte.
+- `make cosim-long` at `-j8`: 29 jobs, each equal at each microcycle. The
+  table gives the result of each job. The rate is the microcycles
+  compared in each second of CPU time. The jobs that ended after the
+  ITS boot shared the host with the runs of `make cosim`, `make
+  cosim-diag` and `make cosim-sys` (load average 10 to 12).
+
+| Job | Microcode | End | Instructions | Microcycles | Page writes | Device stops: doorbell, deadline, CTY | Microcycles/s |
+|---|---|---|---|---|---|---|---|
+| DSKDA | V117 | "END PASS 1." | 122 497 966 | 906 534 873 | 2 162 726 | 804, 36910, 13 | 216 408 |
+| DSKBA | ITS | "END PASS 1." | 86 471 590 | 614 705 118 | 514 | 384, 24979, 8 | 230 848 |
+| ITS boot | ITS | "IN OPERATION" | 15 893 175 | 126 122 504 | 605 694 | 175, 5803, 5 | 211 812 |
+| DSKAI | ITS | "END PASS 64." | 7 858 752 | 39 532 862 | 514 | 1250, 2842, 8 | 209 611 |
+| DSKAJ | ITS | "END PASS 64." | 7 769 338 | 39 921 314 | 514 | 1250, 2857, 8 | 210 113 |
+| DSKAK | ITS | "END PASS 64." | 7 911 465 | 41 083 616 | 514 | 1255, 2909, 8 | 209 177 |
+| DSKAL | ITS | "END PASS 64." | 7 942 252 | 41 506 318 | 514 | 1255, 2926, 8 | 210 014 |
+| DSKAM | ITS | "END PASS 64." | 7 852 513 | 39 668 188 | 514 | 1256, 2853, 8 | 208 120 |
+| DSKCA | ITS | "END PASS 64." | 7 737 079 | 39 013 903 | 514 | 1242, 2813, 8 | 210 236 |
+| DSKCB | ITS | "END PASS 64." | 7 652 017 | 38 563 763 | 514 | 1242, 2795, 8 | 209 936 |
+| DSKCC | ITS | "END PASS 64." | 7 732 535 | 39 161 647 | 514 | 1242, 2819, 8 | 210 922 |
+| DSKCD | ITS | "END PASS 64." | 7 822 260 | 41 656 225 | 514 | 1242, 2918, 8 | 211 905 |
+| DSKCE | ITS | "END PASS 64." | 7 742 001 | 42 110 643 | 514 | 1242, 2936, 8 | 212 739 |
+| DSKCF | ITS | "END PASS 64." | 11 113 494 | 66 834 692 | 514 | 1273, 3956, 7 | 206 562 |
+| DSKCG | ITS | PC 035223 (test 9) | 3 040 180 | 18 065 341 | 514 | 358, 1091, 8 | 209 575 |
+| DSKAI | V117 | "END PASS 64." | 7 753 224 | 39 571 317 | 1 604 | 1249, 2842, 8 | 184 858 |
+| DSKAJ | V117 | "END PASS 64." | 7 664 194 | 39 964 271 | 1 601 | 1249, 2858, 8 | 185 180 |
+| DSKAK | V117 | "END PASS 64." | 7 805 802 | 41 120 546 | 1 607 | 1254, 2909, 8 | 184 845 |
+| DSKAL | V117 | "END PASS 64." | 7 837 857 | 41 551 500 | 1 608 | 1254, 2926, 8 | 180 068 |
+| DSKAM | V117 | "END PASS 64." | 7 746 839 | 39 701 016 | 1 604 | 1255, 2853, 8 | 171 825 |
+| DSKCA | V117 | "END PASS 64." | 7 633 110 | 39 057 710 | 1 601 | 1241, 2814, 8 | 170 531 |
+| DSKCB | V117 | "END PASS 64." | 7 548 868 | 38 625 615 | 1 598 | 1241, 2796, 8 | 171 746 |
+| DSKCC | V117 | "END PASS 64." | 7 627 789 | 39 202 732 | 1 601 | 1241, 2819, 8 | 172 169 |
+| DSKCD | V117 | "END PASS 64." | 7 716 630 | 41 644 455 | 1 607 | 1241, 2917, 8 | 174 849 |
+| DSKCE | V117 | "END PASS 64." | 7 638 989 | 42 153 851 | 1 605 | 1241, 2937, 8 | 175 608 |
+| DSKCF | V117 | "END PASS 64." | 10 867 266 | 66 899 773 | 1 609 | 1272, 3958, 8 | 188 437 |
+| DSKCG | V117 | "END PASS 64." | 30 244 813 | 319 200 830 | 4 341 953 | 1242, 13960, 8 | 202 585 |
+| DSKBA | V117 | "END PASS 1." | 12 011 883 | 83 643 446 | 1 635 | 382, 3738, 8 | 190 311 |
+| DSKEA | V117 | "END PASS 1." | 5 644 704 | 50 667 541 | 3 147 627 | 359, 2188, 8 | 148 570 |
+
+- The ITS boot reaches IN OPERATION after 15 893 175 instructions and
+  126 122 504 microcycles, the counts of M1. Its device stops are those
+  of the protocol of the PS in step R2e1: 175 doorbell, 5803 deadline
+  and 5 CTY stops, and 51 371 I/O stops. It had 303 device stops with
+  new requests, 181 with INT 10, and 726 965 device writes.
+- The rate of the ITS boot is 211 812 microcycles in each second (595 s
+  of CPU time), with the 8 jobs of the target on the host (a load average
+  of 10.8 at its end). A run of the same build with 4 other runs (load average 3
+  to 4) took 479 s, 263 069 microcycles in each second. The design
+  estimate was 268 500 on DSKAH (M17).
+- The counts of the SMCPU programs are near M17a, not equal: `tb_ks10
+  --diag` starts without the master reset of `tests/diag.rs`. For
+  example DSKAI to DSKCF on ITS have 469 053 171 microcycles (M17a:
+  469.1 M) and DSKCG on ITS 18 065 341 (M17a: 18.1 M).
+- The target took 70 min 19 s of wall time and 14 746 s of user CPU
+  time (4.1 hours) for 3 057 485 610 microcycles. The design estimated
+  about 56 min and 3.2 CPU hours on a quiet host (decision 55). DSKDA
+  was the longest job: 4217 s of wall time. So no job needs the fallback
+  of 1 clock.
+- DSKDA runs at 512 Ki words, so it skips its NXM test
+  ([`discrepancies.md`](discrepancies.md), "DSKDA: the NXM test below
+  256 Ki words").
+
+The array compare of the long build finds a fault **[measured]**
+2026-12-02. In four copies of the RTL, one hand mutant each, `tb_ks10
+--cases` on the long build fails at the first changed word:
+
+| Hand mutant | First difference |
+|---|---|
+| `r` of `ks10_alu`: bit 2 inverted at each write of register 7 | "r[7] model 4 core 0" in the power-up |
+| `stack` of `ks10_cra`: bit 0 of the return address inverted | "stack[1] model 60 core 61" in the power-up |
+| `pt_left` of `ks10_mem`: bit 0 of each written entry inverted | "page table [1]" in 4 program cases |
+| `pt_right` of `ks10_mem`: the same | "page table [401]" in the same 4 cases |
+
+Mutants of the new lines (`tb/mutate.py --match`, `--count 100`, on a
+copy of the tree of the core part, d3a0ea5):
+
+| Module | Mutants | Killed by the cases | Killed only by the directed cases | Survived |
+|---|---|---|---|---|
+| `ks10_seq` | 4 | 3 | 1 | 0 |
+| `ks10_apr` | 6 | 6 | 0 | 0 |
+| `ks10_core` | 12 | 8 | 4 | 0 |
+| `ks10_sys` (`assign scope`) | 1 | 1 (the selftest) | 0 | 0 |
+
+- `ks10_mem` did not change, so it has no mutants. The tie-offs of
+  `ks10_sys` drive outputs that nothing reads in this step.
+- The operators of `tb/mutate.py` cannot remove a term. Hand mutants
+  cover the gate of the doorbell by `clock_en` and the load of E167 at a
+  reset in a wait. Each fails a directed case: "the doorbell: no stop in
+  a page fail word", and E167 after the master reset in the vector wait.
+- Other hand mutants with the testbench of the step: without the
+  doorbell, 2 cases and 4 directed cases fail; without the deadline
+  stop, 2 cases and 9 directed cases; with the deadline always due, 425
+  cases and 15 directed cases; with the compare of the deadline only at
+  the end of a microcycle, the directed case "DEADLINE written at the
+  read stop of a NICOND word".
+
+Fuzz seed 360 of `tests/ks10-fuzz-seeds.txt` no longer reaches the fault
+of step R2d: without the bias, the control RAM of each seed changes.
+Seed 574 and the directed case "a page fail word loads the copy of I/O
+LATCH" fail with that fix of `ks10_bus` removed, so the file names them.
+
+Rows: `make gen` (no file changes), `make check` with 0 SKIPPED,
+`make -j verify` with the disk (its counts are those of the same row in
+step R2e1, line for line, apart from the times), `make cosim`, `make
+cosim-diag` with the disk, `make cosim-long` and `make cosim-sys`. No
+formal row: `ks10_regs` does not change.

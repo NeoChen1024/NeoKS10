@@ -53,6 +53,17 @@ one of these kinds:
   then resets the bus again before the start (`dr.m80`, `DSKSEQ`;
   `cmds.m80`, `BT.GO`, `MRCMD`) **[its]**. The high-level console resets
   once, before the boot ([`console-interface.md`](console-interface.md)).
+- **Answer not found.** The value of TDN (transmit done) of the CH11 at
+  power on and after a bus reset. `ks10_machine::Ch11::new` and
+  `Ch11::reset` set it to 1, and no source of this project gives that
+  value. With TDN 1, a CSR write that sets TEN requests a transmit
+  interrupt at once. `ch11.defs1` gives that TDN sets when the
+  transmitter is done (%CATDN), that TCL makes the transmitter ready
+  (%CATCL), and that the first word written to the buffer clears TDN
+  (CH%WBF). It gives no value of TDN after the I/O reset of the CSR
+  (%CARST) or a bus reset **[its]**. The CH11 device program of
+  `cases::device_programs` writes TCL with TEN, so it does not depend on
+  the value at reset.
 - **Implementation-defined.** Floating point instructions with unnormalized operands. The KS10
   microcode handles them in its own way **[microcode]** (`flt.5`). SIMH
   follows the KL10; KLH10 is not yet run with such operands. The

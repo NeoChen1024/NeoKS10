@@ -32,7 +32,7 @@ case gives both statements and the source that the project uses.
 | Data path | Dispatch: the address bits of each group | microcode text; CRA1 | CRA1 | — |
 | Data path | The subroutine stack of the CRA: 15 or 16 places | technical manual; CRA3 | CRA3 | — |
 | Data path | The word in AC block 7 after bad data | microcode comment; microcode words and DPM1, DPM2 | microcode on the data path | — |
-| Data path | DSKDA: the NXM test below 256 Ki words | DSKDA; microcode V117 and ITS, PRM, EK-OKS10-TM-002 | open | — |
+| Data path | DSKDA: the NXM test below 256 Ki words | DSKDA; microcode V117 and ITS, PRM, EK-OKS10-TM-002, DPMB, DPEB | open | — |
 | Memory | Memory status register: the write of POWER FAIL | KSDEFS and reference card; technical manual and MMC5 | KSDEFS | `memstat-power-fail-write` |
 | Memory | The correction code of data bit 29 | Table 5-5; Figure 5-29 | Figure 5-29 | — |
 | Devices | TM03: a space that stops at a tape mark | KLH10; SIMH and the 8080 source | 8080 source | `tm03-space-tape-mark` |
@@ -557,7 +557,7 @@ give the behaviour of the model:
   then through the flip-flop of the interrupt request of the microcode.
   So the request reaches the microcode after a few clocks.
 - The model has the same rule (`apr_int_req`, with its citation of
-  M8621-0-DPMB rev B). Step R2e1 did not read that sheet again.
+  M8621-0-DPMB rev B).
 - **[emulator]** KS10FPGA (commit 5090e7a, `fpga/ks10/cpu/apr.v`,
   `aprINTREQ`) has the same rule.
 
@@ -572,17 +572,56 @@ not clear it. The sources read in this step (the V117 and ITS listings,
 the PRM and EK-OKS10-TM-002) show no other read-back of the flags, no
 other gate of APR INT REQ and no later recognition of the interrupt.
 
+Step R2e2 read the sheets of the APR interrupt request (2026-12-02):
+
+- **[manual]** M8621-0-DPMB rev B, "Data path memory APR device"
+  (MP00540, PDF page 151):
+  - E131 and E140 are 74LS54 gates. Each ANDs four APR flags with their
+    enables and gives the NOR of the four terms: E131 for flags 24 to
+    27, E140 for flags 28 to 31.
+  - E97 (74LS04) inverts E123 R2, which is DP 32 at the clock DPM5 CLK
+    APR EN.
+  - E135 (74LS10) is the NAND of E131, E140 and E97. Its output is DPMB
+    APR INT REQ H.
+  - So APR INT REQ is 1 if a flag of 24 to 31 and its enable are both 1,
+    or if DP 32 of the last `SPEC/APR EN` was 1. The path has no clock
+    and no other gate.
+  - Flag 30 is E147 (74LS74): D is DP 30, the clock is DPM5 CLK APR
+    FLAGS, the preset is DPMC +3V B, and the clear is DPMA RESET B L.
+    So only `SPEC/APR FLAGS` and the reset change it. Flag 27 has the
+    preset DPMC NXM ERR L (E139).
+- **[manual]** M8621-0-DPMB rev A1, the sheet of the other print set
+  (MP00540, PDF page 165), has the same gates with other chip numbers:
+  E817 and E917 (74LS54), E309 (74LS04) after E916 R5 (DP 32 at DPM5
+  CLK APR EN), and E121 (74LS10) for APR INT REQ. Flag 30 is E915, with
+  the preset DPMC +3V A.
+- **[manual]** M8620-0-DPEB rev B, "DP exec (etch) priority interrupt"
+  (MP00540, PDF page 122): DPMB APR INT REQ H goes through E119
+  (74LS04) to the enables of the decoder E166 (74LS156). E173 gives its
+  select inputs, DP 33 to 35 at DPE5 SPEC/APR EN. E166 drives BUS PI REQ
+  1 to 7. E167 (74LS377) loads BUS PI REQ 1 to 7 at each clock (DPE5
+  CLK F, with its enable at ground).
+
+These sheets agree with the model (`apr_int_req` and
+`bus_request_lines`). The path from E167 to the microcode is in
+[`data-path.md`](data-path.md), "Interrupt request" and "INT OR ERR"
+(DPEB, DPM6) **[manual]**: the interrupt makes a page fail at the next
+memory cycle. Each link from flag 30 to the interrupt before line 3993
+thus has a source of rank 1 or rank 3: the V117 words of `WRAPR` and
+`TOCK`, DPMB, DPEB and DPM6.
+
 No source read shows that the data path of the model is wrong, so the
 model and the core do not change. The case stays open:
 
 - If the sources above are complete, NXMTST fails on a KS10 with less
   than 256 Ki words **[estimate]** (basis: the sources above). DSKDA
-  expects the opposite.
-- Step R2e1 did not read the sheets of the APR interrupt request in
-  M8621-0-DPMB rev B (MP00540), and found no record of a run of NXMTST
-  on a KS10 with less than 256 Ki words. Each of the two can decide the
-  case. KS10FPGA runs DSKDA in its testbench
-  (`test_dskda.vh`), but the memory size of that run is not known.
+  expects the opposite. The expectation of a DEC diagnostic has rank 2,
+  above the manuals, but it applies only to the class of the test.
+- No record of a run of NXMTST on a KS10 with less than 256 Ki words
+  was found. So it is not known if the expectation of DSKDA for that
+  memory size is recorded data of the machine. Such a record can decide
+  the case. KS10FPGA runs DSKDA in its testbench (`test_dskda.vh`), but
+  the memory size of that run is not known.
 
 Until then, the narrowed check applies. DSKDA runs with INHNXM (014000)
 below 256 Ki words: on the board, and on the model at 64 Ki words. `make

@@ -437,6 +437,31 @@ testbench serves the device stops of the core with the model
 No microcycle differs, and each device stop of the core is the stop
 that the testbench predicts.
 
+`make cosim-long` runs the long programs on one build of the core with
+3 clocks, the fill 0 and 512 Ki words ([`pl-core.md`](pl-core.md),
+decision 55). The SMCPU programs that run under SUBSM run on the ITS
+microcode and on V117, with the switches and the ends of
+`emu/ks10-core-uop/tests/diag.rs`: "END PASS n." for the iterations n
+of SMCPU.CMD, and DSKCG on the ITS microcode up to test 9. DSKDA runs on
+V117 with the right half of the switches 010000. The ITS boot runs to
+"IN OPERATION" on a copy of the disk image.
+
+**[measured]** 2026-12-02, the core of step R2e2, `make -j8 cosim-long`:
+
+| Microcode | Programs | Result | Microcycles compared |
+|---|---|---|---|
+| ITS | The ITS boot | "IN OPERATION" | 126 122 504 |
+| ITS | DSKAI to DSKCF (11 programs) | "END PASS 64." each, no "ERROR" | 469 053 171 |
+| ITS | DSKCG | Tests 1 to 8, no "ERROR" | 18 065 341 |
+| ITS | DSKBA | "END PASS 1.", no "ERROR" | 614 705 118 |
+| V117 | DSKAI to DSKCF (11 programs) | "END PASS 64." each, no "ERROR" | 469 492 786 |
+| V117 | DSKCG | "END PASS 64.", no "ERROR" | 319 200 830 |
+| V117 | DSKBA, DSKEA | "END PASS 1.", no "ERROR" | 83 643 446, 50 667 541 |
+| V117 | DSKDA, right half 010000 | "END PASS 1.", no "ERROR" | 906 534 873 |
+
+No microcycle differs. [`pl-core-results.md`](pl-core-results.md),
+"Step R2e2", gives the count of each job and the rate.
+
 ### DEC diagnostics on the DEC microcode
 
 `emu/ks10-core-uop/tests/diag.rs` runs SMCPU.CMD on V117, V123 and V130, with
