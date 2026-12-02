@@ -2142,10 +2142,9 @@ writes; `DEADLINE` has no read latch, because only the PS changes it;
 [`pl-core.md`](pl-core.md).
 
 A consequence of the first choice: if a PL reset comes in the clock
-that finds a device stop, `DEV_WAIT` goes to 1, and CAUSE keeps the
-value of the last stop. The reset clears RUNNING, and CAUSE loads only
-at the stop of a run. So `STATUS` can show `DEV_WAIT` 1 with a CAUSE
-that is not DOORBELL, DEADLINE or CTY, and the stop service of
+that finds a device stop, `DEV_WAIT` goes to 1, and CAUSE stays NONE,
+its value in a run. The reset clears RUNNING, and CAUSE loads only at
+the stop of a run. So `STATUS` can show `DEV_WAIT` 1 with CAUSE NONE, and the stop service of
 `ks10-pl` reports such a stop as a difference. `DEV_REPLY` then ends the
 wait and continues the run, as `IO_REPLY_HI` does after a PL reset in an
 I/O wait. A cover task on a copy of the proof of `ks10_regs` reaches this
@@ -2301,10 +2300,10 @@ clocks and the fill 0: the fast pass of `cases` (427 items, 117 522
 microcycles, with the device stops) takes 2.8 s; M19 gives 9.4 s for
 the fast pass of 415 cases (55 827 microcycles) with a read of `STATUS`
 for each round trip of the pipe. Pass `step` of the full session takes
-114 s. The lockstep session on ITS (`make cosim-sys`, 2026-12-03)
-compares 4.90 M microcycles in 49.5 s, about 99 000 microcycles in each
-second, with the model on the same host. DSKEC on V117 takes 142.4 s for
-18.14 M microcycles.
+114 s. The lockstep session on ITS (`make cosim-sys` on the fix commit
+below, 2026-12-03) compares 4.90 M microcycles in 48.8 s, about 100 000
+microcycles in each second, with the model on the same host. DSKEC on
+V117 takes 140.0 s for 18.14 M microcycles.
 
 The checks find a fault of the PS or of the core **[measured]**
 2026-12-02:
@@ -2325,23 +2324,59 @@ The checks find a fault of the PS or of the core **[measured]**
   device registers fails the CTY program and DSKAA under `lockstep`:
   "STATUS.BAD_WRITE at the stop DEADLINE".
 
-Timing **[measured]** 2026-12-03, `make synth-ks10` with 3 clocks on
-the RTL of the logic part (the tree of the documents had changes; the
-bitstreams of the board come from a build of the final commit):
+Timing and bitstreams **[measured]** 2026-12-03: `make synth-ks10` with
+3 clocks on the fix commit below, with no changes in the tree. `BUILD`
+is b5ac61c4 in both bitstreams.
 
-| CYCLE_CLOCKS, fill | Setup slack | Hold slack | Worst path | Slice LUTs | Slice registers |
+| CYCLE_CLOCKS, fill | Setup slack (TNS) | Hold slack | Worst path | Slice LUTs | Slice registers |
 |---|---|---|---|---|---|
-| 3, 0 | +0.245 ns | +0.035 ns | `regs/wv_q` to `regs/rmux[0]`, one clock, 9.678 ns, 7 levels | 6269 | 2024 |
-| 3, a5a5a5a5a5 | +0.348 ns | +0.032 ns | `regs/wa_q[3]` to `regs/rmux[28]`, one clock, 9.475 ns, 7 levels | 6273 | 2025 |
+| 3, 0 | +0.382 ns (0 ns) | +0.033 ns | `regs/ra[5]` to `regs/rmux[26]`, one clock, 9.518 ns, 8 levels | 6256 | 2024 |
+| 3, a5a5a5a5a5 | +0.522 ns (0 ns) | +0.035 ns | `regs/wa_q[1]` to the trace memory of `sig`, one clock, 9.063 ns, 8 levels | 6272 | 2025 |
 
 - Step R2d had +0.485 ns and +0.624 ns. The worst path is now a path of
-  the register block into its read multiplexer, which version 6 makes
-  larger.
+  the register block: version 6 makes its read multiplexer and its write
+  decode larger. A build of the same RTL on the commit of the logic part
+  gave +0.245 ns and +0.348 ns; the place and route differs from build
+  to build.
 - The worst path from the core into the register block and the
-  signature (`paths_ps.rpt`) is `i_bus/cmd_wait` into the trace memory,
-  +1.374 ns: the strobe `sample` of decision 49. The three new paths of
-  one clock (the decode of the master reset into `sig_latches`,
-  `reply_hold` into BVALID, and `sample` into `ks10_sig`) meet timing.
+  signature (`paths_ps.rpt`) has +1.335 ns (fill 0, from
+  `o_dev_doorbell` into the trace memory) and +1.528 ns (fill
+  a5a5a5a5a5, from `i_bus/cmd_wait`). So the three new paths of one
+  clock (the decode of the master reset into `sig_latches`, `reply_hold`
+  into BVALID, and `sample` into `ks10_sig`) meet timing.
+- The cells that load outside the clock enable of a microcycle need no
+  new exception in these builds. A report of the routed design gives the
+  paths into and out of each. `req_dev`, APR flag 31 and `watch_pending`
+  are in STATE of `fpga/ks10/build.tcl`. Their inputs from the register
+  block (`BUS_REQ`, INT10, `CTY_WATCH`, the reply, the master reset)
+  have one clock, with at least +3.0 ns of setup slack in both builds.
+  `dev_done`, `due_q` (with the compare of 64 bits of `stop_time` and
+  `DEADLINE`) and `stop_time` are in the sequencer, outside STATE, and
+  all their paths have one clock. The new cells of `ks10_regs`
+  (`dev_wait`, `resume_q`, `DEADLINE`, `BUS_REQ`, `CTY_WATCH`, the
+  reply registers, the latch of `STOP_TIME_HI` and CAUSE) have one
+  clock. Of all these paths and the paths into the signature, the worst
+  setup slack is +0.420 ns (fill 0) and +0.522 ns (fill a5a5a5a5a5),
+  into the trace memory, and the worst hold slack +0.045 ns and +0.127
+  ns.
+- Open item of the timing: some paths that leave STATE, pass through the
+  register block and end in STATE have the multicycle exception of
+  decision 13, but one clock in function. Examples: `o_dev_doorbell`,
+  `watch_pending` and NICOND into `dev_stop`, and from there into the
+  write enables of the ports of the state and into the master reset.
+  These paths matter only in the clock that finds a device stop with
+  RUNNING 0, which is the corner of a PL reset; the same holds for
+  `cmd_wait` since step R2d. In both builds, each such path has a
+  setup slack of at least +20.403 ns of its 30 ns. The worst is
+  `o_dev_doorbell` to the write enable of the RAM file, with a data path
+  of 8.591 ns. So each would also meet one clock by about +0.4 ns (fill
+  0) and +1.2 ns (fill a5a5a5a5a5) **[estimate]** (the slack minus the
+  20 ns of the exception). The constraints do not guarantee this in a
+  later build.
+- The bitstreams for the board:
+  `build/fpga/ks10-c3-f0000000000/ks10-c3-f0000000000.bit` and
+  `build/fpga/ks10-c3-fa5a5a5a5a5/ks10-c3-fa5a5a5a5a5.bit`, `BUILD`
+  b5ac61c4.
 
 Fixes after a review **[measured]** 2026-12-03:
 
@@ -2361,5 +2396,25 @@ Fixes after a review **[measured]** 2026-12-03:
   The load of E167 at a master reset in a read wait is in `ks10_apr`,
   outside this proof; two hand mutants of `ks10_sys` show that the
   selftest checks it.
+
+The rows on the fix commit (b5ac61c4) **[measured]** 2026-12-03:
+
+- `make gen`: no file changes. `make check`: pass, 0 SKIPPED.
+- `make -j verify` with the disk: pass, 0 SKIPPED.
+- `make cosim`: pass. The 152 lines of `tb_ks10` are those of step R2e2,
+  apart from the times. The selftest of `tb_ks10_sys` has 510 checks in
+  each of the 6 builds and both seeds. `cosim-sys-quick` and its
+  lockstep session of DSKAA pass.
+- `make cosim-diag` with the disk: 35 programs pass.
+- `make formal MODULE=ks10_regs`: prove PASS, cover PASS (44 of 44).
+- `make cosim-sys`: pass in 2683 s. The 26 expected texts are the same,
+  byte for byte, as on the commit of the PS part. The full sessions take
+  111 s to 114 s, and the NOT RUN sessions 9 s. The lockstep session on
+  ITS takes 48.8 s, and the session on V117 561.5 s (DSKEC 140.0 s,
+  DSKEA 372.2 s).
+- `make cross`: pass.
+- `make cosim-long` with the disk: 29 jobs, 0 fail, 0 SKIPPED. The ITS
+  boot reaches IN OPERATION after 15 893 175 instructions and
+  126 122 504 microcycles, as in step R2e2.
 
 Not done in this step yet: the sessions on the board.

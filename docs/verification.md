@@ -474,21 +474,20 @@ memory, the page table and the CTY text of the PS are compared. `make
 cosim-sys` runs two sessions on the Verilator model of the build with 3
 clocks and the fill 0, each from one power on.
 
-**[measured]** 2026-12-03, `make cosim-sys` on the tree of the PS part
-of step R2e3 (the times are those of the `.log` files, on a host with
-other jobs):
+**[measured]** 2026-12-03, `make cosim-sys` on the fix commit of step
+R2e3, b5ac61c4 (the times are those of the `.log` files):
 
 | Session | Programs | Result | Microcycles | Stops for the PS: I/O, DOORBELL, DEADLINE, CTY | Time |
 |---|---|---|---|---|---|
-| `sys-lockstep-its.txt` | DSKAA to DSKAH, ITS microcode | Pass (PASCNT 100, DSKAH 10) | 4 898 000 | 952, 0, 196, 0 | 47.9 s |
-| `sys-lockstep-v117.txt` | DSKAA to DSKAH, V117 | Pass (PASCNT 100, DSKAH 10) | 4 894 000 | 952, 0, 195, 0 | 48.3 s |
-| The same session | DSKEC under SUBSM, V117 | "END PASS 1." | 18 143 000 | 1, 345, 1080, 8 | 142.4 s |
-| The same session | DSKEA under SUBSM, V117 | "END PASS 1." | 50 634 000 | 70, 359, 2187, 8 | 382.7 s |
+| `sys-lockstep-its.txt` | DSKAA to DSKAH, ITS microcode | Pass (PASCNT 100, DSKAH 10) | 4 898 000 | 952, 0, 196, 0 | 47.1 s |
+| `sys-lockstep-v117.txt` | DSKAA to DSKAH, V117 | Pass (PASCNT 100, DSKAH 10) | 4 894 000 | 952, 0, 195, 0 | 47.5 s |
+| The same session | DSKEC under SUBSM, V117 | "END PASS 1." | 18 143 000 | 1, 345, 1080, 8 | 140.0 s |
+| The same session | DSKEA under SUBSM, V117 | "END PASS 1." | 50 634 000 | 70, 359, 2187, 8 | 372.2 s |
 
 Each program passes, and each stop is equal. The microcycles of a
 program count from the master reset before it to the stop at which its
 end shows, a multiple of `RUN_LIMIT`. The time of a row is the sum of
-its programs; the ITS session takes 49.5 s and the V117 session 575.4 s.
+its programs; the ITS session takes 48.8 s and the V117 session 561.5 s.
 
 ### DEC diagnostics on the DEC microcode
 
