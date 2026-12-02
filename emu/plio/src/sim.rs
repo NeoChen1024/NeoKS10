@@ -10,6 +10,9 @@
 //! R OFF N      read N registers from OFF on; the answer is one line with
 //!              N values, separated by spaces
 //! w OFF VAL    write a register; no answer
+//! c N          clock the design until it stops, at most N clocks; the
+//!              answer is one line with the last value of the status
+//!              register ([`Regs::clock_until_stop`])
 //! q            end
 //! ```
 
@@ -119,6 +122,13 @@ impl Regs for PipeRegs {
     fn fault(&self) -> Option<String> {
         self.fault.clone()
     }
+
+    fn clock_until_stop(&mut self, clocks: u64) -> Option<u32> {
+        self.send(&format!("c {clocks:x}\n"));
+        let mut v = [0];
+        self.answer(&mut v);
+        Some(v[0])
+    }
 }
 
 impl Drop for PipeRegs {
@@ -138,13 +148,15 @@ mod tests {
     #[test]
     fn protocol() {
         let script = "while read c a b; do case $c in \
-                      r) echo 2a;; R) echo 1 2 3;; w) ;; q) exit 0;; esac; done";
+                      r) echo 2a;; R) echo 1 2 3;; w) ;; c) echo $a;; q) exit 0;; esac; done";
         let mut p = PipeRegs::spawn("sh", &["-c", script]).unwrap();
         p.write32(0x10, 5);
         assert_eq!(p.read32(0x40), 0x2a);
         let mut v = [0; 3];
         p.read_many(0x300, &mut v);
         assert_eq!(v, [1, 2, 3]);
+        // The clock command sends N in hexadecimal; this script answers N.
+        assert_eq!(p.clock_until_stop(0x40), Some(0x40));
         assert!(p.fault().is_none());
         let mut v = [0; 2];
         p.read_many(0x300, &mut v);

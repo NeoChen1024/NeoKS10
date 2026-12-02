@@ -1,14 +1,16 @@
 //! The comparison of the core with the model: each field of the record of
 //! a microcycle, as `tb/ks10/tb_ks10.cpp` compares them, and the check
-//! that a microcycle of the model stays in the scope of step R2d.
+//! that the model has a device effect only at a device stop of the core
+//! (docs/pl-core.md, decision 50).
 
 use ks10_core_uop::ucycle::UCycle;
 
 /// The compared fields of a record, with their names. The fields of the
 /// log of the I/O cycles are not here: the session compares the requests
 /// of the core and the answers of the PS with them. The fields of the log
-/// of the devices are not here either: [`in_scope`] requires them to be 0
-/// in the model. The ticks are not here: the core does not count
+/// of the devices are not here either: the session compares them with the
+/// effects of the PS at a device stop, and [`device_effect`] requires
+/// none at another microcycle. The ticks are not here: the core does not count
 /// them (docs/pl-core.md, decision 38). E603 has its bits 0 to 4; bits 9 to
 /// 12 of the record of the model are always 1 (decision 30).
 pub fn fields(u: &UCycle) -> Vec<(String, u64)> {
@@ -70,18 +72,26 @@ pub fn compare(model: &UCycle, core: &UCycle) -> Result<(), Difference> {
     Ok(())
 }
 
-/// The microcycle of the model stays in the scope of step R2d: no device
-/// event, no bus request and no device write (step R2e). The I/O cycles
-/// are in the scope. A tick of the time base of the model is not a device
+/// A device effect of the model in the microcycle `u`, at which the core
+/// did not stop for a device (decision 54, the effect check): an event
+/// (INT 10, APR flag 29), a device write, or a change of the bus requests.
+/// `r` is BUS_REQ of the core. After an I/O cycle of the word, the requests
+/// before the devices are those of the I/O cycle (`io_bus_req`), and they
+/// must not change after it. A tick of the time base is not a device
 /// event (`UCycle::tick`).
-pub fn in_scope(u: &UCycle) -> Result<(), String> {
-    if u.events != 0 || u.bus_req != 0 || u.device_writes != 0 {
-        return Err(format!(
-            "the model has device events (events {:o} bus requests {:o} device writes {})",
-            u.events, u.bus_req, u.device_writes
-        ));
-    }
-    Ok(())
+pub fn device_effect(u: &UCycle, r: u32) -> Option<String> {
+    let io = u.io & (1 | 1 << 16) != 0;
+    let requests = if io {
+        u.bus_req != u.io_bus_req
+    } else {
+        u.io_bus_req != r || u.bus_req != r
+    };
+    (u.events != 0 || u.device_writes != 0 || requests).then(|| {
+        format!(
+            "events {:o}, device writes {}, requests {:03o} before the devices and {:03o} after, BUS_REQ {r:03o}",
+            u.events, u.device_writes, u.io_bus_req, u.bus_req
+        )
+    })
 }
 
 /// A record in octal, one field after the other, for a report.
@@ -134,17 +144,34 @@ mod tests {
     }
 
     #[test]
-    fn scope() {
+    fn device_effects() {
         let mut u = UCycle::default();
-        assert!(in_scope(&u).is_ok());
+        assert!(device_effect(&u, 0).is_none());
         u.events = 1;
-        assert!(in_scope(&u).is_err());
-        // An I/O cycle is in the scope of step R2d.
+        assert!(device_effect(&u, 0).is_some());
+        let u = UCycle {
+            device_writes: 1,
+            ..UCycle::default()
+        };
+        assert!(device_effect(&u, 0).is_some());
+        // The requests must stay those of BUS_REQ.
+        let u = UCycle {
+            io_bus_req: 0o100,
+            bus_req: 0o100,
+            ..UCycle::default()
+        };
+        assert!(device_effect(&u, 0).is_some());
+        assert!(device_effect(&u, 0o100).is_none());
+        // After an I/O cycle, the requests of the I/O cycle hold.
         let u = UCycle {
             io: 0o601,
             io_word: W36::wrap(5),
+            io_bus_req: 0o40,
+            bus_req: 0o40,
             ..UCycle::default()
         };
-        assert!(in_scope(&u).is_ok());
+        assert!(device_effect(&u, 0).is_none());
+        let u = UCycle { bus_req: 0, ..u };
+        assert!(device_effect(&u, 0).is_some());
     }
 }

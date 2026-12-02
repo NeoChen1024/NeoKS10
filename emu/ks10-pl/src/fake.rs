@@ -1,4 +1,4 @@
-//! A model of block `ks10` (spec/regmap.toml, version 5) over a second
+//! A model of block `ks10` (spec/regmap.toml, version 6) over a second
 //! microcode-level model, for the unit tests of the driver and for
 //! `ks10-pl dry-run`. It can flip one bit of one value at one microcycle,
 //! so that a test shows that the check finds each kind of difference.
@@ -6,21 +6,36 @@
 //! Limits: the fake shares `plio::regmap` with the driver, so it cannot
 //! find an error of the register map that both have; the Verilator model
 //! of `ks10_sys` can. It runs a CTRL.RUN or CTRL.STEP at the write of CTRL,
-//! so STATUS.RUNNING is always 0 when the driver reads it. Its scope bit 1
-//! comes from the record of the model (the doorbell); a fault can add a
-//! scope bit. The model has MEM_WORDS words of main memory, as the core
-//! (`session::new_model`).
+//! of IO_REPLY_HI or of DEV_REPLY, so STATUS.RUNNING is always 0 when the
+//! driver reads it. The model has MEM_WORDS words of main memory, as the
+//! core (`session::new_model`).
 //!
-//! The I/O cycles: the model of the fake answers them with its own
-//! devices in the microcycle. The fake then stops for each of them (the
-//! write first) with the request of the record, and the write of
-//! IO_REPLY_HI ends each stop; the answer of the driver does not change the
-//! model, so the fake counts the answers (`replies`) and those that differ
-//! from the answers of its model (`replies_differ`). As in the block, a
-//! CTRL.STOP or CTRL.HALT_NOW in an I/O stop waits for the answer and then
-//! stops the run. A CTRL.MASTER_RESET ends the stop of a read, WRU or
-//! vector cycle and clears these requests; in the stop of a write it is
-//! lost, as CTRL.TICK, and sets BAD_WRITE.
+//! The waits for the PS: the model of the fake runs its own devices in
+//! the microcycle. The fake then stops for each I/O cycle of the record
+//! (the write first), and after the last one for a device stop that its
+//! own registers give (decisions 42, 46 and 47): a rise of APR flag 25
+//! (DOORBELL), a SPEC/NICOND word with STOP_TIME >= DEADLINE (DEADLINE),
+//! or a SPEC/NICOND word with a pending hit of CTY_WATCH (CTY). So a PS
+//! that writes a wrong DEADLINE, or writes it too late, makes the fake
+//! stop at other words than the model of the session predicts. The write
+//! of IO_REPLY_HI ends an I/O stop and DEV_REPLY a device stop; they do
+//! not change the model, so the fake counts the answers (`replies`,
+//! `dev_replies`) and those that differ from its model (`replies_differ`:
+//! the word, LATCH, INT10 and BUS_REQ). While the fake waits, SIGNATURE
+//! and TRACE end at the microcycle before the stop (decision 49), and the
+//! writes of the table "Writes in a wait" of docs/pl-core.md are lost with
+//! BAD_WRITE. CTRL.STOP and CTRL.HALT_NOW in a wait wait for the answer
+//! and then stop the run. A CTRL.MASTER_RESET ends the wait of a read,
+//! WRU or vector cycle; in the wait of a write and in DEV_WAIT it is lost.
+//!
+//! At a device stop, GUEST shows the communication words 32, 33 and 35 as
+//! they were before the devices of the model wrote them, until DEV_REPLY.
+//! A processor write of one of them in the microcycle of the stop is not
+//! in that view; no case of the tests has one.
+//!
+//! A stop of the model of the fake (a cycle that it does not cover) gives
+//! an IO_READ wait at the next microcycle with no request: the model of
+//! the session stops in the same microcycle, as with the core.
 
 use ks10_core_uop::alu::W40;
 use ks10_core_uop::cram::{Microword, ram_mask};
@@ -45,10 +60,12 @@ pub enum Target {
     Guest(usize),
     /// An entry of the page table (PAGE_TABLE).
     PageTable(usize),
-    /// A scope bit of the core that no event of the model gives.
-    Scope,
     /// IO_REQUEST, at the I/O stops of the microcycle `at`.
     IoRequest,
+    /// STATUS.CAUSE at a stop in the microcycle `at`.
+    Cause,
+    /// The device stop of the microcycle `at` does not come.
+    DeviceStop,
 }
 
 /// One bit of `target`, flipped in what the fake reports: at microcycle
@@ -138,6 +155,31 @@ struct IoStop {
     latch: bool,
 }
 
+/// A wait for the PS: an I/O cycle, or a device stop with its cause.
+#[derive(Clone, Copy, Debug)]
+enum Wait {
+    Io(IoStop),
+    Dev(u32),
+}
+
+impl Wait {
+    fn cause(&self) -> u32 {
+        match self {
+            Wait::Io(s) => s.cause,
+            Wait::Dev(c) => *c,
+        }
+    }
+}
+
+/// The device conditions of the last microcycle, which apply after its
+/// I/O stops (decision 48).
+#[derive(Clone, Copy, Debug)]
+struct Word {
+    t0: u64,
+    nicond: bool,
+    doorbell: bool,
+}
+
 /// The model of the register block.
 pub struct FakeKs10 {
     s: Stepper,
@@ -147,47 +189,76 @@ pub struct FakeKs10 {
     status_cause: u32,
     bad_write: bool,
     fresh: bool,
-    scope: u32,
     run_limit: u32,
     mem_wait: u32,
     irq_en: u32,
     stage: u32,
     cram_st: [u32; 3],
-    hold: [u32; 4],
+    hold: [u32; 5],
     signature: u32,
     trace: Vec<[u32; 4]>,
     ptr: usize,
+    /// The entry of the trace of the last microcycle, while it waits.
+    entry: Option<UCycle>,
     run_clocks: u64,
     fault: Option<Fault>,
     /// The microcycles of the model so far, for a fault.
     cycles: u64,
-    /// The I/O cycles of the last microcycle that wait for IO_REPLY.
-    io_stops: std::collections::VecDeque<IoStop>,
-    /// The cause of a stop condition of that microcycle, after its I/O.
+    /// The waits of the last microcycle for the PS, in order.
+    waits: std::collections::VecDeque<Wait>,
+    /// The device conditions of the last microcycle, until its device
+    /// stop is decided.
+    word: Option<Word>,
+    /// The cause of a stop condition of that microcycle, after its waits.
     after_io: Option<u32>,
-    /// The run of the I/O stops: the microcycles of a CTRL.RUN so far, or
+    /// The run of the waits: the microcycles of a CTRL.RUN so far, or
     /// `None` in a CTRL.STEP.
     io_run: Option<u64>,
     reply_lo: u32,
-    /// CTRL.STOP and CTRL.HALT_NOW of an I/O stop, which wait for the
-    /// answer.
+    /// CTRL.STOP and CTRL.HALT_NOW of a wait, which wait for the answer.
     stop_req: bool,
     halt_now_req: bool,
     /// The last microcycle ended an instruction (SPEC/NICOND).
     nicond: bool,
+    /// The device side: BUS_REQ, DEADLINE (with the staged _LO),
+    /// CTY_WATCH and the pending hit of the watch.
+    bus_req: u32,
+    deadline: u64,
+    deadline_lo: u32,
+    cty_watch: u32,
+    hit: bool,
+    /// STOP_TIME, and INSTRUCTIONS before the last microcycle.
+    stop_time: u64,
+    count_before: u64,
+    /// The model stopped: the fake waits as for a read at the next
+    /// microcycle.
+    model_stopped: bool,
+    /// The record of the last microcycle.
+    last: UCycle,
+    /// The communication words 32, 33 and 35 before the last microcycle,
+    /// and those of them that a device of the model wrote in it: until
+    /// DEV_REPLY, GUEST shows the words before the devices, as the guest
+    /// memory of the core does at a device stop.
+    words_before: [W36; 3],
+    overlay: Vec<(usize, W36)>,
     /// The answers of IO_REPLY that end an I/O stop.
     pub replies: u64,
-    /// The answers of IO_REPLY that differ from those of the model.
+    /// The answers of DEV_REPLY that end a device stop.
+    pub dev_replies: u64,
+    /// The answers of IO_REPLY or DEV_REPLY that differ from those of the
+    /// model.
     pub replies_differ: u64,
 }
 
 const MEM_WORDS: usize = rm::MEM_WORDS.reset as usize;
+/// The communication words of the CTY service (words 32, 33 and 35).
+const CTY_WORDS: [usize; 3] = [0o32, 0o33, 0o35];
 const CYCLE_CLOCKS: u32 = 3;
 
 impl FakeKs10 {
     /// The block at power on, with the fill `fill` and the ITS microcode.
     pub fn new(fill: W40) -> Self {
-        let mut m = crate::session::new_model(fill);
+        let mut m = crate::session::new_model(fill, None);
         let mask = ram_mask();
         let cram: Vec<u128> = m.cram().iter().map(|w| w.bits() & mask).collect();
         let words: Vec<Microword> = cram.iter().map(|&b| Microword::from_bits(b)).collect();
@@ -200,27 +271,40 @@ impl FakeKs10 {
             status_cause: 0,
             bad_write: false,
             fresh: true,
-            scope: 0,
             run_limit: 0,
             mem_wait: 0,
             irq_en: 0,
             stage: 0,
             cram_st: [0; 3],
-            hold: [0; 4],
+            hold: [0; 5],
             signature: 0,
             trace: vec![[0; 4]; 1024],
             ptr: 0,
+            entry: None,
             run_clocks: 0,
             fault: None,
             cycles: 0,
-            io_stops: Default::default(),
+            waits: Default::default(),
+            word: None,
             after_io: None,
             io_run: None,
             reply_lo: 0,
             stop_req: false,
             halt_now_req: false,
             nicond: false,
+            bus_req: 0,
+            deadline: u64::MAX,
+            deadline_lo: u32::MAX,
+            cty_watch: 0,
+            hit: false,
+            stop_time: 0,
+            count_before: 0,
+            model_stopped: false,
+            last: UCycle::default(),
+            words_before: [W36::ZERO; 3],
+            overlay: Vec::new(),
             replies: 0,
+            dev_replies: 0,
             replies_differ: 0,
         }
     }
@@ -242,19 +326,9 @@ impl FakeKs10 {
         (on && f.target == t).then_some(f.bit)
     }
 
-    /// The state as the core reports it: the state of the machine, the log
-    /// of the last microcycle, and the fault.
-    fn reported(&self) -> UCycle {
+    /// The state of the machine after the last microcycle, with the fault.
+    fn record(&self) -> UCycle {
         let mut u = UCycle::of(self.s.machine(), &self.log, 0);
-        // A write waits before the edge of its microcycle: the count does
-        // not have that microcycle yet. (The other state is that after it.)
-        if self
-            .io_stops
-            .front()
-            .is_some_and(|s| s.cause == rm::status::cause::IO_WRITE)
-        {
-            u.cycles -= 1;
-        }
         for name in FIELDS {
             if let Some(b) = self.active(Target::Field(name)) {
                 flip(&mut u, name, b);
@@ -271,6 +345,23 @@ impl FakeKs10 {
         u
     }
 
+    /// The state as the core reports it. A write waits before the edge of
+    /// its microcycle: the counts do not have that microcycle yet. (The
+    /// other state is that after it.)
+    fn reported(&self) -> UCycle {
+        let mut u = self.record();
+        if let Some(Wait::Io(s)) = self.waits.front()
+            && s.cause == rm::status::cause::IO_WRITE
+        {
+            u.cycles -= 1;
+            u.instructions = self.count_before;
+        }
+        if self.model_stopped {
+            u.cycles += 1;
+        }
+        u
+    }
+
     fn reported_signature(&self) -> u32 {
         match self.active(Target::Signature) {
             Some(b) => self.signature ^ 1 << b,
@@ -278,55 +369,111 @@ impl FakeKs10 {
         }
     }
 
-    /// One microcycle. The cause of a stop condition of it, if any; an I/O
-    /// cycle first (`io_stops`, `after_io`).
+    /// The record of the last microcycle goes into SIGNATURE and TRACE
+    /// (decision 49: after its last wait).
+    fn commit(&mut self) {
+        let Some(r) = self.entry.take() else {
+            return;
+        };
+        self.signature = sig::next(self.signature, &r);
+        self.trace[self.ptr] = crate::session::trace_entry(&r, self.signature);
+        self.ptr = (self.ptr + 1) % 1024;
+    }
+
+    /// One microcycle. The cause of a stop condition of it, if any; a wait
+    /// first (`waits`, `after_io`).
     fn step_one(&mut self) -> Option<u32> {
         use rm::status::cause;
-        let halt_before = self.s.machine().csl.halt_loop;
-        let flags_before = self.s.machine().apr_flags;
-        let inst_before = self.s.machine().instructions;
+        let m = self.s.machine();
+        let halt_before = m.csl.halt_loop;
+        let flags_before = m.apr_flags;
+        let t0 = m.now();
+        let count_before = m.instructions;
+        self.words_before = CTY_WORDS.map(|a| self.s.examine(a).unwrap_or(W36::ZERO));
+        self.overlay.clear();
         let u = match self.s.step() {
             Ok(u) => u,
             Err(_) => {
                 // A stop of the model: the fake cannot go on.
-                return Some(cause::SCOPE);
+                self.model_stopped = true;
+                self.stop_time = t0;
+                let w = IoStop {
+                    cause: cause::IO_READ,
+                    request: 0,
+                    data: W36::ZERO,
+                    word: W36::ZERO,
+                    latch: false,
+                };
+                self.waits = [Wait::Io(w)].into();
+                self.after_io = None;
+                return Some(cause::IO_READ);
             }
         };
         self.cycles = u.cycles;
-        self.nicond = u.instructions != inst_before;
+        self.stop_time = t0;
+        self.count_before = count_before;
+        self.nicond = u.instructions != count_before;
         self.log = self.s.machine().log;
+        self.last = u;
         self.run_clocks += u64::from(CYCLE_CLOCKS + 1);
-        let r = self.reported();
-        self.signature = sig::next(self.signature, &r);
-        self.trace[self.ptr] = [
-            r.upc | r.sp << 12 | r.writes << 16 | r.csl << 20 | (r.e603 & 1) << 28,
-            r.dp.get() as u32,
-            (r.dp.get() >> 32) as u32 | r.mem_address << 4 | (r.e603 >> 1 & 0o17) << 26,
-            self.signature,
-        ];
-        self.ptr = (self.ptr + 1) % 1024;
-        // The doorbell: SPEC/APR FLAGS sets APR flag 25.
-        if u.apr_flags as u8 & !flags_before & 0o100 != 0 {
-            self.scope |= 2;
+        self.entry = Some(self.record());
+        let w = self.cty_watch;
+        if w & rm::cty_watch::ENABLE.mask() != 0
+            && u.writes & 2 != 0
+            && u.mem_address == w & rm::cty_watch::ADDRESS.mask()
+        {
+            self.hit = true;
         }
-        if let Some(b) = self.active(Target::Scope) {
-            self.scope |= 1 << b;
+        self.word = Some(Word {
+            t0,
+            nicond: self.nicond,
+            doorbell: u.apr_flags as u8 & !flags_before & 0o100 != 0,
+        });
+        let end = (u.csl & 0o200 != 0 && !halt_before).then_some(cause::HALT);
+        self.waits = io_stops(&u).into_iter().map(Wait::Io).collect();
+        if self.waits.is_empty() {
+            self.device_stop();
         }
-        let end = if self.scope != 0 {
-            Some(cause::SCOPE)
-        } else if u.csl & 0o200 != 0 && !halt_before {
-            Some(cause::HALT)
-        } else {
-            None
-        };
-        self.io_stops = io_stops(&u);
-        match self.io_stops.front() {
-            Some(s) => {
+        match self.waits.front() {
+            Some(w) => {
                 self.after_io = end;
-                Some(s.cause)
+                Some(w.cause())
             }
-            None => end,
+            None => {
+                self.commit();
+                end
+            }
         }
+    }
+
+    /// The device stop of the last microcycle, after its I/O stops, from
+    /// the registers DEADLINE and CTY_WATCH and the doorbell.
+    fn device_stop(&mut self) {
+        use rm::status::cause;
+        let Some(w) = self.word.take() else {
+            return;
+        };
+        if self.active(Target::DeviceStop).is_some() {
+            return;
+        }
+        let c = if w.doorbell {
+            cause::DOORBELL
+        } else if w.nicond && w.t0 >= self.deadline {
+            cause::DEADLINE
+        } else if w.nicond && self.hit {
+            cause::CTY
+        } else {
+            return;
+        };
+        if w.nicond {
+            self.hit = false;
+        }
+        for &(a, _) in self.s.device_writes() {
+            if let Some(k) = CTY_WORDS.iter().position(|&c| c == a as usize) {
+                self.overlay.push((CTY_WORDS[k], self.words_before[k]));
+            }
+        }
+        self.waits.push_back(Wait::Dev(c));
     }
 
     /// A waiting STOP or HALT_NOW stops the run after the last microcycle.
@@ -354,72 +501,104 @@ impl FakeKs10 {
             }
             let c = self.step_one();
             n += 1;
-            if !self.io_stops.is_empty() {
+            if !self.waits.is_empty() {
                 self.io_run = Some(n);
             }
             match c {
-                // An I/O stop keeps the requests until its answer.
-                Some(c) if !self.io_stops.is_empty() => return c,
+                // A wait keeps the requests until its answer.
+                Some(c) if !self.waits.is_empty() => return c,
                 Some(c) => return self.end(c),
                 None => {}
             }
         }
     }
 
-    /// The write of IO_REPLY_HI: the end of the I/O stop, and the next
-    /// stop or the run after it.
+    /// The end of a wait: the next wait of the microcycle, or its device
+    /// stop, or the stop or the run after it.
+    fn after_wait(&mut self) {
+        use rm::status::cause;
+        if self.waits.is_empty() {
+            self.device_stop();
+        }
+        if let Some(w) = self.waits.front() {
+            self.status_cause = w.cause();
+            return;
+        }
+        self.commit();
+        self.status_cause = match (self.after_io.take(), self.io_run.take()) {
+            (Some(c), _) => self.end(c),
+            (None, None) if self.op_stop() => self.end(cause::OPERATOR),
+            (None, None) => self.end(cause::STEP),
+            (None, Some(n)) => self.run_from(n),
+        };
+    }
+
+    /// The write of IO_REPLY_HI: the end of the I/O stop.
     fn reply(&mut self, hi: u32) {
         use rm::status::cause;
-        let Some(s) = self.io_stops.pop_front() else {
+        let Some(Wait::Io(s)) = self.waits.front().copied() else {
             self.bad_write = true;
             return;
         };
+        if self.model_stopped {
+            // The fake has no microcycle to go on with.
+            self.bad_write = true;
+            return;
+        }
+        self.waits.pop_front();
         self.replies += 1;
         let latch = rm::io_reply_hi::LATCH.get(hi) != 0;
         let word = join36(self.reply_lo, hi);
-        if latch != s.latch || (s.cause != cause::IO_WRITE && word != s.word) {
+        let last_io = !matches!(self.waits.front(), Some(Wait::Io(_)));
+        if latch != s.latch
+            || (s.cause != cause::IO_WRITE && word != s.word)
+            || (last_io && self.bus_req != self.last.io_bus_req)
+        {
             self.replies_differ += 1;
         }
-        self.status_cause = match (
-            self.io_stops.front(),
-            self.after_io.take(),
-            self.io_run.take(),
-        ) {
-            (Some(next), after, run) => {
-                self.after_io = after;
-                self.io_run = run;
-                next.cause
-            }
-            (None, Some(c), _) => self.end(c),
-            (None, None, None) if self.op_stop() => self.end(cause::OPERATOR),
-            (None, None, None) => self.end(cause::STEP),
-            (None, None, Some(n)) => self.run_from(n),
+        self.after_wait();
+    }
+
+    /// The write of DEV_REPLY: the end of the device stop. The model of
+    /// the fake has run its devices; INT10 must be its INT 10.
+    fn dev_reply(&mut self, v: u32) {
+        let Some(Wait::Dev(_)) = self.waits.front() else {
+            self.bad_write = true;
+            return;
         };
+        self.waits.pop_front();
+        self.overlay.clear();
+        self.dev_replies += 1;
+        let int10 = rm::dev_reply::INT10.get(v);
+        if int10 != self.last.events & 1 || self.bus_req != self.last.bus_req {
+            self.replies_differ += 1;
+        }
+        self.after_wait();
     }
 
     fn start(&mut self) {
         self.end(0);
         self.fresh = false;
         self.bad_write = false;
-        self.scope = 0;
+    }
+
+    fn write_wait(&self) -> bool {
+        matches!(self.waits.front(), Some(Wait::Io(s)) if s.cause == rm::status::cause::IO_WRITE)
     }
 
     fn ctrl(&mut self, v: u32) {
         use rm::status::cause;
-        // In the stop of a write, its microcycle is in progress: TICK and
-        // MASTER_RESET are lost. STOP and HALT_NOW wait in each I/O stop.
-        let write_wait = self
-            .io_stops
-            .front()
-            .is_some_and(|s| s.cause == cause::IO_WRITE);
-        let waiting = !self.io_stops.is_empty();
+        let waiting = !self.waits.is_empty();
+        let dev_wait = matches!(self.waits.front(), Some(Wait::Dev(_)));
         if waiting {
             self.stop_req |= rm::ctrl::STOP.get(v) != 0;
             self.halt_now_req |= rm::ctrl::HALT_NOW.get(v) != 0;
         }
         let tick = rm::ctrl::TICK.get(v) != 0;
         let reset = rm::ctrl::MASTER_RESET.get(v) != 0;
-        if write_wait && (tick || reset) {
+        // TICK is lost in each wait; MASTER_RESET in the wait of a write
+        // and in DEV_WAIT (the table "Writes in a wait").
+        if (tick && waiting) || (reset && (self.write_wait() || dev_wait)) {
             self.bad_write = true;
         } else {
             if tick {
@@ -430,17 +609,22 @@ impl FakeKs10 {
                 self.fresh = false;
                 self.s.machine_mut().ctrl_master_reset();
                 self.s.clear_stop();
-                // The end of the wait of a read, WRU or vector cycle; CAUSE
-                // keeps its value.
-                self.io_stops.clear();
+                self.model_stopped = false;
+                // The end of the wait of a read, WRU or vector cycle: the
+                // microcycle goes into SIGNATURE; CAUSE keeps its value.
+                self.commit();
+                self.waits.clear();
+                self.word = None;
                 self.after_io = None;
                 self.io_run = None;
+                self.bus_req = 0;
+                self.hit = false;
                 self.end(0);
             }
         }
         let run = rm::ctrl::STEP.get(v) != 0 || rm::ctrl::RUN.get(v) != 0;
-        if run && waiting {
-            // CTRL.RUN and CTRL.STEP are lost while an I/O cycle waits.
+        if run && !self.waits.is_empty() {
+            // CTRL.RUN and CTRL.STEP are lost while the core waits.
             self.bad_write = true;
         } else if rm::ctrl::STEP.get(v) != 0 {
             self.start();
@@ -461,9 +645,16 @@ impl FakeKs10 {
         put(s::QUEUE_EMPTY, 1);
         put(s::BAD_WRITE, u32::from(self.bad_write));
         put(s::FRESH, u32::from(self.fresh));
-        put(s::IO_WAIT, u32::from(!self.io_stops.is_empty()));
-        put(s::CAUSE, self.status_cause);
-        put(s::SCOPE, self.scope);
+        put(
+            s::IO_WAIT,
+            u32::from(matches!(self.waits.front(), Some(Wait::Io(_)))),
+        );
+        put(
+            s::DEV_WAIT,
+            u32::from(matches!(self.waits.front(), Some(Wait::Dev(_)))),
+        );
+        let c = self.status_cause ^ self.active(Target::Cause).map_or(0, |b| 1 << b);
+        put(s::CAUSE, c);
         v
     }
 
@@ -477,6 +668,9 @@ impl FakeKs10 {
         if let Some(k) = Self::mem_index(off, rm::GUEST) {
             let a = k / 2;
             let mut w = self.s.examine(a).unwrap_or(W36::ZERO);
+            if let Some(&(_, v)) = self.overlay.iter().find(|o| o.0 == a) {
+                w = v;
+            }
             if let Some(b) = self.active(Target::Guest(a)) {
                 w = W36::wrap(w.get() ^ 1 << b);
             }
@@ -529,6 +723,10 @@ impl FakeKs10 {
             *hold = (v >> 32) as u32;
             v as u32
         };
+        let io = match self.waits.front() {
+            Some(Wait::Io(s)) => Some(*s),
+            _ => None,
+        };
         match off {
             o if o == rm::ID.offset => rm::ID_VALUE,
             o if o == rm::VERSION.offset => rm::VERSION_VALUE,
@@ -545,9 +743,15 @@ impl FakeKs10 {
             o if o == rm::FLAGS.offset => r.flags,
             o if o == rm::SIGNATURE.offset => self.reported_signature(),
             o if o == rm::STATUS.offset => self.status(),
+            o if o == rm::STOP_TIME_LO.offset => lo64(self.stop_time, &mut self.hold[4]),
+            o if o == rm::STOP_TIME_HI.offset => self.hold[4],
             o if o == rm::INSTRUCTIONS_LO.offset => lo64(r.instructions, &mut self.hold[2]),
             o if o == rm::INSTRUCTIONS_HI.offset => self.hold[2],
             o if o == rm::CSL.offset => r.csl & 0o177,
+            o if o == rm::BUS_REQ.offset => self.bus_req,
+            o if o == rm::DEADLINE_LO.offset => self.deadline as u32,
+            o if o == rm::DEADLINE_HI.offset => (self.deadline >> 32) as u32,
+            o if o == rm::CTY_WATCH.offset => self.cty_watch,
             o if o == rm::MICROCYCLES_LO.offset => lo64(r.cycles, &mut self.hold[0]),
             o if o == rm::MICROCYCLES_HI.offset => self.hold[0],
             o if o == rm::RUN_CLOCKS_LO.offset => lo64(self.run_clocks, &mut self.hold[3]),
@@ -575,49 +779,57 @@ impl FakeKs10 {
             o if o == rm::S_LATCHES.offset => r.latches,
             o if o == rm::S_BUS.offset => r.bus,
             o if o == rm::IO_REQUEST.offset => {
-                let v = self.io_stops.front().map_or(0, |s| s.request);
+                let v = io.map_or(0, |s| s.request);
                 v ^ self.active(Target::IoRequest).map_or(0, |b| 1 << b)
             }
-            o if o == rm::IO_DATA_LO.offset => {
-                pair(self.io_stops.front().map_or(W36::ZERO, |s| s.data), false)
-            }
-            o if o == rm::IO_DATA_HI.offset => {
-                pair(self.io_stops.front().map_or(W36::ZERO, |s| s.data), true)
-            }
+            o if o == rm::IO_DATA_LO.offset => pair(io.map_or(W36::ZERO, |s| s.data), false),
+            o if o == rm::IO_DATA_HI.offset => pair(io.map_or(W36::ZERO, |s| s.data), true),
             _ => 0,
         }
     }
 
     fn write(&mut self, off: usize, v: u32) {
+        let waiting = !self.waits.is_empty();
+        // A write of the state in a wait is lost (decision 48).
+        let state = |fake: &mut Self| {
+            if waiting {
+                fake.bad_write = true;
+                false
+            } else {
+                fake.fresh = false;
+                true
+            }
+        };
         if let Some(k) = Self::mem_index(off, rm::GUEST) {
             if k % 2 == 0 {
                 self.stage = v;
+            } else if self.write_wait() {
+                self.bad_write = true;
             } else if k / 2 < MEM_WORDS {
                 self.fresh = false;
+                self.overlay.retain(|o| o.0 != k / 2);
                 self.s.deposit(k / 2, join36(self.stage, v));
             }
         } else if let Some(k) = Self::mem_index(off, rm::PAGE_TABLE) {
-            self.fresh = false;
-            self.s.machine_mut().page_table[k] = PageEntry::of_value((v & 0o37777) as u16);
+            if state(self) {
+                self.s.machine_mut().page_table[k] = PageEntry::of_value((v & 0o37777) as u16);
+            }
         } else if let Some(k) = Self::mem_index(off, rm::RAM_FILE) {
             if k % 2 == 0 {
                 self.stage = v;
-            } else {
-                self.fresh = false;
+            } else if state(self) {
                 self.s.set_ram_file(k / 2, join36(self.stage, v));
             }
         } else if let Some(k) = Self::mem_index(off, rm::ALU_REGS) {
             if k % 2 == 0 {
                 self.stage = v;
-            } else if k / 2 <= 16 {
-                self.fresh = false;
+            } else if k / 2 <= 16 && state(self) {
                 self.s.set_alu(k / 2, join40(self.stage, v));
             }
         } else if let Some(k) = Self::mem_index(off, rm::CRAM) {
             if k % 4 < 3 {
                 self.cram_st[k % 4] = v;
-            } else {
-                self.fresh = false;
+            } else if state(self) {
                 let st = self.cram_st;
                 let bits = join_cram([st[0], st[1], st[2], v]) & ram_mask();
                 self.cram[k / 4] = bits;
@@ -631,19 +843,31 @@ impl FakeKs10 {
             self.reply_lo = v;
         } else if off == rm::IO_REPLY_HI.offset {
             self.reply(v);
+        } else if off == rm::DEV_REPLY.offset {
+            self.dev_reply(v);
+        } else if off == rm::BUS_REQ.offset {
+            self.bus_req = v & rm::bus_req::LINES.mask();
+        } else if off == rm::DEADLINE_LO.offset {
+            self.deadline_lo = v;
+        } else if off == rm::DEADLINE_HI.offset {
+            self.deadline = u64::from(v) << 32 | u64::from(self.deadline_lo);
+        } else if off == rm::CTY_WATCH.offset {
+            self.cty_watch = v & (rm::cty_watch::ENABLE.mask() | rm::cty_watch::ADDRESS.mask());
         } else if off == rm::IRQ_EN.offset {
             self.irq_en = v & 1;
-        } else if off == rm::RUN_LIMIT.offset {
-            self.run_limit = v;
-        } else if off == rm::MEM_WAIT.offset {
-            self.mem_wait = v & 0xF;
+        } else if off == rm::RUN_LIMIT.offset || off == rm::MEM_WAIT.offset {
+            if waiting {
+                self.bad_write = true;
+            } else if off == rm::RUN_LIMIT.offset {
+                self.run_limit = v;
+            } else {
+                self.mem_wait = v & 0xF;
+            }
         } else if off == rm::FLAGS.offset {
-            self.fresh = false;
-            if !self.s.set_flags(Half::wrap(u64::from(v & 0o777777))) {
+            if state(self) && !self.s.set_flags(Half::wrap(u64::from(v & 0o777777))) {
                 self.bad_write = true;
             }
-        } else if off == rm::CSL.offset {
-            self.fresh = false;
+        } else if off == rm::CSL.offset && state(self) {
             self.s.set_console(v & 0o177);
         }
     }

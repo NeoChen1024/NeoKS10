@@ -1,44 +1,57 @@
 //! ks10-pl: the check of the first core in the PL against the
-//! microcode-level model (docs/pl-core.md, steps R1c to R2d). On the board it runs
-//! as root, with a bitstream of fpga/ks10 in the PL; with `--sim TB` it
-//! drives the Verilator model of the same design (tb/ks10/tb_ks10_sys.cpp)
-//! instead.
+//! microcode-level model (docs/pl-core.md, steps R1c to R2e). On the board
+//! it runs as root, with a bitstream of fpga/ks10 in the PL; with `--sim
+//! TB` it drives the Verilator model of the same design
+//! (tb/ks10/tb_ks10_sys.cpp) instead.
 //!
 //!   ks10-pl info [--build HEX] [--sim TB]
 //!   ks10-pl rom [--sim TB]
 //!   ks10-pl cases [--passes step,fast] [--quick] [--case TEXT] [--first N] [--count N]
-//!                 [--load-cram] [--mem-wait W] [--no-programs] [--scope-case DOORBELL]
-//!                 [--scope-as-normal DOORBELL] [--build HEX] [--sim TB]
+//!                 [--load-cram] [--mem-wait W] [--no-programs] [--not-run-case]
+//!                 [--build HEX] [--sim TB]
+//!   ks10-pl lockstep IMAGE... [--load-cram FILE] [--period N] [--switches LH,RH]
+//!                 [--build HEX] [--sim TB]
 //!   ks10-pl dry-run [CASES OPTIONS] [--fill 0|a5a5a5a5a5]
+//!   ks10-pl dry-run lockstep IMAGE... [LOCKSTEP OPTIONS]
 //!
-//! `cases` runs the program cases of `cases::programs` after the cases of
-//! each pass, each after a master reset (CTRL.MASTER_RESET);
-//! --no-programs leaves them out, and so does --count.
+//! `cases` runs the program cases of `cases::programs` and
+//! `cases::device_programs` after the cases of each pass, each after a
+//! master reset (CTRL.MASTER_RESET); --no-programs leaves them out, and so
+//! does --count. The doorbell case runs after a master reset at the end of
+//! the cases.
 //!
-//! --scope-case runs that case of `cases::scope_cases` last; it must end
-//! with its scope bit. --scope-as-normal puts it at the end of the normal
-//! cases instead, where it must end the session as NOT RUN (the check that
-//! NOT RUN fails).
+//! --not-run-case runs the case of `cases::not_run_cases` after the other
+//! cases: it must end the session as NOT RUN (the check that NOT RUN
+//! fails).
+//!
+//! `lockstep` runs DEC diagnostics in sequence from one power on
+//! (decision 56): each IMAGE is the text of
+//! `ks10-core-uop/examples/diag_image.rs`. --load-cram loads the control
+//! RAM file FILE (the form of `examples/cram_mem.rs`) through the port
+//! before the power-up, and the model gets the same words. --period gives
+//! RUN_LIMIT of the runs between the stops (1000). --switches gives the
+//! switches of SUBSM in octal, in place of those of the images.
 //!
 //! --build gives the expected value of the register BUILD in hexadecimal:
 //! the first 8 digits of the commit of the bitstream, or 5eed0001 for the
-//! Verilator model. `info` then fails, and `cases` refuses to start, if
-//! the core has another value. `cases` writes BUILD to standard error, so
-//! that its standard output is the same on the board and on the Verilator
-//! model.
+//! Verilator model. `info` then fails, and `cases` and `lockstep` refuse to
+//! start, if the core has another value. They write BUILD and the times to
+//! standard error, so that their standard output is the same on the board
+//! and on the Verilator model.
 //!
-//! `cases` needs a core at its power on: load the bitstream again before
-//! each session. The exit status is 0 only if each case is equal and none
-//! is NOT RUN.
+//! `cases` and `lockstep` need a core at its power on: load the bitstream
+//! again before each session. The exit status is 0 only if each case or
+//! image passes and none is NOT RUN.
 
 use std::io::{self, Write};
 use std::process::ExitCode;
 
 use ks10_core_uop::cases::FILLS;
 use ks10_pl::core::PlCore;
+use ks10_pl::diag::{self, PERIOD, parse_cram, parse_image};
 use ks10_pl::fake::FakeKs10;
 use ks10_pl::regs::cause_name;
-use ks10_pl::session::{self, Options, Pass, ScopeCase};
+use ks10_pl::session::{self, Options, Pass};
 use plio::Regs;
 use plio::board::{RegWindow, check_pl_ready};
 use plio::regmap::ks10 as rm;
@@ -48,25 +61,45 @@ const USAGE: &str = "usage:
   ks10-pl info [--build HEX] [--sim TB]
   ks10-pl rom [--sim TB]
   ks10-pl cases [--passes step,fast] [--quick] [--case TEXT] [--first N] [--count N]
-                [--load-cram] [--mem-wait W] [--no-programs] [--scope-case DOORBELL]
-                [--scope-as-normal DOORBELL] [--build HEX] [--sim TB]
-  ks10-pl dry-run [CASES OPTIONS] [--fill 0|a5a5a5a5a5]";
+                [--load-cram] [--mem-wait W] [--no-programs] [--not-run-case]
+                [--build HEX] [--sim TB]
+  ks10-pl lockstep IMAGE... [--load-cram FILE] [--period N] [--switches LH,RH]
+                [--build HEX] [--sim TB]
+  ks10-pl dry-run [CASES OPTIONS] [--fill 0|a5a5a5a5a5]
+  ks10-pl dry-run lockstep IMAGE... [LOCKSTEP OPTIONS]";
 
 struct Args {
     command: String,
     sim: Option<String>,
     fill: u64,
     opts: Options,
+    lock: diag::Options,
+}
+
+fn read(path: &str) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))
 }
 
 fn parse(argv: &[String]) -> Result<Args, String> {
-    let mut it = argv.iter();
-    let command = it.next().ok_or("no command")?.clone();
+    let mut it = argv.iter().peekable();
+    let mut command = it.next().ok_or("no command")?.clone();
+    if command == "dry-run" && it.peek().is_some_and(|a| *a == "lockstep") {
+        it.next();
+        command = "dry-run lockstep".into();
+    }
+    let lockstep = command.ends_with("lockstep");
     let mut a = Args {
         command,
         sim: None,
         fill: 0,
         opts: Options::default(),
+        lock: diag::Options {
+            images: Vec::new(),
+            cram: None,
+            period: PERIOD,
+            switches: None,
+            build: None,
+        },
     };
     let num = |s: Option<&String>| -> Result<u64, String> {
         let s = s.ok_or("a number is missing")?;
@@ -79,6 +112,45 @@ fn parse(argv: &[String]) -> Result<Args, String> {
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--sim" => a.sim = Some(it.next().ok_or("--sim needs a path")?.clone()),
+            "--build" => {
+                let b = it.next().ok_or("--build needs a value")?;
+                let b = u32::from_str_radix(b, 16).map_err(|_| format!("not a BUILD: {b}"))?;
+                a.opts.build = Some(b);
+                a.lock.build = Some(b);
+            }
+            "--fill" => {
+                let f = it.next().ok_or("--fill needs a value")?;
+                a.fill = u64::from_str_radix(f, 16).map_err(|_| format!("not a fill: {f}"))?;
+            }
+            "--load-cram" if lockstep => {
+                let f = it.next().ok_or("--load-cram needs a file")?;
+                let words = parse_cram(&read(f)?).map_err(|e| format!("{f}: {e}"))?;
+                let name = std::path::Path::new(f)
+                    .file_stem()
+                    .map_or(f.clone(), |s| s.to_string_lossy().into_owned());
+                a.lock.cram = Some((name, words));
+            }
+            "--period" if lockstep => {
+                let n = num(it.next())?;
+                if n == 0 || n > u64::from(u32::MAX) {
+                    return Err("--period is 1 to 2^32 - 1".into());
+                }
+                a.lock.period = n as u32;
+            }
+            "--switches" if lockstep => {
+                let v = it.next().ok_or("--switches needs LH,RH")?;
+                let (l, r) = v.split_once(',').ok_or("--switches needs LH,RH")?;
+                for h in [l, r] {
+                    if h.is_empty() || u64::from_str_radix(h, 8).is_err() {
+                        return Err(format!("--switches: not octal: {h}"));
+                    }
+                }
+                a.lock.switches = Some((l.to_string(), r.to_string()));
+            }
+            f if lockstep && !f.starts_with("--") => {
+                let im = parse_image(&read(f)?).map_err(|e| format!("{f}: {e}"))?;
+                a.lock.images.push(im);
+            }
             "--passes" => {
                 let v = it.next().ok_or("--passes needs a list")?;
                 a.opts.passes = v
@@ -96,6 +168,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
             "--count" => a.opts.count = Some(num(it.next())? as usize),
             "--load-cram" => a.opts.load_cram = true,
             "--no-programs" => a.opts.programs = false,
+            "--not-run-case" => a.opts.not_run_case = true,
             "--mem-wait" => {
                 let w = num(it.next())?;
                 if w > 15 {
@@ -103,29 +176,11 @@ fn parse(argv: &[String]) -> Result<Args, String> {
                 }
                 a.opts.mem_wait = w as u32;
             }
-            "--scope-case" => {
-                a.opts.scope_case = Some(match it.next().map(String::as_str) {
-                    Some("DOORBELL") => ScopeCase::Doorbell,
-                    _ => return Err("--scope-case is DOORBELL".into()),
-                })
-            }
-            "--scope-as-normal" => {
-                a.opts.scope_as_normal = Some(match it.next().map(String::as_str) {
-                    Some("DOORBELL") => ScopeCase::Doorbell,
-                    _ => return Err("--scope-as-normal is DOORBELL".into()),
-                })
-            }
-            "--build" => {
-                let b = it.next().ok_or("--build needs a value")?;
-                a.opts.build =
-                    Some(u32::from_str_radix(b, 16).map_err(|_| format!("not a BUILD: {b}"))?);
-            }
-            "--fill" => {
-                let f = it.next().ok_or("--fill needs a value")?;
-                a.fill = u64::from_str_radix(f, 16).map_err(|_| format!("not a fill: {f}"))?;
-            }
             _ => return Err(format!("unknown argument {arg}")),
         }
+    }
+    if lockstep && a.lock.images.is_empty() {
+        return Err("lockstep needs an IMAGE".into());
     }
     Ok(a)
 }
@@ -151,10 +206,12 @@ fn info<R: Regs>(
     );
     let _ = writeln!(
         out,
-        "STATUS: RUNNING {} FRESH {} HALT_LOOP {} CAUSE {} ({}); MICROCYCLES {mc} INSTRUCTIONS {ins} SIGNATURE {:08x}",
+        "STATUS: RUNNING {} FRESH {} HALT_LOOP {} IO_WAIT {} DEV_WAIT {} CAUSE {} ({}); MICROCYCLES {mc} INSTRUCTIONS {ins} SIGNATURE {:08x}",
         u8::from(st.running),
         u8::from(st.fresh),
         u8::from(st.halt_loop),
+        u8::from(st.io_wait),
+        u8::from(st.dev_wait),
         st.cause,
         cause_name(st.cause),
         core.signature()
@@ -177,10 +234,8 @@ fn command<R: Regs>(a: &Args, core: &mut PlCore<R>) -> Result<bool, String> {
             core.info()?;
             session::check_rom(core, &mut out)?
         }
-        "cases" | "dry-run" => {
-            let o = session::run(core, &a.opts, &mut out, &mut err)?;
-            o.passed(a.opts.scope_case.is_some())
-        }
+        "cases" | "dry-run" => session::run(core, &a.opts, &mut out, &mut err)?.passed(),
+        "lockstep" | "dry-run lockstep" => diag::run(core, &a.lock, &mut out, &mut err)?.passed(),
         _ => return Err(format!("unknown command {}", a.command)),
     };
     if let Some(f) = core.regs.fault() {
@@ -198,7 +253,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let r = if a.command == "dry-run" {
+    let r = if a.command.starts_with("dry-run") {
         match FILLS.into_iter().find(|f| f.get() == a.fill) {
             Some(fill) => command(&a, &mut PlCore::new(FakeKs10::new(fill))),
             None => Err(format!("--fill {:x} is not a fill of the tests", a.fill)),

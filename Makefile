@@ -6,7 +6,7 @@ CARGO     ?= cargo
 VERILATOR ?= verilator
 NICE      ?= nice -n 19
 
-.PHONY: FORCE gen check check-gen check-py check-rust check-rtl check-capi check-cachesim check-oracle mem-trace cosim cosim-sys cosim-sys-quick cosim-fuzz cosim-diag cosim-long formal mutate synth synth-memprobe synth-ks10 synth-ks10-path cross references its-boot its-boot-soft its-boot-neoks10 its-checkpoint mips its-build microcode microcode-test diag diag-soft diag-uop csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
+.PHONY: FORCE gen check check-gen check-py check-rust check-rtl check-capi check-cachesim check-oracle mem-trace cosim cosim-sys cosim-sys-quick cosim-lock-prep cosim-fuzz cosim-diag cosim-long formal mutate synth synth-memprobe synth-ks10 synth-ks10-path cross references its-boot its-boot-soft its-boot-neoks10 its-checkpoint mips its-build microcode microcode-test diag diag-soft diag-uop csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
 
 # The targets that need these give them to cargo themselves. Without this,
 # a variable on the command line reaches every recipe, and `cargo test` of
@@ -304,59 +304,103 @@ cosim: $(TB_CORE) $(TB_HIST4) $(TB_HIST1) $(TB_KS10) $(TB_KS10_LOAD) $(KS10_CASE
 	for s in $(KS10_SEEDS); do $(NICE) $(TB_KS10_GMEM) --seed $$s || exit 1; done
 	$(MAKE) --no-print-directory cosim-sys-quick
 
+# The images and the control RAM file of V117 for the lockstep sessions of
+# ks10-pl (docs/pl-core.md, decision 56), from the files of `make diag`:
+# DSKAA to DSKAH alone, DSKEC and DSKEA under SUBSM with the left half
+# switches 0, and for the optional sessions on the board DSKAI under SUBSM
+# and DSKDA with the right half 014000 (INHBLT and INHNXM). Without the
+# files of `make diag`, the target removes the images, and the lockstep
+# sessions print SKIPPED: a skip is not a pass.
+KS10_LOCK_DIR = $(BUILD_DIR)/tb/ks10/lockstep
+KS10_LOCK_ALONE = DSKAA DSKAB DSKAC DSKAD DSKAE DSKAF DSKAG DSKAH
+KS10_LOCK_SUBSM = DSKEC DSKEA
+# The lockstep sessions run on the build of the board: 3 clocks, fill 0.
+KS10_LOCK_TB = $(BUILD_DIR)/tb/ks10/tb_ks10_sys_c3_f0000000000
+cosim-lock-prep: $(KS10_LOCK_TB) $(KS10_PL) $(if $(wildcard $(DIAG_TAPE)),$(DIAG_STAMP))
+	mkdir -p $(KS10_LOCK_DIR)
+	@rm -f $(KS10_LOCK_DIR)/*.txt $(KS10_LOCK_DIR)/V117.mem; \
+	if [ ! -f $(DIAG_DIR)/files/diagnostics..smcpu.cmd ]; then \
+	    echo "lockstep: no files of make diag in $(DIAG_DIR)/files"; exit 0; fi; \
+	img() { (cd emu && $(CARGO) run -q --locked --release -p ks10-core-uop --example diag_image -- \
+	    $(DIAG_DIR)/files "$$@") > $(KS10_LOCK_DIR)/$$1.txt || exit 1; }; \
+	for d in $(KS10_LOCK_ALONE); do img $$d; done; \
+	for d in $(KS10_LOCK_SUBSM) DSKAI; do img $$d --subsm 000000; done; \
+	img DSKDA --subsm 000000 --rh 014000 --iterations 1; \
+	(cd emu && $(CARGO) run -q --locked --release -p ks10-core-uop --example cram_mem -- \
+	    "$(KS10_DIAG_UCODE_V117)") > $(KS10_LOCK_DIR)/V117.mem || exit 1
+
 # The system of step R1c on its Verilator model, in each build: the
 # selftest of the register block (2 seeds), then sessions of ks10-pl
 # (docs/pl-core.md, step R1c), each from a new power on: all cases at full
 # speed; every eighth case in step mode, also after a load of the control
-# RAM and with 5 wait clocks of the memory; the scope case; and the
-# doorbell case as a normal case, which must fail. Each session also runs
-# the program cases (paging, NXM and the I/O programs) after master
-# resets, and answers the I/O cycles of the core with the devices of the
-# PS (ks10_machine::bus).
+# RAM and with 5 wait clocks of the memory; and the NOT RUN case, which
+# must fail. Each session also runs the doorbell case and the program
+# cases (paging, NXM, the I/O programs and the device programs) after
+# master resets, and serves the stops of the core with the devices of the
+# PS (ks10_machine). Then the lockstep session of DSKAA on the ITS
+# microcode on the build of the board (decision 56).
 SYS_RUN = $(NICE) $(abspath $(KS10_PL)) cases --build $(KS10_SIM_BUILD) --sim
+LOCK_RUN = $(NICE) $(abspath $(KS10_PL)) lockstep --build $(KS10_SIM_BUILD) --sim $(KS10_LOCK_TB)
 SYS_LOG = $(BUILD_DIR)/tb/ks10/sys.log
-cosim-sys-quick: $(TB_KS10_SYS) $(KS10_PL) $(KS10_CASES)
+cosim-sys-quick: $(TB_KS10_SYS) $(KS10_PL) $(KS10_CASES) cosim-lock-prep
 	for t in $(TB_KS10_SYS); do \
 	    for s in 1 2; do $(NICE) $$t --selftest --seed $$s --cases $(KS10_CASES) || exit 1; done; \
 	    $(SYS_RUN) $$t --passes fast > $(SYS_LOG) || { tail -n 20 $(SYS_LOG); exit 1; }; \
-	    tail -n 2 $(SYS_LOG); \
+	    tail -n 3 $(SYS_LOG); \
 	    $(SYS_RUN) $$t --passes step --quick > $(SYS_LOG) || { tail -n 20 $(SYS_LOG); exit 1; }; \
-	    tail -n 2 $(SYS_LOG); \
+	    tail -n 3 $(SYS_LOG); \
 	    $(SYS_RUN) $$t --quick --load-cram > $(SYS_LOG) || { tail -n 20 $(SYS_LOG); exit 1; }; \
 	    tail -n 1 $(SYS_LOG); \
 	    $(SYS_RUN) $$t --quick --mem-wait 5 > $(SYS_LOG) || { tail -n 20 $(SYS_LOG); exit 1; }; \
 	    tail -n 1 $(SYS_LOG); \
-	    $(SYS_RUN) $$t --quick --scope-case DOORBELL > $(SYS_LOG) || { tail -n 20 $(SYS_LOG); exit 1; }; \
-	    tail -n 1 $(SYS_LOG); \
-	    if $(SYS_RUN) $$t --passes fast --count 0 --scope-as-normal DOORBELL > $(SYS_LOG) 2>&1; then \
+	    if $(SYS_RUN) $$t --passes fast --count 0 --not-run-case > $(SYS_LOG) 2>&1; then \
 	        echo "cosim: ks10-pl passes a session that ends as NOT RUN"; exit 1; fi; \
-	    grep -q "^NOT RUN \[WRAPR doorbell\]" $(SYS_LOG) || { tail -n 5 $(SYS_LOG); exit 1; }; \
+	    grep -q "^NOT RUN \[IORD of controller 0, address 100\]" $(SYS_LOG) || { tail -n 5 $(SYS_LOG); exit 1; }; \
 	done
+	@if [ -f $(KS10_LOCK_DIR)/DSKAA.txt ]; then \
+	    $(LOCK_RUN) $(KS10_LOCK_DIR)/DSKAA.txt > $(SYS_LOG) || { tail -n 20 $(SYS_LOG); exit 1; }; \
+	    tail -n 2 $(SYS_LOG); \
+	else echo "cosim-sys-quick: lockstep DSKAA: SKIPPED, no files of make diag"; fi
 
 # The sessions of ks10-pl on the Verilator model of each build of the
 # bitstreams: both passes over all cases, with 0 and 5 wait clocks of the
-# memory, and after a load of the control RAM; and the scope case after
-# every eighth case. Each session runs the program cases (paging and NXM,
-# step R2c; the I/O programs, step R2d) after master resets. The output of
-# a session is the expected text of the same session on the board
+# memory, and after a load of the control RAM; and every eighth case with
+# the NOT RUN case, which must end as NOT RUN with exit status 1. Each
+# session runs the doorbell case and the program cases after master
+# resets. Then the lockstep sessions of decision 56 on the build of the
+# board (3 clocks, fill 0): DSKAA to DSKAH on the ITS microcode, and
+# DSKAA to DSKAH, DSKEC and DSKEA under SUBSM on V117. The output of a
+# session is the expected text of the same session on the board
 # (docs/pl-core.md, "Step R1c"):
 # build/tb/ks10/sys-c<CYCLE_CLOCKS>_f<FILL>-w<WAIT>.txt, -load.txt and
-# -doorbell.txt.
-cosim-sys: $(TB_KS10_SYS) $(KS10_PL)
+# -notrun.txt, and sys-lockstep-its.txt and sys-lockstep-v117.txt. The
+# times of each session are in the .log file of the same name.
+cosim-sys: $(TB_KS10_SYS) $(KS10_PL) cosim-lock-prep
 	for t in $(TB_KS10_SYS); do \
 	    b=$${t##*tb_ks10_sys_}; \
 	    for w in 0 5; do \
-	        o=$(BUILD_DIR)/tb/ks10/sys-$$b-w$$w.txt; \
-	        $(SYS_RUN) $$t --mem-wait $$w > $$o || { tail -n 20 $$o; exit 1; }; \
-	        tail -n 1 $$o; \
+	        o=$(BUILD_DIR)/tb/ks10/sys-$$b-w$$w; \
+	        $(SYS_RUN) $$t --mem-wait $$w > $$o.txt 2> $$o.log || { tail -n 20 $$o.txt; exit 1; }; \
+	        tail -n 1 $$o.txt; \
 	    done; \
-	    o=$(BUILD_DIR)/tb/ks10/sys-$$b-load.txt; \
-	    $(SYS_RUN) $$t --load-cram > $$o || { tail -n 20 $$o; exit 1; }; \
-	    tail -n 1 $$o; \
-	    o=$(BUILD_DIR)/tb/ks10/sys-$$b-doorbell.txt; \
-	    $(SYS_RUN) $$t --quick --scope-case DOORBELL > $$o || { tail -n 20 $$o; exit 1; }; \
-	    tail -n 1 $$o; \
+	    o=$(BUILD_DIR)/tb/ks10/sys-$$b-load; \
+	    $(SYS_RUN) $$t --load-cram > $$o.txt 2> $$o.log || { tail -n 20 $$o.txt; exit 1; }; \
+	    tail -n 1 $$o.txt; \
+	    o=$(BUILD_DIR)/tb/ks10/sys-$$b-notrun; \
+	    if $(SYS_RUN) $$t --quick --not-run-case > $$o.txt 2> $$o.log; then \
+	        echo "cosim-sys: ks10-pl passes a session that ends as NOT RUN"; exit 1; fi; \
+	    grep -q "^NOT RUN \[IORD of controller 0, address 100\]" $$o.txt || { tail -n 5 $$o.txt; exit 1; }; \
+	    tail -n 1 $$o.txt; \
 	done
+	@d=$(KS10_LOCK_DIR); o=$(BUILD_DIR)/tb/ks10/sys-lockstep; \
+	if [ ! -f $$d/DSKAA.txt ]; then \
+	    echo "cosim-sys: lockstep sessions: SKIPPED, no files of make diag"; exit 0; fi; \
+	$(LOCK_RUN) $(foreach i,$(KS10_LOCK_ALONE),$$d/$(i).txt) > $$o-its.txt 2> $$o-its.log \
+	    || { tail -n 20 $$o-its.txt; exit 1; }; \
+	tail -n 1 $$o-its.txt; tail -n 1 $$o-its.log; \
+	$(LOCK_RUN) $(foreach i,$(KS10_LOCK_ALONE) $(KS10_LOCK_SUBSM),$$d/$(i).txt) --load-cram $$d/V117.mem \
+	    > $$o-v117.txt 2> $$o-v117.log || { tail -n 20 $$o-v117.txt; exit 1; }; \
+	tail -n 1 $$o-v117.txt; tail -n 1 $$o-v117.log
 
 # A longer run of random microwords (see KS10_FUZZ_CAMPAIGN).
 cosim-fuzz: $(TB_KS10_LOAD)

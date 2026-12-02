@@ -103,10 +103,11 @@ fn a_core_that_does_not_stop() {
     const { assert!(POLL_READS > HALT_READS) };
 }
 
-// The whole session on the model of the block, for both fills: each case
-// stays in the scope of step R2d in the sequence, and nothing differs. Each
-// pass runs the cases, the programs of `cases::programs` (each after a
-// master reset) and a last master reset.
+// The whole session on the model of the block, for both fills: nothing
+// differs. Each pass runs the cases, the doorbell case after a master
+// reset, the programs of `cases::programs` and `cases::device_programs`
+// (each after a master reset) and a last master reset. The PS serves I/O
+// stops and device stops, and its answers are those of the model.
 #[test]
 fn dry_run() {
     for fill in FILLS {
@@ -116,17 +117,23 @@ fn dry_run() {
                 ..Options::default()
             };
             let (o, out, fake) = session_on(FakeKs10::new(fill), &opts).unwrap();
-            assert!(
-                o.passed(false),
-                "fill {:o} quick {quick}:\n{out}",
-                fill.get()
-            );
+            assert!(o.passed(), "fill {:o} quick {quick}:\n{out}", fill.get());
             // The driver answers each I/O stop with the answer of the model.
             assert!(fake.replies > 0, "no I/O stop");
+            assert!(fake.dev_replies > 0, "no device stop");
             assert_eq!(fake.replies_differ, 0, "answers of the PS that differ");
-            let programs = session::selected_programs(&opts).len();
-            assert_eq!(programs, ks10_core_uop::cases::programs().len());
-            assert_eq!(o.equal, 2 * (session::selected(&opts).len() + programs + 1));
+            let programs = session::selected_programs(&opts, Pass::Fast).len();
+            assert_eq!(
+                programs,
+                ks10_core_uop::cases::programs().len()
+                    + ks10_core_uop::cases::device_programs().len()
+            );
+            assert_eq!(
+                o.equal,
+                session::items(&opts, Pass::Step).len() + session::items(&opts, Pass::Fast).len()
+            );
+            assert!(out.contains("equal [WRAPR doorbell]"), "{out}");
+            assert!(out.contains("equal [program: CTY output]"), "{out}");
             assert!(out.contains("power-up: 642 microcycles, equal"), "{out}");
             assert!(out.contains("equal [master reset]"), "{out}");
             assert!(out.contains("equal [program: ITS paging"), "{out}");
@@ -134,33 +141,24 @@ fn dry_run() {
     }
 }
 
-// The scope cases end as expected on the model of the block.
+// The NOT RUN case (decision 50) ends the session as NOT RUN: not a pass.
+// A session without a case is an error, not a pass.
 #[test]
-fn scope_cases() {
-    use ks10_pl::session::ScopeCase;
-    for (sc, pass) in [
-        (ScopeCase::Doorbell, Pass::Fast),
-        (ScopeCase::Doorbell, Pass::Step),
-    ] {
+fn the_not_run_case() {
+    for pass in [Pass::Fast, Pass::Step] {
         let opts = Options {
             passes: vec![pass],
-            count: Some(1),
-            scope_case: Some(sc),
+            count: Some(0),
+            not_run_case: true,
             ..Options::default()
         };
         let (o, out) = session(FakeKs10::new(FILLS[0]), &opts).unwrap();
-        assert!(o.passed(true), "{sc:?} {pass:?}:\n{out}");
+        assert!(!o.passed() && o.not_run == 1, "{pass:?}:\n{out}");
+        assert!(
+            out.contains("NOT RUN [IORD of controller 0, address 100]"),
+            "{out}"
+        );
     }
-    // As a normal case, the doorbell case ends the session as NOT RUN: not
-    // a pass. A session without a case is an error, not a pass.
-    let opts = Options {
-        passes: vec![Pass::Fast],
-        count: Some(0),
-        scope_as_normal: Some(ScopeCase::Doorbell),
-        ..Options::default()
-    };
-    let (o, out) = session(FakeKs10::new(FILLS[0]), &opts).unwrap();
-    assert!(!o.passed(false) && o.not_run == 1, "{out}");
     let opts = Options {
         count: Some(0),
         ..Options::default()
@@ -272,10 +270,17 @@ fn step_mode_finds_each_fault() {
             session(FakeKs10::with_fault(FILLS[1], fault), &one_case(Pass::Step)).unwrap();
         let p = o.first_problem.clone().unwrap_or_default();
         assert_eq!(o.differ, 1, "{name}: not found:\n{out}");
-        assert!(p.contains(&own(&name)), "{name}: {p}");
+        // A wrong MICROCYCLES moves the stop of the step. INSTRUCTIONS is
+        // in the stop record.
+        let want = match name.as_str() {
+            "cycles" => "CTRL.STEP ran 0 microcycles".to_string(),
+            "instructions" => "INSTRUCTIONS at the stop".to_string(),
+            _ => own(&name),
+        };
+        assert!(p.contains(&want), "{name}: {p}");
         if !matches!(
             fault.target,
-            Target::RamFile(_) | Target::Guest(_) | Target::PageTable(_)
+            Target::RamFile(_) | Target::Guest(_) | Target::PageTable(_) | Target::Field("cycles")
         ) {
             assert!(p.contains(&format!("microcycle {AT}")), "{name}: {p}");
         }
@@ -293,12 +298,15 @@ fn fast_mode_finds_each_fault() {
         let p = o.first_problem.clone().unwrap_or_default();
         assert_eq!(o.differ, 1, "{name}: not found:\n{out}");
         match fault.target {
-            Target::Field("cycles" | "instructions") => {
-                assert!(p.contains("counts at the halt"), "{name}: {p}")
+            Target::Field("cycles") => {
+                assert!(p.contains("the core stops with HALT"), "{name}: {p}")
+            }
+            Target::Field("instructions") => {
+                assert!(p.contains("INSTRUCTIONS at the stop"), "{name}: {p}")
             }
             Target::Field("bus") => {
                 assert!(
-                    p.contains("state at the halt") && p.contains(&own(&name)),
+                    p.contains("state at the stop") && p.contains(&own(&name)),
                     "{name}: {p}"
                 )
             }
@@ -309,97 +317,133 @@ fn fast_mode_finds_each_fault() {
             Target::Signature => assert!(p.contains("SIGNATURE"), "{name}: {p}"),
             Target::Stack(_) | Target::R(_) => {
                 assert!(
-                    p.contains("state at the halt") && p.contains(&own(&name)),
+                    p.contains("state at the stop") && p.contains(&own(&name)),
                     "{name}: {p}"
                 )
             }
             Target::RamFile(_) | Target::Guest(_) | Target::PageTable(_) => {
                 assert!(p.contains(&name), "{name}: {p}")
             }
-            Target::Scope | Target::IoRequest => unreachable!("faults() has no such fault"),
+            Target::Cause | Target::DeviceStop | Target::IoRequest => {
+                unreachable!("faults() has no such fault")
+            }
         }
     }
 }
 
-/// The microcycle of the scope stop of a scope case on the model of the
-/// block, from the line "SCOPE [..] as expected: microcycle N: ...".
-fn scope_stop(sc: session::ScopeCase, pass: Pass) -> u64 {
-    let opts = Options {
+/// The device programs and the doorbell case, in one pass.
+fn device_opts(pass: Pass, only: &str) -> Options {
+    Options {
         passes: vec![pass],
-        count: Some(1),
-        scope_case: Some(sc),
+        only: Some(only.into()),
         ..Options::default()
-    };
-    let (o, out) = session(FakeKs10::new(FILLS[0]), &opts).unwrap();
-    assert!(o.passed(true), "{out}");
-    let line = out.lines().find(|l| l.starts_with("SCOPE [")).unwrap();
-    let t = line.split("as expected: microcycle ").nth(1).unwrap();
-    t.split(':').next().unwrap().parse().unwrap()
+    }
 }
 
-// A core that gives the expected scope bit of a scope case one microcycle
-// before the event of the model does not pass: the model must have the
-// doorbell (bit 1) in the same microcycle.
+// A core that does not stop at a device stop (decisions 54 and 56): the
+// model has the device effect at a word where the core did not stop, or
+// the PS predicts the stop there. The doorbell case and the device
+// programs with device stops find it in both passes; without the fault
+// they are equal. (The program of the DZ11 has I/O stops only.)
 #[test]
-fn an_early_scope_bit_does_not_pass() {
-    use ks10_pl::session::ScopeCase;
-    {
-        let (sc, bit) = (ScopeCase::Doorbell, 1);
+fn a_missing_device_stop_is_found() {
+    for only in ["WRAPR doorbell", "CTY output", "CH11"] {
         for pass in [Pass::Step, Pass::Fast] {
-            let at = scope_stop(sc, pass) - 1;
+            let (o, out) = session(FakeKs10::new(FILLS[1]), &device_opts(pass, only)).unwrap();
+            assert!(o.passed(), "{only} {pass:?}:\n{out}");
             let fault = Fault {
-                target: Target::Scope,
-                at,
-                bit,
-                persistent: false,
+                target: Target::DeviceStop,
+                at: 0,
+                bit: 0,
+                persistent: true,
             };
-            let opts = Options {
-                passes: vec![pass],
-                count: Some(1),
-                scope_case: Some(sc),
-                ..Options::default()
-            };
-            let (o, out) = session(FakeKs10::with_fault(FILLS[0], fault), &opts).unwrap();
+            let (o, out) = session(
+                FakeKs10::with_fault(FILLS[1], fault),
+                &device_opts(pass, only),
+            )
+            .unwrap();
+            let p = o.first_problem.clone().unwrap_or_default();
+            assert_eq!(o.differ, 1, "{only} {pass:?}: not found:\n{out}");
             assert!(
-                !o.passed(true),
-                "{sc:?} {pass:?}: an early scope bit passes:\n{out}"
-            );
-            assert!(
-                out.contains(&format!("microcycle {at}")) && out.contains("the model has no"),
-                "{sc:?} {pass:?}:\n{out}"
+                p.contains("the core does not stop") || p.contains("the core did not stop"),
+                "{only} {pass:?}: {p}"
             );
         }
     }
 }
 
-// Pass `fast` of a scope case: a difference in the microcycle before the
-// scope stop is found by the trace of that microcycle.
+// A core that gives another CAUSE at a stop: the stop check finds it.
 #[test]
-fn fast_scope_checks_the_microcycle_before_the_stop() {
-    use ks10_pl::session::ScopeCase;
-    {
-        let sc = ScopeCase::Doorbell;
-        let at = scope_stop(sc, Pass::Fast) - 1;
+fn a_wrong_cause_is_found() {
+    for pass in [Pass::Step, Pass::Fast] {
         let fault = Fault {
-            target: Target::Field("dp"),
-            at,
-            bit: 5,
-            persistent: false,
+            target: Target::Cause,
+            at: 0,
+            bit: 0,
+            persistent: true,
         };
-        let opts = Options {
-            passes: vec![Pass::Fast],
-            count: Some(1),
-            scope_case: Some(sc),
-            ..Options::default()
+        let (o, out) = session(
+            FakeKs10::with_fault(FILLS[0], fault),
+            &device_opts(pass, "CTY output"),
+        )
+        .unwrap();
+        assert_eq!(o.differ, 1, "{pass:?}: not found:\n{out}");
+    }
+}
+
+/// A register window that holds the writes of BUS_REQ, DEADLINE and
+/// CTY_WATCH in a device stop back until after DEV_REPLY: a PS that writes
+/// in the wrong order.
+struct LateWrites {
+    inner: FakeKs10,
+    held: Vec<(usize, u32)>,
+    late: u64,
+}
+
+impl Regs for LateWrites {
+    fn read32(&mut self, off: usize) -> u32 {
+        self.inner.read32(off)
+    }
+    fn write32(&mut self, off: usize, value: u32) {
+        let device = [
+            rm::BUS_REQ.offset,
+            rm::DEADLINE_LO.offset,
+            rm::DEADLINE_HI.offset,
+            rm::CTY_WATCH.offset,
+        ];
+        let dev_wait = rm::status::DEV_WAIT.get(self.inner.read32(rm::STATUS.offset)) != 0;
+        if device.contains(&off) && dev_wait {
+            self.held.push((off, value));
+            return;
+        }
+        self.inner.write32(off, value);
+        if off == rm::DEV_REPLY.offset {
+            self.late += self.held.len() as u64;
+            for (o, v) in std::mem::take(&mut self.held) {
+                self.inner.write32(o, v);
+            }
+        }
+    }
+}
+
+// The stop service writes the device registers before DEV_REPLY (decision
+// 48). If they come after it in a run, the core runs on with the old
+// DEADLINE, and the session finds a difference at the next device stop.
+// (In pass `step` the step ends at DEV_REPLY, so the order does not show.)
+#[test]
+fn device_writes_after_the_reply_are_found() {
+    {
+        let pass = Pass::Fast;
+        let w = LateWrites {
+            inner: FakeKs10::new(FILLS[0]),
+            held: Vec::new(),
+            late: 0,
         };
-        let (o, out) = session(FakeKs10::with_fault(FILLS[0], fault), &opts).unwrap();
-        assert!(!o.passed(true), "{sc:?}: passes:\n{out}");
-        assert!(
-            out.contains(&format!(
-                "the trace of microcycle {at} before the scope stop"
-            )),
-            "{sc:?}:\n{out}"
-        );
+        let (o, out, w) = session_on(w, &device_opts(pass, "CTY output")).unwrap();
+        assert!(w.late > 0, "{pass:?}: no write held back");
+        assert_eq!(o.differ, 1, "{pass:?}: not found:\n{out}");
+        let p = o.first_problem.clone().unwrap_or_default();
+        assert!(p.contains("DEADLINE"), "{pass:?}: {p}");
     }
 }
 
@@ -421,7 +465,7 @@ fn build_is_not_in_the_compared_text() {
         String::from_utf8(out).unwrap(),
         String::from_utf8(times).unwrap(),
     );
-    assert!(o.passed(false), "{out}");
+    assert!(o.passed(), "{out}");
     assert!(!out.contains("BUILD"), "{out}");
     assert!(times.contains("BUILD 00000000"), "{times}");
     let opts = Options {
@@ -478,11 +522,11 @@ fn an_io_request_that_differs_is_found() {
         let (o, out) = session(FakeKs10::with_fault(FILLS[0], fault), &opts).unwrap();
         let p = o.first_problem.clone().unwrap_or_default();
         assert_eq!(o.differ, 1, "{pass:?}: not found:\n{out}");
-        assert!(p.contains("I/O cycle 0 of"), "{pass:?}: {p}");
+        assert!(p.contains("the I/O cycle"), "{pass:?}: {p}");
         // Without the fault the program is equal, and the answers of the PS
         // are those of the model.
         let (o, out, fake) = session_on(FakeKs10::new(FILLS[0]), &opts).unwrap();
-        assert!(o.passed(false), "{pass:?}:\n{out}");
+        assert!(o.passed(), "{pass:?}:\n{out}");
         assert!(fake.replies > 0, "{pass:?}: no I/O stop");
         assert_eq!(fake.replies_differ, 0, "{pass:?}");
     }

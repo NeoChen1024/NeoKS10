@@ -9,12 +9,14 @@
 //! answers of the model only through the same I/O cycles at the same
 //! device times; a session compares both.
 //!
-//! Limits: the devices of the PS do not run their events and do not
-//! write the guest memory of the core (step R2e builds the deadline and
-//! the device events). The memory of the PS has the memory status
-//! register only for the answers; a device write to it would be a device
-//! write of the model too, which ends the session as NOT RUN
-//! (`lockstep::in_scope`).
+//! The device time of an answer is STOP_TIME of the stop (decision 43):
+//! the time of the microcycle of the I/O cycle, `Machine::now` of the
+//! model at its `bus::read` or `bus::write`.
+//!
+//! The memory of the PS is a copy for the devices until step R3: it has
+//! the memory status register for the answers, and the communication
+//! words that the stop service reads from GUEST
+//! ([`crate::service`]).
 
 use ks10_machine::bus::{self, ConsoleRegister, ReadCycle};
 use ks10_machine::memory::Memory;
@@ -71,8 +73,8 @@ impl PsBus {
         self.io.reset(&mut self.memory);
     }
 
-    /// The answer to `r` at device time `now`. An error is a cycle that
-    /// the model does not cover (`bus::Unmodelled`).
+    /// The answer to `r` at device time `now` (STOP_TIME). An error is a
+    /// cycle that the model does not cover (`bus::Unmodelled`).
     pub fn answer(&mut self, r: &Request, now: u64) -> Result<Reply, String> {
         if r.write {
             let taken = bus::write(

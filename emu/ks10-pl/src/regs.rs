@@ -1,4 +1,4 @@
-//! The forms of the values of block `ks10` (spec/regmap.toml, version 5):
+//! The forms of the values of block `ks10` (spec/regmap.toml, version 6):
 //! words of 36 and 40 bits in two registers, microwords in four, and the
 //! fields of STATUS. The offsets and fields come from `plio::regmap::ks10`.
 
@@ -54,10 +54,9 @@ pub struct Status {
     pub fresh: bool,
     /// An I/O cycle waits for the answer of the PS (IO_REPLY).
     pub io_wait: bool,
+    /// A device stop waits for the answer of the PS (DEV_REPLY).
+    pub dev_wait: bool,
     pub cause: u32,
-    /// The scope bits of the core: bit 1 the doorbell (bit 0 is 0 since
-    /// step R2d).
-    pub scope: u32,
 }
 
 impl Status {
@@ -70,9 +69,14 @@ impl Status {
             bad_write: s::BAD_WRITE.get(v) != 0,
             fresh: s::FRESH.get(v) != 0,
             io_wait: s::IO_WAIT.get(v) != 0,
+            dev_wait: s::DEV_WAIT.get(v) != 0,
             cause: s::CAUSE.get(v),
-            scope: s::SCOPE.get(v),
         }
+    }
+
+    /// The core waits for the PS: an I/O cycle or a device stop.
+    pub fn waits(&self) -> bool {
+        self.io_wait || self.dev_wait
     }
 }
 
@@ -80,6 +84,12 @@ impl Status {
 pub fn io_cause(c: u32) -> bool {
     use rm::status::cause as c_;
     matches!(c, c_::IO_READ | c_::IO_WRITE | c_::WRU | c_::VECTOR)
+}
+
+/// A cause of STATUS.CAUSE that is a device stop: it waits for DEV_REPLY.
+pub fn device_cause(c: u32) -> bool {
+    use rm::status::cause as c_;
+    matches!(c, c_::DOORBELL | c_::DEADLINE | c_::CTY)
 }
 
 /// The name of a value of STATUS.CAUSE.
@@ -95,7 +105,9 @@ pub fn cause_name(c: u32) -> &'static str {
         c_::OPERATOR => "OPERATOR",
         c_::STEP => "STEP",
         c_::LIMIT => "LIMIT",
-        c_::SCOPE => "SCOPE",
+        c_::DEADLINE => "DEADLINE",
+        c_::DOORBELL => "DOORBELL",
+        c_::CTY => "CTY",
         _ => "another cause",
     }
 }
@@ -105,11 +117,11 @@ mod tests {
     use super::*;
 
     // The values are read by hand from spec/regmap.toml (block ks10,
-    // version 5) and from rtl/gen/ks10_cram.mem.
+    // version 6) and from rtl/gen/ks10_cram.mem.
     #[test]
     fn register_map() {
         assert_eq!(rm::ID_VALUE, 0x4B53_3130);
-        assert_eq!(rm::VERSION_VALUE, 5);
+        assert_eq!(rm::VERSION_VALUE, 6);
         assert_eq!(rm::CTRL.offset, 0x010);
         assert_eq!(rm::ctrl::STEP.mask(), 1 << 2);
         assert_eq!(rm::ctrl::MASTER_RESET.mask(), 1 << 3);
@@ -117,10 +129,24 @@ mod tests {
         assert_eq!(rm::ctrl::HALT_NOW.mask(), 1 << 6);
         assert_eq!(rm::STATUS.offset, 0x040);
         assert_eq!(rm::status::cause::LIMIT, 16);
-        assert_eq!(rm::status::cause::SCOPE, 17);
         assert_eq!(rm::status::cause::IO_READ, 1);
         assert_eq!(rm::status::cause::VECTOR, 4);
+        assert_eq!(rm::status::cause::DEADLINE, 5);
+        assert_eq!(rm::status::cause::DOORBELL, 6);
+        assert_eq!(rm::status::cause::CTY, 7);
         assert_eq!(rm::status::IO_WAIT.mask(), 1 << 6);
+        assert_eq!(rm::status::DEV_WAIT.mask(), 1 << 7);
+        assert_eq!(rm::STOP_TIME_LO.offset, 0x044);
+        assert_eq!(rm::STOP_TIME_HI.offset, 0x048);
+        assert_eq!(rm::BUS_REQ.offset, 0x068);
+        assert_eq!(rm::DEV_REPLY.offset, 0x06C);
+        assert_eq!(rm::dev_reply::INT10.mask(), 1);
+        assert_eq!(rm::DEADLINE_LO.offset, 0x080);
+        assert_eq!(rm::DEADLINE_HI.offset, 0x084);
+        assert_eq!(rm::DEADLINE_LO.reset, 0xFFFF_FFFF);
+        assert_eq!(rm::CTY_WATCH.offset, 0x0B0);
+        assert_eq!(rm::cty_watch::ENABLE.mask(), 1 << 31);
+        assert_eq!(rm::cty_watch::ADDRESS.mask(), 0x3F_FFFF);
         assert_eq!(rm::IO_REQUEST.offset, 0x054);
         assert_eq!(rm::IO_DATA_HI.offset, 0x05C);
         assert_eq!(rm::IO_REPLY_LO.offset, 0x060);
@@ -141,12 +167,14 @@ mod tests {
 
     #[test]
     fn status_fields() {
-        // RUNNING, FRESH, CAUSE HALT (11), SCOPE bits 0 and 1.
-        let s = Status::decode(1 | 1 << 5 | 11 << 8 | 3 << 16);
-        assert!(s.running && s.fresh && !s.halt_loop && !s.bad_write && !s.io_wait);
-        assert!(Status::decode(1 << 6).io_wait);
-        assert!(io_cause(2) && io_cause(3) && !io_cause(11));
-        assert_eq!((s.cause, s.scope), (11, 3));
+        // RUNNING, FRESH, CAUSE HALT (11).
+        let s = Status::decode(1 | 1 << 5 | 11 << 8);
+        assert!(s.running && s.fresh && !s.halt_loop && !s.bad_write && !s.waits());
+        assert!(Status::decode(1 << 6).io_wait && Status::decode(1 << 6).waits());
+        assert!(Status::decode(1 << 7).dev_wait && Status::decode(1 << 7).waits());
+        assert!(io_cause(2) && io_cause(3) && !io_cause(11) && !io_cause(5));
+        assert!(device_cause(5) && device_cause(6) && device_cause(7) && !device_cause(4));
+        assert_eq!(s.cause, 11);
         assert!(Status::decode(rm::STATUS.reset).fresh);
     }
 

@@ -15,8 +15,11 @@
 //               `selftest`); FILE is the case file of `make cosim`, for
 //               HALTLP, the 2901 register A/PC and the address of the code
 //   --serve     the protocol of plio::sim::PipeRegs on standard input and
-//               output: "r OFF", "R OFF N", "w OFF VAL", "q"; offsets and
-//               values in hexadecimal. ks10-pl --sim drives it.
+//               output: "r OFF", "R OFF N", "w OFF VAL", "c N", "q"; offsets,
+//               values and N in hexadecimal. "c N" reads STATUS until
+//               RUNNING is 0, the interrupt is 1 or N clocks have passed, and
+//               answers the last value of STATUS (docs/pl-core.md, decision
+//               56). ks10-pl --sim drives it.
 // The build gives KS10_FILL and KS10_CYCLE_CLOCKS, the parameters of the
 // design.
 
@@ -1887,6 +1890,19 @@ int serve(Master& m) {
         std::string c;
         s >> c >> std::hex;
         if (c == "q") return 0;
+        if (c == "c") {
+            // The reads of STATUS that the PS makes while it waits for a
+            // stop, without a round trip of the pipe for each.
+            uint64_t clocks = 0;
+            if (!(s >> clocks)) FATAL("serve: bad line: %s", line.c_str());
+            const uint64_t n0 = m.n;
+            uint32_t v;
+            do v = m.rd(R(STATUS));
+            while ((v & KS10_STATUS_RUNNING_MASK) && !m.d->irq && m.n - n0 < clocks);
+            std::printf("%x\n", v);
+            std::fflush(stdout);
+            continue;
+        }
         uint32_t off = 0, val = 0;
         if (!(s >> off)) FATAL("serve: bad line: %s", line.c_str());
         if (c == "r") {

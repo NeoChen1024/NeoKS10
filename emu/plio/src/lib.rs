@@ -39,6 +39,16 @@ pub trait Regs {
     fn fault(&self) -> Option<String> {
         None
     }
+    /// On the model of a design: clock the design until it stops, or at
+    /// most `clocks` clocks, and give the last value of its status
+    /// register. The model defines the stop and the register (for block
+    /// `ks10`, STATUS.RUNNING 0 or the interrupt; docs/pl-core.md,
+    /// decision 56). `None`: the window has no such command, and the
+    /// driver reads the status register itself (the board).
+    fn clock_until_stop(&mut self, clocks: u64) -> Option<u32> {
+        let _ = clocks;
+        None
+    }
 }
 
 impl Regs for board::RegWindow {

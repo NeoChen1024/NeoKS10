@@ -1,8 +1,9 @@
 //! The driver of the core in the PL through the registers of block `ks10`
-//! (spec/regmap.toml, version 5): identification, run control, the master
-//! reset, the ports of the state and of the page table, the I/O mailbox
-//! (IO_REQUEST, IO_DATA, IO_REPLY), and the read of the state in the form
-//! of the record of the model (`UCycle`).
+//! (spec/regmap.toml, version 6): identification, run control, the master
+//! reset, the ports of the state and of the page table, the stop record
+//! (STATUS to IO_DATA), the I/O mailbox (IO_REQUEST, IO_DATA, IO_REPLY),
+//! the device side (BUS_REQ, DEADLINE, CTY_WATCH, DEV_REPLY), and the read
+//! of the state in the form of the record of the model (`UCycle`).
 
 use ks10_core_uop::alu::W40;
 use ks10_core_uop::ucycle::UCycle;
@@ -15,6 +16,9 @@ use crate::regs::{Status, join_cram, join36, join40, split_cram, split36, split4
 
 /// The reads of STATUS before a stop counts as missing.
 pub const POLL_READS: u32 = 1_000_000;
+/// The clocks of the Verilator model before a stop counts as missing
+/// (`Regs::clock_until_stop`): about the time of [`POLL_READS`] reads.
+pub const STOP_CLOCKS: u64 = 32_000_000;
 /// The reads of STATUS after CTRL.HALT_NOW.
 pub const HALT_READS: u32 = 1000;
 
@@ -32,6 +36,19 @@ pub struct Info {
     pub caps: u32,
     pub fill: u64,
     pub mem_words: u32,
+}
+
+/// The stop record (docs/pl-core.md, "Registers"): STATUS, STOP_TIME,
+/// INSTRUCTIONS and the I/O request, from one burst of reads from STATUS
+/// to IO_DATA_HI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StopRecord {
+    pub status: Status,
+    /// The device time of the microcycle of the stop (decision 43).
+    pub stop_time: u64,
+    pub instructions: u64,
+    /// IO_REQUEST and IO_DATA, if STATUS.IO_WAIT is 1.
+    pub request: Option<Request>,
 }
 
 impl Info {
@@ -113,13 +130,23 @@ impl<R: Regs> PlCore<R> {
     }
 
     /// Poll STATUS until RUNNING is 0. After [`POLL_READS`] reads, write
-    /// CTRL.HALT_NOW and poll [`HALT_READS`] more; then fail.
+    /// CTRL.HALT_NOW and poll [`HALT_READS`] more; then fail. On the
+    /// Verilator model, one command of `plio::sim` clocks the design until
+    /// the stop, at most [`STOP_CLOCKS`] clocks (decision 56).
     pub fn wait_stop(&mut self) -> Result<Status, String> {
-        for _ in 0..POLL_READS {
-            let s = self.status();
+        if let Some(v) = self.regs.clock_until_stop(STOP_CLOCKS) {
             self.check()?;
+            let s = Status::decode(v);
             if !s.running {
                 return Ok(s);
+            }
+        } else {
+            for _ in 0..POLL_READS {
+                let s = self.status();
+                self.check()?;
+                if !s.running {
+                    return Ok(s);
+                }
             }
         }
         self.ctrl(rm::ctrl::HALT_NOW.mask());
@@ -148,13 +175,65 @@ impl<R: Regs> PlCore<R> {
         self.wait_stop()
     }
 
-    /// The I/O cycle that waits for the PS (STATUS.IO_WAIT): IO_REQUEST,
-    /// and IO_DATA for a write. One burst of 3 reads, the end of the stop
-    /// record (docs/pl-core.md, "Registers").
-    pub fn io_request(&mut self) -> Request {
+    /// The stop record: one burst of 8 reads from STATUS to IO_DATA_HI.
+    /// The read of each _LO latches its _HI, which the burst reads next.
+    pub fn stop_record(&mut self) -> Result<StopRecord, String> {
+        let mut v = [0u32; 8];
+        self.regs.read_many(rm::STATUS.offset, &mut v);
+        self.check()?;
+        let at = |r: plio::Reg| v[(r.offset - rm::STATUS.offset) / 4];
+        let status = Status::decode(at(rm::STATUS));
+        let pair = |lo: plio::Reg| {
+            u64::from(v[(lo.offset - rm::STATUS.offset) / 4 + 1]) << 32 | u64::from(at(lo))
+        };
+        Ok(StopRecord {
+            status,
+            stop_time: pair(rm::STOP_TIME_LO),
+            instructions: pair(rm::INSTRUCTIONS_LO),
+            request: status.io_wait.then(|| {
+                Self::decode_request([at(rm::IO_REQUEST), at(rm::IO_DATA_LO), at(rm::IO_DATA_HI)])
+            }),
+        })
+    }
+
+    /// MICROCYCLES.
+    pub fn microcycles(&mut self) -> u64 {
+        self.read64(rm::MICROCYCLES_LO.offset)
+    }
+
+    /// BUS_REQ: the bus request lines of the devices of the PS, in the
+    /// form of `Io::requests` (decision 44).
+    pub fn set_bus_req(&mut self, lines: u8) {
+        self.regs.write32(
+            rm::BUS_REQ.offset,
+            u32::from(lines) & rm::bus_req::LINES.mask(),
+        );
+    }
+
+    /// DEADLINE: _LO stages, _HI stores both halves (decision 42).
+    pub fn set_deadline(&mut self, t: u64) {
+        self.regs.write32(rm::DEADLINE_LO.offset, t as u32);
+        self.regs.write32(rm::DEADLINE_HI.offset, (t >> 32) as u32);
+    }
+
+    /// CTY_WATCH: ENABLE (bit 31) and ADDRESS (decision 47), the form of
+    /// `Stepper::device_deadline`.
+    pub fn set_cty_watch(&mut self, w: u32) {
+        let mask = rm::cty_watch::ENABLE.mask() | rm::cty_watch::ADDRESS.mask();
+        self.regs.write32(rm::CTY_WATCH.offset, w & mask);
+    }
+
+    /// DEV_REPLY: the end of a device stop, with INT10 (decision 45).
+    pub fn dev_reply(&mut self, int10: bool) {
+        self.regs.write32(
+            rm::DEV_REPLY.offset,
+            rm::dev_reply::INT10.mask() * u32::from(int10),
+        );
+    }
+
+    /// The fields of IO_REQUEST, IO_DATA_LO and IO_DATA_HI.
+    fn decode_request(v: [u32; 3]) -> Request {
         use rm::io_request as f;
-        let mut v = [0u32; 3];
-        self.regs.read_many(rm::IO_REQUEST.offset, &mut v);
         let r = v[0];
         let write = f::WRITE.get(r) != 0;
         Request {
@@ -168,6 +247,15 @@ impl<R: Regs> PlCore<R> {
             // IO_DATA keeps the word of the last write.
             data: if write { join36(v[1], v[2]) } else { W36::ZERO },
         }
+    }
+
+    /// The I/O cycle that waits for the PS (STATUS.IO_WAIT): IO_REQUEST,
+    /// and IO_DATA for a write. One burst of 3 reads, the end of the stop
+    /// record (docs/pl-core.md, "Registers").
+    pub fn io_request(&mut self) -> Request {
+        let mut v = [0u32; 3];
+        self.regs.read_many(rm::IO_REQUEST.offset, &mut v);
+        Self::decode_request(v)
     }
 
     /// The answer to the I/O cycle that waits: the word and the bit that

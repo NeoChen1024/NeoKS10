@@ -20,6 +20,11 @@ through the registers `CSL` and `CTRL` and the memory `CRAM` of the
 register block ([`regmap.md`](regmap.md); [`pl-core.md`](pl-core.md),
 "Interface to `neoks10`"). The console data word stays on the PS, and
 the PS answers its I/O read ([`pl-core.md`](pl-core.md), decision 51).
+The CTY service of the communication words also stays on the PS: the
+core stops at the doorbell, at the deadline of the service and after a
+write of word 32 while input waits, and the PS runs `Console` of
+`emu/ks10-machine` there (decisions 45 to 47). Since step R2e3, `ks10-pl`
+has this stop service (`emu/ks10-pl/src/service.rs`, decision 56).
 
 This document lists each effect of the console that the KS10 side can
 see. For each effect it gives the source in the 8080 program and what the

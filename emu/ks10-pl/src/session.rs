@@ -14,20 +14,26 @@
 //!   memory. If the signature differs, the trace gives the first microcycle
 //!   that differs.
 //!
-//! The I/O cycles of the core stop it (step R2d of docs/pl-core.md). The
-//! session answers them as `neoks10` does, with the devices of the PS
-//! ([`PsBus`], `ks10_machine::bus`). In pass `step` each request and each
-//! answer must be those of the record of the model in that microcycle; in
-//! pass `fast` the I/O cycles of a run, in order, must be those of the
-//! model.
+//! The stops of the core that wait for the PS (the I/O cycles of step R2d
+//! and the device stops of step R2e) get the stop service of the PS
+//! ([`crate::service`]), with the devices of the PS. At each such stop the
+//! model steps to the microcycle of the stop ([`Pair::serve`]). The stop
+//! must be one that the PS predicts from the record of the model, and its
+//! request, STOP_TIME, INSTRUCTIONS and SIGNATURE must be those of the
+//! model; the effects of the PS must be those of the record. Each
+//! microcycle of the model in which the core does not wait must have no
+//! I/O cycle and no device effect, and the PS must predict no device stop
+//! there (docs/pl-core.md, decisions 54 and 56).
 //!
 //! After the cases, each pass runs the program cases of
 //! `cases::programs` (paging and nonexistent memory, step R2c of
-//! docs/pl-core.md; the I/O programs, step R2d). Before each program and after the last one, both
-//! sides get the master reset of decision 37 (CTRL.MASTER_RESET and
-//! `Machine::ctrl_master_reset`), all ones in word 0, and the run of the
-//! microcode to the halt loop, as `console_reset` of the model does. The
-//! model has the main memory of the core: MEM_WORDS words.
+//! docs/pl-core.md; the I/O programs, step R2d) and of
+//! `cases::device_programs` (step R2e). Before each program and after the
+//! last one, both sides get the master reset of decision 37
+//! (CTRL.MASTER_RESET and `Machine::ctrl_master_reset`), all ones in word
+//! 0, and the run of the microcode to the halt loop, as `console_reset` of
+//! the model does. The doorbell case runs after such a master reset too.
+//! The model has the main memory of the core: MEM_WORDS words.
 //!
 //! A difference or a NOT RUN ends the sequence: the state of the core no
 //! longer follows the model. The text output is the same on the board and
@@ -50,9 +56,10 @@ use plio::Regs;
 use plio::regmap::ks10 as rm;
 
 use crate::core::PlCore;
-use crate::lockstep::{compare, in_scope, record_text};
-use crate::psbus::{PsBus, Reply, Request};
-use crate::regs::{Status, cause_name, io_cause};
+use crate::lockstep::{compare, device_effect, record_text};
+use crate::psbus::{Reply, Request};
+use crate::regs::{Status, cause_name};
+use crate::service::{Problem, Ps};
 
 /// The microcycles of a case to the halt loop, at most.
 pub const CASE_LIMIT: u32 = 20_000;
@@ -69,11 +76,19 @@ pub const HISTORY: usize = 1024;
 /// has the increments (step R2f of docs/pl-core.md).
 pub const UCYCLE_NS: u64 = 40;
 
-/// The model of a session: the ITS microcode, the fill, the ucycle_ns of
-/// the core, and the main memory of the core (MEM_WORDS of
-/// spec/regmap.toml).
-pub fn new_model(fill: W40) -> Machine {
-    let mut m = Machine::its(fill);
+/// The model of a session: the microcode `cram` (the ITS microcode if
+/// `None`), the fill, the ucycle_ns of the core, and the main memory of
+/// the core (MEM_WORDS of spec/regmap.toml).
+pub fn new_model(fill: W40, cram: Option<&[u128]>) -> Machine {
+    let mut m = match cram {
+        None => Machine::its(fill),
+        Some(c) => Machine::with_microcode(
+            c.iter()
+                .map(|&b| ks10_core_uop::cram::Microword::from_bits(b))
+                .collect(),
+            fill,
+        ),
+    };
     m.set_ucycle_ns(Increment::ns(UCYCLE_NS).expect("UCYCLE_NS is a ucycle_ns"));
     m.set_memory_words(rm::MEM_WORDS.reset as usize);
     m
@@ -94,13 +109,6 @@ impl Pass {
     }
 }
 
-/// A case that must leave the scope of step R2d (`cases::scope_cases`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ScopeCase {
-    /// The doorbell of the 8080 (WRAPR): scope bit 1.
-    Doorbell,
-}
-
 /// The options of a session.
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -111,10 +119,9 @@ pub struct Options {
     pub count: Option<usize>,
     pub load_cram: bool,
     pub mem_wait: u32,
-    pub scope_case: Option<ScopeCase>,
-    /// A scope case at the end of the list of normal cases: the session
-    /// must not pass (the check that NOT RUN fails).
-    pub scope_as_normal: Option<ScopeCase>,
+    /// The NOT RUN case (`cases::not_run_cases`) at the end of the cases:
+    /// the session must not pass (the check that NOT RUN fails).
+    pub not_run_case: bool,
     /// The expected value of the register BUILD: the session refuses a
     /// core with another value.
     pub build: Option<u32>,
@@ -132,8 +139,7 @@ impl Default for Options {
             count: None,
             load_cram: false,
             mem_wait: 0,
-            scope_case: None,
-            scope_as_normal: None,
+            not_run_case: false,
             build: None,
             programs: true,
         }
@@ -146,47 +152,117 @@ pub struct Outcome {
     pub equal: usize,
     pub differ: usize,
     pub not_run: usize,
-    /// The case of `scope_case` ended as expected.
-    pub scope_ok: bool,
     /// The first line of the first difference or NOT RUN.
     pub first_problem: Option<String>,
 }
 
 impl Outcome {
     /// Everything equal and nothing NOT RUN (a skip is not a pass).
-    pub fn passed(&self, scope_case: bool) -> bool {
-        self.differ == 0 && self.not_run == 0 && (!scope_case || self.scope_ok)
+    pub fn passed(&self) -> bool {
+        self.differ == 0 && self.not_run == 0
     }
 }
 
-/// How a step of a case ends.
-enum End {
+/// How a step of a session ends.
+pub(crate) enum End {
     Differ(String),
     NotRun(String),
-    /// The expected end of the scope of a scope case.
-    Scope(String),
 }
 
-type Step<T> = Result<T, End>;
+impl From<Problem> for End {
+    fn from(p: Problem) -> Self {
+        match p {
+            Problem::Differ(t) => End::Differ(t),
+            Problem::NotRun(t) => End::NotRun(t),
+        }
+    }
+}
+
+pub(crate) type Step<T> = Result<T, End>;
+
+/// The state of the model before a microcycle: the device time t0, the
+/// APR flags, the instruction count, the signature and HALT LOOP.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Before {
+    pub t0: u64,
+    pub flags: u8,
+    pub count: u64,
+    pub chain: u32,
+    pub halt: bool,
+}
+
+/// The microcycle of the model in which the core waits for the PS: its
+/// record, the I/O cycles of the record that the core has not stopped for
+/// yet, its device writes, and whether its device stop came.
+struct Open {
+    u: UCycle,
+    b: Before,
+    ios: VecDeque<IoEvent>,
+    writes: Vec<(u32, W36)>,
+    dev_done: bool,
+}
+
+/// The stops that waited for the PS, by kind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stops {
+    pub io: u64,
+    pub doorbell: u64,
+    pub deadline: u64,
+    pub cty: u64,
+}
+
+impl Stops {
+    pub fn text(&self) -> String {
+        format!(
+            "stops for the PS: I/O {}, DOORBELL {}, DEADLINE {}, CTY {}",
+            self.io, self.doorbell, self.deadline, self.cty
+        )
+    }
+}
+
+/// The end conditions of a program that the model shows at a microcycle
+/// (the lockstep mode): the pass count, the PC of an end, and the stall
+/// limit.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct EndRule {
+    /// PASCNT: the address and the iterations.
+    pub pascnt: Option<(usize, u64)>,
+    /// The 2901 register of the PC and the PC of the end.
+    pub end_pc: Option<(usize, u64)>,
+    /// The most microcycles without an instruction (0: no limit).
+    pub stall: u64,
+    /// The microcycle of the last instruction.
+    pub last_instruction: u64,
+    /// The microcycle at which an end condition held first.
+    pub ended: Option<u64>,
+    /// The microcycle at which the stall limit was passed.
+    pub stalled: Option<u64>,
+}
 
 /// The core and the model, with the signature of the model and its last
 /// records, and the devices of the PS.
-struct Pair<'a, R: Regs> {
-    core: &'a mut PlCore<R>,
-    model: Stepper,
-    chain: u32,
-    last: UCycle,
-    history: VecDeque<(UCycle, u32)>,
-    expect_scope: Option<u32>,
-    haltlp: u32,
-    ps: PsBus,
-    /// The I/O cycles of the core in a run at full speed.
-    core_io: Vec<IoEvent>,
+pub(crate) struct Pair<'a, R: Regs> {
+    pub core: &'a mut PlCore<R>,
+    pub model: Stepper,
+    pub chain: u32,
+    pub last: UCycle,
+    /// The model before the last microcycle.
+    pub last_b: Before,
+    pub history: VecDeque<(UCycle, u32)>,
+    pub haltlp: u32,
+    pub ps: Ps,
+    open: Option<Open>,
+    /// A processor write of the watched word since the last device stop
+    /// of a NICOND word or master reset (decision 47).
+    pending: bool,
+    pub stops: Stops,
+    pub end_rule: Option<EndRule>,
+    /// MICROCYCLES at the start of the last CTRL.RUN or CTRL.STEP.
+    run_start: u64,
 }
 
-/// An I/O cycle of a microcycle, for the comparison of a run at full
-/// speed: the request and the answer. A microcycle can have a write and
-/// then a read, WRU or vector cycle.
+/// An I/O cycle of a microcycle: the request and the answer. A microcycle
+/// can have a write and then a read, WRU or vector cycle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct IoEvent {
     /// The microcycle, from power on.
@@ -270,8 +346,66 @@ fn octal(w: W36) -> String {
     format!("{:012o}", w.get())
 }
 
-impl<R: Regs> Pair<'_, R> {
-    fn model_step(&mut self) -> Step<UCycle> {
+/// Device writes as "address word" in octal.
+fn writes_text(w: &[(u32, W36)]) -> String {
+    if w.is_empty() {
+        return "none".into();
+    }
+    w.iter()
+        .map(|(a, v)| format!("{a:o} {}", octal(*v)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The cause of a device stop that the PS predicts for the microcycle `u`
+/// of the model (decisions 42, 46 and 47): a rise of APR flag 25, a NICOND
+/// word at or after the deadline `d`, or a NICOND word with a pending hit
+/// of the watch.
+fn predict(u: &UCycle, b: &Before, d: u64, pending: bool) -> Option<u32> {
+    use rm::status::cause;
+    let nicond = u.instructions != b.count;
+    if u.apr_flags & !u32::from(b.flags) & 0o100 != 0 {
+        Some(cause::DOORBELL)
+    } else if nicond && b.t0 >= d {
+        Some(cause::DEADLINE)
+    } else if nicond && pending {
+        Some(cause::CTY)
+    } else {
+        None
+    }
+}
+
+impl<'a, R: Regs> Pair<'a, R> {
+    /// The pair at the power on of the core and of the model `m`.
+    pub fn new(core: &'a mut PlCore<R>, m: Machine) -> Self {
+        Pair {
+            core,
+            model: Stepper::new(m),
+            chain: 0,
+            last: UCycle::default(),
+            last_b: Before::default(),
+            history: VecDeque::with_capacity(HISTORY),
+            haltlp: u32::from(cases::label("HALTLP")),
+            ps: Ps::new(rm::MEM_WORDS.reset as usize),
+            open: None,
+            pending: false,
+            stops: Stops::default(),
+            end_rule: None,
+            run_start: 0,
+        }
+    }
+
+    /// One microcycle of the model, into the chain of the signature and
+    /// the history.
+    fn model_step(&mut self) -> Step<(UCycle, Before)> {
+        let m = self.model.machine();
+        let b = Before {
+            t0: m.now(),
+            flags: m.apr_flags,
+            count: m.instructions,
+            chain: self.chain,
+            halt: m.csl.halt_loop,
+        };
         match self.model.step() {
             Ok(u) => {
                 self.chain = sig::next(self.chain, &u);
@@ -279,7 +413,10 @@ impl<R: Regs> Pair<'_, R> {
                     self.history.pop_front();
                 }
                 self.history.push_back((u, self.chain));
-                Ok(u)
+                self.last = u;
+                self.last_b = b;
+                self.end_check(&u, &b);
+                Ok((u, b))
             }
             Err(t) => Err(End::NotRun(format!(
                 "microcycle {}: the model stops: {t}",
@@ -288,99 +425,453 @@ impl<R: Regs> Pair<'_, R> {
         }
     }
 
-    fn differ(&self, u: &UCycle, what: String) -> End {
-        End::Differ(format!(
-            "microcycle {} upc {:04o}: {what}",
-            u.cycles, self.last.upc
-        ))
+    /// The end conditions of [`EndRule`] after the microcycle `u`.
+    fn end_check(&mut self, u: &UCycle, b: &Before) {
+        let Some(e) = &mut self.end_rule else {
+            return;
+        };
+        let inst = u.instructions != b.count;
+        if inst {
+            e.last_instruction = u.cycles;
+        } else if e.stall != 0 && u.cycles - e.last_instruction > e.stall {
+            e.stalled.get_or_insert(u.cycles);
+        }
+        if e.ended.is_some() {
+            return;
+        }
+        if let Some((a, n)) = e.pascnt {
+            let v = self.model.examine(a).map_or(0, W36::get);
+            if v >= n && v >> 35 == 0 {
+                e.ended = Some(u.cycles);
+            }
+        }
+        if let Some((reg, pc)) = e.end_pc
+            && inst
+            && u.r[reg].get() >> 2 & 0o777777 == pc
+        {
+            e.ended = Some(u.cycles);
+        }
     }
 
-    /// The scope checks of a stop of the core after the microcycle `u` of
-    /// the model; `before` is the microcycle of the model before it. The
-    /// expected scope bit of a scope case is the end of that case only if
-    /// the model has the same event in the same microcycle
-    /// ([`model_scope`]).
-    fn scope(&self, before: &UCycle, u: &UCycle, st: &Status) -> Step<()> {
-        let model_out = in_scope(u).err();
-        if model_out.is_some() || st.scope != 0 {
-            let text = format!(
-                "microcycle {}: scope {:02o} of the core{}",
-                u.cycles,
-                st.scope,
-                model_out.map_or(String::new(), |t| format!("; {t}"))
-            );
-            if let Some(bit) = self.expect_scope
-                && st.scope & bit != 0
-            {
-                if model_scope(before, u) & bit == 0 {
-                    return Err(self.differ(
-                        u,
-                        format!(
-                            "scope {:02o} of the core; the model has no {} in this microcycle",
-                            st.scope,
-                            scope_event(bit)
-                        ),
-                    ));
-                }
-                return Err(End::Scope(text));
-            }
-            return Err(End::NotRun(text));
+    fn differ(&self, u: &UCycle, what: String) -> End {
+        End::Differ(format!("microcycle {} upc {:04o}: {what}", u.cycles, u.upc))
+    }
+
+    /// A processor write of the watched word in the microcycle `u`, with
+    /// the CTY_WATCH that the core has.
+    fn note_watch(&mut self, u: &UCycle) {
+        let w = self.ps.core_watch;
+        if w & rm::cty_watch::ENABLE.mask() != 0
+            && u.writes & 2 != 0
+            && u.mem_address == w & rm::cty_watch::ADDRESS.mask()
+        {
+            self.pending = true;
+        }
+    }
+
+    /// A microcycle of the model in which the core does not wait for the
+    /// PS: no I/O cycle, no device stop that the PS predicts, and no device
+    /// effect.
+    fn quiet(&mut self, u: &UCycle, b: &Before) -> Step<()> {
+        self.note_watch(u);
+        if u.events & 2 != 0 {
+            return Err(self.corrected(u));
+        }
+        if u.io & (1 | 1 << 16) != 0 {
+            let e = IoEvent::of_model(u);
+            return Err(self.differ(
+                u,
+                format!(
+                    "the core does not stop for the I/O cycle of the model: {}",
+                    e[0].text()
+                ),
+            ));
+        }
+        if let Some(c) = predict(u, b, self.ps.core_deadline, self.pending) {
+            return Err(self.differ(
+                u,
+                format!(
+                    "the PS predicts a {} stop (t0 {} ns, DEADLINE {} ns), the core does not stop",
+                    cause_name(c),
+                    b.t0,
+                    self.ps.core_deadline
+                ),
+            ));
+        }
+        if let Some(t) = device_effect(u, u32::from(self.ps.core_bus_req)) {
+            return Err(self.differ(
+                u,
+                format!("the model ran devices, the core did not stop: {t}"),
+            ));
         }
         Ok(())
     }
 
-    /// The I/O stops of the core from the stop `st` on: the PS answers each
-    /// with its devices, until the core stops for another cause. With
-    /// `model`, the record of the model of the microcycle of the stops (pass
-    /// `step`): each request and each answer must be those of the record.
-    /// Without it (a run), the cycles go to `core_io`.
-    fn answer_io(&mut self, mut st: Status, model: Option<&UCycle>) -> Step<Status> {
-        let mut seen = Vec::new();
-        while io_cause(st.cause) {
-            let request = self.core.io_request();
-            let (cycles, _) = self.core.counts();
-            // The device time of the model at the cycle is that before the
-            // time event of its microcycle (`Machine::now`): a write stops
-            // before the edge of its microcycle, a read after it.
-            let cycle = if request.write { cycles + 1 } else { cycles };
-            let now = (cycle - 1) * UCYCLE_NS;
-            // A cycle that the devices do not cover gets no answer here: the
-            // model stops on the same cycle first, so a request of the core
-            // that differs from the model ends in the comparison below.
-            let reply = self.ps.answer(&request, now).unwrap_or(Reply {
-                word: W36::ZERO,
-                latch: false,
-                answered: false,
-            });
-            let e = IoEvent {
-                cycle,
-                request,
-                reply,
-            };
-            if model.is_some() {
-                seen.push(e);
-            } else {
-                self.core_io.push(e);
+    fn corrected(&self, u: &UCycle) -> End {
+        End::NotRun(format!(
+            "microcycle {}: the model reads corrected data in a device (APR flag 29, decision 45)",
+            u.cycles
+        ))
+    }
+
+    /// Step the model to microcycle `c`; in each, the core does not wait.
+    /// HALT LOOP rises only in microcycle `c`: else the core would have
+    /// stopped there.
+    fn quiet_to(&mut self, c: u64) -> Step<()> {
+        if self.last.cycles > c {
+            return Err(End::Differ(format!(
+                "the core stops at microcycle {c}, the model is at {}",
+                self.last.cycles
+            )));
+        }
+        while self.last.cycles < c {
+            let (u, b) = self.model_step()?;
+            if !b.halt && u.csl & 0o200 != 0 && u.cycles < c {
+                return Err(self.differ(
+                    &u,
+                    format!("the model reaches the halt loop, the core runs on to microcycle {c}"),
+                ));
             }
-            self.core.reply(reply.word, reply.latch);
+            self.quiet(&u, &b)?;
+        }
+        Ok(())
+    }
+
+    /// The end of the microcycle of the waits: the I/O cycles and the
+    /// device stop that the core did not give.
+    fn close(&mut self) -> Step<()> {
+        let Some(o) = self.open.take() else {
+            return Ok(());
+        };
+        if let Some(e) = o.ios.front() {
+            return Err(self.differ(
+                &o.u,
+                format!("the core does not stop for the I/O cycle: {}", e.text()),
+            ));
+        }
+        if !o.dev_done {
+            if let Some(c) = predict(&o.u, &o.b, self.ps.core_deadline, self.pending) {
+                return Err(self.differ(
+                    &o.u,
+                    format!(
+                        "the PS predicts a {} stop after the I/O stops, the core does not stop",
+                        cause_name(c)
+                    ),
+                ));
+            }
+            if let Some(t) = device_effect(&o.u, u32::from(self.ps.core_bus_req)) {
+                return Err(self.differ(
+                    &o.u,
+                    format!("the model ran devices, the core did not stop: {t}"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The microcycle `c` of a stop that waits: the model steps to it.
+    fn enter(&mut self, c: u64) -> Step<()> {
+        if let Some(o) = &self.open {
+            if o.u.cycles == c {
+                return Ok(());
+            }
+            if o.u.cycles > c {
+                return Err(End::Differ(format!(
+                    "the core waits at microcycle {c} after a wait at microcycle {}",
+                    o.u.cycles
+                )));
+            }
+            if !o.b.halt && o.u.csl & 0o200 != 0 {
+                return Err(self.differ(
+                    &o.u,
+                    "the model reaches the halt loop, the core runs on".to_string(),
+                ));
+            }
+            self.close()?;
+        }
+        if self.last.cycles >= c {
+            return Err(End::Differ(format!(
+                "the core waits at microcycle {c}, the model is at {}",
+                self.last.cycles
+            )));
+        }
+        self.quiet_to(c - 1)?;
+        let (u, b) = self.model_step()?;
+        if u.events & 2 != 0 {
+            return Err(self.corrected(&u));
+        }
+        self.note_watch(&u);
+        self.open = Some(Open {
+            u,
+            b,
+            ios: IoEvent::of_model(&u).into(),
+            writes: self.model.device_writes().to_vec(),
+            dev_done: false,
+        });
+        Ok(())
+    }
+
+    /// One stop of the core that waits for the PS: the checks, the stop
+    /// service, and the compare of the effects.
+    fn serve_wait(&mut self) -> Step<()> {
+        let rec = self.core.stop_record().map_err(End::Differ)?;
+        let mc = self.core.microcycles();
+        let write = rec.request.is_some_and(|r| r.write);
+        // A write stops before the edge of its microcycle: MICROCYCLES does
+        // not count it yet.
+        let c = if write { mc + 1 } else { mc };
+        self.enter(c)?;
+        let o = self.open.as_ref().expect("enter opens the microcycle");
+        let (u, b) = (o.u, o.b);
+        let sig = self.core.signature();
+        if sig != b.chain {
+            let t = self.trace_report(sig, 1);
+            return Err(self.differ(
+                &u,
+                format!("at the stop {}: {t}", cause_name(rec.status.cause)),
+            ));
+        }
+        if rec.stop_time != b.t0 {
+            return Err(self.differ(
+                &u,
+                format!(
+                    "STOP_TIME at the stop {}: model {} core {}",
+                    cause_name(rec.status.cause),
+                    b.t0,
+                    rec.stop_time
+                ),
+            ));
+        }
+        let ins = if write { b.count } else { u.instructions };
+        if rec.instructions != ins {
+            return Err(self.differ(
+                &u,
+                format!(
+                    "INSTRUCTIONS at the stop {}: model {ins} core {}",
+                    cause_name(rec.status.cause),
+                    rec.instructions
+                ),
+            ));
+        }
+        if rec.status.io_wait {
+            let o = self.open.as_mut().expect("open");
+            let Some(want) = o.ios.pop_front() else {
+                return Err(self.differ(
+                    &u,
+                    format!(
+                        "the core stops for an I/O cycle that the model does not have: {:?}",
+                        rec.request
+                    ),
+                ));
+            };
+            let last_io = o.ios.is_empty();
+            let served = self.ps.serve_io(self.core, &rec)?;
+            self.stops.io += 1;
+            let got = IoEvent {
+                cycle: c,
+                request: served.request,
+                reply: served.reply,
+            };
+            if got != want {
+                return Err(self.differ(
+                    &u,
+                    format!(
+                        "the I/O cycle: model {}; core and PS {}",
+                        want.text(),
+                        got.text()
+                    ),
+                ));
+            }
+            if last_io && u32::from(served.bus_req) != u.io_bus_req {
+                return Err(self.differ(
+                    &u,
+                    format!(
+                        "BUS_REQ after the I/O cycles: model {:03o} PS {:03o}",
+                        u.io_bus_req, served.bus_req
+                    ),
+                ));
+            }
+            return Ok(());
+        }
+        // A device stop.
+        let o = self.open.as_ref().expect("open");
+        if let Some(e) = o.ios.front() {
+            return Err(self.differ(
+                &u,
+                format!(
+                    "a {} stop before the I/O cycle {}",
+                    cause_name(rec.status.cause),
+                    e.text()
+                ),
+            ));
+        }
+        if o.dev_done {
+            return Err(self.differ(
+                &u,
+                format!("a second device stop, {}", cause_name(rec.status.cause)),
+            ));
+        }
+        let want = predict(&u, &b, self.ps.core_deadline, self.pending);
+        if want != Some(rec.status.cause) {
+            return Err(self.differ(
+                &u,
+                format!(
+                    "the stop check: the PS predicts {}, the core gives {} (t0 {} ns, DEADLINE {} ns, CTY_WATCH {:o}, a hit of the watch {})",
+                    want.map_or("no device stop", cause_name),
+                    cause_name(rec.status.cause),
+                    b.t0,
+                    self.ps.core_deadline,
+                    self.ps.core_watch,
+                    u8::from(self.pending)
+                ),
+            ));
+        }
+        let writes = o.writes.clone();
+        let served = self.ps.serve_device(self.core, &rec)?;
+        match rec.status.cause {
+            rm::status::cause::DOORBELL => self.stops.doorbell += 1,
+            rm::status::cause::DEADLINE => self.stops.deadline += 1,
+            _ => self.stops.cty += 1,
+        }
+        if served.int10 != (u.events & 1 != 0) {
+            return Err(self.differ(
+                &u,
+                format!(
+                    "INT10 at the {} stop: model {} PS {}",
+                    cause_name(rec.status.cause),
+                    u.events & 1,
+                    u8::from(served.int10)
+                ),
+            ));
+        }
+        if served.writes != writes {
+            return Err(self.differ(
+                &u,
+                format!(
+                    "the device writes at the {} stop: model {} PS {}",
+                    cause_name(rec.status.cause),
+                    writes_text(&writes),
+                    writes_text(&served.writes)
+                ),
+            ));
+        }
+        if u32::from(served.bus_req) != u.bus_req {
+            return Err(self.differ(
+                &u,
+                format!(
+                    "BUS_REQ after the devices: model {:03o} PS {:03o}",
+                    u.bus_req, served.bus_req
+                ),
+            ));
+        }
+        if u.instructions != b.count {
+            self.pending = false;
+        }
+        self.open.as_mut().expect("open").dev_done = true;
+        Ok(())
+    }
+
+    /// The stop `st` of a run or a step and the stops after it, to the
+    /// stop that does not wait for the PS; the model steps to it. At that
+    /// stop: BAD_WRITE 0, the cause against the halt rule of the model,
+    /// MICROCYCLES, INSTRUCTIONS, STOP_TIME and SIGNATURE.
+    pub fn serve(&mut self, st: Status) -> Step<Status> {
+        let st = self.serve_to_end(st)?;
+        self.check_signature()?;
+        Ok(st)
+    }
+
+    /// SIGNATURE after the last microcycle against the chain of the model.
+    fn check_signature(&mut self) -> Step<()> {
+        let s = self.core.signature();
+        if s != self.chain {
+            return Err(End::Differ(self.trace_report(s, 0)));
+        }
+        Ok(())
+    }
+
+    /// [`Pair::serve`] without the check of SIGNATURE.
+    fn serve_to_end(&mut self, mut st: Status) -> Step<Status> {
+        loop {
+            if st.bad_write {
+                return Err(End::Differ(format!(
+                    "STATUS.BAD_WRITE at the stop {} (microcycle {} of the model)",
+                    cause_name(st.cause),
+                    self.last.cycles
+                )));
+            }
+            if !st.waits() {
+                break;
+            }
+            self.serve_wait()?;
             st = self.core.wait_stop().map_err(End::Differ)?;
         }
-        if let Some(u) = model {
-            let want = IoEvent::of_model(u);
-            if seen != want {
-                return Err(self.differ(u, io_difference(&want, &seen)));
-            }
+        let rec = self.core.stop_record().map_err(End::Differ)?;
+        let mc = self.core.microcycles();
+        if let Some(o) = &self.open
+            && o.u.cycles < mc
+            && !o.b.halt
+            && o.u.csl & 0o200 != 0
+        {
+            return Err(self.differ(
+                &o.u,
+                "the model reaches the halt loop, the core runs on".to_string(),
+            ));
+        }
+        self.close()?;
+        self.quiet_to(mc)?;
+        let u = self.last;
+        let rise = !self.last_b.halt && u.csl & 0o200 != 0;
+        let halt = st.cause == rm::status::cause::HALT;
+        if halt != rise && mc > self.run_start {
+            return Err(End::Differ(format!(
+                "microcycle {mc}: the core stops with {}, the model {} the halt loop",
+                cause_name(st.cause),
+                if rise { "reaches" } else { "does not reach" }
+            )));
+        }
+        if rec.instructions != u.instructions {
+            return Err(End::Differ(format!(
+                "microcycle {mc}: INSTRUCTIONS at the stop {}: model {} core {}",
+                cause_name(st.cause),
+                u.instructions,
+                rec.instructions
+            )));
+        }
+        if mc > self.run_start && rec.stop_time != self.last_b.t0 {
+            return Err(End::Differ(format!(
+                "microcycle {mc}: STOP_TIME at the stop {}: model {} core {}",
+                cause_name(st.cause),
+                self.last_b.t0,
+                rec.stop_time
+            )));
         }
         Ok(st)
     }
 
+    /// CTRL.RUN with RUN_LIMIT `limit`, to the stop that does not wait.
+    pub fn run(&mut self, limit: u32) -> Step<Status> {
+        self.run_start = self.last.cycles;
+        let st = self.core.run(limit).map_err(End::Differ)?;
+        self.serve(st)
+    }
+
     /// One microcycle on both, with each field compared.
     fn step_both(&mut self) -> Step<UCycle> {
-        let before = self.last;
-        let u = self.model_step()?;
-        let st = self.core.step().map_err(|e| self.differ(&u, e))?;
-        let st = self.answer_io(st, Some(&u))?;
-        self.scope(&before, &u, &st)?;
+        let start = self.last.cycles;
+        self.run_start = start;
+        let st = self
+            .core
+            .step()
+            .map_err(|e| End::Differ(format!("microcycle {}: {e}", start + 1)))?;
+        self.serve_to_end(st)?;
+        let u = self.last;
+        if u.cycles != start + 1 {
+            return Err(self.differ(
+                &u,
+                format!("CTRL.STEP ran {} microcycles", u.cycles - start),
+            ));
+        }
         let c = self.core.read_state().map_err(|e| self.differ(&u, e))?;
         if let Err(d) = compare(&u, &c) {
             return Err(self.differ(
@@ -397,12 +888,9 @@ impl<R: Regs> Pair<'_, R> {
         }
         let s = self.core.signature();
         if s != self.chain {
-            return Err(self.differ(
-                &u,
-                format!("SIGNATURE model {:08x} core {s:08x}", self.chain),
-            ));
+            let t = self.trace_report(s, 0);
+            return Err(self.differ(&u, t));
         }
-        self.last = u;
         Ok(u)
     }
 
@@ -426,7 +914,7 @@ impl<R: Regs> Pair<'_, R> {
         )))
     }
 
-    fn check_halt(&self) -> Step<()> {
+    pub fn check_halt(&self) -> Step<()> {
         if self.last.upc != self.haltlp {
             return Err(End::Differ(format!(
                 "microcycle {}: the halt rule at upc {:04o}, not HALTLP {:04o}",
@@ -439,7 +927,7 @@ impl<R: Regs> Pair<'_, R> {
     /// The console actions of a case (tb/ks10/tb_ks10.cpp, `single`), on
     /// both, in the same order.
     fn actions(&mut self, c: &Case) -> Step<()> {
-        let (cycles, _) = self.core.counts();
+        let cycles = self.core.microcycles();
         if cycles != self.last.cycles {
             return Err(End::Differ(format!(
                 "MICROCYCLES {cycles} before the case, the model {}",
@@ -487,10 +975,10 @@ impl<R: Regs> Pair<'_, R> {
 
     /// The console inputs on both (`ks10_ucycle.csl` bits 0 to 6); the PS
     /// answers a read of the console register with I/O DATA CYCLE (bit 6).
-    fn console(&mut self, bits: u32) {
+    pub fn console(&mut self, bits: u32) {
         self.model.set_console(bits);
         self.core.set_console(bits);
-        self.ps.console.io_data_cycle = bits & 0o100 != 0;
+        self.ps.bus.console.io_data_cycle = bits & 0o100 != 0;
     }
 
     /// The memory words of a case: the halt code, the PC, the operands and
@@ -538,82 +1026,43 @@ impl<R: Regs> Pair<'_, R> {
     }
 
     /// A run at full speed on both to the halt rule, at most `limit`
-    /// microcycles; then the cause, the counts, the signature and the
-    /// state.
+    /// microcycles; then the state.
     fn fast_to_halt(&mut self, limit: u32) -> Step<()> {
-        self.core_io.clear();
-        let st = self.core.run(limit).map_err(End::Differ)?;
-        let st = self.answer_io(st, None)?;
-        // The model: the same stop rule, with the scope checks, and its
-        // I/O cycles.
-        let mut model_end = None;
-        let mut model_io = Vec::new();
-        let mut before = self.last;
-        for _ in 0..limit {
-            before = self.last;
-            let u = self.model_step()?;
-            self.last = u;
-            model_io.extend(IoEvent::of_model(&u));
-            if let Err(t) = in_scope(&u) {
-                model_end = Some(t);
-                break;
-            }
-            if Self::halt_rise(&before, &u) {
-                break;
-            }
-        }
-        let u = self.last;
-        if st.cause == rm::status::cause::SCOPE || model_end.is_some() {
-            self.scope(&before, &u, &st)?;
-            return Err(End::NotRun(format!(
-                "microcycle {}: the model leaves the scope{}, the core stops with {}",
-                u.cycles,
-                model_end.map_or(String::new(), |t| format!(" ({t})")),
-                cause_name(st.cause)
-            )));
-        }
-        if model_io != self.core_io {
-            return Err(End::Differ(format!(
-                "the I/O cycles of the run: {}",
-                io_difference(&model_io, &self.core_io)
-            )));
-        }
+        let st = self.run(limit)?;
         if st.cause != rm::status::cause::HALT {
             return Err(End::Differ(format!(
-                "the core stops with CAUSE {} ({}), not HALT",
+                "microcycle {}: the core stops with CAUSE {} ({}), not HALT",
+                self.last.cycles,
                 st.cause,
                 cause_name(st.cause)
             )));
         }
-        let (cycles, instructions) = self.core.counts();
-        let s = self.core.signature();
-        if (cycles, instructions) != (u.cycles, u.instructions) {
-            return Err(End::Differ(format!(
-                "counts at the halt: model MICROCYCLES {} INSTRUCTIONS {}, core {cycles} {instructions}",
-                u.cycles, u.instructions
-            )));
-        }
-        if s != self.chain {
-            return Err(End::Differ(self.trace_report(s)));
-        }
+        self.check_state()
+    }
+
+    /// The state of the core after the last microcycle against the record
+    /// of the model.
+    pub fn check_state(&mut self) -> Step<()> {
+        let u = self.last;
         let state = self.core.read_state().map_err(End::Differ)?;
         if let Err(d) = compare(&u, &state) {
             return Err(End::Differ(format!(
-                "state at the halt (microcycle {}): {} model {:o} core {:o}",
+                "state at the stop (microcycle {}): {} model {:o} core {:o}",
                 u.cycles, d.field, d.model, d.core
             )));
         }
         Ok(())
     }
 
-    /// The master reset of decision 37 on both, all ones in word 0, and
-    /// the run of the microcode to the halt loop, in the mode of `pass`
-    /// (`Machine::console_reset` without its last steps).
-    fn master_reset(&mut self, pass: Pass) -> Step<()> {
-        self.core.master_reset();
+    /// The master reset of decision 37 on both and on the devices of the
+    /// PS, all ones in word 0, and the run of the microcode to the halt
+    /// loop, in the mode of `pass` (`Machine::console_reset` without its
+    /// last steps).
+    pub fn master_reset(&mut self, pass: Pass) -> Step<()> {
         self.model.machine_mut().ctrl_master_reset();
-        self.ps.master_reset();
         self.model.clear_stop();
+        self.ps.master_reset(self.core);
+        self.pending = false;
         let ones = W36::ONES;
         if !self.model.deposit(0, ones) {
             return Err(End::NotRun("the model takes no word 0".into()));
@@ -631,10 +1080,10 @@ impl<R: Regs> Pair<'_, R> {
         self.check_halt()
     }
 
-    /// A program case (`cases::programs`) after a master reset: its words,
-    /// the PC and the flags on both, then CONTINUE and RUN, to the halt
-    /// rule. Then the halt code 1 and the PC of its HALT, its words, its
-    /// check words and the page table.
+    /// A program case (`cases::programs`, `cases::device_programs`) after
+    /// a master reset: its words, the PC and the flags on both, then
+    /// CONTINUE and RUN, to the halt rule. Then the halt code 1 and the PC
+    /// of its HALT, its words, its check words and the page table.
     fn program(&mut self, p: &Program, pass: Pass) -> Step<u64> {
         self.master_reset(pass)?;
         let start = self.last.cycles;
@@ -701,7 +1150,7 @@ impl<R: Regs> Pair<'_, R> {
     }
 
     /// The 512 entries of the page table.
-    fn check_page_table(&mut self) -> Step<()> {
+    pub fn check_page_table(&mut self) -> Step<()> {
         let core = self.core.page_table();
         for (k, (e, &c)) in self
             .model
@@ -722,18 +1171,26 @@ impl<R: Regs> Pair<'_, R> {
     }
 
     /// The first entry of the trace whose signature differs from the chain
-    /// of the model.
-    fn trace_report(&mut self, core_sig: u32) -> String {
+    /// of the model. `skip` newest records of the model are not in the
+    /// trace (1 in a wait after the edge: decision 49).
+    fn trace_report(&mut self, core_sig: u32, skip: usize) -> String {
         let trace = self.core.trace();
-        let n = self.history.len().min(trace.len());
-        let first_cycle = self.last.cycles + 1 - n as u64;
+        let hist: Vec<(UCycle, u32)> = self
+            .history
+            .iter()
+            .take(self.history.len().saturating_sub(skip))
+            .copied()
+            .collect();
+        let chain = hist.last().map_or(0, |h| h.1);
+        let n = hist.len().min(trace.len());
+        let last_cycle = hist.last().map_or(0, |h| h.0.cycles);
+        let first_cycle = last_cycle + 1 - n as u64;
         let entries = &trace[trace.len() - n..];
-        for (k, (e, (u, s))) in entries.iter().zip(self.history.iter()).enumerate() {
+        for (k, (e, (u, s))) in entries.iter().zip(&hist[hist.len() - n..]).enumerate() {
             if e[3] != *s {
                 let [w0, w1, w2, _] = trace_entry(u, *s);
                 let mut t = format!(
-                    "SIGNATURE at the halt: model {:08x} core {core_sig:08x}; the trace differs first at microcycle {} upc {:04o}",
-                    self.chain,
+                    "SIGNATURE model {chain:08x} core {core_sig:08x}; the trace differs first at microcycle {} upc {:04o}",
                     first_cycle + k as u64,
                     u.upc
                 );
@@ -745,14 +1202,12 @@ impl<R: Regs> Pair<'_, R> {
                 return t;
             }
         }
-        format!(
-            "SIGNATURE at the halt: model {:08x} core {core_sig:08x}; no entry of the trace differs",
-            self.chain
-        )
+        format!("SIGNATURE model {chain:08x} core {core_sig:08x}; no entry of the trace differs")
     }
 
-    /// All words of the RAM file and of the guest memory.
-    fn check_all_memory(&mut self) -> Step<()> {
+    /// All words of the RAM file and of the guest memory, the page table,
+    /// and the CTY output of the PS against that of the model.
+    pub fn check_all_memory(&mut self) -> Step<()> {
         let rf = self.core.ram_file_words();
         for (a, &c) in rf.iter().enumerate() {
             let m = self.model.machine().ram_file[a];
@@ -776,11 +1231,31 @@ impl<R: Regs> Pair<'_, R> {
                 )));
             }
         }
-        self.check_page_table()
+        self.check_page_table()?;
+        let (p, m) = (&self.ps.cty.output, self.model.cty_output());
+        if p.as_slice() != m {
+            return Err(End::Differ(format!(
+                "the CTY output: model {:?} PS {:?}",
+                String::from_utf8_lossy(m),
+                String::from_utf8_lossy(p)
+            )));
+        }
+        Ok(())
     }
 }
 
-/// The cases of a session, by the options.
+/// An item of a pass.
+#[derive(Clone)]
+pub enum Item {
+    Case(Case),
+    Program(Program),
+    /// The master reset of decision 37 and the run to the halt loop.
+    Reset,
+}
+
+/// The normal cases of a session, by the options. The doorbell case
+/// (`cases::scope_cases`) joins them after a master reset, and the NOT RUN
+/// case comes last.
 pub fn selected(opts: &Options) -> Vec<Case> {
     let mut all = cases::all_cases();
     all.extend(cases::cosim_only_cases());
@@ -796,28 +1271,69 @@ pub fn selected(opts: &Options) -> Vec<Case> {
     if let Some(n) = opts.count {
         v.truncate(n);
     }
-    if let Some(sc) = opts.scope_as_normal {
-        v.push(cases::scope_cases()[scope_index(sc)].clone());
-    }
     v
 }
 
-fn scope_index(sc: ScopeCase) -> usize {
-    match sc {
-        ScopeCase::Doorbell => 0,
+/// The cases that run after a master reset: the doorbell case, unless
+/// `count` or `only` leaves it out.
+pub fn reset_cases(opts: &Options) -> Vec<Case> {
+    if opts.count.is_some() {
+        return Vec::new();
     }
+    cases::scope_cases()
+        .into_iter()
+        .filter(|c| opts.only.as_ref().is_none_or(|t| c.name.contains(t)))
+        .collect()
 }
 
-/// The program cases of a session: none without `programs` or with
-/// `count`, else those whose name contains `only`.
-pub fn selected_programs(opts: &Options) -> Vec<Program> {
+/// The program cases of a pass: none without `programs` or with `count`,
+/// else those of `cases::programs` and `cases::device_programs` whose name
+/// contains `only`. With `quick`, pass `step` leaves the device programs
+/// out: the CTY program alone has about 25 000 microcycles (1 ms of device
+/// time), each a CTRL.STEP with the read of the state.
+pub fn selected_programs(opts: &Options, pass: Pass) -> Vec<Program> {
     if !opts.programs || opts.count.is_some() {
         return Vec::new();
     }
-    cases::programs()
-        .into_iter()
+    let mut all = cases::programs();
+    if !(opts.quick && pass == Pass::Step) {
+        all.extend(cases::device_programs());
+    }
+    all.into_iter()
         .filter(|p| opts.only.as_ref().is_none_or(|t| p.name.contains(t)))
         .collect()
+}
+
+/// The items of a pass, with their names: the cases, the reset cases each
+/// after a master reset, the NOT RUN case, the programs, and a master
+/// reset after the last program, from which the next pass starts.
+pub fn items(opts: &Options, pass: Pass) -> Vec<(String, Item)> {
+    let mut v: Vec<(String, Item)> = selected(opts)
+        .into_iter()
+        .map(|c| (c.name.clone(), Item::Case(c)))
+        .collect();
+    for c in reset_cases(opts) {
+        v.push(("master reset".into(), Item::Reset));
+        v.push((c.name.clone(), Item::Case(c)));
+    }
+    if opts.not_run_case {
+        v.extend(
+            cases::not_run_cases()
+                .into_iter()
+                .map(|c| (c.name.clone(), Item::Case(c))),
+        );
+    }
+    let progs = selected_programs(opts, pass);
+    let any = !progs.is_empty();
+    v.extend(
+        progs
+            .into_iter()
+            .map(|p| (format!("program: {}", p.name), Item::Program(p))),
+    );
+    if any {
+        v.push(("master reset".into(), Item::Reset));
+    }
+    v
 }
 
 /// The check of the control RAM and of the dispatch ROM of the core
@@ -862,17 +1378,32 @@ pub fn check_rom<R: Regs>(core: &mut PlCore<R>, out: &mut dyn Write) -> Result<b
     Ok(ok)
 }
 
-/// Write the control RAM through the port: the complement of each ITS word,
-/// a read back, then the ITS words and a read back.
-fn load_cram<R: Regs>(core: &mut PlCore<R>, out: &mut dyn Write) -> Result<bool, String> {
-    let m = Machine::its(W40::ZERO);
+/// Write the control RAM through the port: the complement of each word of
+/// `words` (the ITS microcode if `None`), a read back, then the words and a
+/// read back. `what` names the words in the text.
+pub fn load_cram<R: Regs>(
+    core: &mut PlCore<R>,
+    words: Option<&[u128]>,
+    what: &str,
+    out: &mut dyn Write,
+) -> Result<bool, String> {
     let mask = ram_mask();
-    let its: Vec<u128> = m.cram().iter().map(|w| w.bits() & mask).collect();
-    for want in [its.iter().map(|w| !w & mask).collect::<Vec<_>>(), its] {
+    let want: Vec<u128> = match words {
+        Some(w) => w.iter().map(|&b| b & mask).collect(),
+        None => Machine::its(W40::ZERO)
+            .cram()
+            .iter()
+            .map(|w| w.bits() & mask)
+            .collect(),
+    };
+    for want in [want.iter().map(|w| !w & mask).collect::<Vec<_>>(), want] {
         for (a, &w) in want.iter().enumerate() {
             core.set_cram(a, w);
         }
         let got = core.cram_words();
+        if let Some(f) = core.regs.fault() {
+            return Err(f);
+        }
         if let Some(a) = (0..want.len()).find(|&a| got[a] != want[a]) {
             let _ = writeln!(
                 out,
@@ -884,21 +1415,19 @@ fn load_cram<R: Regs>(core: &mut PlCore<R>, out: &mut dyn Write) -> Result<bool,
     }
     let _ = writeln!(
         out,
-        "load of the control RAM: the complement and the ITS words, equal"
+        "load of the control RAM: the complement and the {what} words, equal"
     );
     Ok(true)
 }
 
-/// A session of `ks10-pl cases`. `out` gets the text that must be the same
-/// on the board and on the Verilator model; `times` gets BUILD and the wall
-/// times.
-pub fn run<R: Regs>(
+/// The checks of a core at its power on: ID and VERSION, FRESH and
+/// MICROCYCLES 0, BUILD against `build`, and a fill of the tests. BUILD
+/// goes to `times`.
+pub fn power_on<R: Regs>(
     core: &mut PlCore<R>,
-    opts: &Options,
-    out: &mut dyn Write,
+    build: Option<u32>,
     times: &mut dyn Write,
-) -> Result<Outcome, String> {
-    let t0 = std::time::Instant::now();
+) -> Result<(crate::core::Info, W40), String> {
     let info = core.info()?;
     let st = core.status();
     let (cycles, _) = core.counts();
@@ -908,7 +1437,7 @@ pub fn run<R: Regs>(
             u8::from(st.fresh)
         ));
     }
-    if let Some(b) = opts.build
+    if let Some(b) = build
         && b != info.build
     {
         return Err(format!(
@@ -921,6 +1450,37 @@ pub fn run<R: Regs>(
         .find(|f| f.get() == info.fill)
         .ok_or_else(|| format!("FILL {:o} is not a fill of the tests", info.fill))?;
     let _ = writeln!(times, "BUILD {:08x}", info.build);
+    Ok((info, fill))
+}
+
+/// The guest memory at power on: the fill word in each word.
+pub fn check_fill<R: Regs>(core: &mut PlCore<R>, fill: W40) -> Option<String> {
+    let n = rm::MEM_WORDS.reset as usize;
+    let fill_word = alu::word(fill);
+    core.guest_words(n)
+        .iter()
+        .position(|&w| w != fill_word)
+        .map(|a| format!("DIFFER guest memory {a:o} at power on: not the fill word"))
+}
+
+/// The power-up in step mode (decision 21), after the PS wrote its
+/// BUS_REQ, DEADLINE and CTY_WATCH.
+pub(crate) fn power_up<R: Regs>(pair: &mut Pair<'_, R>) -> Step<()> {
+    pair.ps.update(pair.core);
+    pair.step_until(POWER_UP_LIMIT, Pair::<R>::halt_rise)
+}
+
+/// A session of `ks10-pl cases`. `out` gets the text that must be the same
+/// on the board and on the Verilator model; `times` gets BUILD and the wall
+/// times.
+pub fn run<R: Regs>(
+    core: &mut PlCore<R>,
+    opts: &Options,
+    out: &mut dyn Write,
+    times: &mut dyn Write,
+) -> Result<Outcome, String> {
+    let t0 = std::time::Instant::now();
+    let (info, fill) = power_on(core, opts.build, times)?;
     let _ = writeln!(
         out,
         "ks10-pl cases: CYCLE_CLOCKS {} FILL {:o} MEM_WORDS {:o} MEM_WAIT {} passes {}{}",
@@ -940,92 +1500,51 @@ pub fn run<R: Regs>(
         }
     );
     let mut outcome = Outcome::default();
-    if !check_rom(core, out)? || (opts.load_cram && !load_cram(core, out)?) {
+    if !check_rom(core, out)? || (opts.load_cram && !load_cram(core, None, "ITS", out)?) {
         outcome.differ += 1;
         outcome.first_problem = Some("control RAM or dispatch ROM".into());
         return Ok(outcome);
     }
-    // The guest memory at power on: the fill word in each word.
-    let n = rm::MEM_WORDS.reset as usize;
-    let fill_word = alu::word(fill);
-    if let Some(a) = core.guest_words(n).iter().position(|&w| w != fill_word) {
-        let _ = writeln!(
-            out,
-            "DIFFER guest memory {a:o} at power on: not the fill word"
-        );
+    if let Some(t) = check_fill(core, fill) {
+        let _ = writeln!(out, "{t}");
         outcome.differ += 1;
         outcome.first_problem = Some("guest memory at power on".into());
         return Ok(outcome);
     }
     core.set_mem_wait(opts.mem_wait);
-    let m = new_model(fill);
-    let expect_scope = opts.scope_case.map(|s| match s {
-        ScopeCase::Doorbell => 0o2,
-    });
-    let mut pair = Pair {
-        core,
-        model: Stepper::new(m),
-        chain: 0,
-        last: UCycle::default(),
-        history: VecDeque::with_capacity(HISTORY),
-        expect_scope: None,
-        haltlp: u32::from(cases::label("HALTLP")),
-        ps: PsBus::new(rm::MEM_WORDS.reset as usize),
-        core_io: Vec::new(),
-    };
-    // The power-up, in step mode.
-    match pair.step_until(POWER_UP_LIMIT, Pair::<R>::halt_rise) {
+    if opts.passes.iter().all(|&p| items(opts, p).is_empty()) {
+        return Err("no case is selected".into());
+    }
+    let mut pair = Pair::new(core, new_model(fill, None));
+    match power_up(&mut pair) {
         Ok(()) => {
             let _ = writeln!(out, "power-up: {} microcycles, equal", pair.last.cycles);
         }
-        Err(End::Differ(t)) | Err(End::NotRun(t)) | Err(End::Scope(t)) => {
+        Err(End::Differ(t)) | Err(End::NotRun(t)) => {
             let _ = writeln!(out, "DIFFER [power-up] {t}");
             outcome.differ += 1;
             outcome.first_problem = Some(format!("power-up: {t}"));
             return Ok(outcome);
         }
     }
-    let list = selected(opts);
-    let progs = selected_programs(opts);
-    if list.is_empty() && progs.is_empty() && opts.scope_case.is_none() {
-        return Err("no case is selected".into());
-    }
     let mut ended = false;
-    let passes = opts.passes.clone();
-    for (pi, &pass) in passes.iter().enumerate() {
+    for &pass in &opts.passes {
         let tp = std::time::Instant::now();
         let start_cycles = pair.last.cycles;
         let start_clocks = pair.core.run_clocks();
+        let start_stops = pair.stops;
         let mut cases_run = 0;
         let mut compared = 0u64;
-        // The cases, then the programs, then a master reset after the last
-        // program (`None`): a reset that the next pass and the scope case
-        // start from.
-        let mut items: Vec<(String, Option<Result<&Case, &Program>>)> =
-            list.iter().map(|c| (c.name.clone(), Some(Ok(c)))).collect();
-        // A scope case runs after a master reset (`cases::scope_cases`).
-        if opts.scope_as_normal.is_some() {
-            let k = items.len() - 1;
-            items.insert(k, ("master reset".into(), None));
-        }
-        items.extend(
-            progs
-                .iter()
-                .map(|p| (format!("program: {}", p.name), Some(Err(p)))),
-        );
-        if !progs.is_empty() {
-            items.push(("master reset".into(), None));
-        }
-        for (name, item) in &items {
+        for (name, item) in &items(opts, pass) {
             if ended {
                 let _ = writeln!(out, "not run (sequence ended) [{name}]");
                 continue;
             }
             let r = match (item, pass) {
-                (Some(Ok(c)), Pass::Step) => pair.case_step(c),
-                (Some(Ok(c)), Pass::Fast) => pair.case_fast(c),
-                (Some(Err(p)), _) => pair.program(p, pass),
-                (None, _) => pair.master_reset(pass).map(|()| 0),
+                (Item::Case(c), Pass::Step) => pair.case_step(c),
+                (Item::Case(c), Pass::Fast) => pair.case_fast(c),
+                (Item::Program(p), _) => pair.program(p, pass),
+                (Item::Reset, _) => pair.master_reset(pass).map(|()| 0),
             };
             cases_run += 1;
             match r {
@@ -1041,7 +1560,7 @@ pub fn run<R: Regs>(
                             outcome.differ += 1;
                             ("DIFFER", t)
                         }
-                        End::NotRun(t) | End::Scope(t) => {
+                        End::NotRun(t) => {
                             outcome.not_run += 1;
                             ("NOT RUN", t)
                         }
@@ -1052,9 +1571,7 @@ pub fn run<R: Regs>(
                 }
             }
         }
-        if !ended
-            && let Err(End::Differ(t) | End::NotRun(t) | End::Scope(t)) = pair.check_all_memory()
-        {
+        if !ended && let Err(End::Differ(t) | End::NotRun(t)) = pair.check_all_memory() {
             ended = true;
             outcome.differ += 1;
             let line = format!("DIFFER [end of pass {}] {t}", pass.name());
@@ -1077,162 +1594,37 @@ pub fn run<R: Regs>(
             );
         }
         let _ = writeln!(out, "{line}");
+        let s = pair.stops;
+        let d = Stops {
+            io: s.io - start_stops.io,
+            doorbell: s.doorbell - start_stops.doorbell,
+            deadline: s.deadline - start_stops.deadline,
+            cty: s.cty - start_stops.cty,
+        };
+        let _ = writeln!(out, "pass {}: {}", pass.name(), d.text());
         let _ = writeln!(
             times,
             "pass {}: {:.1} s",
             pass.name(),
             tp.elapsed().as_secs_f64()
         );
-        // The scope case runs last, in the last pass.
-        if let (Some(sc), true, false) = (opts.scope_case, pi + 1 == passes.len(), ended) {
-            let c = &cases::scope_cases()[scope_index(sc)];
-            // A scope case runs after a master reset (`cases::scope_cases`).
-            let r = pair.master_reset(pass).and_then(|()| {
-                pair.expect_scope = expect_scope;
-                match pass {
-                    Pass::Step => pair.case_step(c),
-                    Pass::Fast => pair.case_fast_scope(c),
-                }
-            });
-            match r {
-                Err(End::Scope(t)) => {
-                    outcome.scope_ok = true;
-                    let _ = writeln!(out, "SCOPE [{}] as expected: {t}", c.name);
-                }
-                Ok(_) => {
-                    outcome.differ += 1;
-                    let _ = writeln!(
-                        out,
-                        "DIFFER [{}] the case stays in the scope of R2d",
-                        c.name
-                    );
-                }
-                Err(End::Differ(t)) | Err(End::NotRun(t)) => {
-                    outcome.differ += 1;
-                    let _ = writeln!(
-                        out,
-                        "DIFFER [{}] not the expected end of the scope: {t}",
-                        c.name
-                    );
-                }
-            }
-        }
     }
     let _ = writeln!(
         out,
-        "ks10-pl cases: {} equal, {} differ, {} not run{}",
-        outcome.equal,
-        outcome.differ,
-        outcome.not_run,
-        match opts.scope_case {
-            Some(_) if outcome.scope_ok => "; the scope case ends as expected",
-            Some(_) => "; the scope case does NOT end as expected",
-            None => "",
-        }
+        "ks10-pl cases: {} equal, {} differ, {} not run",
+        outcome.equal, outcome.differ, outcome.not_run
     );
     let _ = writeln!(times, "session: {:.1} s", t0.elapsed().as_secs_f64());
     Ok(outcome)
 }
 
-impl<R: Regs> Pair<'_, R> {
-    /// A scope case at full speed: the core must stop with CAUSE SCOPE and
-    /// the expected bit. The model runs to the same microcycle, and must
-    /// not leave the scope before it.
-    fn case_fast_scope(&mut self, c: &Case) -> Step<u64> {
-        self.actions(c)?;
-        self.core_io.clear();
-        let st = self.core.run(CASE_LIMIT).map_err(End::Differ)?;
-        let st = self.answer_io(st, None)?;
-        let (cycles, _) = self.core.counts();
-        if st.cause != rm::status::cause::SCOPE {
-            return Err(End::Differ(format!(
-                "the core stops with {} at microcycle {cycles}, not SCOPE",
-                cause_name(st.cause)
-            )));
-        }
-        let mut before = self.last;
-        let mut model_io = Vec::new();
-        while self.last.cycles < cycles {
-            before = self.last;
-            let u = self.model_step()?;
-            self.last = u;
-            model_io.extend(IoEvent::of_model(&u));
-            if self.last.cycles < cycles && in_scope(&u).is_err() {
-                return Err(End::Differ(format!(
-                    "the model leaves the scope at microcycle {}, the core at {cycles}",
-                    u.cycles
-                )));
-            }
-        }
-        let u = self.last;
-        if model_io != self.core_io {
-            return Err(End::Differ(format!(
-                "the I/O cycles of the run: {}",
-                io_difference(&model_io, &self.core_io)
-            )));
-        }
-        // The core ran the microcycles before the stop as the model did: the
-        // entry of the trace of the microcycle before the stop (its record
-        // gives the address of the word of the stop).
-        let trace = self.core.trace();
-        let n = self.history.len();
-        if n >= 2 && trace.len() >= 2 {
-            let (m, chain) = self.history[n - 2];
-            let want = trace_entry(&m, chain);
-            let got = trace[trace.len() - 2];
-            if got != want {
-                return Err(End::Differ(format!(
-                    "the trace of microcycle {} before the scope stop: model {:08x?} core {got:08x?}",
-                    m.cycles, want
-                )));
-            }
-        }
-        self.scope(&before, &u, &st)?;
-        Ok(0)
-    }
-}
-
-/// The first I/O cycle in which the model and the core differ.
-fn io_difference(model: &[IoEvent], core: &[IoEvent]) -> String {
-    let k = model.iter().zip(core).take_while(|(m, c)| m == c).count();
-    let text = |e: Option<&IoEvent>| e.map_or("none".to_string(), IoEvent::text);
-    format!(
-        "I/O cycle {k} of {} of the model and {} of the core: model {}; core {}",
-        model.len(),
-        core.len(),
-        text(model.get(k)),
-        text(core.get(k))
-    )
-}
-
 /// The entry of the trace of the microcycle `u` with the signature `chain`
 /// after it (decision 23; ks10_sig).
-fn trace_entry(u: &UCycle, chain: u32) -> [u32; 4] {
+pub(crate) fn trace_entry(u: &UCycle, chain: u32) -> [u32; 4] {
     [
         u.upc | u.sp << 12 | u.writes << 16 | u.csl << 20 | (u.e603 & 1) << 28,
         u.dp.get() as u32,
         (u.dp.get() >> 32) as u32 | u.mem_address << 4 | (u.e603 >> 1 & 0o17) << 26,
         chain,
     ]
-}
-
-/// The scope bits of the core that an event of the model in the microcycle
-/// from `before` to `u` gives: bit 0 for a device event ([`in_scope`]), bit
-/// 1 for the doorbell (APR flag 25 rises; ks10_ucycle.apr_flags bit 6).
-fn model_scope(before: &UCycle, u: &UCycle) -> u32 {
-    let device = if in_scope(u).is_err() { 0o1 } else { 0 };
-    let doorbell = if u.apr_flags & !before.apr_flags & 0o100 != 0 {
-        0o2
-    } else {
-        0
-    };
-    device | doorbell
-}
-
-fn scope_event(bit: u32) -> &'static str {
-    match bit {
-        0o1 => "device event",
-        0o2 => "doorbell",
-        _ => "event for this scope bit",
-    }
 }

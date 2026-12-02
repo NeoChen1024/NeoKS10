@@ -100,7 +100,7 @@ Each statement about the machine in `docs/` or in a code comment has a mark.
 | Path | Contents |
 |---|---|
 | `spec/` | Instruction table, register map (`regmap.toml`), the C interface (`capi.toml`), the implementation differences (`impldef.toml`), the processor state of a checkpoint (`state.toml`), the check bits of the memory (`ecc.toml`), and their generators. `micro.py` is the microcode assembler |
-| `emu/` | The Rust workspace: emulator, software processor, image tools. `pdp10` has the word type, the instruction tables and the implementation differences from `spec/`. `ks10-machine` is the machine around the processor: the memory size, the Unibus adapters, the devices, the 8080 console and boot commands. `ks10-core-soft` is the software processor. `ks10-core-uop` is the microcode-level model. `ks10-capi` is its C interface, a static library. `ks10-csl` is the CSL board with the DEC 8080 console program, for tests only. `plio` is the access to the PL, with the trait `Regs` for a register window and `plio::sim` for the Verilator model of a design. `ks10-pl` is the driver of the first core in the PL (block `ks10`) and the program `ks10-pl`, which checks the core against `ks10-core-uop` on the board or on the Verilator model of `ks10_sys`. `memprobe` is the program of the memory path test. `neoks10` is the program `neoks10`: configuration, operator console, control socket, scripts |
+| `emu/` | The Rust workspace: emulator, software processor, image tools. `pdp10` has the word type, the instruction tables and the implementation differences from `spec/`. `ks10-machine` is the machine around the processor: the memory size, the Unibus adapters, the devices, the 8080 console and boot commands. `ks10-core-soft` is the software processor. `ks10-core-uop` is the microcode-level model. `ks10-capi` is its C interface, a static library. `ks10-csl` is the CSL board with the DEC 8080 console program, for tests only. `plio` is the access to the PL, with the trait `Regs` for a register window and `plio::sim` for the Verilator model of a design. `ks10-pl` is the driver of the first core in the PL (block `ks10`) and the program `ks10-pl`, which checks the core against `ks10-core-uop` on the board or on the Verilator model of `ks10_sys`, with the stop service of the PS (`service.rs`) and the lockstep mode. `memprobe` is the program of the memory path test. `neoks10` is the program `neoks10`: configuration, operator console, control socket, scripts |
 | `rtl/` | SystemVerilog: core, memory bridge, panel. `rtl/memprobe/` is the test design of the memory path. `rtl/ks10/` is the first core and its system (`ks10_sys`, `ks10_top`; `docs/pl-core.md`). `rtl/ks10-path/` is the timing experiment of the microcycle (step R1a of `docs/pl-core.md`). `rtl/gen/` has generated files |
 | `tb/` | Verilator co-simulation, mutation scripts (`mutate.py`), SymbiYosys proofs. `tb/cachesim/` is the cache model of Part A of the memory path experiment. `tb/memprobe/` tests `rtl/memprobe/`. `tb/ks10/` co-simulates the core (`tb_ks10`) and the system (`tb_ks10_sys`) with the microcode-level model, and has the formal proof of `ks10_regs`. `tb/capi/` is a C++ caller of the C interface. `tb/gen/` has generated files |
 | `fpga/` | Vivado scripts and constraints for the PYNQ-Z2. `fpga/memprobe/` builds `rtl/memprobe/`, `fpga/ks10-path/` builds `rtl/ks10-path/`, `fpga/ks10/` builds the system of step R1c |
@@ -200,12 +200,18 @@ fails.
   `tests/ks10-fuzz-seeds.txt`). The case that must end as NOT RUN must
   fail in each build. A run of random microwords that differs
   goes into that file with its seed. It also runs `make cosim-sys-quick`:
-  the selftest of the Verilator model of `ks10_sys` and short sessions of
-  `ks10-pl --sim` on it.
-- `make cosim-sys` runs the full sessions of `ks10-pl` on the Verilator
-  model of `ks10_sys`, for each build of `KS10_SYS_CLOCKS`. Their output
-  in `build/tb/ks10/` is the expected text of the same sessions on the
-  board. A run of `ks10-pl` on the board is a board action.
+  the selftest of the Verilator model of `ks10_sys`, short sessions of
+  `ks10-pl --sim` on it with the NOT RUN case that must fail, and the
+  lockstep session of DSKAA (`ks10-pl lockstep`) on the build with 3
+  clocks and the fill 0. Without the files of `make diag`, the lockstep
+  session prints SKIPPED.
+- `make cosim-sys` runs the full sessions of `ks10-pl cases` on the
+  Verilator model of `ks10_sys`, for each build of `KS10_SYS_CLOCKS`, and
+  the lockstep sessions of `ks10-pl lockstep` (DSKAA to DSKAH on the ITS
+  microcode; DSKAA to DSKAH, DSKEC and DSKEA on V117) on the build with 3
+  clocks and the fill 0. Their output in `build/tb/ks10/` is the expected
+  text of the same sessions on the board, and the `.log` file of each
+  gives its times. A run of `ks10-pl` on the board is a board action.
 - `make cosim-fuzz` runs more random microwords: `KS10_FUZZ_CAMPAIGN`
   runs from the seed `KS10_FUZZ_SEED` in each build with an empty control
   RAM. Its output gives the microcycles compared and the ends of the runs

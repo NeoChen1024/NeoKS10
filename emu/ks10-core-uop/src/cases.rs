@@ -979,8 +979,9 @@ pub fn cosim_only_cases() -> Vec<Case> {
 /// docs/pl-core.md, decision 37, which clears the APR flags. In the
 /// co-simulation it is a normal case since step R2e2: the core stops with
 /// DOORBELL in the microcycle in which the model sets the flag
-/// (`cosim_cases` writes it as a `reset_case` line). `ks10-pl` runs it as
-/// the scope case until step R2e3 (docs/pl-core.md, decision 50).
+/// (`cosim_cases` writes it as a `reset_case` line). `ks10-pl cases` runs
+/// it after a master reset at the end of the normal cases since step R2e3
+/// (docs/pl-core.md, decision 50).
 pub fn scope_cases() -> Vec<Case> {
     vec![Case {
         name: "WRAPR doorbell".into(),

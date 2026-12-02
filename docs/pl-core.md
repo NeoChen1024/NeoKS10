@@ -2434,22 +2434,22 @@ also wait in `DEV_WAIT`, and a master reset in `DEV_WAIT` is lost
   After the cases of each pass, the program cases (`cases::programs`)
   run. Before each program and after the last one, both sides get the
   master reset (CTRL.MASTER_RESET and `Machine::ctrl_master_reset`), all
-  ones in word 0 and the run to HALT LOOP. `--no-programs` leaves the
-  programs out. A session also compares the 512 entries of the page
-  table. The PS answers each I/O stop of the core with its own devices
-  and memory status register (`ks10_machine::bus`, `psbus.rs`), as
-  `neoks10` will. In pass `step` each request and each answer must be
-  those of the record of the model; in pass `fast` the list of the I/O
-  cycles of a run must be that of the model. With `--scope-case
-  DOORBELL`, the doorbell case runs last, after a master reset, and must
-  end with scope bit 1. The model must set APR flag 25 in the same
-  microcycle. In pass `fast`, the entry of the trace of the microcycle
-  before the stop must also be equal. From step R2e3, the
-  doorbell case is a normal case, `--not-run-case` replaces
-  `--scope-case`, and one module serves the I/O and device stops for
-  `cases` and `lockstep` (decisions 50 and 56).
-- `lockstep` (step R2e3): the DEC diagnostics at full speed, compared at
-  each stop ("Verification", "The lockstep mode").
+  ones in word 0 and the run to HALT LOOP. The device programs
+  (`cases::device_programs`) follow the programs; with `--quick`, pass
+  `step` leaves them out. `--no-programs` leaves the programs out. A
+  session also compares the 512 entries of the page table. The stop
+  service of the PS (`service.rs`, decision 56) serves each stop of the
+  core that waits, with its own devices, its `Console` and its memory
+  status register (`ks10_machine`), as `neoks10` will. At each such stop
+  the model steps to the microcycle of the stop. The cause must be the
+  stop that the PS predicts, and the request, `STOP_TIME`,
+  `INSTRUCTIONS`, `SIGNATURE` and the effects of the PS must be those of
+  the model. A microcycle of the model in which the core does not wait
+  must have no I/O cycle and no device effect. The doorbell case runs
+  after a master reset at the end of the cases. `--not-run-case` adds
+  the NOT RUN case after the cases (decision 50).
+- `lockstep`: the DEC diagnostics at full speed, compared at each stop
+  ("Verification", "The lockstep mode").
 - `dry-run`: the session on a model of the block (`FakeKs10`), without the
   PL.
 
@@ -2493,15 +2493,25 @@ The procedure:
 | `ks10-pl info --build B`, then `ks10-pl cases --build B` | `sys-c3_f0000000000-w0.txt` (for `cases`) |
 | `ks10-pl cases --build B --mem-wait 5` | `sys-c3_f0000000000-w5.txt` |
 | `ks10-pl cases --build B --load-cram` | `sys-c3_f0000000000-load.txt` |
-| `ks10-pl cases --build B --quick --scope-case DOORBELL` | `sys-c3_f0000000000-doorbell.txt` |
-
-From step R2e3, session 4 is the NOT RUN case (decision 50), and the
-lockstep sessions of "Verification" follow, each after a new load.
+| `ks10-pl cases --build B --quick --not-run-case` (exit status 1) | `sys-c3_f0000000000-notrun.txt` |
 
 `info` has no expected text: its exit status checks `BUILD`, and it must
 show FRESH 1. The bitstream
 `build/fpga/ks10-c3-fa5a5a5a5a5/ks10-c3-fa5a5a5a5a5.bit` then runs the
-same sessions against the files `sys-c3_fa5a5a5a5a5-*.txt`.
+same sessions against the files `sys-c3_fa5a5a5a5a5-*.txt`. The NOT RUN
+session must end with exit status 1 and the line "NOT RUN [IORD of
+controller 0, address 100]".
+
+The lockstep sessions ("Verification", "The lockstep mode") run on the
+bitstream with the fill 0, each after a new load. The images and the
+file of V117 are those of `make cosim-sys` in
+`build/tb/ks10/lockstep/`; copy them to the board.
+
+| Lockstep session (after a new load) | Expected text in `build/tb/ks10/` |
+|---|---|
+| `ks10-pl lockstep --build B DSKAA.txt DSKAB.txt DSKAC.txt DSKAD.txt DSKAE.txt DSKAF.txt DSKAG.txt DSKAH.txt` | `sys-lockstep-its.txt` |
+| `ks10-pl lockstep --build B DSKAA.txt` ... `DSKAH.txt DSKEC.txt DSKEA.txt --load-cram V117.mem` | `sys-lockstep-v117.txt` |
+| Optional: `ks10-pl lockstep --build B DSKAI.txt --load-cram V117.mem`, and the same with `DSKDA.txt` (the right half 014000) | None (exit status 0) |
 
 ## Open items
 
