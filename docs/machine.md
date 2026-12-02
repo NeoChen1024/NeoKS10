@@ -189,6 +189,13 @@ each difference.
   instruction, so its runs keep their timing. `ks10_machine::time` is
   the time base of the model and of its C interface: `time_ns`, the
   MSEC counter and their remainders.
+- A device time plus a delay wraps at 2^64 ns, as `time_ns` wraps
+  ([`pl-core.md`](pl-core.md), decision 53): the times of the CTY
+  service and of the next input, the RH11 and TM03 events, the DZ11 poll
+  and transmitter, and the CH11 transmission. So a guest near 2^64 ns
+  causes no panic. The behaviour after the wrap is not a goal (2^64 ns is
+  584 years). `Io::shift_time` keeps its clamp: it moves a checkpoint to
+  another time base.
 - `ks10_machine::bus` gives the answers of the bus to the I/O cycles of
   the microcode-level model and of the core in the PL (`ks10-pl` now,
   `neoks10` in step 5; [`pl-core.md`](pl-core.md), decisions 6, 34 and
@@ -209,12 +216,17 @@ each difference.
   and industry compatible formats. Read reverse moves the words of the
   record in reverse order.
 - DZ11: the silo, the transmit scanner, the line parameters, both
-  interrupts. CH11: transmit, receive, loop back. IMP: the registers
+  interrupts. The receive poll comes each `CHAR_TIME`. A test can set
+  another period (`Dz11::set_poll_period`); the period is not state of a
+  checkpoint, and a restored DZ11 polls each `CHAR_TIME`. CH11: transmit, receive, loop back. IMP: the registers
   only, with "IMP not ready". The host side of the DZ11 lines is in
   `neoks10` ([`emulator.md`](emulator.md), "DZ11 lines"). The host side
   of the Chaosnet and the IMP comes later.
 - The 8080 `BT` command runs the channel command list `DSKSEQ`
-  (`dr.m80`) on the emulated RH11. The `MB` command runs `MTASEQ` and
+  (`dr.m80`) on the emulated RH11. `boot::boot_disk_load` is its disk
+  part, between the master reset and the start: the co-simulation runs
+  the reset and the start on the model and the core
+  ([`pl-core.md`](pl-core.md), "Verification", "The device side"). The `MB` command runs `MTASEQ` and
   `QTXFR` on the emulated TM03 (`emu/ks10-machine/src/boot.rs`). `MT`
   first reads the microcode file with the same lists; only a processor
   with a control RAM takes it.

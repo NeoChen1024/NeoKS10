@@ -43,6 +43,13 @@ This project reads it as a reference only
 - Each instruction: random differential runs against the reference
   emulator; see [Differential runs](#differential-runs).
 - The DEC KS10 diagnostics (`make diag`); see [Diagnostics](#diagnostics).
+- The device side of the core in the PL: `tests/deadline.rs` of
+  `emu/ks10-core-uop` runs the protocol of the PS for the device stops
+  on the model alone, and must give no miss on the ITS boot (`make
+  microcode`), DSKEC on V117 and DSKAI (`make diag-uop`). Three
+  negative runs must give misses ([`pl-core.md`](pl-core.md), decision
+  54; [`microcode-model.md`](microcode-model.md), "Tests of the
+  model").
 - `make its-boot KS10_ITS_DISK=PATH`: PATH is `rp0.dsk` of the ITS build
   (`pdp10-ks`); `dskdmp.tape` and `minsys.tape` are in the same
   directory. The target works on copies in `build/its-boot/`.
@@ -501,6 +508,14 @@ DSKDA, the processor and memory reliability test, is not in SMCPU.CMD.
   that test, DSKDA printed `END PASS 1.` with no error message after
   122497972 instructions at 40 ns **[measured]** 2026-11-30. Its random
   instructions, arithmetic, interrupt, NXM and memory tests passed.
+- At 512 Ki words, DSKDA skips its NXM test NXMTST: the test runs only
+  below 256 Ki words (`DSKDAM.MAC`, `NXMTST`). Below 256 Ki words the
+  test fails on the model with "GOT NON-EX-MEM INTERRUPT WITHOUT NXM
+  FLOP SET": the interval timer flag interrupts first. The sources of the
+  data path agree with the model, and the expectation of the test does
+  not ([`discrepancies.md`](discrepancies.md), "DSKDA: the NXM test below
+  256 Ki words"). So DSKDA runs with `INHNXM` (014000) below 256 Ki
+  words.
 
 ### Second round: memory and device diagnostics
 

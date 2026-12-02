@@ -32,7 +32,7 @@ case gives both statements and the source that the project uses.
 | Data path | Dispatch: the address bits of each group | microcode text; CRA1 | CRA1 | — |
 | Data path | The subroutine stack of the CRA: 15 or 16 places | technical manual; CRA3 | CRA3 | — |
 | Data path | The word in AC block 7 after bad data | microcode comment; microcode words and DPM1, DPM2 | microcode on the data path | — |
-| Data path | DSKDA: the NXM test below 256 Ki words | DSKDA; the model on V117 | open: step R2e1 analyses it | — |
+| Data path | DSKDA: the NXM test below 256 Ki words | DSKDA; microcode V117 and ITS, PRM, DPMB | microcode on the data path | — |
 | Memory | Memory status register: the write of POWER FAIL | KSDEFS and reference card; technical manual and MMC5 | KSDEFS | `memstat-power-fail-write` |
 | Memory | The correction code of data bit 29 | Table 5-5; Figure 5-29 | Figure 5-29 | — |
 | Devices | TM03: a space that stops at a tape mark | KLH10; SIMH and the 8080 source | 8080 source | `tm03-space-tape-mark` |
@@ -528,14 +528,45 @@ With the switch INHNXM (right half 014000; DSKDAT.MAC, SEQ 0050,
 words it skips NXMTST, so the runs before step R2e never reached it
 ([`pl-core-results.md`](pl-core-results.md), "Step R2e", M18).
 
-A DEC microcode that fails on the model points to an error of the data
-path ([`AGENTS.md`](../AGENTS.md), "Sources of truth", rank 1). No
-source is used yet. Step R2e1 analyses the case: the APR interrupt path
-of V117 and the KS10 documents of the interval timer. If a source shows
-that the data path of the model is wrong, the model and the core change.
-If no source decides it, the case stays open here. Until then, the
-board runs DSKDA with INHNXM, and `make cosim-long` runs it at 512 Ki
-words ([`pl-core.md`](pl-core.md), decision 55).
+A DEC microcode that fails on the model can point to an error of the
+data path ([`AGENTS.md`](../AGENTS.md), "Sources of truth", rank 1).
+Step R2e1 analysed the case (2026-12-02). The sources of rank 1 and 3
+give the behaviour of the model:
+
+- **[microcode]** V117 listing `KS10.MCR` of the diagnostic tape
+  (`INOUT.MIC`, `TOCK`, source lines 7019 to 7030): at each 1 ms tick
+  the microcode counts down the time to go. When it reaches 0 or less,
+  it reads the APR flags, ORs in 40 (flag 30) and loads them with
+  `SPEC/APR FLAGS`. No word clears the flag again. The ITS microcode has
+  the same words (`inout.50`, `TOCK`, "SET TIMER INTERRUPT FLAG").
+- **[microcode]** V117 `WRAPR` (source lines 6826 to 6857): the flags
+  that bits 24 to 31 select change only with CLR (bit 22) or SET (bit
+  23). The enables change only with EN (bit 20) or DIS (bit 21). `CONO
+  APR,LCNXER(4)` (020400 plus the level) thus keeps flag 30 and its
+  enable, and sets the PI level.
+- **[manual]** 1982 Processor Reference Manual, 4.8 "System
+  Conditions", RDAPR (page 4-41): bit 32 means that "some flag in bits
+  24-31 is set and has been enabled to interrupt". The microcode sets
+  bit 30 at the end of an interval (4.6, "System Timing").
+  The model has the same rule (`apr_int_req`; M8621-0-DPMB rev B).
+- **[emulator]** KS10FPGA (commit 5090e7a, `fpga/ks10/cpu/apr.v`,
+  `aprINTREQ`) has the same rule.
+
+So after line 3990 (`CONO PI,2377`), flag 30 and its enable request an
+interrupt on the error channel before the reference of line 3993.
+Even one instruction more before the interrupt does not change this: the
+reference is two instructions later. DSKDA itself clears the flag in
+the same sequence in its other interrupt tests: `CONO
+APR,LAPRAL+LACLK(4)` after the wait for the clock (listing lines 3838
+and 4077, INTXX and BLTTST). NXMTST uses `LCNXER(4)` there, which does
+not clear it. No source of rank 1 to 3 shows another read-back of the
+flags, another gate of APR INT REQ or a later recognition of the
+interrupt. The project uses the microcode on the data path (rank 1).
+The model and the core do not change.
+
+DSKDA thus runs with INHNXM below 256 Ki words: on the board, and on the
+model at 64 Ki words. `make cosim-long` runs it at 512 Ki words, where it
+skips NXMTST ([`pl-core.md`](pl-core.md), decision 55).
 
 ## Memory status register: the write of POWER FAIL
 

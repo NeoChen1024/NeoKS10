@@ -1743,9 +1743,9 @@ Not done in this step: the stop for an ECC event (step R3), and DSKEC
 ## Step R2e
 
 Step R2e builds decisions 41 to 57 of [`pl-core.md`](pl-core.md) in
-three sub-steps, R2e1 to R2e3 ("Plan" there). No sub-step is built yet.
-This section has the measurements that the decisions use. A decision
-cites a row by its label, for example M8.
+three sub-steps, R2e1 to R2e3 ("Plan" there). Step R2e1 is built
+("Step R2e1" below). This section also has the measurements that the
+decisions use. A decision cites a row by its label, for example M8.
 
 ### Design measurements
 
@@ -1825,3 +1825,84 @@ use them as equal:
   change of the last DZ poll counts as no effect) and 4976 (protocol).
 - I/O reads to IN OPERATION: 35 936 (counters) and 35 935 (protocol).
 - Deadline stops of DSKEC: 1081 (protocol) and 1078 (counters).
+
+### Step R2e1
+
+The model and the C interface for the device side (decisions 53 and 54).
+The core and `tb_ks10` do not change.
+
+- The model: `Machine::device_deadline` is public. The record of a
+  microcycle has `io_bus_req` and `io_deadline`, taken after the I/O
+  cycles and before the devices of the word. The model takes the
+  requests once in each word for both E167 and the record, and the
+  deadline only in a word with an I/O cycle.
+- `Stepper` has the script of the CTY, the deadline and the watch, the
+  disk, the disk part of BT and the console data word. The C interface
+  has `ks10_uop_device_deadline`, `ks10_uop_bus_requests`,
+  `ks10_uop_cty_output`, `ks10_uop_script_answer`,
+  `ks10_uop_script_tick`, `ks10_uop_attach_disk`,
+  `ks10_uop_boot_disk_load` and `ks10_uop_set_console_data`, and the
+  status codes `KS10_FILE` and `KS10_BOOT`.
+  [`microcode-model.md`](microcode-model.md), "The C interface", gives
+  them.
+- `boot::boot_disk_with` is the microcode load, the master reset,
+  `boot::boot_disk_load` and the start.
+- `ks10-machine`: the sums of device times wrap (decision 53), and the
+  DZ11 has the test setting of its receive poll.
+- `emu/ks10-core-uop/tests/deadline.rs` and the device programs
+  (`cases::device_programs`, `tests/programs.rs`).
+
+**Results** **[measured]** 2026-12-02, at 40 ns for each microcycle and
+the fill 0:
+
+| Run of `tests/deadline.rs` | Microcycles | Misses of the protocol of the PS | Negative runs |
+|---|---|---|---|
+| ITS boot to IN OPERATION (`make microcode`) | 126 122 504 | 0 | Without the watch: 1 miss, microcycle 10 346 501 (M4). Without a new D at the I/O stops: 461 misses |
+| DSKEC on V117, DZ11 poll 1 ms (`make diag-uop`) | 18 158 981 | 0 | Without the doorbell stop: 0 misses |
+| DSKEC on V117, DZ11 poll 50 ms | 18 158 981 | 0 | Without the doorbell stop: 331 misses (M13) |
+| DSKAI on ITS | 39 532 938 | 0 | — |
+
+- The stops of the protocol of the PS: the ITS boot 51 371 I/O, 175
+  doorbell, 5803 deadline and 5 CTY stops; DSKEC (1 ms) 1 I/O, 345
+  doorbell, 1081 deadline and 8 CTY stops; DSKAI 1250 doorbell, 2842
+  deadline and 8 CTY stops.
+- The ITS boot starts as `tb_ks10 --its-boot` will: power on, the master
+  reset, the disk part of BT, EXECUTE of JRST 1000, then RUN. It reaches
+  IN OPERATION after 15 893 175 instructions and 126 122 504
+  microcycles, the counts of M1.
+- In each run, `io_deadline` of an I/O word without a device stop equals
+  the deadline after the word.
+- The device programs pass on the model with both fills: the CH11
+  interrupts twice through vector 270, the DZ11 once through vector 344,
+  and the CTY prints "A" with INT 10.
+
+A test that fails without its change **[measured]** 2026-12-02:
+
+- Each sum of decision 53 near 2^64 ns panicked with "attempt to add with
+  overflow" in the dev profile: `console.rs` 77 and 154, `ch11.rs` 141,
+  `dz11.rs` 192, 216 and 299, `rh11.rs` 472 and 485, `tm03.rs` 530 and
+  542, each seen in turn.
+- Without the default of the poll period, a restored DZ11 had the
+  period 0.
+- Without the drain of the device log in `Stepper::boot_disk_load`, the
+  next step reported 3072 device writes.
+- Without the requests from before a word in the record, the ITS boot
+  had 394 misses: page fail words while a request was pending.
+- A copy of `Io::vector` in which the vector does not drop the transmit
+  request of the DZ11 gave 66 interrupts in the DZ11 program, not 1.
+
+DSKDA below 256 Ki words: the sources of rank 1 and 3 give the result of
+the model ([`discrepancies.md`](discrepancies.md), "DSKDA: the NXM test
+below 256 Ki words"). The model and the core do not change, and DSKDA
+runs with INHNXM below 256 Ki words.
+
+Rows: `make gen` (the C header and `capi.rs` change; `rtl/gen` does
+not), `make check` with 0 SKIPPED, `make -j verify` and `make csl` with
+the disk, and `make cosim`. The counts of `make -j verify` and `make
+csl` are those before the step, line for line, and the CTY output of the
+ITS boot of `make its-boot` is the same, byte for byte, for both
+processors. `make mips MIPS_CPU=uop` with `nice -n 19`, 3 runs each, the
+same 23 982 048 instructions: 1.27 to 1.29 MIPS before the step (8704ec7),
+and after it (892b817) 1.18, 1.29 and 1.29 MIPS in a first set that
+started at a load average of 8.7, and 1.30 to 1.31 MIPS in a second set.
+

@@ -162,7 +162,8 @@ fails.
   microcode from the dump tape of the ITS build (`output.tape`, next to
   `rp0.dsk`) and compares it with the assembly of `spec/micro.py`. It also
   runs the tests of `emu/ks10-core-uop` that need the disk: the RAM file on
-  the disk and the boot of ITS. The other tests of the model use the
+  the disk, the boot of ITS, and the protocol of the device stops of
+  `tests/deadline.rs` on the boot. The other tests of the model use the
   generated microcode (`ucode.rs`) and are part of `make check`. Run it
   when `emu/ks10-core-uop` or the microcode changes. It extracts the
   listing again only if `output.tape` is newer.

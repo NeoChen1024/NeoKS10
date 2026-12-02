@@ -907,6 +907,25 @@ differs does not compile.
   `ks10_uop_take_record` gives the instruction record of the last step,
   and `ks10_uop_device_writes` the words of the device writes. The model
   keeps the log in `Machine::log` (`CycleLog`).
+- The record also has `io_bus_req` and `io_deadline`: the bus requests
+  of the devices and the deadline after the I/O cycles of the word and
+  before its devices. The PS writes them as `BUS_REQ` and `DEADLINE` at
+  an I/O stop ([`pl-core.md`](pl-core.md), decisions 44 and 54).
+  `io_deadline` is 0 in a word without an I/O cycle. A word that does
+  not reach the step of the data path (a page fail) has the requests
+  from before the word.
+- The functions of the device side ([`pl-core.md`](pl-core.md),
+  decision 54): `ks10_uop_device_deadline` gives
+  `Machine::device_deadline` and the watch of word 32 in the form of
+  `CTY_WATCH` (ENABLE and address 32 while host input waits).
+  `ks10_uop_bus_requests` gives `Io::requests`. `ks10_uop_cty_output`
+  gives the CTY text. `ks10_uop_script_answer` and
+  `ks10_uop_script_tick` are the `Script` of the console; a tick returns
+  1 if the console got input. `ks10_uop_attach_disk` attaches a disk
+  image for reading and writing. `ks10_uop_boot_disk_load` is the disk
+  part of BT (`boot::boot_disk_load`) without the microcode load, the
+  master reset and the start. `ks10_uop_set_console_data` sets the
+  console data word for EXECUTE. Each runs no microcycle.
 - `ks10_uop_ctrl_master_reset` does the clears of `CTRL.MASTER_RESET`
   without a microcycle ([`pl-core.md`](pl-core.md), decision 37). The
   caller then deposits all ones in word 0 and runs to HALT LOOP; that
@@ -1025,8 +1044,14 @@ the make targets that run them.
   `HARD` makes the page fail word. Expected values: itspag (`PFD`,
   `HARD`) and KSDEFS.
 - `programs.rs`: the program cases of the co-simulation
-  (`cases::programs`, [`pl-core.md`](pl-core.md), "Verification") on the
-  model, with both fills. A user program of ITS with page refills reads
+  (`cases::programs` and `cases::device_programs`,
+  [`pl-core.md`](pl-core.md), "Verification") on the model, with both
+  fills. The device programs: the CH11 interrupts twice through vector
+  270, and its handler reads the host number 177002 from XMT (ITS
+  config.202, MYCHAD; ch11.defs1). The DZ11 interrupts once through the
+  transmitter vector 344, and CSR in the handler has TRDY, TIE and MSE
+  (EK-DZ110-UG-002, 3.3.7). After the doorbell, the 8080 prints "A",
+  clears word 33 and sets APR flag 31 (hcore.m80, CTYONLY, TTOCOM). A user program of ITS with page refills reads
   word 2000 (physical 4000), writes 124 at 2001 and traps at the write
   of 1777, a page that is read only. The page fail word has USER and the
   address 1777, and the PC is 103. A HALT with the halt status block at
@@ -1054,6 +1079,23 @@ the make targets that run them.
   program reads a word, writes a word and loops, and the 8080 writes
   word 32. Expected values: these cycles of the program, at their
   physical addresses, and no AC reference.
+- `deadline.rs`: the protocol of the PS for the device stops of the
+  core ([`pl-core.md`](pl-core.md), decision 54), on `Stepper::step`. A
+  microcycle with a device effect where the protocol predicts no stop is
+  a miss. **[measured]** 2026-12-02, at 40 ns for each microcycle:
+  - The ITS boot to IN OPERATION with the start of `tb_ks10
+    --its-boot`: 15 893 175 instructions, 126 122 504 microcycles, 0
+    misses. Stops: 51 371 I/O, 175 doorbell, 5803 deadline, 5 CTY.
+    Without the watch: 1 miss, at microcycle 10 346 501, instruction
+    1 150 223 (a CTY input character). Without a new deadline at the I/O
+    stops: 461 misses.
+  - DSKEC on V117 to "END PASS 1.": 0 misses with the DZ11 poll of 1 ms
+    and of 50 ms. Without the doorbell stop: 0 misses with 1 ms, 331
+    with 50 ms.
+  - DSKAI on ITS to "END PASS 64.": 0 misses.
+
+  In each run, the deadline of an I/O word without a device stop
+  (`io_deadline`) equals the deadline after the word.
 - `diag.rs` and `dsxla.rs`: the DEC diagnostics on the model, with the
   ITS microcode and with the DEC microcodes
   ([`verification.md`](verification.md), "Diagnostics").

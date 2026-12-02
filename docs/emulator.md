@@ -593,6 +593,10 @@ both have.
   ITS"). A run that loads the checkpoint of the other processor thus
   goes on with the same guest program, but its state is not that of a
   run on the processor that saved it.
+- The devices of a checkpoint do not have the period of the DZ11
+  receive poll, a setting of the tests (`Dz11::set_poll_period`;
+  [`machine.md`](machine.md), "Device model"). A loaded DZ11 polls each
+  `CHAR_TIME`.
 
 | Command | Effect |
 |---|---|

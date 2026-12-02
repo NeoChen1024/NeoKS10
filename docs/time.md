@@ -198,6 +198,10 @@ microcycles at `PFTICK` on V117, V123 and V130).
 - `Machine::now` of the model and the deadlines of the devices are
   nanoseconds of `time_ns`. The model has no rate and no register of the
   last tick.
+- A device time plus a delay wraps at 2^64 ns, as `time_ns` does
+  ([`pl-core.md`](pl-core.md), decision 53). `Io::shift_time` and
+  `Console::shift_time` clamp: they move a checkpoint to another time
+  base.
 - The core in the PL has the counters in `ks10_time.sv`, with the
   increments Q, R, D, A, B and M as inputs, and `TICK_MODE` 1 (device
   time), 2 (wall clock), and 0 or 3 (off) ([`pl-core.md`](pl-core.md),
