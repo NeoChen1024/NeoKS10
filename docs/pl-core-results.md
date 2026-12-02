@@ -1635,7 +1635,7 @@ after the answer. The clocks of a run, before and after the fix:
 - The register layout does not change, so VERSION stays 5. Versions 3,
   4 and 5 came with new registers and fields. The text fixes of
   a108be5, 7a6dc11 and ad2a542 kept the number, and no bitstream of
-  version 5 has run on the board.
+  version 5 had run on the board before this change.
 - `FakeKs10` of `ks10-pl` follows the same rules. Before, it ignored
   STOP and HALT_NOW, and a master reset did not end its I/O stop.
 
@@ -1714,6 +1714,28 @@ e4f6a35 only in comments and documents:
   `emu/ks10-core-uop`, `ks10-machine`, `ks10-core-soft` or the
   microcode.
 
-Not done in this step: the sessions of `ks10-pl` on the board, the stop
-for an ECC event (step R3), and DSKEC (the doorbell and the CTY of step
-R2e).
+**On the board** **[measured]** 2026-12-02: the PYNQ-Z2, the bitstreams
+of `make synth-ks10` with 3 clocks from e4f6a35 (`BUILD` e4f6a358, fill
+0 and fill a5a5a5a5a5), `ks10-pl` of `make cross` after eebdd6d (the
+last commit that changes `emu/`), the procedure of
+[`pl-core.md`](pl-core.md), "Step R1c". The bitstream loaded again
+through JTAG before each session. Each session gave exit status 0, and
+its standard output was equal to the text of `make cosim-sys`:
+
+| Session | Fill 0 | Fill a5a5a5a5a5 |
+|---|---|---|
+| `info` | VERSION 5, `BUILD` e4f6a358, FRESH 1 | The same |
+| `cases` | 844 equal, 0 differ, 0 not run | 844 equal |
+| `cases --mem-wait 5` | 844 equal | 844 equal |
+| `cases --load-cram` | 844 equal | 844 equal |
+| `--quick --scope-case DOORBELL` | 118 equal, the scope case as expected | The same |
+
+- Each `cases` session answers the I/O cycles of the cases from the PS
+  through `ks10_machine::bus`.
+- In the fast pass, the 63 076 microcycles of the cases took 267 626
+  clocks: 4.24 clocks for each microcycle (4.96 with `--mem-wait 5`).
+- A full `cases` session takes about 15 s: 13.2 s for the step pass and
+  1.3 s for the fast pass.
+
+Not done in this step: the stop for an ECC event (step R3), and DSKEC
+(the doorbell and the CTY of step R2e).
