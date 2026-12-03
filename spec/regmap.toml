@@ -773,7 +773,10 @@ CTRL.HALT_NOW, then DEV_REPLY, waits for RUNNING 0 and DEV_WAIT 0, and \
 then writes CTRL.MASTER_RESET. After each master reset, the PS writes \
 BUS_REQ, DEADLINE and CTY_WATCH of its devices before the next RUN or \
 STEP. A PL reset does not end DEV_WAIT, as it does not end an I/O \
-wait."""
+wait. If a PL reset comes in the clock that finds a device stop, STATUS \
+shows DEV_WAIT 1 and CAUSE NONE, and CAUSE has no defined value; \
+DEV_REPLY ends the wait and continues the run (docs/pl-core.md, \
+decision 58)."""
 
 [[block.note]]
 title = "Other offsets"

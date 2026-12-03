@@ -2107,8 +2107,8 @@ formal row: `ks10_regs` does not change.
 ### Step R2e3
 
 The system and the PS for the device side (decisions 48 to 50, 56 and
-57). Step R2e3 has a logic part and a PS part. The board sessions are
-not done yet.
+57). Step R2e3 has a logic part and a PS part. The board sessions
+pass ("On the board" below).
 
 The logic part:
 
@@ -2136,10 +2136,10 @@ The choices that the decisions leave open: a PL reset does not end
 `DEV_WAIT`, as it does not end an I/O wait; `resume_q` survives a PL
 reset; the clock that finds a device stop counts as a wait for the
 writes; `DEADLINE` has no read latch, because only the PS changes it;
-`CTY_WATCH` is 0 after a PL reset. These choices, the output
-`o_bus_req_apr` below, and the clear of the guest memory and the pass
-`step` of `--quick` of the PS part are not yet design decisions in
-[`pl-core.md`](pl-core.md).
+`CTY_WATCH` is 0 after a PL reset. [`pl-core.md`](pl-core.md) gives
+these choices as decision 58, the output `o_bus_req_apr` below as
+decision 59, and the clear of the guest memory and the pass `step` of
+`--quick` of the PS part as decisions 60 and 61.
 
 A consequence of the first choice: if a PL reset comes in the clock
 that finds a device stop, `DEV_WAIT` goes to 1, and CAUSE stays NONE,
@@ -2417,4 +2417,39 @@ The rows on the fix commit (b5ac61c4) **[measured]** 2026-12-03:
   boot reaches IN OPERATION after 15 893 175 instructions and
   126 122 504 microcycles, as in step R2e2.
 
-Not done in this step yet: the sessions on the board.
+**On the board** **[measured]** 2026-12-03: the PYNQ-Z2, the bitstreams
+of `make synth-ks10` with 3 clocks from b5ac61c (`BUILD` b5ac61c4, fill
+0 and fill a5a5a5a5a5), `ks10-pl` of `make cross` on the same tree, the
+images and `V117.mem` of `build/tb/ks10/lockstep/`, and the procedure of
+[`pl-core.md`](pl-core.md), "Step R1c". The bitstream loaded again
+through JTAG before each session. Each session with an expected text
+gave the expected exit status, and its standard output was equal to the
+text of `make cosim-sys`:
+
+| Session | Fill 0 | Fill a5a5a5a5a5 |
+|---|---|---|
+| `info` | VERSION 6, `BUILD` b5ac61c4, FRESH 1, DEV_WAIT 0 | The same |
+| `cases` | 854 equal, 0 differ, 0 not run | 854 equal |
+| `cases --mem-wait 5` | 854 equal | 854 equal |
+| `cases --load-cram` | 854 equal | 854 equal |
+| `cases --quick --not-run-case` | Exit status 1: 54 equal, 1 not run | The same |
+| `lockstep` DSKAA to DSKAH on ITS | 8 pass, in 90.8 s | — |
+| `lockstep` DSKAA to DSKAH, DSKEC and DSKEA on V117 | 10 pass, in 1350.5 s | — |
+
+- In the pass `fast` of each `cases` session, the 117 522 microcycles
+  took 576 107 clocks: 4.902 clocks for each microcycle. The PS served
+  30 I/O stops, 2 DOORBELL stops and 8 DEADLINE stops. A full `cases`
+  session takes 19.8 s: 17.2 s for the pass `step` and 2.3 s for the
+  pass `fast`.
+- The session on V117 is the only board session with CTY stops: 8 in
+  DSKEC and 8 in DSKEA. So it is the check of `CTY_WATCH` on the board.
+- The lockstep mode on the board compares about 54 600 microcycles in
+  each second: DSKEC (18 143 000 microcycles) took 331.7 s, and DSKEA
+  (50 634 000 microcycles) 928.2 s. The model on the A9 sets this rate.
+  The same sessions on the Verilator model took 140.0 s and 372.2 s.
+- The optional session DSKAI on V117 passed with "END PASS 64." after
+  39 558 000 microcycles, in 726.5 s (exit status 0).
+- The optional session DSKDA on V117, with INHBLT and INHNXM (014000),
+  passed with "END PASS 1." after 160 272 000 microcycles, in 2978.2 s
+  (exit status 0). The PS served 5373 I/O stops, 804 DOORBELL stops,
+  7218 DEADLINE stops and 13 CTY stops.

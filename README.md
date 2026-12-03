@@ -44,7 +44,9 @@ contract of [`docs/conformance.md`](docs/conformance.md).
   simulation, also in the first DEC diagnostics
   ([`docs/pl-core.md`](docs/pl-core.md)). The core with paging also ran
   its programs on the board and agreed with the model at each
-  microcycle. The core with I/O has not run on the board yet.
+  microcycle. The core with I/O and the device stops also runs DEC
+  diagnostics on the board, with the devices of the ARM side, and
+  agrees with the model at each stop.
 
 The parts, the plan and the state of each step are in
 [`docs/architecture.md`](docs/architecture.md).

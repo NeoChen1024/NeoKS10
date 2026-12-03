@@ -489,6 +489,13 @@ program count from the master reset before it to the stop at which its
 end shows, a multiple of `RUN_LIMIT`. The time of a row is the sum of
 its programs; the ITS session takes 48.8 s and the V117 session 561.5 s.
 
+**[measured]** 2026-12-03, the same two sessions on the board, with the
+bitstream of `BUILD` b5ac61c4 and the fill 0: each standard output is
+equal, byte for byte, to the text of `make cosim-sys`. The ITS session
+takes 90.8 s, and the V117 session 1350.5 s (DSKEC 331.7 s, DSKEA
+928.2 s). [`pl-core-results.md`](pl-core-results.md), "Step R2e3", has
+all the board sessions.
+
 ### DEC diagnostics on the DEC microcode
 
 `emu/ks10-core-uop/tests/diag.rs` runs SMCPU.CMD on V117, V123 and V130, with
