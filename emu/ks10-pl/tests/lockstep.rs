@@ -15,6 +15,7 @@ fn session(texts: &[&str]) -> (Outcome, String) {
         period: PERIOD,
         switches: None,
         build: None,
+        ucycle_ns: None,
     };
     let mut core = PlCore::new(FakeKs10::new(FILLS[0]));
     let mut out = Vec::new();

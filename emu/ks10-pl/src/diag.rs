@@ -13,9 +13,16 @@
 //!   words through GUEST, PC through ALU_REGS, and the console bits 073.
 //!   There is no EXECUTE. Without the clear, PASCNT of one program stays
 //!   for the next: DSKAB then passes at once with the count of DSKAA.
+//! - Time base: after the power on, TICK_MODE, the increments and the
+//!   counters of the core must be DEVICE and those of the model. With
+//!   `--ucycle-ns X`, both sides change the increment after the power-up
+//!   and before the first image (decisions 64 and 68): the core with
+//!   `PlCore::change_increment`, the model with `set_ucycle_ns`.
 //! - Run: CTRL.RUN with RUN_LIMIT `period`. At each stop the model steps
 //!   to the microcycle of the stop, and the stop service of the PS serves
-//!   it with the devices of the PS ([`crate::session::Pair::serve`]).
+//!   it with the devices of the PS ([`crate::session::Pair::serve`]). At
+//!   each LIMIT stop, the four counters of the time base of the core must
+//!   be those of the model (decision 68).
 //! - Script: the answers to SUBSM are typed at a LIMIT stop when the CTY
 //!   output of the PS is quiet (`Script::tick`), into both consoles.
 //! - End of an image: HALT, the pass count, the PC of the end, or the
@@ -32,6 +39,7 @@ use ks10_core_uop::alu;
 use ks10_core_uop::cases;
 use ks10_core_uop::cram::ram_mask;
 use ks10_machine::console::Script;
+use ks10_machine::time::Increment;
 use pdp10::W36;
 use plio::Regs;
 use plio::regmap::ks10 as rm;
@@ -39,8 +47,8 @@ use plio::regmap::ks10 as rm;
 use crate::core::PlCore;
 use crate::regs::cause_name;
 use crate::session::{
-    self, End, EndRule, Outcome, Pair, Pass, check_fill, check_rom, load_cram, new_model, power_on,
-    power_up,
+    self, End, EndRule, Outcome, Pair, Pass, check_fill, check_rom, check_time_base, load_cram,
+    new_model, power_on, power_up,
 };
 
 /// RUN_LIMIT of the runs between the stops: below the depth of the trace.
@@ -142,6 +150,8 @@ pub struct Options {
     /// The switches of SUBSM in place of those of the images.
     pub switches: Option<(String, String)>,
     pub build: Option<u32>,
+    /// The increment of both sides after the power-up (`--ucycle-ns`).
+    pub ucycle_ns: Option<Increment>,
 }
 
 /// The switches of SUBSM for an image under SUBSM: those of the options,
@@ -214,6 +224,9 @@ impl<R: Regs> Pair<'_, R> {
         let mut limits = 0u64;
         let end = loop {
             let st = self.run(o.period)?;
+            if st.cause == rm::status::cause::LIMIT {
+                self.check_time("at the LIMIT stop")?;
+            }
             let e = self.end_rule.clone().unwrap_or_default();
             let text = String::from_utf8_lossy(&self.ps.cty.output).into_owned();
             if let Some(w) = &want
@@ -294,9 +307,13 @@ pub fn run<R: Regs>(
         return Err("no image".into());
     }
     let ucode = o.cram.as_ref().map_or("ITS", |c| c.0.as_str());
+    // The texts of version 6 name no ucycle_ns.
+    let ucycle = o
+        .ucycle_ns
+        .map_or(String::new(), |i| format!(" ucycle_ns {i}"));
     let _ = writeln!(
         out,
-        "ks10-pl lockstep: CYCLE_CLOCKS {} FILL {:o} MEM_WORDS {:o} microcode {ucode} period {}",
+        "ks10-pl lockstep: CYCLE_CLOCKS {} FILL {:o} MEM_WORDS {:o} microcode {ucode} period {}{ucycle}",
         info.cycle_clocks(),
         info.fill,
         info.mem_words,
@@ -340,12 +357,27 @@ pub fn run<R: Regs>(
         return Ok(outcome);
     }
     let model = new_model(fill, o.cram.as_ref().map(|c| c.1.as_slice()));
+    if let Some(t) = check_time_base(core, &model)? {
+        fail(&mut outcome, out, t);
+        return Ok(outcome);
+    }
     let mut pair = Pair::new(core, model);
     if let Err(End::Differ(t) | End::NotRun(t)) = power_up(&mut pair) {
         fail(&mut outcome, out, format!("DIFFER [power-up] {t}"));
         return Ok(outcome);
     }
     let _ = writeln!(out, "power-up: {} microcycles, equal", pair.last.cycles);
+    if let Some(inc) = o.ucycle_ns {
+        match pair.change_increment(inc) {
+            Ok(t) => {
+                let _ = writeln!(out, "{t}");
+            }
+            Err(t) => {
+                fail(&mut outcome, out, format!("DIFFER [ucycle_ns {inc}] {t}"));
+                return Ok(outcome);
+            }
+        }
+    }
     let mut ended = false;
     for im in &o.images {
         let name = match switches(im, o) {

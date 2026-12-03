@@ -4,15 +4,17 @@
 //! model starts at the same power on, in device time, and gets each
 //! console action at the same microcycle boundary (decision 21). Both
 //! count the same device time (decision 36 of docs/pl-core.md): the model
-//! with ucycle_ns [`UCYCLE_NS`], the core with the increments of the
-//! parameters of `ks10_sys`. So the 1 ms ticks of the time base come at the
-//! same microcycle on both.
+//! with `Increment::default()`, the core with the increments of its
+//! registers after the configuration (decision 62). So the 1 ms ticks of
+//! the time base come at the same microcycle on both. After the power on,
+//! the session reads TICK_MODE, the increments and the counters of the core
+//! back: DEVICE, and the time base of the model (decision 68).
 //!
 //! - Pass `step` compares each field after each microcycle (CTRL.STEP).
 //! - Pass `fast` runs each case at full speed (CTRL.RUN) to the halt rule,
-//!   then compares the cause, the counts, the signature, the state and
-//!   memory. If the signature differs, the trace gives the first microcycle
-//!   that differs.
+//!   then compares the cause, the counts, the signature, the state, the
+//!   four counters of the time base and memory. If the signature differs,
+//!   the trace gives the first microcycle that differs.
 //!
 //! The stops of the core that wait for the PS (the I/O cycles of step R2d
 //! and the device stops of step R2e) get the stop service of the PS
@@ -55,7 +57,7 @@ use pdp10::{Half, W36};
 use plio::Regs;
 use plio::regmap::ks10 as rm;
 
-use crate::core::PlCore;
+use crate::core::{Counters, PlCore, time_text};
 use crate::lockstep::{compare, device_effect, record_text};
 use crate::psbus::{Reply, Request};
 use crate::regs::{Status, cause_name};
@@ -71,14 +73,11 @@ pub const POWER_UP_LIMIT: u32 = 100_000;
 pub const PROGRAM_LIMIT: u32 = 400_000;
 /// The microcycles that the history of the model keeps (the trace depth).
 pub const HISTORY: usize = 1024;
-/// ucycle_ns of the core in device time: the parameters UCYCLE_Q,
-/// UCYCLE_R and UCYCLE_D of rtl/ks10/ks10_sys.sv, until the register block
-/// has the increments (step R2f of docs/pl-core.md).
-pub const UCYCLE_NS: u64 = 40;
 
 /// The model of a session: the microcode `cram` (the ITS microcode if
-/// `None`), the fill, the ucycle_ns of the core, and the main memory of
-/// the core (MEM_WORDS of spec/regmap.toml).
+/// `None`), the fill, the increment of the core after the configuration
+/// (`Increment::default()`, decision 62), and the main memory of the core
+/// (MEM_WORDS of spec/regmap.toml).
 pub fn new_model(fill: W40, cram: Option<&[u128]>) -> Machine {
     let mut m = match cram {
         None => Machine::its(fill),
@@ -89,7 +88,7 @@ pub fn new_model(fill: W40, cram: Option<&[u128]>) -> Machine {
             fill,
         ),
     };
-    m.set_ucycle_ns(Increment::ns(UCYCLE_NS).expect("UCYCLE_NS is a ucycle_ns"));
+    m.set_ucycle_ns(Increment::default());
     m.set_memory_words(rm::MEM_WORDS.reset as usize);
     m
 }
@@ -1041,7 +1040,8 @@ impl<'a, R: Regs> Pair<'a, R> {
     }
 
     /// The state of the core after the last microcycle against the record
-    /// of the model.
+    /// of the model, and the four counters of the time base against those
+    /// of the model (decision 68).
     pub fn check_state(&mut self) -> Step<()> {
         let u = self.last;
         let state = self.core.read_state().map_err(End::Differ)?;
@@ -1051,7 +1051,74 @@ impl<'a, R: Regs> Pair<'a, R> {
                 u.cycles, d.field, d.model, d.core
             )));
         }
-        Ok(())
+        self.check_time("at the stop")
+    }
+
+    /// The four counters of the core (TIME, TIME_REM, MSEC, MSEC_REM)
+    /// against the time base of the model after the last microcycle, at a
+    /// stop that does not wait. `at` names the compare in the text. The
+    /// signature has no time field, so this compare finds an error of a
+    /// read or of a store before a tick or RDTIME moves (decision 68).
+    pub fn check_time(&mut self, at: &str) -> Step<()> {
+        let core = self.core.counters().map_err(End::Differ)?;
+        let model = Counters::of(&self.model.machine().time);
+        match Counters::difference(&model, &core) {
+            Some(t) => Err(End::Differ(format!(
+                "the time base {at} (microcycle {}): {t}",
+                self.last.cycles
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    /// A change of the increment on both sides (decisions 64 and 68): the
+    /// time base of the core against that of the model, the change of the
+    /// core with `PlCore::change_increment` and of the model with
+    /// `set_ucycle_ns`, then the result of the change and a new read of the
+    /// core against the model. The text of the change, or the text of a
+    /// difference.
+    pub fn change_increment(&mut self, inc: Increment) -> Result<String, String> {
+        let model = self.model.machine().time;
+        let before = self.core.time_base()?;
+        if before != model {
+            return Err(format!(
+                "the time base before the change: core {}; model {}",
+                time_text(&before),
+                time_text(&model)
+            ));
+        }
+        let result = self.core.change_increment(inc)?;
+        self.model.machine_mut().set_ucycle_ns(inc);
+        let model = self.model.machine().time;
+        if result != model {
+            return Err(format!(
+                "the result of the change: core {}; model {}",
+                time_text(&result),
+                time_text(&model)
+            ));
+        }
+        let after = self.core.time_base()?;
+        if after != model {
+            return Err(format!(
+                "the time base after the change: core {}; model {}",
+                time_text(&after),
+                time_text(&model)
+            ));
+        }
+        let (_, _, d0) = before.inc.ns_parts();
+        let (_, _, m0) = before.inc.msec_parts();
+        let (_, _, d1) = after.inc.ns_parts();
+        let (_, _, m1) = after.inc.msec_parts();
+        Ok(format!(
+            "ucycle_ns {inc} at microcycle {}: TIME {} ns, MSEC {:04o}; TIME_REM {} of {d0} to {} of {d1}, MSEC_REM {} of {m0} to {} of {m1}; equal",
+            self.last.cycles,
+            after.ns(),
+            after.msec(),
+            before.ns_rem(),
+            after.ns_rem(),
+            before.msec_rem(),
+            after.msec_rem()
+        ))
     }
 
     /// The master reset of decision 37 on both and on the devices of the
@@ -1453,6 +1520,32 @@ pub fn power_on<R: Regs>(
     Ok((info, fill))
 }
 
+/// The time base of the core at its power on against that of the model
+/// `m` (decision 68): TICK_MODE DEVICE, and the increments and the counters
+/// of the model. The text of a difference.
+pub fn check_time_base<R: Regs>(
+    core: &mut PlCore<R>,
+    m: &Machine,
+) -> Result<Option<String>, String> {
+    let mode = core.tick_mode();
+    core.regs.fault().map_or(Ok(()), Err)?;
+    if mode != rm::tick_mode::mode::DEVICE {
+        return Ok(Some(format!(
+            "DIFFER the time base at power on: TICK_MODE {mode}, not DEVICE ({})",
+            rm::tick_mode::mode::DEVICE
+        )));
+    }
+    Ok(match core.time_base() {
+        Err(e) => Some(format!("DIFFER the time base at power on: {e}")),
+        Ok(t) if t != m.time => Some(format!(
+            "DIFFER the time base at power on: core {}; model {}",
+            time_text(&t),
+            time_text(&m.time)
+        )),
+        Ok(_) => None,
+    })
+}
+
 /// The guest memory at power on: the fill word in each word.
 pub fn check_fill<R: Regs>(core: &mut PlCore<R>, fill: W40) -> Option<String> {
     let n = rm::MEM_WORDS.reset as usize;
@@ -1511,11 +1604,18 @@ pub fn run<R: Regs>(
         outcome.first_problem = Some("guest memory at power on".into());
         return Ok(outcome);
     }
+    let model = new_model(fill, None);
+    if let Some(t) = check_time_base(core, &model)? {
+        let _ = writeln!(out, "{t}");
+        outcome.differ += 1;
+        outcome.first_problem = Some(t);
+        return Ok(outcome);
+    }
     core.set_mem_wait(opts.mem_wait);
     if opts.passes.iter().all(|&p| items(opts, p).is_empty()) {
         return Err("no case is selected".into());
     }
-    let mut pair = Pair::new(core, new_model(fill, None));
+    let mut pair = Pair::new(core, model);
     match power_up(&mut pair) {
         Ok(()) => {
             let _ = writeln!(out, "power-up: {} microcycles, equal", pair.last.cycles);

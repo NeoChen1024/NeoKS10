@@ -9,7 +9,12 @@ agrees with the model at each microcycle in the co-simulation
 version 7 of the core (step R2f) gives the PS the registers of the time
 base: `TICK_MODE`, the live counters with one store of the four, and the
 increments ([`pl-core.md`](pl-core.md), decisions 62 to 65). After the
-configuration of the PL they give device time at 40 ns.
+configuration of the PL they give device time at 40 ns. The PS changes
+the increment with `PlCore::change_increment` of `ks10-pl`: it reads the
+counters, scales the remainders as `TimeBase::set_increment` does, and
+writes the increments and the counters (decision 64).
+`ks10-pl lockstep --ucycle-ns` changes the core and the model in this
+way (decision 68).
 [`emulator.md`](emulator.md),
 "Time", gives the settings. The section "Points decided" lists the
 design decisions of 2026-11-30.

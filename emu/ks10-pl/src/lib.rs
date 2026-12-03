@@ -1,6 +1,6 @@
 //! The driver of the first core in the PL (block `ks10` of
-//! spec/regmap.toml, version 6), and the check of the core against the
-//! microcode-level model (docs/pl-core.md, steps R1c to R2e). The same code runs
+//! spec/regmap.toml, version 7), and the check of the core against the
+//! microcode-level model (docs/pl-core.md, steps R1c to R2f). The same code runs
 //! on the board (`plio::board::RegWindow`), on the Verilator model of the
 //! system `ks10_sys` (`plio::sim::PipeRegs`), and on a model of the block
 //! in the unit tests ([`fake::FakeKs10`]).

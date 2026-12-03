@@ -1,12 +1,15 @@
 //! The driver of the core in the PL through the registers of block `ks10`
-//! (spec/regmap.toml, version 6): identification, run control, the master
+//! (spec/regmap.toml, version 7): identification, run control, the master
 //! reset, the ports of the state and of the page table, the stop record
 //! (STATUS to IO_DATA), the I/O mailbox (IO_REQUEST, IO_DATA, IO_REPLY),
-//! the device side (BUS_REQ, DEADLINE, CTY_WATCH, DEV_REPLY), and the read
-//! of the state in the form of the record of the model (`UCycle`).
+//! the device side (BUS_REQ, DEADLINE, CTY_WATCH, DEV_REPLY), the time base
+//! (TICK_MODE, the counters and the increments; docs/pl-core.md, decisions
+//! 62 to 64 and 68), and the read of the state in the form of the record
+//! of the model (`UCycle`).
 
 use ks10_core_uop::alu::W40;
 use ks10_core_uop::ucycle::UCycle;
+use ks10_machine::time::{Increment, TimeBase};
 use pdp10::W36;
 use plio::Regs;
 use plio::regmap::ks10 as rm;
@@ -49,6 +52,78 @@ pub struct StopRecord {
     pub instructions: u64,
     /// IO_REQUEST and IO_DATA, if STATUS.IO_WAIT is 1.
     pub request: Option<Request>,
+}
+
+/// The four counters of the time base as the core gives them: TIME,
+/// TIME_REM, MSEC and MSEC_REM, in their fields, with no check of their
+/// ranges.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counters {
+    /// TIME in whole ns.
+    pub time: u64,
+    /// The remainder of TIME, in units of 1/D ns.
+    pub time_rem: u64,
+    /// The MSEC counter (12 bits).
+    pub msec: u64,
+    /// The remainder of the MSEC counter, in units of 1/M counts.
+    pub msec_rem: u64,
+}
+
+impl Counters {
+    /// The counters of a time base of the model.
+    pub fn of(t: &TimeBase) -> Self {
+        Counters {
+            time: t.ns(),
+            time_rem: t.ns_rem(),
+            msec: t.msec(),
+            msec_rem: t.msec_rem(),
+        }
+    }
+
+    /// The counters of the five words MSEC, MSEC_REM, TIME_REM, TIME_LO and
+    /// TIME_HI.
+    fn of_words(v: &[u32]) -> Self {
+        Counters {
+            time: u64::from(v[4]) << 32 | u64::from(v[3]),
+            time_rem: rm::time_rem::REMAINDER.get(v[2]).into(),
+            msec: rm::msec::COUNT.get(v[0]).into(),
+            msec_rem: rm::msec_rem::REMAINDER.get(v[1]).into(),
+        }
+    }
+
+    /// The first counter of `core` that differs from `model`, as text.
+    pub fn difference(model: &Counters, core: &Counters) -> Option<String> {
+        [
+            ("TIME", model.time, core.time),
+            ("TIME_REM", model.time_rem, core.time_rem),
+            ("MSEC", model.msec, core.msec),
+            ("MSEC_REM", model.msec_rem, core.msec_rem),
+        ]
+        .into_iter()
+        .find(|&(_, m, c)| m != c)
+        .map(|(name, m, c)| {
+            if name == "MSEC" {
+                format!("{name} model {m:04o} core {c:04o}")
+            } else {
+                format!("{name} model {m} core {c}")
+            }
+        })
+    }
+}
+
+/// A time base as text: the increment and the four counters. TIME is in
+/// ns, the MSEC counter in octal, and each remainder with its denominator.
+pub fn time_text(t: &TimeBase) -> String {
+    let (_, _, d) = t.inc.ns_parts();
+    let (_, _, m) = t.inc.msec_parts();
+    format!(
+        "increment {} ns, TIME {} ns, TIME_REM {} of {d}, MSEC {:04o}, MSEC_REM {} of {m}",
+        t.inc,
+        t.ns(),
+        t.ns_rem(),
+        t.msec(),
+        t.msec_rem()
+    )
 }
 
 impl Info {
@@ -450,6 +525,130 @@ impl<R: Regs> PlCore<R> {
             e603: rm::s_apr::E603.get(apr),
             ..UCycle::default()
         })
+    }
+
+    /// TICK_MODE.MODE (decision 62).
+    pub fn tick_mode(&mut self) -> u32 {
+        rm::tick_mode::MODE.get(self.regs.read32(rm::TICK_MODE.offset))
+    }
+
+    /// TICK_MODE. The write is lost while the core runs or waits
+    /// (decision 63).
+    pub fn set_tick_mode(&mut self, mode: u32) {
+        self.regs
+            .write32(rm::TICK_MODE.offset, mode & rm::tick_mode::MODE.mask());
+    }
+
+    /// The four counters: one burst of 5 reads from MSEC to TIME_HI. The
+    /// read of TIME_LO latches TIME_HI. MSEC, MSEC_REM and TIME_REM have no
+    /// latch, so the four agree only while no event comes: in OFF, or in
+    /// DEVICE while the core is stopped (decision 62).
+    pub fn counters(&mut self) -> Result<Counters, String> {
+        let mut v = [0u32; 5];
+        self.regs.read_many(rm::MSEC.offset, &mut v);
+        self.check()?;
+        Ok(Counters::of_words(&v))
+    }
+
+    /// The time base: one burst of 10 reads from MSEC to INC_M. An error
+    /// if `Increment::new` does not take Q, R and D, if A, B or M is not
+    /// that of `Increment::new(Q, R, D)`, or if `TimeBase::set` does not
+    /// take the counters.
+    pub fn time_base(&mut self) -> Result<TimeBase, String> {
+        let mut v = [0u32; 10];
+        self.regs.read_many(rm::MSEC.offset, &mut v);
+        self.check()?;
+        let at = |r: plio::Reg| v[(r.offset - rm::MSEC.offset) / 4];
+        let q = u64::from(rm::inc_q::Q.get(at(rm::INC_Q)));
+        let r = u64::from(rm::inc_rd::R.get(at(rm::INC_RD)));
+        let d = u64::from(rm::inc_rd::D.get(at(rm::INC_RD)));
+        let a = u64::from(rm::inc_a::A.get(at(rm::INC_A)));
+        let b = u64::from(rm::inc_b::B.get(at(rm::INC_B)));
+        let m = u64::from(rm::inc_m::M.get(at(rm::INC_M)));
+        let inc = Increment::new(q, r, d)
+            .map_err(|e| format!("the increment of the core, Q {q} R {r} D {d}: {e}"))?;
+        if inc.msec_parts() != (a, b, m) {
+            let (ia, ib, im) = inc.msec_parts();
+            return Err(format!(
+                "the increment of the core: A {a} B {b} M {m}, not A {ia} B {ib} M {im} of Q {q} R {r} D {d}"
+            ));
+        }
+        let c = Counters::of_words(&v[..5]);
+        let mut t = TimeBase::new(inc);
+        t.set(c.time, c.time_rem, c.msec, c.msec_rem)
+            .map_err(|e| format!("the counters of the core: {e}"))?;
+        Ok(t)
+    }
+
+    /// The increment registers: INC_Q, INC_RD, INC_A, INC_B and INC_M. The
+    /// writes are lost while the core runs or waits, and in WALL (decision
+    /// 63). They change no counter.
+    pub fn set_increment(&mut self, inc: &Increment) {
+        let (q, r, d) = inc.ns_parts();
+        let (a, b, m) = inc.msec_parts();
+        let field = |f: plio::Field, x: u64| f.put(0, x as u32).unwrap_or(0);
+        let rd = field(rm::inc_rd::R, r) | field(rm::inc_rd::D, d);
+        for (reg, v) in [
+            (rm::INC_Q, field(rm::inc_q::Q, q)),
+            (rm::INC_RD, rd),
+            (rm::INC_A, field(rm::inc_a::A, a)),
+            (rm::INC_B, field(rm::inc_b::B, b)),
+            (rm::INC_M, field(rm::inc_m::M, m)),
+        ] {
+            self.regs.write32(reg.offset, v);
+        }
+    }
+
+    /// The store of the four counters (decision 62): MSEC, MSEC_REM,
+    /// TIME_REM and TIME_LO go to staging registers, and the write of
+    /// TIME_HI, the last one, stores the four in one clock.
+    pub fn set_counters(&mut self, t: &TimeBase) {
+        let field = |f: plio::Field, x: u64| f.put(0, x as u32).unwrap_or(0);
+        for (reg, v) in [
+            (rm::MSEC, field(rm::msec::COUNT, t.msec())),
+            (rm::MSEC_REM, field(rm::msec_rem::REMAINDER, t.msec_rem())),
+            (rm::TIME_REM, field(rm::time_rem::REMAINDER, t.ns_rem())),
+            (rm::TIME_LO, t.ns() as u32),
+            (rm::TIME_HI, (t.ns() >> 32) as u32),
+        ] {
+            self.regs.write32(reg.offset, v);
+        }
+    }
+
+    /// A change of the increment (decision 64; docs/pl-core.md, "Run
+    /// loop"): read the increments and the counters of the core into a
+    /// `TimeBase`, scale its remainders with `TimeBase::set_increment`,
+    /// write the five increment registers, then the four counters with
+    /// TIME_HI last. The core must be stopped, must not wait, and must have
+    /// TICK_MODE DEVICE or OFF. Returns the new time base.
+    pub fn change_increment(&mut self, inc: Increment) -> Result<TimeBase, String> {
+        let st = self.status();
+        self.check()?;
+        if st.running || st.waits() || st.bad_write {
+            return Err(format!(
+                "the change of the increment needs a core that is stopped and does not wait (RUNNING {} IO_WAIT {} DEV_WAIT {} BAD_WRITE {})",
+                u8::from(st.running),
+                u8::from(st.io_wait),
+                u8::from(st.dev_wait),
+                u8::from(st.bad_write)
+            ));
+        }
+        let mode = self.tick_mode();
+        if mode == rm::tick_mode::mode::WALL {
+            return Err(
+                "the change of the increment needs TICK_MODE DEVICE or OFF, not WALL".into(),
+            );
+        }
+        let mut t = self.time_base()?;
+        t.set_increment(inc);
+        self.set_increment(&inc);
+        self.set_counters(&t);
+        let st = self.status();
+        self.check()?;
+        if st.bad_write {
+            return Err("BAD_WRITE after the writes of the time base".into());
+        }
+        Ok(t)
     }
 
     /// The trace: 1024 entries of 4 words, the oldest first.

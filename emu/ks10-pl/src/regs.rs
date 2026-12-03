@@ -1,4 +1,4 @@
-//! The forms of the values of block `ks10` (spec/regmap.toml, version 6):
+//! The forms of the values of block `ks10` (spec/regmap.toml, version 7):
 //! words of 36 and 40 bits in two registers, microwords in four, and the
 //! fields of STATUS. The offsets and fields come from `plio::regmap::ks10`.
 

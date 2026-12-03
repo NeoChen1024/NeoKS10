@@ -1,4 +1,4 @@
-//! A model of block `ks10` (spec/regmap.toml, version 6) over a second
+//! A model of block `ks10` (spec/regmap.toml, version 7) over a second
 //! microcode-level model, for the unit tests of the driver and for
 //! `ks10-pl dry-run`. It can flip one bit of one value at one microcycle,
 //! so that a test shows that the check finds each kind of difference.
@@ -36,16 +36,33 @@
 //! A stop of the model of the fake (a cycle that it does not cover) gives
 //! an IO_READ wait at the next microcycle with no request: the model of
 //! the session stops in the same microcycle, as with the core.
+//!
+//! The time base (docs/pl-core.md, decisions 62, 63 and 68): the fake has
+//! TICK_MODE, the five increment registers and the four staging registers
+//! of the counters, with the write rules of the block: each is lost with
+//! BAD_WRITE in a wait, an increment register also in WALL, and the write
+//! of TIME_HI stores the four counters from the staged values, also old
+//! ones. The counters are those of the time base of its model; in the
+//! wait of an I/O write they are those before the microcycle, as STOP_TIME.
+//! The fake runs only in device time and keeps TICK_MODE for a read. It
+//! applies the increment registers to its model as the core does, without
+//! a scale, at the next store, CTRL.RUN or CTRL.STEP. It counts in
+//! `time_differ` what the block takes but the model cannot: a CTRL.RUN or
+//! CTRL.STEP with TICK_MODE not DEVICE, an increment that is not that of
+//! `Increment::new(Q, R, D)`, a store that `TimeBase::set` does not take,
+//! and a run with a remainder at or above its new denominator.
 
 use ks10_core_uop::alu::W40;
 use ks10_core_uop::cram::{Microword, ram_mask};
 use ks10_core_uop::machine::{CycleLog, PageEntry};
 use ks10_core_uop::sig;
 use ks10_core_uop::ucycle::{Stepper, UCycle};
+use ks10_machine::time::{Increment, TimeBase};
 use pdp10::{Half, W36};
 use plio::Regs;
 use plio::regmap::ks10 as rm;
 
+use crate::core::Counters;
 use crate::regs::{join_cram, join36, join40, split_cram, split36, split40};
 
 /// The value that a fault changes.
@@ -66,6 +83,11 @@ pub enum Target {
     Cause,
     /// The device stop of the microcycle `at` does not come.
     DeviceStop,
+    /// The counters of the time base: TIME, TIME_REM, MSEC and MSEC_REM.
+    Time,
+    TimeRem,
+    Msec,
+    MsecRem,
 }
 
 /// One bit of `target`, flipped in what the fake reports: at microcycle
@@ -194,7 +216,7 @@ pub struct FakeKs10 {
     irq_en: u32,
     stage: u32,
     cram_st: [u32; 3],
-    hold: [u32; 5],
+    hold: [u32; 6],
     signature: u32,
     trace: Vec<[u32; 4]>,
     ptr: usize,
@@ -248,7 +270,38 @@ pub struct FakeKs10 {
     /// The answers of IO_REPLY or DEV_REPLY that differ from those of the
     /// model.
     pub replies_differ: u64,
+    /// TICK_MODE.MODE.
+    tick_mode: u32,
+    /// INC_Q, INC_RD, INC_A, INC_B and INC_M, and a write of one of them
+    /// since the model took them.
+    inc: [u32; 5],
+    inc_new: bool,
+    /// The staging registers of MSEC, MSEC_REM, TIME_REM and TIME_LO.
+    tstage: [u32; 4],
+    /// The time base of the model before the last microcycle.
+    time_before: TimeBase,
+    /// The values of the time base that the block takes and the model
+    /// cannot (see the header). The tests of the driver require 0.
+    pub time_differ: u64,
 }
+
+/// The increment registers, in the order of their offsets, with their
+/// fields.
+const INC_REGS: [(plio::Reg, u32); 5] = [
+    (rm::INC_Q, rm::inc_q::Q.mask()),
+    (rm::INC_RD, rm::inc_rd::R.mask() | rm::inc_rd::D.mask()),
+    (rm::INC_A, rm::inc_a::A.mask()),
+    (rm::INC_B, rm::inc_b::B.mask()),
+    (rm::INC_M, rm::inc_m::M.mask()),
+];
+
+/// The staging registers of the counters, with their fields.
+const STAGED_REGS: [(plio::Reg, u32); 4] = [
+    (rm::MSEC, rm::msec::COUNT.mask()),
+    (rm::MSEC_REM, rm::msec_rem::REMAINDER.mask()),
+    (rm::TIME_REM, rm::time_rem::REMAINDER.mask()),
+    (rm::TIME_LO, u32::MAX),
+];
 
 const MEM_WORDS: usize = rm::MEM_WORDS.reset as usize;
 /// The communication words of the CTY service (words 32, 33 and 35).
@@ -276,7 +329,7 @@ impl FakeKs10 {
             irq_en: 0,
             stage: 0,
             cram_st: [0; 3],
-            hold: [0; 5],
+            hold: [0; 6],
             signature: 0,
             trace: vec![[0; 4]; 1024],
             ptr: 0,
@@ -306,6 +359,12 @@ impl FakeKs10 {
             replies: 0,
             dev_replies: 0,
             replies_differ: 0,
+            tick_mode: rm::tick_mode::MODE.get(rm::TICK_MODE.reset),
+            inc: INC_REGS.map(|(r, _)| r.reset),
+            inc_new: false,
+            tstage: [0; 4],
+            time_before: TimeBase::default(),
+            time_differ: 0,
         }
     }
 
@@ -369,6 +428,81 @@ impl FakeKs10 {
         }
     }
 
+    /// The counters as the core reports them: before the last microcycle
+    /// in the wait of an I/O write, with the fault.
+    fn reported_time(&self) -> Counters {
+        let mut c = Counters::of(if self.write_wait() {
+            &self.time_before
+        } else {
+            &self.s.machine().time
+        });
+        for (t, v) in [
+            (Target::Time, &mut c.time),
+            (Target::TimeRem, &mut c.time_rem),
+            (Target::Msec, &mut c.msec),
+            (Target::MsecRem, &mut c.msec_rem),
+        ] {
+            if let Some(b) = self.active(t) {
+                *v ^= 1 << b;
+            }
+        }
+        c
+    }
+
+    /// The increment of the registers to the model, as the core takes it:
+    /// no scale. With `check`, the counters must be in the range of the
+    /// new increment (a run, not a store, follows).
+    fn take_increment(&mut self, check: bool) {
+        if !std::mem::take(&mut self.inc_new) {
+            return;
+        }
+        let [q, rd, a, b, m] = self.inc.map(u64::from);
+        let (r, d) = (
+            u64::from(rm::inc_rd::R.get(rd as u32)),
+            u64::from(rm::inc_rd::D.get(rd as u32)),
+        );
+        let inc = match Increment::new(q, r, d) {
+            Ok(i) if i.msec_parts() == (a, b, m) => i,
+            _ => {
+                self.time_differ += 1;
+                return;
+            }
+        };
+        let t = &mut self.s.machine_mut().time;
+        let c = Counters::of(t);
+        t.inc = inc;
+        if check && t.set(c.time, c.time_rem, c.msec, c.msec_rem).is_err() {
+            self.time_differ += 1;
+            let _ = t.set(c.time, 0, c.msec, 0);
+        }
+    }
+
+    /// The write of TIME_HI: the store of the four counters from the
+    /// staging registers and `hi`.
+    fn store_time(&mut self, hi: u32) {
+        self.take_increment(false);
+        let [msec, msec_rem, rem, lo] = self.tstage.map(u64::from);
+        let ns = u64::from(hi) << 32 | lo;
+        if self
+            .s
+            .machine_mut()
+            .time
+            .set(ns, rem, msec, msec_rem)
+            .is_err()
+        {
+            self.time_differ += 1;
+        }
+    }
+
+    /// The time base at a CTRL.RUN or CTRL.STEP: the fake runs in DEVICE
+    /// only.
+    fn time_at_start(&mut self) {
+        if self.tick_mode != rm::tick_mode::mode::DEVICE {
+            self.time_differ += 1;
+        }
+        self.take_increment(true);
+    }
+
     /// The record of the last microcycle goes into SIGNATURE and TRACE
     /// (decision 49: after its last wait).
     fn commit(&mut self) {
@@ -388,6 +522,7 @@ impl FakeKs10 {
         let halt_before = m.csl.halt_loop;
         let flags_before = m.apr_flags;
         let t0 = m.now();
+        self.time_before = m.time;
         let count_before = m.instructions;
         self.words_before = CTY_WORDS.map(|a| self.s.examine(a).unwrap_or(W36::ZERO));
         self.overlay.clear();
@@ -627,10 +762,12 @@ impl FakeKs10 {
             // CTRL.RUN and CTRL.STEP are lost while the core waits.
             self.bad_write = true;
         } else if rm::ctrl::STEP.get(v) != 0 {
+            self.time_at_start();
             self.start();
             self.io_run = None;
             self.status_cause = self.step_one().unwrap_or(cause::STEP);
         } else if rm::ctrl::RUN.get(v) != 0 {
+            self.time_at_start();
             self.start();
             self.status_cause = self.run_from(0);
         }
@@ -727,6 +864,10 @@ impl FakeKs10 {
             Some(Wait::Io(s)) => Some(*s),
             _ => None,
         };
+        if let Some(k) = INC_REGS.iter().position(|(r, _)| r.offset == off) {
+            return self.inc[k];
+        }
+        let time = self.reported_time();
         match off {
             o if o == rm::ID.offset => rm::ID_VALUE,
             o if o == rm::VERSION.offset => rm::VERSION_VALUE,
@@ -784,6 +925,12 @@ impl FakeKs10 {
             }
             o if o == rm::IO_DATA_LO.offset => pair(io.map_or(W36::ZERO, |s| s.data), false),
             o if o == rm::IO_DATA_HI.offset => pair(io.map_or(W36::ZERO, |s| s.data), true),
+            o if o == rm::TICK_MODE.offset => self.tick_mode,
+            o if o == rm::MSEC.offset => time.msec as u32 & rm::msec::COUNT.mask(),
+            o if o == rm::MSEC_REM.offset => time.msec_rem as u32 & rm::msec_rem::REMAINDER.mask(),
+            o if o == rm::TIME_REM.offset => time.time_rem as u32 & rm::time_rem::REMAINDER.mask(),
+            o if o == rm::TIME_LO.offset => lo64(time.time, &mut self.hold[5]),
+            o if o == rm::TIME_HI.offset => self.hold[5],
             _ => 0,
         }
     }
@@ -867,8 +1014,32 @@ impl FakeKs10 {
             if state(self) && !self.s.set_flags(Half::wrap(u64::from(v & 0o777777))) {
                 self.bad_write = true;
             }
-        } else if off == rm::CSL.offset && state(self) {
-            self.s.set_console(v & 0o177);
+        } else if off == rm::CSL.offset {
+            if state(self) {
+                self.s.set_console(v & 0o177);
+            }
+        } else if off == rm::TICK_MODE.offset {
+            if state(self) {
+                self.tick_mode = rm::tick_mode::MODE.get(v);
+            }
+        } else if let Some(k) = INC_REGS.iter().position(|(r, _)| r.offset == off) {
+            // Lost in a wait and in WALL (decision 63).
+            if waiting || self.tick_mode == rm::tick_mode::mode::WALL {
+                self.bad_write = true;
+            } else {
+                self.fresh = false;
+                self.inc[k] = v & INC_REGS[k].1;
+                self.inc_new = true;
+            }
+        } else if let Some(k) = STAGED_REGS.iter().position(|(r, _)| r.offset == off) {
+            // A staging register: lost in a wait; FRESH stays.
+            if waiting {
+                self.bad_write = true;
+            } else {
+                self.tstage[k] = v & STAGED_REGS[k].1;
+            }
+        } else if off == rm::TIME_HI.offset && state(self) {
+            self.store_time(v);
         }
     }
 }

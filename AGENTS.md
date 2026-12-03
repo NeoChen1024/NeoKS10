@@ -203,15 +203,17 @@ fails.
   the selftest of the Verilator model of `ks10_sys`, short sessions of
   `ks10-pl --sim` on it with the NOT RUN case that must fail, and the
   lockstep session of DSKAA (`ks10-pl lockstep`) on the build with 3
-  clocks and the fill 0. Without the files of `make diag`, the lockstep
-  session prints SKIPPED.
+  clocks and the fill 0, at 40 ns and at `KS10_LOCK_UCYCLE` (1000/3 ns,
+  `--ucycle-ns`). Without the files of `make diag`, the lockstep
+  sessions print SKIPPED.
 - `make cosim-sys` runs the full sessions of `ks10-pl cases` on the
   Verilator model of `ks10_sys`, for each build of `KS10_SYS_CLOCKS`, and
   the lockstep sessions of `ks10-pl lockstep` (DSKAA to DSKAH on the ITS
-  microcode; DSKAA to DSKAH, DSKEC and DSKEA on V117) on the build with 3
-  clocks and the fill 0. Their output in `build/tb/ks10/` is the expected
-  text of the same sessions on the board, and the `.log` file of each
-  gives its times. A run of `ks10-pl` on the board is a board action.
+  microcode; DSKAA to DSKAH, DSKEC and DSKEA on V117; DSKEC on V117 at
+  `KS10_LOCK_UCYCLE`) on the build with 3 clocks and the fill 0. Their
+  output in `build/tb/ks10/` is the expected text of the same sessions on
+  the board, and the `.log` file of each gives its times. A run of
+  `ks10-pl` on the board is a board action.
 - `make cosim-fuzz` runs more random microwords: `KS10_FUZZ_CAMPAIGN`
   runs from the seed `KS10_FUZZ_SEED` in each build with an empty control
   RAM. Its output gives the microcycles compared and the ends of the runs

@@ -6,7 +6,9 @@
 
 use ks10_core_uop::alu::W40;
 use ks10_core_uop::cases::FILLS;
-use ks10_pl::core::{HALT_READS, POLL_READS, PlCore};
+use ks10_machine::time::Increment;
+use ks10_pl::core::{Counters, HALT_READS, POLL_READS, PlCore};
+use ks10_pl::diag::{self, PERIOD, parse_image};
 use ks10_pl::fake::{FIELDS, FakeKs10, Fault, Target};
 use ks10_pl::session::{self, Options, Outcome, Pass};
 use plio::Regs;
@@ -122,6 +124,7 @@ fn dry_run() {
             assert!(fake.replies > 0, "no I/O stop");
             assert!(fake.dev_replies > 0, "no device stop");
             assert_eq!(fake.replies_differ, 0, "answers of the PS that differ");
+            assert_eq!(fake.time_differ, 0, "time base values that differ");
             let programs = session::selected_programs(&opts, Pass::Fast).len();
             assert_eq!(
                 programs,
@@ -324,7 +327,13 @@ fn fast_mode_finds_each_fault() {
             Target::RamFile(_) | Target::Guest(_) | Target::PageTable(_) => {
                 assert!(p.contains(&name), "{name}: {p}")
             }
-            Target::Cause | Target::DeviceStop | Target::IoRequest => {
+            Target::Cause
+            | Target::DeviceStop
+            | Target::IoRequest
+            | Target::Time
+            | Target::TimeRem
+            | Target::Msec
+            | Target::MsecRem => {
                 unreachable!("faults() has no such fault")
             }
         }
@@ -727,4 +736,459 @@ fn the_master_reset_in_an_io_stop() {
     assert_eq!(IO_WAIT.get(s.in_wait), 1, "{s:?}");
     assert_eq!(BAD_WRITE.get(s.in_wait), 1, "{s:?}");
     assert_eq!(CAUSE.get(s.in_wait), cause::IO_WRITE, "{s:?}");
+}
+
+// The time base (docs/pl-core.md, decisions 62 to 64 and 68). The
+// expected counters below are computed by hand from the increments: each
+// microcycle is one event of Q + R/D ns and 41 (Q D + R) / (10 000 D)
+// counts, and a change keeps TIME and the MSEC counter and scales each
+// remainder to the new denominator, rounded down.
+
+/// A loop of AOS 30047 and JRST 30000 to a PASCNT of 4000 (octal).
+const LOOP: &str = "diag LOOP 4000 30000\nword 30000 350000030047\nword 30001 254000030000\n";
+
+/// A lockstep session of the images `texts` with `--ucycle-ns`
+/// `ucycle`: the outcome, the text and the window after the session.
+fn lockstep<R: Regs>(regs: R, texts: &[&str], ucycle: Option<&str>) -> (Outcome, String, R) {
+    let o = diag::Options {
+        images: texts.iter().map(|t| parse_image(t).unwrap()).collect(),
+        cram: None,
+        period: PERIOD,
+        switches: None,
+        build: None,
+        ucycle_ns: ucycle.map(|u| Increment::parse(u).unwrap()),
+    };
+    let mut core = PlCore::new(regs);
+    let mut out = Vec::new();
+    let outcome = diag::run(&mut core, &o, &mut out, &mut Vec::new()).unwrap();
+    (outcome, String::from_utf8(out).unwrap(), core.regs)
+}
+
+/// A register window that drops each write to the offsets `offs`: a
+/// driver that does not write those registers.
+struct Drop {
+    inner: FakeKs10,
+    offs: Vec<usize>,
+    dropped: u64,
+}
+
+impl Drop {
+    fn new(offs: &[plio::Reg]) -> Self {
+        Drop {
+            inner: FakeKs10::new(FILLS[0]),
+            offs: offs.iter().map(|r| r.offset).collect(),
+            dropped: 0,
+        }
+    }
+}
+
+impl Regs for Drop {
+    fn read32(&mut self, off: usize) -> u32 {
+        self.inner.read32(off)
+    }
+    fn write32(&mut self, off: usize, value: u32) {
+        if self.offs.contains(&off) {
+            self.dropped += 1;
+        } else {
+            self.inner.write32(off, value)
+        }
+    }
+}
+
+const COUNTER_REGS: [plio::Reg; 5] = [
+    rm::MSEC,
+    rm::MSEC_REM,
+    rm::TIME_REM,
+    rm::TIME_LO,
+    rm::TIME_HI,
+];
+const INC_REGS: [plio::Reg; 5] = [rm::INC_Q, rm::INC_RD, rm::INC_A, rm::INC_B, rm::INC_M];
+
+/// The line of the change to 1000/3 ns after the power-up of 642
+/// microcycles at 40 ns on the ITS microcode: TIME 642 × 40 ns; MSEC 642 ×
+/// 1640 / 10 000 counts = 105 (151 octal) and 2880 / 10 000, scaled to
+/// 8640 / 30 000.
+const CHANGE_333: &str = "ucycle_ns 1000/3 at microcycle 642: TIME 25680 ns, MSEC 0151; TIME_REM 0 of 1 to 0 of 3, MSEC_REM 2880 of 10000 to 8640 of 30000; equal";
+
+// A lockstep session with --ucycle-ns 1000/3 passes: both sides change
+// after the power-up, the four counters are equal at each LIMIT stop and at
+// the end, and the fake takes each value. The first line names ucycle_ns
+// only with the option.
+#[test]
+fn a_session_with_a_change_of_the_increment_passes() {
+    let (o, out, fake) = lockstep(FakeKs10::new(FILLS[0]), &[LOOP], Some("1000/3"));
+    assert!(o.passed(), "{out}");
+    let first = out.lines().next().unwrap();
+    assert!(first.ends_with(" period 1000 ucycle_ns 1000/3"), "{out}");
+    assert!(
+        out.contains(&format!("power-up: 642 microcycles, equal\n{CHANGE_333}\n")),
+        "{out}"
+    );
+    // More than one LIMIT stop, and more microcycles than one tick at
+    // 1000/3 ns (2998 microcycles).
+    let limits: u64 = out
+        .split(" equal at ")
+        .nth(1)
+        .and_then(|t| t.split(' ').next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0);
+    assert!(limits >= 5, "{out}");
+    assert_eq!(fake.time_differ, 0, "{out}");
+    let mut core = PlCore::new(fake);
+    let t = core.time_base().unwrap();
+    assert_eq!(t.inc.ns_parts(), (333, 1, 3));
+    assert_eq!(t.inc.msec_parts(), (1, 11_000, 30_000));
+    // Without the option: no change and no ucycle_ns in the text.
+    let (o, out, fake) = lockstep(FakeKs10::new(FILLS[0]), &[LOOP], None);
+    assert!(o.passed(), "{out}");
+    assert!(!out.contains("ucycle_ns"), "{out}");
+    assert_eq!(fake.time_differ, 0, "{out}");
+}
+
+// A driver that does not write the counters after the increments differs
+// at the first compare, the read of the core after the change: the MSEC
+// remainder stays 2880, now of 30 000. A driver that does not write the
+// increments differs there too.
+#[test]
+fn a_driver_that_does_not_write_the_counters_differs() {
+    let (o, out, w) = lockstep(Drop::new(&COUNTER_REGS), &[LOOP], Some("1000/3"));
+    assert_eq!(w.dropped, 5, "{out}");
+    assert_eq!((o.differ, o.equal), (1, 0), "{out}");
+    let p = o.first_problem.unwrap_or_default();
+    assert!(
+        p.starts_with(
+            "DIFFER [ucycle_ns 1000/3] the time base after the change: core increment 1000/3 ns"
+        ) && p.contains("MSEC_REM 2880 of 30000; model")
+            && p.contains("MSEC_REM 8640 of 30000"),
+        "{p}"
+    );
+    let (o, out, w) = lockstep(Drop::new(&INC_REGS), &[LOOP], Some("1000/3"));
+    assert_eq!(w.dropped, 5, "{out}");
+    assert_eq!((o.differ, o.equal), (1, 0), "{out}");
+    let p = o.first_problem.unwrap_or_default();
+    assert!(
+        p.contains("the time base after the change: core increment 40 ns"),
+        "{p}"
+    );
+}
+
+/// Run the core to `n` microcycles from its power on: the run to the halt
+/// loop (642 microcycles), then the halt loop to the limit.
+fn run_to<R: Regs>(core: &mut PlCore<R>, n: u64) {
+    use rm::status::cause;
+    loop {
+        let mc = core.microcycles();
+        if mc == n {
+            return;
+        }
+        assert!(mc < n, "at microcycle {mc}, past {n}");
+        let st = core.run((n - mc) as u32).unwrap();
+        assert!(
+            !st.waits() && !st.bad_write && matches!(st.cause, cause::HALT | cause::LIMIT),
+            "{st:?}"
+        );
+    }
+}
+
+/// The counters of a time base (TIME, TIME_REM, MSEC, MSEC_REM), and its
+/// increment as Q, R and D.
+type Point = ((u64, u64, u64, u64), (u64, u64, u64));
+
+/// The counters of the time base of `core`, and the increment.
+fn read<R: Regs>(core: &mut PlCore<R>) -> Point {
+    let t = core.time_base().unwrap();
+    (
+        (t.ns(), t.ns_rem(), t.msec(), t.msec_rem()),
+        t.inc.ns_parts(),
+    )
+}
+
+/// Two changes of the increment with runs between them, on `regs`: the
+/// reads of the counters after 1001 microcycles at 40 ns, after the change
+/// to 1000/3 ns, after 1000 more microcycles, after the change to 2000/7
+/// ns, and after 1000 more microcycles; and the results of the two
+/// changes.
+fn two_changes<R: Regs>(regs: R) -> (Vec<Point>, Vec<Point>, R) {
+    let mut core = PlCore::new(regs);
+    let (mut reads, mut results) = (Vec::new(), Vec::new());
+    run_to(&mut core, 1001);
+    reads.push(read(&mut core));
+    for (inc, n) in [("1000/3", 2001), ("2000/7", 3001)] {
+        let inc = Increment::parse(inc).unwrap();
+        let t = core.change_increment(inc).unwrap();
+        results.push((
+            (t.ns(), t.ns_rem(), t.msec(), t.msec_rem()),
+            t.inc.ns_parts(),
+        ));
+        reads.push(read(&mut core));
+        run_to(&mut core, n);
+        reads.push(read(&mut core));
+    }
+    (reads, results, core.regs)
+}
+
+// Two changes, 1000/3 ns and then 2000/7 ns, with 1000 microcycles between
+// them: TIME_REM is 1 of 3 at the second change, and the driver scales it
+// to 2 of 7. A driver that does not write TIME_REM gives 0 there (the
+// staged value), which no session with one change from D = 1 shows.
+#[test]
+fn two_changes_scale_a_time_remainder() {
+    let i40 = (40, 0, 1);
+    let i333 = (333, 1, 3);
+    let i285 = (285, 5, 7);
+    let want = vec![
+        // 1001 × 40 ns; 1001 × 1640 / 10 000 counts = 164 + 1640 / 10 000.
+        ((40_040, 0, 164, 1640), i40),
+        // 1640 / 10 000 = 4920 / 30 000.
+        ((40_040, 0, 164, 4920), i333),
+        // 1000 × 1000/3 ns = 333 333 + 1/3 ns; 1000 × 41 000 / 30 000
+        // counts = 1366 + 20 000 / 30 000, plus 4920 / 30 000.
+        ((373_373, 1, 1530, 24_920), i333),
+        // 1/3 = 2.33 / 7, 24 920 / 30 000 = 58 146.67 / 70 000.
+        ((373_373, 2, 1530, 58_146), i285),
+        // 1000 × 2000/7 ns = 285 714 + 2/7 ns, plus 2/7; 1000 × 82 000 /
+        // 70 000 counts = 1171 + 30 000 / 70 000, plus 58 146 / 70 000.
+        ((659_087, 4, 2702, 18_146), i285),
+    ];
+    let (got, results, fake) = two_changes(FakeKs10::new(FILLS[0]));
+    assert_eq!(got, want);
+    assert_eq!(results, [want[1], want[3]]);
+    assert_eq!(fake.time_differ, 0);
+    let mut core = PlCore::new(fake);
+    let t = core.time_base().unwrap();
+    assert_eq!(t.inc.msec_parts(), (1, 12_000, 70_000));
+    // Without the write of TIME_REM, the store takes the staged 0.
+    let (got, results, w) = two_changes(Drop::new(&[rm::TIME_REM]));
+    assert_eq!(w.dropped, 2);
+    assert_eq!(results, [want[1], want[3]]);
+    assert_eq!(got[..3], want[..3]);
+    assert_eq!(got[3], ((373_373, 0, 1530, 58_146), i285));
+}
+
+// A fault of each counter gives DIFFER: in pass `fast` at the compare of
+// the state at the halt, and in a lockstep session at the next LIMIT stop.
+#[test]
+fn a_fault_of_each_counter_is_found() {
+    for (target, name) in [
+        (Target::Time, "TIME"),
+        (Target::TimeRem, "TIME_REM"),
+        (Target::Msec, "MSEC"),
+        (Target::MsecRem, "MSEC_REM"),
+    ] {
+        let fault = Fault {
+            target,
+            at: AT,
+            bit: 0,
+            persistent: true,
+        };
+        let (o, out) =
+            session(FakeKs10::with_fault(FILLS[0], fault), &one_case(Pass::Fast)).unwrap();
+        let p = o.first_problem.unwrap_or_default();
+        assert_eq!(o.differ, 1, "{name}: not found:\n{out}");
+        assert!(
+            p.contains("the time base at the stop (microcycle")
+                && p.contains(&format!(": {name} model ")),
+            "{name}: {p}"
+        );
+        let fault = Fault { at: 2000, ..fault };
+        let (o, out, _) = lockstep(
+            FakeKs10::with_fault(FILLS[0], fault),
+            &[LOOP],
+            Some("1000/3"),
+        );
+        let p = o.first_problem.unwrap_or_default();
+        assert_eq!(o.differ, 1, "{name}: not found:\n{out}");
+        assert!(
+            p.contains("the time base at the LIMIT stop (microcycle ")
+                && p.contains(&format!(": {name} model ")),
+            "{name}: {p}"
+        );
+    }
+}
+
+// The sessions read TICK_MODE, the increments and the counters back after
+// the power on (decision 68): a core with another value differs before the
+// power-up.
+#[test]
+fn the_time_base_is_read_back_at_power_on() {
+    for (off, value, text) in [
+        (rm::TICK_MODE.offset, 0, "TICK_MODE 0, not DEVICE"),
+        (
+            rm::INC_Q.offset,
+            41,
+            "not A 0 B 1681 M 10000 of Q 41 R 0 D 1",
+        ),
+        (
+            rm::INC_B.offset,
+            1641,
+            "A 0 B 1641 M 10000, not A 0 B 1640 M 10000",
+        ),
+        (rm::INC_RD.offset, 0, "denominator 0"),
+        (rm::TIME_LO.offset, 7, "TIME 7 ns"),
+    ] {
+        let o = run_override(off, value).unwrap();
+        let p = o.first_problem.unwrap_or_default();
+        assert_eq!((o.differ, o.equal), (1, 0), "{off:#x}: {p}");
+        assert!(
+            p.starts_with("DIFFER the time base at power on: ") && p.contains(text),
+            "{off:#x}: {p}"
+        );
+        let w = Override {
+            inner: FakeKs10::new(FILLS[0]),
+            off,
+            value,
+            writes: Vec::new(),
+        };
+        let (o, out, _) = lockstep(w, &[LOOP], None);
+        assert_eq!((o.differ, o.equal), (1, 0), "{off:#x}: {out}");
+        assert!(
+            out.contains("DIFFER the time base at power on: ") && !out.contains("power-up"),
+            "{out}"
+        );
+    }
+}
+
+// The fake has the write rules of the block (decisions 62 and 63), and
+// counts in `time_differ` what the model cannot take.
+#[test]
+fn the_fake_has_the_time_base_of_the_block() {
+    use rm::status::{BAD_WRITE, FRESH};
+    let status = |f: &mut FakeKs10| f.read32(rm::STATUS.offset);
+    let counters = |f: &mut FakeKs10| {
+        let mut core = PlCore::new(std::mem::replace(f, FakeKs10::new(FILLS[0])));
+        let c = core.counters().unwrap();
+        *f = core.regs;
+        c
+    };
+    // The values after the configuration.
+    let mut f = FakeKs10::new(FILLS[0]);
+    for (reg, v) in [
+        (rm::TICK_MODE, 1),
+        (rm::INC_Q, 40),
+        (rm::INC_RD, 0x0001_0000),
+        (rm::INC_A, 0),
+        (rm::INC_B, 1640),
+        (rm::INC_M, 10_000),
+        (rm::MSEC, 0),
+        (rm::TIME_HI, 0),
+    ] {
+        assert_eq!(f.read32(reg.offset), v, "{reg:?}");
+    }
+    // A staging write keeps FRESH and changes no counter; the store of
+    // TIME_HI takes the staged values and clears FRESH.
+    for (reg, v) in [
+        (rm::MSEC, 0o7777),
+        (rm::MSEC_REM, 9999),
+        (rm::TIME_REM, 5),
+        (rm::TIME_LO, 3),
+    ] {
+        f.write32(reg.offset, v);
+    }
+    assert_eq!(FRESH.get(status(&mut f)), 1);
+    assert_eq!(counters(&mut f), Counters::default());
+    f.write32(rm::TIME_HI.offset, 2);
+    assert_eq!(FRESH.get(status(&mut f)), 0);
+    assert_eq!(f.time_differ, 1, "TIME_REM 5 is not below D 1");
+    f.write32(rm::TIME_REM.offset, 0);
+    f.write32(rm::TIME_HI.offset, 2);
+    assert_eq!(f.time_differ, 1);
+    let c = Counters {
+        time: 2 << 32 | 3,
+        time_rem: 0,
+        msec: 0o7777,
+        msec_rem: 9999,
+    };
+    assert_eq!(counters(&mut f), c);
+    // A second store after TIME_LO and TIME_HI alone takes the old staged
+    // values of the other three.
+    f.write32(rm::TIME_LO.offset, 9);
+    f.write32(rm::TIME_HI.offset, 0);
+    assert_eq!(counters(&mut f), Counters { time: 9, ..c });
+    // In WALL an increment write is lost with BAD_WRITE; a run in WALL
+    // or OFF counts.
+    f.write32(rm::TICK_MODE.offset, 2);
+    f.write32(rm::INC_Q.offset, 41);
+    assert_eq!(f.read32(rm::INC_Q.offset), 40);
+    assert_eq!(BAD_WRITE.get(status(&mut f)), 1);
+    f.write32(rm::CTRL.offset, rm::ctrl::STEP.mask());
+    assert_eq!(f.time_differ, 2, "a step in WALL");
+    f.write32(rm::TICK_MODE.offset, 1);
+    // An increment that is not that of Increment::new counts at the next
+    // step; the fake keeps the old one.
+    f.write32(rm::INC_B.offset, 1641);
+    f.write32(rm::CTRL.offset, rm::ctrl::STEP.mask());
+    assert_eq!(f.time_differ, 3, "B 1641 at 40 ns");
+    f.write32(rm::INC_B.offset, 1640);
+    // A change of D without the counters: the remainder 9999 of 10 000 is
+    // below 30 000, so the step takes it; a change back to D 1 with a
+    // remainder of 2 of 3 counts.
+    let inc = Increment::parse("1000/3").unwrap();
+    let mut core = PlCore::new(f);
+    core.set_increment(&inc);
+    core.regs.write32(rm::CTRL.offset, rm::ctrl::STEP.mask());
+    assert_eq!(core.regs.time_differ, 3);
+    let t = core.time_base().unwrap();
+    assert_eq!(t.inc, inc);
+    let mut t2 = t;
+    t2.set(t.ns(), 2, t.msec(), t.msec_rem()).unwrap();
+    core.set_counters(&t2);
+    core.set_increment(&Increment::default());
+    core.regs.write32(rm::CTRL.offset, rm::ctrl::STEP.mask());
+    assert_eq!(core.regs.time_differ, 4, "TIME_REM 2 of 1");
+    // In a wait each write of the time base is lost with BAD_WRITE, also a
+    // staging write.
+    let opts = Options {
+        passes: vec![Pass::Fast],
+        only: Some("ITS I/O instructions".into()),
+        ..Options::default()
+    };
+    let mut core = PlCore::new(InWait {
+        inner: FakeKs10::new(FILLS[0]),
+        seen: None,
+    });
+    let _ = session::run(&mut core, &opts, &mut Vec::new(), &mut Vec::new());
+    let seen = core.regs.seen.expect("no I/O stop");
+    assert!(seen.iter().all(|&(_, lost, same)| lost && same), "{seen:?}");
+}
+
+/// A register window that, at the first I/O stop, writes each register of
+/// the time base and records whether the write was lost with BAD_WRITE
+/// and changed no value (a store of TIME_HI after it shows the staging).
+struct InWait {
+    inner: FakeKs10,
+    seen: Option<Vec<(usize, bool, bool)>>,
+}
+
+impl Regs for InWait {
+    fn read32(&mut self, off: usize) -> u32 {
+        self.inner.read32(off)
+    }
+    fn write32(&mut self, off: usize, value: u32) {
+        if off == rm::IO_REPLY_HI.offset && self.seen.is_none() {
+            let mut v = Vec::new();
+            let regs = [rm::TICK_MODE]
+                .into_iter()
+                .chain(INC_REGS)
+                .chain(COUNTER_REGS);
+            for reg in regs {
+                let before: Vec<u32> = [rm::TICK_MODE]
+                    .into_iter()
+                    .chain(INC_REGS)
+                    .chain(COUNTER_REGS)
+                    .map(|r| self.inner.read32(r.offset))
+                    .collect();
+                self.inner.write32(reg.offset, 1);
+                let lost = rm::status::BAD_WRITE.get(self.inner.read32(rm::STATUS.offset)) == 1;
+                let after: Vec<u32> = [rm::TICK_MODE]
+                    .into_iter()
+                    .chain(INC_REGS)
+                    .chain(COUNTER_REGS)
+                    .map(|r| self.inner.read32(r.offset))
+                    .collect();
+                v.push((reg.offset, lost, before == after));
+            }
+            self.seen = Some(v);
+        }
+        self.inner.write32(off, value)
+    }
 }

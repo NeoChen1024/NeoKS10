@@ -1,5 +1,5 @@
 //! ks10-pl: the check of the first core in the PL against the
-//! microcode-level model (docs/pl-core.md, steps R1c to R2e). On the board
+//! microcode-level model (docs/pl-core.md, steps R1c to R2f). On the board
 //! it runs as root, with a bitstream of fpga/ks10 in the PL; with `--sim
 //! TB` it drives the Verilator model of the same design
 //! (tb/ks10/tb_ks10_sys.cpp) instead.
@@ -10,7 +10,7 @@
 //!                 [--load-cram] [--mem-wait W] [--no-programs] [--not-run-case]
 //!                 [--build HEX] [--sim TB]
 //!   ks10-pl lockstep IMAGE... [--load-cram FILE] [--period N] [--switches LH,RH]
-//!                 [--build HEX] [--sim TB]
+//!                 [--ucycle-ns X] [--build HEX] [--sim TB]
 //!   ks10-pl dry-run [CASES OPTIONS] [--fill 0|a5a5a5a5a5]
 //!   ks10-pl dry-run lockstep IMAGE... [LOCKSTEP OPTIONS]
 //!
@@ -31,6 +31,12 @@
 //! before the power-up, and the model gets the same words. --period gives
 //! RUN_LIMIT of the runs between the stops (1000). --switches gives the
 //! switches of SUBSM in octal, in place of those of the images.
+//! --ucycle-ns gives the increment of the time base in ns, a whole number
+//! (`250`) or a fraction (`1000/3`): after the power-up, the core and the
+//! model change to it (docs/pl-core.md, decisions 64 and 68).
+//!
+//! `info` also prints TICK_MODE, the increment and the counters of the
+//! time base.
 //!
 //! --build gives the expected value of the register BUILD in hexadecimal:
 //! the first 8 digits of the commit of the bitstream, or 5eed0001 for the
@@ -47,7 +53,8 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 use ks10_core_uop::cases::FILLS;
-use ks10_pl::core::PlCore;
+use ks10_machine::time::Increment;
+use ks10_pl::core::{PlCore, time_text};
 use ks10_pl::diag::{self, PERIOD, parse_cram, parse_image};
 use ks10_pl::fake::FakeKs10;
 use ks10_pl::regs::cause_name;
@@ -64,7 +71,7 @@ const USAGE: &str = "usage:
                 [--load-cram] [--mem-wait W] [--no-programs] [--not-run-case]
                 [--build HEX] [--sim TB]
   ks10-pl lockstep IMAGE... [--load-cram FILE] [--period N] [--switches LH,RH]
-                [--build HEX] [--sim TB]
+                [--ucycle-ns X] [--build HEX] [--sim TB]
   ks10-pl dry-run [CASES OPTIONS] [--fill 0|a5a5a5a5a5]
   ks10-pl dry-run lockstep IMAGE... [LOCKSTEP OPTIONS]";
 
@@ -99,6 +106,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
             period: PERIOD,
             switches: None,
             build: None,
+            ucycle_ns: None,
         },
     };
     let num = |s: Option<&String>| -> Result<u64, String> {
@@ -146,6 +154,11 @@ fn parse(argv: &[String]) -> Result<Args, String> {
                     }
                 }
                 a.lock.switches = Some((l.to_string(), r.to_string()));
+            }
+            "--ucycle-ns" if lockstep => {
+                let v = it.next().ok_or("--ucycle-ns needs a value")?;
+                a.lock.ucycle_ns =
+                    Some(Increment::parse(v).map_err(|e| format!("--ucycle-ns: {e}"))?);
             }
             f if lockstep && !f.starts_with("--") => {
                 let im = parse_image(&read(f)?).map_err(|e| format!("{f}: {e}"))?;
@@ -216,6 +229,17 @@ fn info<R: Regs>(
         cause_name(st.cause),
         core.signature()
     );
+    let mode = core.tick_mode();
+    let name = match mode {
+        rm::tick_mode::mode::DEVICE => "DEVICE",
+        rm::tick_mode::mode::WALL => "WALL",
+        _ => "OFF",
+    };
+    let time = match core.time_base() {
+        Ok(t) => time_text(&t),
+        Err(e) => e,
+    };
+    let _ = writeln!(out, "TIME BASE: TICK_MODE {mode} ({name}); {time}");
     if let Some(b) = build
         && b != i.build
     {
