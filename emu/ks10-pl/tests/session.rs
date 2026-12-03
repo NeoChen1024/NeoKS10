@@ -1135,28 +1135,82 @@ fn the_fake_has_the_time_base_of_the_block() {
     core.set_increment(&Increment::default());
     core.regs.write32(rm::CTRL.offset, rm::ctrl::STEP.mask());
     assert_eq!(core.regs.time_differ, 4, "TIME_REM 2 of 1");
-    // In a wait each write of the time base is lost with BAD_WRITE, also a
-    // staging write.
+    // In a wait each write of the time base is lost with BAD_WRITE and
+    // changes no value, also no staging register: one register in each
+    // session, at its first I/O stop, from BAD_WRITE 0. After the session
+    // a store of TIME_HI shows the staging registers: still 0.
     let opts = Options {
         passes: vec![Pass::Fast],
         only: Some("ITS I/O instructions".into()),
         ..Options::default()
     };
-    let mut core = PlCore::new(InWait {
-        inner: FakeKs10::new(FILLS[0]),
-        seen: None,
-    });
-    let _ = session::run(&mut core, &opts, &mut Vec::new(), &mut Vec::new());
-    let seen = core.regs.seen.expect("no I/O stop");
-    assert!(seen.iter().all(|&(_, lost, same)| lost && same), "{seen:?}");
+    for reg in [rm::TICK_MODE]
+        .into_iter()
+        .chain(INC_REGS)
+        .chain(COUNTER_REGS)
+    {
+        let mut core = PlCore::new(InWait {
+            inner: FakeKs10::new(FILLS[0]),
+            reg,
+            seen: None,
+        });
+        let _ = session::run(&mut core, &opts, &mut Vec::new(), &mut Vec::new());
+        let seen = core.regs.seen.expect("no I/O stop");
+        assert_eq!(seen, (false, true, true), "{reg:?}");
+        let mut f = core.regs.inner;
+        // The session ends at the stop after the answer; answer each wait
+        // to the end of that run, so that a store is accepted.
+        for _ in 0..1000 {
+            let st = status(&mut f);
+            if rm::status::IO_WAIT.get(st) == 1 {
+                f.write32(rm::IO_REPLY_HI.offset, 0);
+            } else if rm::status::DEV_WAIT.get(st) == 1 {
+                f.write32(rm::DEV_REPLY.offset, 0);
+            } else {
+                break;
+            }
+        }
+        let st = status(&mut f);
+        assert_eq!(
+            rm::status::IO_WAIT.get(st) | rm::status::DEV_WAIT.get(st),
+            0,
+            "{reg:?}"
+        );
+        let before = counters(&mut f);
+        f.write32(rm::TIME_HI.offset, before.time as u32 >> 31);
+        let after = counters(&mut f);
+        assert_eq!(
+            after,
+            Counters {
+                time: u64::from(before.time as u32 >> 31) << 32,
+                ..Counters::default()
+            },
+            "{reg:?}"
+        );
+    }
 }
 
-/// A register window that, at the first I/O stop, writes each register of
-/// the time base and records whether the write was lost with BAD_WRITE
-/// and changed no value (a store of TIME_HI after it shows the staging).
+/// A register window that, at the first I/O stop, writes 1 to `reg` and
+/// records BAD_WRITE before and after the write, and whether the values of
+/// the time base registers stayed.
 struct InWait {
     inner: FakeKs10,
-    seen: Option<Vec<(usize, bool, bool)>>,
+    reg: plio::Reg,
+    seen: Option<(bool, bool, bool)>,
+}
+
+impl InWait {
+    fn values(&mut self) -> Vec<u32> {
+        [rm::TICK_MODE]
+            .into_iter()
+            .chain(INC_REGS)
+            .chain(COUNTER_REGS)
+            .map(|r| self.inner.read32(r.offset))
+            .collect()
+    }
+    fn bad_write(&mut self) -> bool {
+        rm::status::BAD_WRITE.get(self.inner.read32(rm::STATUS.offset)) == 1
+    }
 }
 
 impl Regs for InWait {
@@ -1165,29 +1219,10 @@ impl Regs for InWait {
     }
     fn write32(&mut self, off: usize, value: u32) {
         if off == rm::IO_REPLY_HI.offset && self.seen.is_none() {
-            let mut v = Vec::new();
-            let regs = [rm::TICK_MODE]
-                .into_iter()
-                .chain(INC_REGS)
-                .chain(COUNTER_REGS);
-            for reg in regs {
-                let before: Vec<u32> = [rm::TICK_MODE]
-                    .into_iter()
-                    .chain(INC_REGS)
-                    .chain(COUNTER_REGS)
-                    .map(|r| self.inner.read32(r.offset))
-                    .collect();
-                self.inner.write32(reg.offset, 1);
-                let lost = rm::status::BAD_WRITE.get(self.inner.read32(rm::STATUS.offset)) == 1;
-                let after: Vec<u32> = [rm::TICK_MODE]
-                    .into_iter()
-                    .chain(INC_REGS)
-                    .chain(COUNTER_REGS)
-                    .map(|r| self.inner.read32(r.offset))
-                    .collect();
-                v.push((reg.offset, lost, before == after));
-            }
-            self.seen = Some(v);
+            let (b0, v0) = (self.bad_write(), self.values());
+            self.inner.write32(self.reg.offset, 1);
+            let (b1, v1) = (self.bad_write(), self.values());
+            self.seen = Some((b0, b1, v0 == v1));
         }
         self.inner.write32(off, value)
     }
