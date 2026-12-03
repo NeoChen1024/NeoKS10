@@ -1727,9 +1727,10 @@ measurements".
     - `PlCore::change_increment(inc)` of `ks10-pl` is the function of
       step R5. "Run loop" gives its steps. It needs `TICK_MODE` DEVICE or
       OFF and a core that is stopped and does not wait (decision 63).
-    - The session of `ks10-pl` compares the `TimeBase` that the function
-      reads from the core with that of the model before the change, and
-      the core and the result after it (decision 68).
+    - Before the change, the session of `ks10-pl` reads the core with
+      `time_base()` and compares it with the model. After the change, it
+      compares the result and a new read of the core with the model
+      (decision 68).
     Reasons:
     - The scale comes from the counters of the core, not from the model.
       A session thus tests the read path, the arithmetic and the write
@@ -2166,7 +2167,7 @@ a word, and `ks10_cra.sv` has the dispatch ROM inputs of DPEA.
 | `ks10_seq.sv` | The clock enable of the core, wait clocks, stops, the counts, the decisions of a word at the step (decision 27): the read, the write, the long form, the page fail, NXM and the I/O read and write; the wait of an I/O write for the PS. `STOP_TIME`, the deadline compare `due_q` and the flag of the device stop of a word (decisions 42 and 43) | |
 | `ks10_core.sv` | The core without AXI. The compare of `CTY_WATCH` at the write of a word, the pending bit of the watch and the outputs of the device stops (decisions 41 and 47) | |
 | `ks10_bridge.sv` | PL cache, write queue, AXI3 master on HP0 | |
-| `ks10_regs.sv` | Register block on M_AXI_GP0, from `spec/regmap.toml` (version 6 since step R2e3): the run control, the master reset, the ports of the PS, the stop causes, the I/O mailbox, `DEV_WAIT`, `DEV_REPLY` and the device registers (decisions 48 and 57), the interrupt | |
+| `ks10_regs.sv` | Register block on M_AXI_GP0, from `spec/regmap.toml` (version 7 since step R2f): the run control, the master reset, the ports of the PS, the stop causes, the I/O mailbox, `DEV_WAIT`, `DEV_REPLY` and the device registers (decisions 48 and 57), the time base registers, their staging registers and the store `time_we` (decisions 62 and 63), the interrupt | |
 | `ks10_gmem.sv` | Step R1c: the guest memory of `MEM_WORDS` words in block RAM (64 Ki words since step R2c). Step R3 replaces it with the memory bridge | |
 | `ks10_sig.sv` | Step R1c: the signature of each microcycle and the trace (decision 23). From step R2e3, it takes a microcycle after its last wait (decision 49) | |
 | `ks10_sys.sv` | Step R1c: the register block, the core, the guest memory and the signature; the top of the Verilator model | |
@@ -2292,11 +2293,13 @@ the increment with `PlCore::change_increment(inc)` (decision 64), in
    registers, `TIME_HI` last.
 4. Return the new `TimeBase`.
 
-In `ks10-pl`, the session first compares the `TimeBase` of step 1 with
-that of the model; a difference is DIFFER. It then calls `set_ucycle_ns`
-on the model, reads the core again with `time_base()`, and compares it
-and the result of step 4 with the `TimeBase` of the model. In wall
-clock, the PS first writes `TICK_MODE` OFF, then the increments. A
+In `ks10-pl`, the session first reads the core with `time_base()` and
+compares it with the model; a difference is DIFFER. It then calls
+`change_increment`, which reads the core again (step 1). It calls
+`set_ucycle_ns` on the model, reads the core a third time with
+`time_base()`, and compares it and the result of step 4 with the
+`TimeBase` of the model. In wall clock, the PS first writes
+`TICK_MODE` OFF, then the increments. A
 change from WALL, and a store in WALL, lose a pending tick (decision
 65); step R5 decides how the PS handles it.
 
@@ -2924,7 +2927,8 @@ of the harness, as `cycles` is.
   `TICK_MODE` and of the increments as writes that clear FRESH; a write
   of a staging register does not clear it.
 - (d) A write of the 11 registers that is not accepted sets `BAD_WRITE`
-  (P6).
+  (P6). In the other direction, an accepted write leaves a `BAD_WRITE`
+  of 0 at 0.
 - (e) P8 for `TIME`, `STOP_TIME`, `INSTRUCTIONS` and `RUN_CLOCKS`, as for
   `MICROCYCLES`: a read of `_HI` after a read of `_LO` gives bits 63:32
   of the value at that read of `_LO`, also with reads of the other `_LO`
@@ -2935,7 +2939,8 @@ of the harness, as `cycles` is.
   which `rdata` and the hold register load from `v64`. A read of
   `TICK_MODE` or of an increment register gives its value.
 - Covers: a store; an increment write after a PL reset; an accepted
-  write in the clock of a PL reset; a lost write of each class; a read
+  write in the clock of a PL reset; an accepted write with `BAD_WRITE`
+  0; a lost write of each class; a read
   of `TIME_HI` after reads of `TIME_LO` and `STOP_TIME_LO` in each order.
 - The time limit of the task `prove` is 600 s. If P13 makes the proof
   exceed it, the result is a timeout, not a pass. The limit then goes up
@@ -3035,7 +3040,7 @@ checks on the host come before the run on the board. The results are in
 **The design.** `ks10_top` has the PS7 cell and `ks10_sys`:
 
 - `ks10_regs`: the register block on M_AXI_GP0, block `ks10` of
-  `spec/regmap.toml`, version 6 since step R2e3. It takes one
+  `spec/regmap.toml`, version 7 since step R2f. It takes one
   request at a time and answers each one. It has the run control
   (CTRL.RUN, STEP, STOP, HALT_NOW, TICK, MASTER_RESET, RUN_LIMIT), the
   stop causes, the ports of the state, the reads of the state after the

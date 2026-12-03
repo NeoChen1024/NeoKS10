@@ -2613,6 +2613,11 @@ b64ec21; the hash of the diff was the same before and after the runs.
 - Property mutants: 29 mutants of `ks10_regs` each fail the proof, 26
   in the bounded check to depth 24 and 3 in the prove. One is the latch
   of version 6 with no case for `TIME_LO`.
+- Two mutants of the lost-write term of `ks10_regs` set `BAD_WRITE` at
+  each accepted write of a time base register, or at each accepted
+  write of an increment. The proof of b64ec21 passes with each of them.
+  The second direction of P13 (d), which the fixes of the review add,
+  fails with each of them at step 5.
 - `make mutate MODULE=ks10_regs` with `MATCH` on the new lines (74
   candidates, `MUTANTS=74`): 69 killed and 5 lived. The 5 ran again on
   the final tree as hand mutants. The 4 initial values of the staging
@@ -2622,7 +2627,13 @@ b64ec21; the hash of the diff was the same before and after the runs.
 - `make mutate MODULE=ks10_time` (2 candidates): 2 killed. `ks10_sys`
   has no candidate with an operator.
 - Hand mutants for the lines with no operator: 28 of `ks10_regs` and 9
-  of the connections of `ks10_sys`, each killed.
+  of the connections of `ks10_sys`, each killed. Eight more hand
+  mutants of the read multiplexer, for the lines of `MSEC_REM`,
+  `INC_Q`, `INC_A` and `INC_M`, are each killed by the selftest:
+  `MSEC_REM` reads 0; `MSEC_REM` loses bit 29; `INC_Q` reads its reset
+  value; `INC_Q` loses bit 19; `INC_A` reads `INC_Q`; `INC_A` loses bit
+  11; `INC_M` reads `INC_B`; `INC_M` loses bit 29. P13 (f) also proves
+  these reads.
 - An early synthesis with 3 clocks and the fill 0 (`fpga/ks10/build.sh`),
   from the uncommitted tree of the logic part, not a bitstream for the
   board: WNS +0.712 ns (step R2e3: +0.382 ns), WHS +0.033 ns. `paths_time.rpt` has 10 paths, each from
@@ -2664,8 +2675,9 @@ f107c53, one after the other:
   the test computes by hand (`TIME_REM` 1 of 3 becomes 2 of 7); a fault
   of each counter differs in pass `fast` and at a LIMIT stop; and a
   wrong `TICK_MODE`, increment or counter at power on differs.
-- The mutants and the dry-run below ran on the tree of f107c53 before
-  two changes of comments in `lib.rs` and `regs.rs`. Each of 12 hand
+- The records do not identify the tree of the first run of the mutants
+  and the dry-run below. It is the tree of f107c53, or that tree
+  without two changes of comments in `lib.rs` and `regs.rs`. Each of 12 hand
   mutants of the driver and the session fails at least one of these
   tests: no store after the change; no write of `TIME_REM`;
   `TIME_HI` before `TIME_LO`; no scale; `TIME_REM` scaled with a wrong

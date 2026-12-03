@@ -766,8 +766,9 @@ module ks10_regs_formal (
                 assert(time_wdata_ns[31:0] == $past(b_data));
             else assert(time_wdata_ns[31:0] == $past(time_wdata_ns[31:0]));
             // (d) A beat of a time base register that is not accepted sets
-            // BAD_WRITE.
+            // BAD_WRITE; an accepted beat leaves BAD_WRITE 0.
             if ($past(b_time && !acc_h) || $past(b_inc && wall)) assert(bad_write);
+            if ($past(b_time && acc_h && !(b_inc && wall) && !bad_write)) assert(!bad_write);
         end
 
     // Reachability (ks10_regs.sby, task cover).
@@ -841,6 +842,7 @@ module ks10_regs_formal (
             cover(b_tm && io_wwait);
             cover(b_inc && dev_wait);
             cover(b_inc && acc_h && wall);
+            cover(b_time && acc_h && !(b_inc && wall) && !bad_write);
             cover(b_stage && dev_stop_f);
             cover(rvalid && at(r_addr, ks10_regmap_pkg::TIME_HI_OFFSET) && seq_ts == 2'd2);
             cover(rvalid && at(r_addr, ks10_regmap_pkg::TIME_HI_OFFSET) && seq_st == 2'd2);
