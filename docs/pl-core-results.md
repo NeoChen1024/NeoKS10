@@ -2555,9 +2555,9 @@ microcycles) takes about 5 s on the Verilator model.
 
 ### Results
 
-Step R2f is done on the Verilator model. The sessions on the board,
-`make cosim-long` and `make synth-ks10` have not run. The step has a
-logic part and a PS part.
+Step R2f is done on the Verilator model, in `make cosim-long` and in
+`make synth-ks10`. The sessions on the board have not run. The step has
+a logic part, a PS part and the fixes of a review.
 
 The logic part (commit b64ec21):
 
@@ -2636,8 +2636,9 @@ b64ec21; the hash of the diff was the same before and after the runs.
   these reads.
 - An early synthesis with 3 clocks and the fill 0 (`fpga/ks10/build.sh`),
   from the uncommitted tree of the logic part, not a bitstream for the
-  board: WNS +0.712 ns (step R2e3: +0.382 ns), WHS +0.033 ns. `paths_time.rpt` has 10 paths, each from
-  `i_time`. `make synth-ks10` has not run for step R2f.
+  board: WNS +0.712 ns (step R2e3: +0.382 ns), WHS +0.033 ns. `paths_time.rpt` has 10 paths, each
+  from `i_time`. The builds of `make synth-ks10` are in "Fixes after a
+  review".
 
 **[measured]** 2026-12-03, the PS part. Each row ran on the tree of
 f107c53, one after the other:
@@ -2689,8 +2690,73 @@ f107c53, one after the other:
   gives the texts `sys-lockstep-its.txt` and `sys-lockstep-v117.txt` of
   step R2e3 byte for byte at 40 ns.
 
-Not run for step R2f: `make cosim-long` (the row of
-[`AGENTS.md`](../AGENTS.md) for a change of the time base), `make
-synth-ks10 KS10_SYNTH_CLOCKS="3 2"` for both fills, and the sessions on
-the board.
+Fixes after a review **[measured]** 2026-12-03:
+
+- P13 (d) now has both directions of decision 70: an accepted write of
+  a time base register leaves a `BAD_WRITE` of 0 at 0. The two mutants
+  of the lost-write term above fail the new assertion. The cover task
+  has a cover of an accepted write with `BAD_WRITE` 0.
+- The 12 hand mutants of the driver and the session ran again on the
+  fix commit b67a0b3: each fails the same tests as in the first run.
+  On the same tree, `ks10-pl dry-run lockstep` gives the five texts of
+  the first run byte for byte. These are the ITS and V117 sessions at
+  40 ns, DSKEC on V117 at 1000/3 ns, and DSKAA at 40 ns and at 1000/3
+  ns.
+
+The rows on the fix commit (b67a0b3), one after the other, each on the
+clean tree of that commit **[measured]** 2026-12-03:
+
+| Row | Result |
+|---|---|
+| `make gen` | No change |
+| `make check` | Pass, 0 SKIPPED, 63 s |
+| `make -j verify KS10_ITS_DISK=<rp0.dsk>` | Pass, 0 SKIPPED, 261 s. The ITS boot reaches IN OPERATION |
+| `make cosim` | Pass, 1347 s. `cosim-sys-quick` gives the lines of DSKAA at 40 ns and at 1000/3 ns of the PS part |
+| `make cosim-diag KS10_ITS_DISK=<rp0.dsk>` | Pass, 892 s: 35 programs |
+| `make formal MODULE=ks10_regs` | Prove: pass in 250 s (limit 600 s). Cover: pass, 67 of 67 |
+| `make cosim-sys` | Pass, 3120 s. The 26 texts of step R2e3 and `sys-lockstep-v117-u333.txt` of the PS part are byte for byte equal |
+| `make cross` | Pass, 479 s |
+| `make -j8 cosim-long KS10_ITS_DISK=<rp0.dsk>` | Pass, 4209 s: 29 jobs, 0 fail, 0 SKIPPED |
+
+- `make cosim-sys`: the ITS session takes 50.5 s, the V117 session
+  580.8 s, and the session at 1000/3 ns 85.6 s (DSKEC 83.7 s).
+- `make cosim-long`: the ITS boot reaches IN OPERATION after
+  15 893 175 instructions and 126 122 504 microcycles, as in step R2e2,
+  at 205 348 microcycles in each second. DSKDA on V117 takes 4199.7 s.
+
+`make synth-ks10` on b67a0b3, `KS10_SYNTH_CLOCKS` 3 and then 2, each
+with both fills **[measured]** 2026-12-03 (`timing.rpt`,
+`paths_ps.rpt` and `paths_time.rpt` of each build):
+
+| CYCLE_CLOCKS, fill | Setup slack (TNS) | Hold slack | Worst path | Into the PS side | From the time base |
+|---|---|---|---|---|---|
+| 3, 0 | +0.223 ns (0) | +0.020 ns | `wa_q` to the trace memory, 9.43 ns, 8 levels | +0.680 ns | +0.684 ns |
+| 3, a5a5a5a5a5 | +0.165 ns (0) | +0.034 ns | `wa_q` to the trace memory, 9.56 ns, 9 levels | +0.851 ns | +0.459 ns |
+| 2, 0 | −1.397 ns (−98.362 ns, 405 endpoints) | +0.035 ns | Core path, 20.66 ns | −0.226 ns | +0.319 ns |
+| 2, a5a5a5a5a5 | −0.919 ns (−57.221 ns, 427 endpoints) | +0.091 ns | Core path, 20.34 ns | +0.248 ns | +0.171 ns |
+
+- With 3 clocks, both builds meet timing. The worst path has one clock.
+  It runs from the write address of the register block through the
+  decode of CTRL and the master reset into `sig_latches`, the signature
+  and the trace memory. Step R2e3 had +0.382 ns and +0.522 ns. The
+  early synthesis of the logic part, from its uncommitted tree, had
+  +0.712 ns. The place and route differs from build to build.
+- With 2 clocks, both builds miss timing, as in the earlier steps. The
+  worst path is the core path from the control RAM to the address of
+  the control RAM. The build with the fill 0 also misses one clock into
+  the trace memory (`paths_ps.rpt`, from `cmd_wait`). The builds with 2
+  clocks have no bitstream.
+- The set `time_from` of `fpga/ks10/build.tcl` has 339 cells, 216 of
+  them in `sys/regs`, in each build. Its 10 worst paths in
+  `paths_time.rpt` each start in `i_time`. The worst ends in
+  `i_apr/one_ms`, and the other 9 end in `i_time`. These paths have no
+  exception, so the setup slack of the build covers them.
+- The bitstreams for the board:
+  `build/fpga/ks10-c3-f0000000000/ks10-c3-f0000000000.bit` and
+  `build/fpga/ks10-c3-fa5a5a5a5a5/ks10-c3-fa5a5a5a5a5.bit`, `BUILD`
+  b67a0b34.
+
+On the board: pending. The sessions are those of
+[`pl-core.md`](pl-core.md), "Verification", "The time base registers",
+with the bitstreams above.
 
