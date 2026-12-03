@@ -2382,7 +2382,7 @@ The write rules of version 7 (decisions 62 and 63):
   no value, also no staging register.
 - A write in the clock of a PL reset is accepted.
 - The staging registers of `MSEC`, `MSEC_REM`, `TIME_REM` and `TIME_LO`
-  keep their values after a store. The PS writes all five counter
+  are 0 after the configuration and keep their values after a store. The PS writes all five counter
   registers, `TIME_HI` last.
 - An accepted store, and an accepted write of `TICK_MODE` or of an
   increment register, clears `STATUS.FRESH`. A write of a staging
@@ -2916,7 +2916,8 @@ of the harness, as `cycles` is.
 - (f) A read of `MSEC`, `MSEC_REM` or `TIME_REM` gives, in its field, the
   value of the input in the clock in which the read multiplexer takes
   it. A read of `TIME_LO` gives bits 31:0 of the input in the clock in
-  which `rdata` and the hold register load from `v64`.
+  which `rdata` and the hold register load from `v64`. A read of
+  `TICK_MODE` or of an increment register gives its value.
 - Covers: a store; an increment write after a PL reset; an accepted
   write in the clock of a PL reset; a lost write of each class; a read
   of `TIME_HI` after reads of `TIME_LO` and `STOP_TIME_LO` in each order.
@@ -2933,7 +2934,8 @@ expected value from a read of the core.
    four counters 0, and `TIME_HI` 0 when it is read before `TIME_LO`.
    FRESH falls at the first accepted write of `TICK_MODE`, of `INC_Q`
    and of `TIME_HI`, each from a new power on, and not at a write of
-   `MSEC`.
+   `MSEC`. The staging registers are 0 after the configuration: a store
+   of `TIME_HI` alone takes them.
 2. The counters against exact integers: a loop that writes DBM input 2
    to the RAM file at 40 ns, then for each increment below the change of
    decision 64, a run of n microcycles, and the compare of the four
@@ -2943,6 +2945,7 @@ expected value from a read of the core.
    - 1 + 65 534/65 535 ns: R 65 534 and D 65 535 (each bit of `INC_RD`
      except bit 0 of R), M 655 350 000 (bit 29 of `INC_M`), and a
      `MSEC_REM` with high bits.
+   - 243 + 1/65 535 ns: B 652 925 246 (bit 29 of `INC_B`), R 1.
    - One increment from the seed with D > 1.
    - Before one of the runs, a store of `TIME` 2^32 − 1000: the run
      carries into `TIME_HI`, and the read of `TIME_HI` gives 1.
@@ -2953,7 +2956,10 @@ expected value from a read of the core.
    after writes of `TIME_LO` and `TIME_HI` only, takes the staged
    `MSEC`, `MSEC_REM` and `TIME_REM` of the first store. `STOP_TIME` and
    `DEADLINE` do not change at a store. After the next CTRL.STEP,
-   `STOP_TIME` is the stored `TIME`.
+   `STOP_TIME` is the stored `TIME`. A read of `TIME_LO` between the
+   reads of `STOP_TIME_LO` and `STOP_TIME_HI` does not change the high
+   half of `STOP_TIME`, and the reverse order does not change that of
+   `TIME`.
 4. The tick from a store: `MSEC` 07777 and `MSEC_REM` M − 1 with 1 MSEC
    EN 1. One CTRL.STEP sets the 1 ms flag (`S_LATCHES` bit 1) at the end
    of that microcycle, not before.
