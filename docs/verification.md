@@ -469,10 +469,14 @@ lockstep mode"). The core runs at full speed with `RUN_LIMIT` 1000, and
 the PS serves its stops with its own devices and its own `Console`. At
 each stop the model steps to the same microcycle, and the cause, the
 counts, `STOP_TIME`, the signature and the effects of the PS must be
-those of the model. At the end of each program the state, all guest
-memory, the page table and the CTY text of the PS are compared. `make
-cosim-sys` runs two sessions on the Verilator model of the build with 3
-clocks and the fill 0, each from one power on.
+those of the model. At each LIMIT stop and at the end of each program,
+`TIME`, `TIME_REM`, `MSEC` and `MSEC_REM` of the core are compared with
+the time base of the model. At the end of each program the state, all
+guest memory, the page table and the CTY text of the PS are compared.
+`make cosim-sys` runs three sessions on the Verilator model of the build
+with 3 clocks and the fill 0, each from one power on. The third changes
+the increment of both sides to 1000/3 ns after the power-up
+(`--ucycle-ns`; [`pl-core.md`](pl-core.md), decisions 64, 68 and 69).
 
 **[measured]** 2026-12-03, `make cosim-sys` on the fix commit of step
 R2e3, b5ac61c4 (the times are those of the `.log` files):
@@ -495,6 +499,16 @@ equal, byte for byte, to the text of `make cosim-sys`. The ITS session
 takes 90.8 s, and the V117 session 1350.5 s (DSKEC 331.7 s, DSKEA
 928.2 s). [`pl-core-results.md`](pl-core-results.md), "Step R2e3", has
 all the board sessions.
+
+**[measured]** 2026-12-03, `make cosim-sys` on f107c53 (step R2f): the
+texts of the two sessions of the table above are byte for byte those of
+step R2e3.
+The third session, `sys-lockstep-v117-u333.txt`, DSKEC under SUBSM on
+V117 at 1000/3 ns: "END PASS 1.", 1 107 220 instructions, 10 658 000
+microcycles, equal at 10 657 LIMIT stops; stops for the PS: I/O 1,
+DOORBELL 345, DEADLINE 3821, CTY 8; 86.0 s. At the change, `TIME` is
+25 640 ns, and the MSEC remainder 1240 of 10 000 becomes 3720 of
+30 000.
 
 ### DEC diagnostics on the DEC microcode
 

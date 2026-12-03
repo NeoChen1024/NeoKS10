@@ -44,8 +44,12 @@ and the lockstep sessions DSKAA to DSKAH on ITS and DSKAA to DSKAH,
 DSKEC and DSKEA on V117 pass on the Verilator model and on the board
 (2026-12-03), and the system meets timing with 3 clocks. The design of
 step R2f, the registers of the time base, is decided: decisions 62 to 70
-(2026-12-03). The logic of step R2f, register map version 7, is built;
-the PS side of decision 68 follows.
+(2026-12-03). Step R2f is done on the Verilator model: register map
+version 7 and the PS side of decision 68 pass `make cosim`, `make
+cosim-sys` (the 26 texts of step R2e3 unchanged, and the new lockstep
+session of DSKEC at 1000/3 ns), `make cosim-diag` and the proof. Its
+sessions on the board, `make cosim-long` and `make synth-ks10` have not
+run.
 
 ## Plan
 
@@ -63,7 +67,7 @@ the PS side of decision 68 follows.
 | R2e1 | The model and the C interface for the device side (decisions 53 and 54): `Machine::device_deadline` public; the record fields `io_bus_req` and `io_deadline`; `ks10_uop_device_deadline`, `ks10_uop_bus_requests`, `ks10_uop_cty_output`, `ks10_uop_script_answer` and `ks10_uop_script_tick`, `ks10_uop_attach_disk`, `ks10_uop_boot_disk_load`, `ks10_uop_set_console_data`; the split of `boot_disk_with`; the wrapping additions of device times; the test setting of the DZ poll period; the test `tests/deadline.rs`; the device programs on the model (`tests/programs.rs`); the analysis of DSKDA below 256 Ki words ([`discrepancies.md`](discrepancies.md)). Done ([`pl-core-results.md`](pl-core-results.md), "Step R2e1"): `tests/deadline.rs` gives no miss on the three runs and misses in each negative run, the device programs pass on the model with both fills, and the counts of the documents do not change. For DSKDA below 256 Ki words, no source read shows that the data path of the model is wrong. The case stays open, and the narrowed check applies: 512 Ki words in `make cosim-long`, INHNXM on the board | `make gen`, `make -j verify` with the counts of the documents unchanged; `tests/deadline.rs`: 0 on the ITS boot to IN OPERATION, DSKEC on V117 and DSKAI on ITS, and misses in each of the three negative runs |
 | R2e2 | The core and `tb_ks10`: decisions 41 to 47 in `ks10_core`, `ks10_seq`, `ks10_apr` and `ks10_mem`; `tb_ks10` as the PS with the stop check, the effect check and the time t0 (decision 54); the directed cases and the three device programs in `tb_ks10` only; the NOT RUN case in place of the scope case; no bias against `SPEC/APR FLAGS` in the random words; `make cosim-long` and its row in [`AGENTS.md`](../AGENTS.md) (decision 55). Register map version 5 stays: `ks10_sys` ties `DEADLINE` to all ones, `BUS_REQ` to 0 and the watch off, and gives the doorbell stop to the run control as SCOPE. Done in co-simulation ([`pl-core-results.md`](pl-core-results.md), "Step R2e2"): the cases with the doorbell case and the device programs, the 65 directed cases, DSKEC on V117, V123 and V130, and the 29 jobs of `make cosim-long` agree with the model at each microcycle. The ITS boot reaches IN OPERATION with the counts of M1, at 211 812 microcycles in each second. Each mutant of the new lines is killed, and the texts of `make cosim-sys` do not change. `ks10_mem` does not change: the compare of the watch is in `ks10_core` (decision 47) | `make cosim` (all builds; the doorbell case as a normal case; the NOT RUN case fails as expected); `make cosim-diag` with DSKEC "END PASS 1." on V117, V123 and V130; `make cosim-long`: the ITS boot to IN OPERATION, SMCPU on ITS and on V117 with the ends of `tests/diag.rs`, and DSKDA on V117, each equal at each microcycle, and the rate on the ITS boot (DSKDA runs at 512 Ki words, where it skips its NXM test); mutants of the new lines of `ks10_apr`, `ks10_seq`, `ks10_mem` and `ks10_core`; the texts of `make cosim-sys` unchanged. In `ks10_sys` of this step, no field of the signature changes after the check clock, so `ks10_sig` does not change yet |
 | R2e3 | The system and the board: register map version 6 (decision 57); `ks10_regs` with `DEV_WAIT`, `DEV_REPLY`, the new registers, the writes in a wait and the reset rules of decision 48; the sample point of decision 49 in `ks10_sig` and `ks10_sys`; `STATUS.SCOPE` removed (decision 50); the `plio::sim` command "clock until a stop"; the stop service of `ks10-pl` and the device programs in `cases`; `ks10-pl lockstep` (decision 56) and the removal of the scope options; `STOP_TIME` for the I/O stops of `psbus.rs`. Done ([`pl-core-results.md`](pl-core-results.md), "Step R2e3"): `make cosim`, `make cosim-sys` with the lockstep sessions DSKAA to DSKAH on ITS (48.8 s) and DSKAA to DSKAH, DSKEC and DSKEA on V117 (561.5 s), `make cosim-diag`, `make -j verify`, `make cross` and the proof pass. Before each image of `lockstep`, the guest memory goes to 0 on both sides. `cosim-sys-quick` takes 403 s, not 4 min. `make synth-ks10` meets timing with 3 clocks (+0.382 ns and +0.522 ns; `BUILD` b5ac61c4). On the board, each `cases` session gives 854 equal for both fills, and the lockstep sessions on ITS and on V117 pass (about 54 600 microcycles in each second) | `make gen`, `make check`, `make cosim` (with `cosim-sys-quick` at about 4 min), `make formal MODULE=ks10_regs` (the properties of decision 48), mutants of `ks10_regs` and `ks10_sig`, the selftest of `tb_ks10_sys` with the steps of `DEV_WAIT` and the resets, `make cosim-sys` with the lockstep sessions on 3 clocks and fill 0 and their times, `make synth-ks10` with 3 clocks (both fills), `make cross`; on the board: `info`, the three `cases` sessions and the NOT RUN session for both fills, and the lockstep sessions of decision 56 (DSKAA to DSKAH on ITS; the V117 programs under SUBSM; DSKAI and DSKDA with INHNXM are optional, with exit status 0 and no expected text) |
-| R2f | Register map version 7 (decisions 62 and 63): `TICK_MODE`, the live counters `TIME`, `TIME_REM`, `MSEC` and `MSEC_REM` with the store of the four, and the increments Q, R, D, A, B and M in `ks10_regs`. CTRL.TICK stays (decision 66). No `DONT_TOUCH` (decision 67). The PS side of decision 68 in `ks10-pl` and `FakeKs10`, with `PlCore::change_increment` and `lockstep --ucycle-ns`. The core and `tb_ks10` do not change, except the attribute in `ks10_time` | `make gen`; `make check` (with the test of the reset values against `Increment::default()` and the four tests of `tests/session.rs`); `make formal MODULE=ks10_regs` with P13 and its covers (a timeout is reported as a timeout); `make mutate` for `ks10_regs`, `ks10_sys` and `ks10_time` with `MATCH` on the new lines and `MUTANTS` at least the number of candidates, each mutant killed or shown equivalent, and hand mutants for the lines with no operator; `make cosim` (the selftest of `tb_ks10_sys` with the steps of "Verification"; `cosim-sys-quick` with DSKAA on ITS at 40 ns and at 1000/3 ns); `make cosim-sys`: the 26 texts of step R2e3 (24 of `cases` and the 2 lockstep sessions) do not change, and the new session `sys-lockstep-v117-u333.txt` gives the numbers of M4 of [`pl-core-results.md`](pl-core-results.md), "Step R2f"; `make cosim-long` (29 jobs equal); `make synth-ks10 KS10_SYNTH_CLOCKS="3 2"` for both fills: 3 clocks meets timing, 2 clocks for the record, with `paths_time.rpt` not empty; `make cross`; `make -j verify`; on the board, the sessions of "Verification", "The time base registers" |
+| R2f | Register map version 7 (decisions 62 and 63): `TICK_MODE`, the live counters `TIME`, `TIME_REM`, `MSEC` and `MSEC_REM` with the store of the four, and the increments Q, R, D, A, B and M in `ks10_regs`. CTRL.TICK stays (decision 66). No `DONT_TOUCH` (decision 67). The PS side of decision 68 in `ks10-pl` and `FakeKs10`, with `PlCore::change_increment` and `lockstep --ucycle-ns`. The core and `tb_ks10` do not change, except the attribute in `ks10_time`. Partly done ([`pl-core-results.md`](pl-core-results.md), "Step R2f"): the logic and the PS side pass `make check`, the proof, the mutants, `make cosim`, `make cosim-sys` (the 26 texts unchanged; the new session gives the numbers of M4), `make cosim-diag`, `make cross` and `make -j verify`. Not run: `make cosim-long`, `make synth-ks10`, the board sessions | `make gen`; `make check` (with the test of the reset values against `Increment::default()` and the four tests of `tests/session.rs`); `make formal MODULE=ks10_regs` with P13 and its covers (a timeout is reported as a timeout); `make mutate` for `ks10_regs`, `ks10_sys` and `ks10_time` with `MATCH` on the new lines and `MUTANTS` at least the number of candidates, each mutant killed or shown equivalent, and hand mutants for the lines with no operator; `make cosim` (the selftest of `tb_ks10_sys` with the steps of "Verification"; `cosim-sys-quick` with DSKAA on ITS at 40 ns and at 1000/3 ns); `make cosim-sys`: the 26 texts of step R2e3 (24 of `cases` and the 2 lockstep sessions) do not change, and the new session `sys-lockstep-v117-u333.txt` gives the numbers of M4 of [`pl-core-results.md`](pl-core-results.md), "Step R2f"; `make cosim-long` (29 jobs equal); `make synth-ks10 KS10_SYNTH_CLOCKS="3 2"` for both fills: 3 clocks meets timing, 2 clocks for the record, with `paths_time.rpt` not empty; `make cross`; `make -j verify`; on the board, the sessions of "Verification", "The time base registers" |
 | R3 | The memory bridge with an AXI model of random latency | Co-simulation, formal proof of the order |
 | R4 | The register block of the whole core, the top level, `make synth` at 100 MHz with 3 and 2 clocks (decisions 13 and 25) | Timing report, resource counts |
 | R5 | `neoks10 run --cpu pl` with `plio` | ITS boot on the board, replay on `uop` |
@@ -2821,6 +2825,14 @@ Ki words").
    memory of 0. Without the clear, PASCNT of one image stays for the
    next, and DSKAB passes at once with the count of DSKAA
    **[measured]** 2026-12-02 (`ks10-pl dry-run lockstep`).
+   Before the power-up, `TICK_MODE`, the increments and the four
+   counters of the core must be DEVICE and those of the model
+   (decision 68). With `--ucycle-ns X`, both sides change the
+   increment after the power-up and before the first image: the core
+   with `PlCore::change_increment`, the model with `set_ucycle_ns`. The
+   time base of the core before the change, the result of the change
+   and a new read after it must each be that of the model. One line of
+   the text gives the counters before and after the change.
 2. **Run.** CTRL.RUN with `RUN_LIMIT` = N.
 3. **At each stop:**
    1. Read `STATUS`, `STOP_TIME`, `INSTRUCTIONS`, `MICROCYCLES` and
@@ -2845,7 +2857,9 @@ Ki words").
       answer, its latch and whether a write was taken; the device writes;
       INT10; `BUS_REQ` (`io_bus_req` at an I/O stop, `bus_req` at a
       device stop).
-   6. At a LIMIT stop: the script, then CTRL.RUN.
+   6. At a LIMIT stop: `TIME`, `TIME_REM`, `MSEC` and `MSEC_REM`
+      against the time base of the model (5 reads), then the script,
+      then CTRL.RUN.
 4. **Memory of the PS devices until step R3.** `PsBus.memory` is a copy.
    Before each `Console::run`, the PS reads words 32, 33 and 35 from
    `GUEST`. While host input waits, it reads word 32 before each
@@ -2863,8 +2877,9 @@ Ki words").
    a NICOND word. The answers come at other instruction counts than in
    `tests/diag.rs`.
 6. **End of an image.** HALT, or the pass text, gives the full compare of
-   the fast pass: the state, the RAM file, all guest memory, the page
-   table, and the CTY text of the PS against that of the model. A
+   the fast pass: the state, the four counters, the RAM file, all guest
+   memory, the page table, and the CTY text of the PS against that of
+   the model. A
    program passes with PASCNT, or with "END PASS n." and no "ERROR". A
    stop of the model is NOT RUN, with exit status 1. A halt on V117 at
    64 Ki words writes the halt status block to a nonexistent address and
@@ -2875,8 +2890,9 @@ Ki words").
 
 | Session (one power on each) | `make cosim-sys` (expected text), 3 clocks, fill 0 | `cosim-sys-quick` | Board, after a new load |
 |---|---|---|---|
-| DSKAA to DSKAH, ITS | Yes | DSKAA only | Yes |
+| DSKAA to DSKAH, ITS | Yes | DSKAA only, at 40 ns and at 1000/3 ns | Yes |
 | DSKAA to DSKAH, then DSKEC and DSKEA under SUBSM, V117 (`--load-cram`) | Yes | No | Yes |
+| DSKEC under SUBSM, V117, `--ucycle-ns 1000/3` (decision 69) | Yes | No | Yes |
 | DSKAI on V117; DSKDA on V117 with the right half 014000 (INHBLT and INHNXM) | No | No | Optional |
 
 A lockstep session passes on its own compare: exit status 0 and each
@@ -3149,7 +3165,8 @@ The procedure:
 | `ks10-pl cases --build B --quick --not-run-case` (exit status 1) | `sys-c3_f0000000000-notrun.txt` |
 
 `info` has no expected text: its exit status checks `BUILD`, and it must
-show FRESH 1. The bitstream
+show FRESH 1, and `TICK_MODE 1 (DEVICE)` with the increment 40 ns and
+the counters 0. The bitstream
 `build/fpga/ks10-c3-fa5a5a5a5a5/ks10-c3-fa5a5a5a5a5.bit` then runs the
 same sessions against the files `sys-c3_fa5a5a5a5a5-*.txt`. The NOT RUN
 session must end with exit status 1 and the line "NOT RUN [IORD of
@@ -3164,6 +3181,7 @@ file of V117 are those of `make cosim-sys` in
 |---|---|
 | `ks10-pl lockstep --build B DSKAA.txt DSKAB.txt DSKAC.txt DSKAD.txt DSKAE.txt DSKAF.txt DSKAG.txt DSKAH.txt` | `sys-lockstep-its.txt` |
 | `ks10-pl lockstep --build B DSKAA.txt` ... `DSKAH.txt DSKEC.txt DSKEA.txt --load-cram V117.mem` | `sys-lockstep-v117.txt` |
+| `ks10-pl lockstep --build B DSKEC.txt --load-cram V117.mem --ucycle-ns 1000/3` | `sys-lockstep-v117-u333.txt` |
 | Optional: `ks10-pl lockstep --build B DSKAI.txt --load-cram V117.mem`, and the same with `DSKDA.txt` (the right half 014000) | None (exit status 0) |
 
 ## Open items

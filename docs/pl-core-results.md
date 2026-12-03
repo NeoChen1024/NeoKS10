@@ -2552,3 +2552,133 @@ has 10 657 LIMIT stops.
 on the board; with 3 % more time for each microcycle, about 85 s and
 200 s. The second lockstep run of DSKAA in `cosim-sys-quick` (634 000
 microcycles) takes about 5 s on the Verilator model.
+
+### Results
+
+Step R2f is done on the Verilator model. The sessions on the board,
+`make cosim-long` and `make synth-ks10` have not run. The step has a
+logic part and a PS part.
+
+The logic part (commit b64ec21):
+
+- Register map version 7 (decisions 62 and 63): `TICK_MODE` at 0x01C,
+  the counters `MSEC`, `MSEC_REM`, `TIME_REM`, `TIME_LO` and `TIME_HI`
+  at 0x104 to 0x114, and the increments `INC_Q`, `INC_RD`, `INC_A`,
+  `INC_B` and `INC_M` at 0x118 to 0x128. The reset values are the
+  increments of 40 ns. A unit test of `ks10-pl` compares them with
+  `Increment::default()`.
+- `ks10_regs` has the registers, the four staging registers and the
+  store `time_we`. Each `_LO` read has its own case for its hold
+  register, so a read of `TIME_LO` keeps the hold register of
+  `STOP_TIME`. The staging registers are 0 after the configuration.
+- `ks10_sys` connects the counters of the core to the register block
+  and the store to the core. `DONT_TOUCH` is gone from `ks10_sys` and
+  `ks10_time` (decision 67). The set `time_from` of
+  `fpga/ks10/build.tcl` names the new registers.
+- The proof of `ks10_regs` has P13 (a) to (f), P8 for each 64-bit value
+  with a hold register, and `time_we` in P1, P2, P9 and P11d.
+- The selftest of `tb_ks10_sys` has steps 1 to 9 of "Verification",
+  "The time base registers", with a fourth fixed increment, 243 +
+  1/65 535 ns (bit 29 of `INC_B`).
+
+The PS part (commit f107c53, decision 68):
+
+- `PlCore` has `tick_mode`, `set_tick_mode`, `counters` (5 reads),
+  `time_base` (10 reads), `set_increment`, `set_counters` (`TIME_HI`
+  last) and `change_increment`. `ks10-pl info` prints `TICK_MODE`, the
+  increment and the counters.
+- `cases` and `lockstep` read `TICK_MODE`, the increments and the
+  counters back after the power on. `check_state` compares the four
+  counters; `lockstep` also compares them at each LIMIT stop. With
+  `--ucycle-ns X`, `lockstep` changes both sides after the power-up and
+  prints one line with the counters before and after the change.
+- `FakeKs10` has the 11 registers with the write rules of decision 63,
+  the staging registers, the fault targets of the four counters, and
+  `time_differ`.
+- `make cosim-sys-quick` runs the lockstep session of DSKAA on the ITS
+  microcode at 40 ns and at 1000/3 ns. `make cosim-sys` adds the
+  session `sys-lockstep-v117-u333.txt`.
+
+**[measured]** 2026-12-03, the logic part. Each row ran on the tree of
+b64ec21; the hash of the diff was the same before and after the runs.
+
+| Row | Result |
+|---|---|
+| `make gen` | No change |
+| `make check` | Pass, 0 SKIPPED |
+| `make formal MODULE=ks10_regs` | Prove: pass in 203 s (limit 600 s). Cover: pass, 66 of 66 |
+| `make cosim` | Pass, 1267 s |
+| `make cosim-sys` | Pass, 2949 s. The 26 texts are byte for byte those of step R2e3 |
+
+- Property mutants: 29 mutants of `ks10_regs` each fail the proof, 26
+  in the bounded check to depth 24 and 3 in the prove. One is the latch
+  of version 6 with no case for `TIME_LO`.
+- `make mutate MODULE=ks10_regs` with `MATCH` on the new lines (74
+  candidates, `MUTANTS=74`): 69 killed and 5 lived. The 5 ran again on
+  the final tree as hand mutants. The 4 initial values of the staging
+  registers are now killed by the check "a store of `TIME_HI` alone
+  after the configuration". The shift by 0 of `INC_RD.R` is equal to
+  the original.
+- `make mutate MODULE=ks10_time` (2 candidates): 2 killed. `ks10_sys`
+  has no candidate with an operator.
+- Hand mutants for the lines with no operator: 28 of `ks10_regs` and 9
+  of the connections of `ks10_sys`, each killed.
+- An early synthesis with 3 clocks and the fill 0 (`fpga/ks10/build.sh`),
+  from the uncommitted tree of the logic part, not a bitstream for the
+  board: WNS +0.712 ns (step R2e3: +0.382 ns), WHS +0.033 ns. `paths_time.rpt` has 10 paths, each from
+  `i_time`. `make synth-ks10` has not run for step R2f.
+
+**[measured]** 2026-12-03, the PS part. Each row ran on the tree of
+f107c53, one after the other:
+
+| Row | Result |
+|---|---|
+| `make gen` | No change |
+| `make check` | Pass, 0 SKIPPED, 61 s |
+| `make cross` | Pass, 477 s |
+| `make -j verify KS10_ITS_DISK=<rp0.dsk>` | Pass, 0 SKIPPED, 204 s |
+| `make cosim` | Pass, 1244 s |
+| `make cosim-sys` | Pass, 3002 s. The 26 texts of step R2e3 are byte for byte equal. The new text is `sys-lockstep-v117-u333.txt` |
+| `make cosim-diag KS10_ITS_DISK=<rp0.dsk>` | Pass, 770 s: 35 programs, DSKAA to DSKAH on ITS, and DSKAA to DSKAH and DSKEC on V117, V123 and V130 |
+| `make formal MODULE=ks10_regs` | Prove: pass in 208 s (limit 600 s). Cover: pass, 66 of 66 |
+
+- The lockstep sessions of `cosim-sys-quick` on the build with 3 clocks
+  and the fill 0: DSKAA on ITS at 40 ns, 109 141 instructions and
+  628 000 microcycles, DEADLINE 25 (7.5 s); at 1000/3 ns, 109 150
+  instructions and 634 000 microcycles, DEADLINE 211 (6.6 s). The
+  change line: `TIME` 25 680 ns, MSEC 151 (octal), `MSEC_REM` 2880 of
+  10 000 to 8640 of 30 000. These are the numbers of M6.
+- The new session of `make cosim-sys`, DSKEC under SUBSM on V117 at
+  1000/3 ns (decision 69): "END PASS 1.", 1 107 220 instructions,
+  10 658 000 microcycles, equal at 10 657 LIMIT stops; stops for the PS:
+  I/O 1, DOORBELL 345, DEADLINE 3821, CTY 8. These are the numbers of
+  M4. The session takes 88.0 s, DSKEC 86.0 s: about 123 900 microcycles
+  in each second (the estimate M9a: 85 s). The text is the text of
+  `ks10-pl dry-run lockstep` with the same options, byte for byte. In
+  the same run the ITS session takes 51.6 s and the V117 session 603.9
+  s.
+- The tests of `tests/session.rs` for the time base, on `FakeKs10`: a
+  change to 1000/3 ns passes; a driver without the writes of the
+  counters, or of the increments, differs at the read after the change;
+  two changes, 1000/3 ns and then 2000/7 ns, give the counters that
+  the test computes by hand (`TIME_REM` 1 of 3 becomes 2 of 7); a fault
+  of each counter differs in pass `fast` and at a LIMIT stop; and a
+  wrong `TICK_MODE`, increment or counter at power on differs.
+- The mutants and the dry-run below ran on the tree of f107c53 before
+  two changes of comments in `lib.rs` and `regs.rs`. Each of 12 hand
+  mutants of the driver and the session fails at least one of these
+  tests: no store after the change; no write of `TIME_REM`;
+  `TIME_HI` before `TIME_LO`; no scale; `TIME_REM` scaled with a wrong
+  denominator; no compare in `check_state`; none at the LIMIT stops;
+  no read-back in `cases` or in `lockstep`; no read after the change;
+  no `MSEC_REM` in the compare; no check of A, B and M. The wrong
+  denominator fails only the test with two changes.
+- `ks10-pl dry-run lockstep`, the session model against `FakeKs10`,
+  gives the texts `sys-lockstep-its.txt` and `sys-lockstep-v117.txt` of
+  step R2e3 byte for byte at 40 ns.
+
+Not run for step R2f: `make cosim-long` (the row of
+[`AGENTS.md`](../AGENTS.md) for a change of the time base), `make
+synth-ks10 KS10_SYNTH_CLOCKS="3 2"` for both fills, and the sessions on
+the board.
+
