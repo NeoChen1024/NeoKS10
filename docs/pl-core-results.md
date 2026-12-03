@@ -2453,3 +2453,102 @@ text of `make cosim-sys`:
   passed with "END PASS 1." after 160 272 000 microcycles, in 2978.2 s
   (exit status 0). The PS served 5373 I/O stops, 804 DOORBELL stops,
   7218 DEADLINE stops and 13 CTY stops.
+
+## Step R2f
+
+Step R2f builds decisions 62 to 70 of [`pl-core.md`](pl-core.md): the
+registers of the time base in register map version 7. This section has
+the measurements that the decisions use. A decision cites a row by its
+label and this section, for example M5 of "Step R2f"; the labels of
+"Step R2e" are other rows.
+
+### Design measurements
+
+**[measured]** 2026-12-03, on builds of `ks10-pl` from the tree at
+b806f95 with a patch for these runs only (`cargo build --locked
+--release -p ks10-pl`). The programs of the methods are not in the
+repository:
+
+- **Increment.** The patch gives both models of `ks10-pl dry-run
+  lockstep` an increment from the environment: the model of the
+  session and the model in `FakeKs10`. "From power on": both models
+  have the increment from their creation. "After the power-up": both
+  models change with `set_ucycle_ns` at the master reset of the first
+  image; no microcycle runs between the end of the power-up and that
+  point. The second form is the form of `lockstep --ucycle-ns` of
+  decision 68. A third setting changes the increment of the fake
+  without the scale of the remainders, as a core whose PS does not
+  write the counters. Without a setting, the program behaves as the
+  program of b806f95.
+- **Tick variants.** Two more patches of the same program for `ks10-pl
+  dry-run` (the `cases` sessions): the session and the fake write the
+  MSEC counter just before its carry in place of CTRL.TICK, and count
+  the writes; or neither side gives a tick.
+- **Images.** The files of `build/tb/ks10/lockstep/` that `make
+  cosim-sys` writes: DSKEC under SUBSM with `--load-cram V117.mem`, and
+  DSKAA alone on the ITS microcode.
+- **Reruns.** A second build from `git archive b806f95` with each patch
+  gave the same numbers and texts, digit for digit, for M1, M4, M5 (both
+  runs, exit status 1 each), M6, M7 and M7b. The rows of M3 other than
+  40 ns and 1000/3 ns, M2 and M10 did not run again.
+
+| # | Quantity | Value | Method |
+|---|---|---|---|
+| M1 | DSKEC on V117 at 40 ns, one image | Pass: 2 729 556 instructions, 18 143 000 microcycles, equal at 18 142 LIMIT stops. Stops for the PS: I/O 1, DOORBELL 345, DEADLINE 1079, CTY 8 | Increment, 40 ns from power on |
+| M2 | The check of the method: DSKAA to DSKAH and DSKEC on V117, no setting | The lines of DSKAH and DSKEC equal those of `sys-lockstep-v117.txt` of step R2e3: DSKEC 2 729 556 instructions, 18 143 000 microcycles, DEADLINE 1080. One image alone gives DEADLINE 1079 (M1), because the start time differs | Increment, no setting |
+| M3 | DSKEC on V117 with the increment from power on | The first table below | Increment, from power on |
+| M4 | DSKEC on V117 with the increment after the power-up | The second table below. At 1000/3 ns: Q 333, R 1, D 3, A 1, B 11 000, M 30 000; the MSEC remainder 1240 of 10 000 becomes 3720 of 30 000. At 250 ns: Q 250, R 0, D 1, A 1, B 250, M 10 000; the remainder stays 1240 | Increment, after the power-up |
+| M5 | A fake that changes its increment without the scale, at 1000/3 ns after the power-up | DSKEC on V117: "DIFFER … microcycle 36629 upc 0117: at the stop DEADLINE: SIGNATURE model 5ffa38ee core fc76597f", exit status 1. DSKAA on ITS: "DIFFER … microcycle 39633 upc 0077 … SIGNATURE", exit status 1 | Increment, third setting |
+| M6 | DSKAA on the ITS microcode | At 1000/3 ns after the power-up: pass, 109 150 instructions, 634 000 microcycles, DEADLINE 211. Without a setting: 109 141 instructions, 628 000 microcycles, DEADLINE 25, the line of `sys-lockstep-its.txt` | Increment |
+| M7 | CTRL.TICK in `cases`, replaced by a write of the MSEC counter just before its carry | 832 uses in a full session (both passes) for each fill. The texts of the program of b806f95 and of the variant are equal for each fill: 854 equal; pass `fast` MICROCYCLES 235 686, INSTRUCTIONS 26 872, stops I/O 30, DOORBELL 2, DEADLINE 8, CTY 0. Not measured: the texts of the variant on the Verilator model | Tick variants, `ks10-pl dry-run --fill 0` and `--fill a5a5a5a5a5` |
+| M7b | The cases with no tick on either side | Fill 0: the text equals that of b806f95. Fill a5a5a5a5a5: the pass `step` compares 110 492 microcycles in place of 110 460, MICROCYCLES 118 196 in place of 118 164, and RUN_CLOCKS of the fake 470 216 in place of 470 088; the pass `fast` gives MICROCYCLES 235 718 in place of 235 686 and adds no other microcycle. INSTRUCTIONS do not change | Tick variants |
+| M8 | The sources of decision 66 (reads, not runs) | `Machine::console_reset` (`emu/ks10-core-uop/src/machine.rs`) calls `millisecond()` after the run to the halt loop and before it sets 1 MSEC EN. `boot::Processor::master_reset` calls `console_reset`. `session.rs` writes the console bits 2 (`actions`) and 3 (the programs) only | Reads |
+| M9 | The times of step R2e3, and the cost of an increment | DSKEC on V117 (18 143 000 microcycles): 140.0 s on the Verilator model and 331.7 s on the board ("Step R2e3"), 129 600 and 54 700 microcycles in each second. The host times of the reruns: 17.9 s for 10 658 000 microcycles at 1000/3 ns and 29.5 s for 18 143 000 at 40 ns, 3 % more time for each microcycle at 1000/3 ns | The logs of `make cosim-sys` and of the board; host times of the dry-run |
+| M10 | DSKAA on the ITS microcode at 70 000 ns from power on | "FAIL [DSKAA] no instruction in 10000000 microcycles, at microcycle 10001285" | Increment, from power on |
+
+M3, DSKEC on V117 with the increment from power on:
+
+| `ucycle_ns` | Result | Instructions | Microcycles | DOORBELL | DEADLINE | CTY | I/O |
+|---|---|---|---|---|---|---|---|
+| 10/3 | Pass | 23 000 994 | 112 733 000 | 345 | 730 | 8 | 1 |
+| 10 | Pass | 8 257 914 | 43 934 000 | 344 | 794 | 8 | 1 |
+| 40 | Pass | 2 729 556 | 18 143 000 | 345 | 1079 | 8 | 1 |
+| 160 | Pass | 1 346 723 | 11 728 000 | 345 | 2215 | 8 | 1 |
+| 250 | Pass | 1 181 319 | 10 980 000 | 344 | 3065 | 8 | 1 |
+| 1000/3 | Pass | 1 107 148 | 10 657 000 | 345 | 3819 | 8 | 1 |
+| 1000 | Pass | 959 614 | 10 155 000 | 345 | 10 084 | 8 | 1 |
+| 10 000, 30 000, 50 000 | Fail: "UNEXPECTED TIME TO SCAN CHAIN" | | | | | | |
+| 70 000, 100 000, 999 024 | Fail: no instruction in 10 000 000 microcycles | | | | | | |
+
+At 10 000 ns, DSKEC prints at PC 031740 "ERROR IN KS10 KL-PAGING TEST -
+INDIRECT PAGE POINTER CHAIN" with CORRECT 777777 770000 and ACTUAL
+000000 034423, then "UNEXPECTED TIME TO SCAN CHAIN" and "END PASS 1.".
+
+M4, DSKEC on V117 with the increment after the power-up:
+
+| `ucycle_ns` | Instructions | Microcycles | DOORBELL | DEADLINE | CTY | I/O | Counters at the change |
+|---|---|---|---|---|---|---|---|
+| 1000/3 | 1 107 220 | 10 658 000 | 345 | 3821 | 8 | 1 | `TIME` 25 640 ns, remainder 0; MSEC 105, remainder 1240 of 10 000, scaled to 3720 of 30 000 |
+| 250 | 1 181 420 | 10 980 000 | 345 | 3065 | 8 | 1 | MSEC remainder 1240 of 10 000, unchanged |
+
+Each run of M4 passes with "END PASS 1.". The session of M4 at 1000/3 ns
+has 10 657 LIMIT stops.
+
+- The device time of a run is its microcycles × the increment: about
+  0.38 s at 10/3 ns, 0.73 s at 40 ns, 3.55 s at 1000/3 ns and 10.2 s at
+  1000 ns. At small increments the waits for the CTY set it: 345
+  characters with `OUTPUT_DELAY` of 1 000 000 ns each
+  (`ks10_machine::console`) are about 0.35 s. At large increments the
+  microcycles approach about 10 000 000, and the device time grows with
+  the increment **[estimate]** (basis: the table of M3).
+- The DEADLINE stops grow with the device time: 1079 at 0.73 s, 3819 at
+  3.55 s and 10 084 at 10.2 s. The DZ poll of 1 ms gives most of them
+  **[estimate]** (basis: the ratio, about 1 stop for each 1 ms).
+- The DOORBELL and CTY counts change little (344 or 345, and 8): they
+  follow the text of the program.
+
+**[estimate]** M9a, the time of the new session. At the rates of M9,
+10 658 000 microcycles take about 82 s on the Verilator model and 195 s
+on the board; with 3 % more time for each microcycle, about 85 s and
+200 s. The second lockstep run of DSKAA in `cosim-sys-quick` (634 000
+microcycles) takes about 5 s on the Verilator model.

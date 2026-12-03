@@ -42,7 +42,9 @@ programs on the ITS microcode and on V117, and in DSKDA on V117
 lockstep mode. The sessions of `ks10-pl cases` with the device programs
 and the lockstep sessions DSKAA to DSKAH on ITS and DSKAA to DSKAH,
 DSKEC and DSKEA on V117 pass on the Verilator model and on the board
-(2026-12-03), and the system meets timing with 3 clocks.
+(2026-12-03), and the system meets timing with 3 clocks. The design of
+step R2f, the registers of the time base, is decided: decisions 62 to 70
+(2026-12-03).
 
 ## Plan
 
@@ -60,7 +62,7 @@ DSKEC and DSKEA on V117 pass on the Verilator model and on the board
 | R2e1 | The model and the C interface for the device side (decisions 53 and 54): `Machine::device_deadline` public; the record fields `io_bus_req` and `io_deadline`; `ks10_uop_device_deadline`, `ks10_uop_bus_requests`, `ks10_uop_cty_output`, `ks10_uop_script_answer` and `ks10_uop_script_tick`, `ks10_uop_attach_disk`, `ks10_uop_boot_disk_load`, `ks10_uop_set_console_data`; the split of `boot_disk_with`; the wrapping additions of device times; the test setting of the DZ poll period; the test `tests/deadline.rs`; the device programs on the model (`tests/programs.rs`); the analysis of DSKDA below 256 Ki words ([`discrepancies.md`](discrepancies.md)). Done ([`pl-core-results.md`](pl-core-results.md), "Step R2e1"): `tests/deadline.rs` gives no miss on the three runs and misses in each negative run, the device programs pass on the model with both fills, and the counts of the documents do not change. For DSKDA below 256 Ki words, no source read shows that the data path of the model is wrong. The case stays open, and the narrowed check applies: 512 Ki words in `make cosim-long`, INHNXM on the board | `make gen`, `make -j verify` with the counts of the documents unchanged; `tests/deadline.rs`: 0 on the ITS boot to IN OPERATION, DSKEC on V117 and DSKAI on ITS, and misses in each of the three negative runs |
 | R2e2 | The core and `tb_ks10`: decisions 41 to 47 in `ks10_core`, `ks10_seq`, `ks10_apr` and `ks10_mem`; `tb_ks10` as the PS with the stop check, the effect check and the time t0 (decision 54); the directed cases and the three device programs in `tb_ks10` only; the NOT RUN case in place of the scope case; no bias against `SPEC/APR FLAGS` in the random words; `make cosim-long` and its row in [`AGENTS.md`](../AGENTS.md) (decision 55). Register map version 5 stays: `ks10_sys` ties `DEADLINE` to all ones, `BUS_REQ` to 0 and the watch off, and gives the doorbell stop to the run control as SCOPE. Done in co-simulation ([`pl-core-results.md`](pl-core-results.md), "Step R2e2"): the cases with the doorbell case and the device programs, the 65 directed cases, DSKEC on V117, V123 and V130, and the 29 jobs of `make cosim-long` agree with the model at each microcycle. The ITS boot reaches IN OPERATION with the counts of M1, at 211 812 microcycles in each second. Each mutant of the new lines is killed, and the texts of `make cosim-sys` do not change. `ks10_mem` does not change: the compare of the watch is in `ks10_core` (decision 47) | `make cosim` (all builds; the doorbell case as a normal case; the NOT RUN case fails as expected); `make cosim-diag` with DSKEC "END PASS 1." on V117, V123 and V130; `make cosim-long`: the ITS boot to IN OPERATION, SMCPU on ITS and on V117 with the ends of `tests/diag.rs`, and DSKDA on V117, each equal at each microcycle, and the rate on the ITS boot (DSKDA runs at 512 Ki words, where it skips its NXM test); mutants of the new lines of `ks10_apr`, `ks10_seq`, `ks10_mem` and `ks10_core`; the texts of `make cosim-sys` unchanged. In `ks10_sys` of this step, no field of the signature changes after the check clock, so `ks10_sig` does not change yet |
 | R2e3 | The system and the board: register map version 6 (decision 57); `ks10_regs` with `DEV_WAIT`, `DEV_REPLY`, the new registers, the writes in a wait and the reset rules of decision 48; the sample point of decision 49 in `ks10_sig` and `ks10_sys`; `STATUS.SCOPE` removed (decision 50); the `plio::sim` command "clock until a stop"; the stop service of `ks10-pl` and the device programs in `cases`; `ks10-pl lockstep` (decision 56) and the removal of the scope options; `STOP_TIME` for the I/O stops of `psbus.rs`. Done ([`pl-core-results.md`](pl-core-results.md), "Step R2e3"): `make cosim`, `make cosim-sys` with the lockstep sessions DSKAA to DSKAH on ITS (48.8 s) and DSKAA to DSKAH, DSKEC and DSKEA on V117 (561.5 s), `make cosim-diag`, `make -j verify`, `make cross` and the proof pass. Before each image of `lockstep`, the guest memory goes to 0 on both sides. `cosim-sys-quick` takes 403 s, not 4 min. `make synth-ks10` meets timing with 3 clocks (+0.382 ns and +0.522 ns; `BUILD` b5ac61c4). On the board, each `cases` session gives 854 equal for both fills, and the lockstep sessions on ITS and on V117 pass (about 54 600 microcycles in each second) | `make gen`, `make check`, `make cosim` (with `cosim-sys-quick` at about 4 min), `make formal MODULE=ks10_regs` (the properties of decision 48), mutants of `ks10_regs` and `ks10_sig`, the selftest of `tb_ks10_sys` with the steps of `DEV_WAIT` and the resets, `make cosim-sys` with the lockstep sessions on 3 clocks and fill 0 and their times, `make synth-ks10` with 3 clocks (both fills), `make cross`; on the board: `info`, the three `cases` sessions and the NOT RUN session for both fills, and the lockstep sessions of decision 56 (DSKAA to DSKAH on ITS; the V117 programs under SUBSM; DSKAI and DSKDA with INHNXM are optional, with exit status 0 and no expected text) |
-| R2f | The time base registers in register map version 7: `TICK_MODE`, the live `TIME` and MSEC counters, the increments, the writes of the four counters; the decision on CTRL.TICK | `make formal MODULE=ks10_regs`, mutants of the new lines, `make cosim`, `make cosim-sys`, `make cosim-long`, `make synth` with 3 clocks (2 clocks for the record); the sessions on the board, with a lockstep session of DSKEC at a second increment, chosen after a run of the model with that increment |
+| R2f | Register map version 7 (decisions 62 and 63): `TICK_MODE`, the live counters `TIME`, `TIME_REM`, `MSEC` and `MSEC_REM` with the store of the four, and the increments Q, R, D, A, B and M in `ks10_regs`. CTRL.TICK stays (decision 66). No `DONT_TOUCH` (decision 67). The PS side of decision 68 in `ks10-pl` and `FakeKs10`, with `PlCore::change_increment` and `lockstep --ucycle-ns`. The core and `tb_ks10` do not change, except the attribute in `ks10_time` | `make gen`; `make check` (with the test of the reset values against `Increment::default()` and the four tests of `tests/session.rs`); `make formal MODULE=ks10_regs` with P13 and its covers (a timeout is reported as a timeout); `make mutate` for `ks10_regs`, `ks10_sys` and `ks10_time` with `MATCH` on the new lines and `MUTANTS` at least the number of candidates, each mutant killed or shown equivalent, and hand mutants for the lines with no operator; `make cosim` (the selftest of `tb_ks10_sys` with the steps of "Verification"; `cosim-sys-quick` with DSKAA on ITS at 40 ns and at 1000/3 ns); `make cosim-sys`: the 26 texts of step R2e3 (24 of `cases` and the 2 lockstep sessions) do not change, and the new session `sys-lockstep-v117-u333.txt` gives the numbers of M4 of [`pl-core-results.md`](pl-core-results.md), "Step R2f"; `make cosim-long` (29 jobs equal); `make synth-ks10 KS10_SYNTH_CLOCKS="3 2"` for both fills: 3 clocks meets timing, 2 clocks for the record, with `paths_time.rpt` not empty; `make cross`; `make -j verify`; on the board, the sessions of "Verification", "The time base registers" |
 | R3 | The memory bridge with an AXI model of random latency | Co-simulation, formal proof of the order |
 | R4 | The register block of the whole core, the top level, `make synth` at 100 MHz with 3 and 2 clocks (decisions 13 and 25) | Timing report, resource counts |
 | R5 | `neoks10 run --cpu pl` with `plio` | ITS boot on the board, replay on `uop` |
@@ -1599,6 +1601,412 @@ measurements".
       `step` compares the same microcycles one at a time.
     Rejected: the device programs in each pass (the time of
     `cosim-sys-quick` and of `make mutate`).
+62. **Register map version 7: the time base registers** (2026-12-03,
+    step R2f).
+    - `VERSION` is 7. Version 7 keeps the registers of version 6 and adds
+      `TICK_MODE` at 0x01C, the counter registers `MSEC`, `MSEC_REM`,
+      `TIME_REM`, `TIME_LO` and `TIME_HI` at 0x104 to 0x114, and the
+      increment registers `INC_Q`, `INC_RD`, `INC_A`, `INC_B` and `INC_M`
+      at 0x118 to 0x128. "Registers" has the table.
+    - The reset values are the increments of 40 ns, the default of the
+      model (`Increment::default`, `DEFAULT_UCYCLE_NS` of
+      `emu/ks10-machine/src/time.rs`). A unit test of `ks10-pl` compares
+      the reset values of `spec/regmap.toml` with `Increment::default()`.
+    - The field `reset` of `spec/regmap.toml` is the value after the
+      configuration of the PL. The description of each of the 11
+      registers says that a PL reset does not change it (decision 63).
+      The descriptions of `BUS_REQ`, `DEADLINE` and `CTY_WATCH` give
+      their values after a PL reset in the same way.
+    - A read of `TIME_LO` latches `TIME_HI`, as for the other 64-bit
+      values. `TIME_REM`, `MSEC` and `MSEC_REM` have no latch. The four
+      values agree with each other only while no event comes: with
+      `TICK_MODE` OFF, or in device time while `RUNNING` is 0.
+    - A write of `MSEC`, `MSEC_REM`, `TIME_REM` or `TIME_LO` goes to a
+      staging register. The write of `TIME_HI` stores the four counters
+      in one clock, from the staged values and the written value: the
+      write port of `ks10_time` (`time_we`). The PS writes the five
+      registers, `TIME_HI` last, for example in one burst of five beats
+      from 0x104. A read gives the live value, not the staged value.
+    - A staging register keeps its value after a store. A store after
+      writes of `TIME_LO` and `TIME_HI` alone thus takes the old staged
+      values of `MSEC`, `MSEC_REM` and `TIME_REM`. The text of `TIME_HI`
+      says this.
+    - In `ks10_regs`, each `_LO` read names its own hold register. A read
+      of `TIME_LO` thus does not change the hold register of
+      `STOP_TIME`.
+    - The plan of version 1 had the registers of the memory bridge at
+      0x104 to 0x124. Step R3 gives them other offsets.
+    Reasons:
+    - The core has one write port for the four counters (decision 36).
+      One store keeps the counters and their remainders together. The
+      tick of the core and the tick of the model then come in the same
+      microcycle after the write.
+    - "The write of `_HI` stores" is the rule of `DEADLINE` and of the
+      words of 36 bits. The PS has one rule for each written value.
+    - The PS reads the counters at a stop or with the time base off. A
+      latch of all four values costs 90 flip-flops and a second rule for
+      a read in wall clock. Step R5 has no read of all four in a run, and
+      a checkpoint in wall clock first sets `TICK_MODE` OFF.
+    - The offsets are those of the plan in "Registers": 0x01C, and from
+      0x104.
+    Rejected: a latch of the four counters at a read of `TIME_LO` (above);
+    a command bit CTRL.LOAD_TIME (a second form of the same store); a
+    register for each counter that writes the core at once (a change of
+    the port of `ks10_time` and of `tb_ks10` for no function); the free
+    offsets below 0x100. Between the registers of version 6 they are
+    short runs, for example 0x088 to 0x090 and 0x09C to 0x0A0, so one
+    burst cannot write the five counter registers. From 0x0C0 the plan of
+    version 1 has the registers of step R5.
+63. **The writes of the time base registers** (2026-12-03, step R2f).
+    - The writes of `TICK_MODE`, of the five counter registers and of the
+      five increment registers follow the rule of the ports of the state:
+      `RUNNING` 0, no microcycle in progress, no I/O wait and no
+      `DEV_WAIT` (`acc_state` of `ks10_regs`). A write of an increment
+      register is also lost while `TICK_MODE` is WALL.
+    - Each lost write sets `BAD_WRITE` and changes no value, also no
+      staging register. "Registers" gives the table of the writes in a
+      wait.
+    - A PL reset does not change `TICK_MODE`, the increments, the staging
+      registers or the counters. A write in the clock of a PL reset is
+      not lost: in `ks10_regs` their loads are outside the branch of
+      `rst`, as the staging registers of `CRAM` are. A write of
+      `IRQ_EN`, `RUN_LIMIT` or `DEADLINE` in that clock has no effect,
+      because their loads are inside it. CTRL.MASTER_RESET does not
+      change the 11 registers.
+    - An accepted store of the counters, and an accepted write of
+      `TICK_MODE` or of an increment register, clears `STATUS.FRESH`, as
+      a write of a port of the state does. A write of a staging register
+      does not.
+    - The block takes each value that the PS writes. The PS gives only
+      values that the model takes: Q, R and D through `Increment::new`,
+      A, B and M of that increment, and counters that `TimeBase::set`
+      takes (each remainder below its denominator, the MSEC counter in 12
+      bits).
+    Reasons:
+    - The counters are fields of `ks10_ucycle` (`time_ns`, `time_rem`,
+      `msec`, `msec_rem`). A write in a wait would go into the record of
+      the word, and the model takes its record before any write between
+      microcycles (decision 48).
+    - In wall clock each clock is an event. A write of one increment
+      register at a time gives events with a mix of the old and the new
+      increment, and R ≥ D or B ≥ M for some clocks. The PS sets
+      `TICK_MODE` OFF first, then writes.
+    - A PL reset that loads the increments of 40 ns leaves the
+      remainders of the core in the units of the old denominators. With
+      D from 3 to 1, a remainder of 2 is then not below D. The counters
+      are core state, and the core has no reset (decision 14). `ks10_sys`
+      of step R2e reloads its increments at a PL reset; version 7 stops
+      that.
+    - `Machine::ctrl_master_reset` does not change the time base
+      (`emu/ks10-core-uop/src/machine.rs`).
+    - Range checks cost comparators and mutants in the block for values
+      that the PS computes with the code of the model.
+    - FRESH tells the PS that the core has its state of power on. After
+      a write of the time base it does not, and a PL reset does not
+      restore it.
+    Rejected: a PL reset to 40 ns with a clear of the remainders (the
+    guest time changes its rate at a PL reset); range checks in the
+    block; increments accepted in wall clock.
+64. **A change of the increment: the PS scales the remainders**
+    (2026-12-03, step R2f).
+    - The core keeps the two remainders as numbers. A write of an
+      increment register changes no counter.
+    - After it writes the new increments, the PS writes the four
+      counters with the remainders that `TimeBase::set_increment` gives:
+      each remainder × the new denominator / the old denominator, rounded
+      down. `TIME` and the MSEC counter keep their values. The PS does
+      this before the next CTRL.RUN or CTRL.STEP.
+    - If D does not change, M does not change, and the scaled remainders
+      are the old remainders. The write of the counters is then not
+      necessary.
+    - `PlCore::change_increment(inc)` of `ks10-pl` is the function of
+      step R5. "Run loop" gives its steps. It needs `TICK_MODE` DEVICE or
+      OFF and a core that is stopped and does not wait (decision 63).
+    - The session of `ks10-pl` compares the `TimeBase` that the function
+      reads from the core with that of the model before the change, and
+      the core and the result after it (decision 68).
+    Reasons:
+    - The scale comes from the counters of the core, not from the model.
+      A session thus tests the read path, the arithmetic and the write
+      path that step R5 uses. A counter of the core that differs before
+      the change is not hidden by the write.
+    - The PS has the arithmetic of the model in `ks10_machine::time`. A
+      scale in the PL needs a multiplier and a divider for 16 and 30
+      bits, and decision 36 keeps dividers out of the core.
+    - A change of the increment is rare: at the start of a session, at a
+      change of `ucycle_ns`, at the load of a checkpoint.
+    - A lockstep run that misses the write of the counters differs
+      **[measured]** 2026-12-03 (M5 of
+      [`pl-core-results.md`](pl-core-results.md), "Step R2f"): DSKEC at
+      microcycle 36 629, DSKAA on ITS at microcycle 39 633.
+    Rejected: the scale in the PL (above); the counters of the core
+    written from the `TimeBase` of the model (the PS then does not read
+    the core before the write, and step R5 has no model); both remainders
+    to 0 at each increment write, in the core and in
+    `TimeBase::set_increment` (it saves 5 writes, but changes the model,
+    the text of `ks10_uop_set_ucycle_ns` and the tests of `time.rs` for a
+    rare event).
+65. **The live `TIME`, `STOP_TIME` and `DEADLINE`** (2026-12-03, step
+    R2f). This adds to decisions 42 and 43.
+    - In device time, `TIME` changes only at the end of a microcycle and
+      at a store of the PS. At an IO_WRITE stop, `TIME` equals
+      `STOP_TIME`. At each stop after the edge, and at HALT, LIMIT,
+      OPERATOR and STEP, `TIME` is the value one event after
+      `STOP_TIME`: `STOP_TIME` + Q, or `STOP_TIME` + Q + 1 if the
+      remainder carried (`ns_next` of `ks10_time.sv`). So `TIME` is
+      `Machine::now` of the model after the same microcycle.
+    - A store comes only while the core is stopped (decision 63). No
+      microcycle ends in its clock, so no event of device time is lost
+      or doubled.
+    - The devices of the PS take `STOP_TIME` (decisions 43 and 45). The
+      PS reads `TIME` only for the four counters: the compare of
+      `ks10-pl`, a change of the increment, a checkpoint.
+    - A store of `TIME` changes neither `STOP_TIME` nor `DEADLINE`. The
+      next microcycle loads `STOP_TIME`. A PS that moves `TIME` also
+      writes `DEADLINE` on the new scale, as `Io::shift_time` and
+      `Console::shift_time` move the device times of a checkpoint. The
+      deadline compare stays `STOP_TIME >= DEADLINE` (decision 42).
+    - In wall clock (`TICK_MODE` WALL), the counters load in each clock,
+      also while the core is stopped and while it waits
+      (`ks10_time.sv`). `TIME` − `STOP_TIME` thus grows during a stop.
+      Step R2f builds the registers, and the selftest of `tb_ks10_sys`
+      checks the counters in wall clock and in OFF against exact
+      integers. Step R5 builds the use of the PS: the increments of one
+      clock from CAPS.CLK_MHZ (10 ns at 100 MHz), `DEADLINE` from the
+      wall clock for `--pace realtime`, the time that the devices take in
+      wall clock, and the pending tick below.
+    - The pending tick of decision 36: in WALL, `pending` holds each
+      carry since the last end of a microcycle. The PS writes
+      `TICK_MODE` only while the core is stopped. So after a stop of
+      about 1 ms or more, a tick is pending at almost each change from
+      WALL, and `ks10_time` clears it in the next clock: the tick is
+      lost. A store in WALL takes the place of the event of its clock and
+      also clears `pending` (`ks10_time.sv`, `we`), so a tick that is
+      pending since the stop is lost too. Step R5 decides both cases. The
+      texts of `TICK_MODE` and `TIME_HI` give them, and the selftest
+      checks them.
+    Reasons: decision 43 defines the time of a stop. The live counters
+    add no new rule for the devices. A write between stops must not
+    change the time of the last stop.
+    Rejected: a compare of `TIME` with `DEADLINE` (decision 42 rejects
+    it; the model runs no devices there).
+66. **CTRL.TICK stays** (2026-12-03, step R2f).
+    - CTRL.TICK stays as it is: DPMC E1 takes 1 MSEC EN at once, as
+      `Machine::millisecond` does. Its text gets one sentence: with 1
+      MSEC EN 0 it clears E1.
+    - The cases of `ks10-pl` keep it, and their texts do not change. The
+      cases write CSL 2 or 3 only (`actions` and the programs in
+      `emu/ks10-pl/src/session.rs`), and CSL is 0 at power on. So each
+      tick of the cases clears E1. The directed cases and the random runs
+      of `tb_ks10` test the tick with 1 MSEC EN 1 ("Verification").
+    Reasons:
+    - In the cases, a replacement by a write of the MSEC counter just
+      before its carry changes no text **[measured]** 2026-12-03 (M7 of
+      [`pl-core-results.md`](pl-core-results.md), "Step R2f"). Both forms
+      give 1 MSEC EN to E1, and 1 MSEC EN is 0 in each case. With the
+      fill a5a5a5a5a5, E1 is 1 at power on (`ks10_apr.sv`, `one_ms`), and
+      the first tick clears it. Without any tick, the texts of that fill
+      change: the first pass has 32 more microcycles **[measured]**
+      2026-12-03 (M7b, "Step R2f"). So the tick of the cases is
+      necessary, and a replacement brings the cases no new check.
+    - The PS of step R5 needs the effect of `Machine::console_reset`, the
+      master reset of each boot command (`boot::Processor::master_reset`).
+      It runs the microcode to the halt loop with 1 MSEC EN 0, calls
+      `millisecond()`, which sets E1 to 0, and then sets 1 MSEC EN. It
+      models the wait of the 8080 in HLTCM **[its]** (`cmds.m80`,
+      `HLTCM`: `CALL DELAY.`), which takes more than 1 ms **[estimate]**
+      (the comment of `console_reset`).
+    - A write of the MSEC counter just before its carry cannot give that
+      effect. The tick then comes at the end of the next microcycle,
+      after the PS has set 1 MSEC EN, and E1 takes 1, not 0. The write
+      also changes the MSEC counter, and the model does not change it
+      there.
+    - Keeping it costs nothing. A replacement changes `ks10_apr`,
+      `ks10_core`, `ks10_regs`, the register map, `FakeKs10`, the
+      selftest and the proof. For the PS it is 5 register writes in place
+      of 1: a full `cases` session has 832 uses (M7).
+    - M7 and M7b are runs of `ks10-pl dry-run`: the session model against
+      the model of `FakeKs10`. They show that the texts do not change.
+      They do not show the behaviour of the core.
+    Rejected: the replacement by a write of the MSEC counter; a run of
+    the halt loop with 1 MSEC EN 0 until a tick of the time base, as the
+    8080 waits in HLTCM (about 25 000 microcycles at 40 ns; it changes
+    `Machine::console_reset`, and each master reset then moves the
+    device time by up to 1 ms).
+67. **No `DONT_TOUCH` in the system** (2026-12-03, step R2f).
+    - The registers `tick_mode` and `inc_*` move from `ks10_sys` into
+      `ks10_regs`. The parameters `UCYCLE_Q`, `UCYCLE_R` and `UCYCLE_D`
+      of `ks10_sys` go away. The reset values come from
+      `ks10_regmap_pkg`, which `make gen` writes from `spec/regmap.toml`.
+    - `ks10_sys` connects the counter outputs of the core to the register
+      block, and the store `time_we` with its data from the register
+      block to the core.
+    - The attribute `DONT_TOUCH` goes from `ks10_sys.sv` (7 registers)
+      and from `ks10_time.sv` (`ns_q`, `ns_rem_q`).
+    - In `fpga/ks10/build.tcl`, the set `time_from` of `paths_time.rpt`
+      names `sys/regs/tick_mode*`, `sys/regs/inc_*` and the staging
+      registers of the store. The script stops with an error if the set
+      is empty or has no cell of `sys/regs`, as for the sets of the
+      exceptions.
+    - The staging registers and `time_we` are in `sys/regs`, outside
+      STATE. The store loads the counters of `ks10_time` (outside STATE)
+      and the copy `msec_count` of `ks10_apr` (in STATE) in one clock. A
+      path from outside STATE into STATE has no multicycle exception, so
+      these paths have one clock, as the other port writes of decision
+      22.
+    Reasons:
+    - After step R2f, the register block reads `TIME`, `TIME_REM`,
+      `MSEC` and `MSEC_REM`, and the PS writes the increments into
+      registers. The synthesis thus keeps the counters and the adders
+      without the attribute.
+    - `DONT_TOUCH` stops optimizations across the cells.
+    - The filter of step R2e names cells that move, and an empty set
+      gives a report with no path and no error.
+    Rejected: `DONT_TOUCH` kept on the counters (no function after step
+    R2f).
+68. **The PS side of the time base** (2026-12-03, step R2f).
+    - `PlCore` gets four functions: `tick_mode` and `set_tick_mode`;
+      `time_base()`, one burst read of 0x104 to 0x128 (10 words) into a
+      `TimeBase`; `set_counters(&TimeBase)`, 5 writes with `TIME_HI`
+      last; and `change_increment(Increment)` of decision 64, with 10
+      reads and 10 writes. `time_base()` gives an error if
+      `Increment::new` or `TimeBase::set` does not take the values.
+    - `ks10-pl cases` and `lockstep` read back `TICK_MODE` and the
+      increments after the power on. They must be DEVICE and the
+      increments of the model; a difference is DIFFER. After
+      CTRL.MASTER_RESET the PS writes no time base register, and neither
+      side changes the time base (decision 63).
+    - `lockstep` gets `--ucycle-ns X`, in the form of `Increment::parse`.
+      After the power-up and before the first image, the core changes
+      with `change_increment` and the model with `set_ucycle_ns`, with
+      the compares of decision 64. The first line of the text names
+      `ucycle_ns X` only with the option, so the texts of version 6 do
+      not change.
+    - Each full compare of the state (`check_state`) also compares
+      `TIME`, `TIME_REM`, `MSEC` and `MSEC_REM` with the `TimeBase` of
+      the model. `lockstep` also compares the four counters at each
+      LIMIT stop, where it compares the signature. An equal compare
+      writes no text, so the texts of `cases` get no new line.
+    - `UCYCLE_NS` of `session.rs` goes away. The default is
+      `Increment::default()`.
+    - `FakeKs10` has the 11 registers, with the write rules of decision
+      63 and the staging of the block: a store takes the staged values,
+      also old ones. It runs only in DEVICE, and keeps the value of
+      `TICK_MODE` for a read; a CTRL.RUN or CTRL.STEP with another
+      `TICK_MODE` counts in `time_differ`. It applies the increments as
+      the core does, without a scale (`TimeBase::inc` is public), at the
+      next store of the counters, CTRL.RUN or CTRL.STEP. It counts in
+      `time_differ` each A, B or M that differs from
+      `Increment::new(Q, R, D)`, and each store that `TimeBase::set` does
+      not take; the tests of the driver require 0. `Fault` gets the
+      targets `Time`, `TimeRem`, `Msec` and `MsecRem`.
+    - `tests/session.rs` gets four tests: a session with a change to
+      1000/3 ns passes; a driver that does not write the counters differs
+      at the first compare; two changes, 1000/3 ns and then 2000/7 ns
+      (Q 285, R 5, D 7, A 1, B 12 000, M 70 000), with microcycles and a
+      `TIME_REM` that is not 0 between them, pass; the fault of each
+      counter gives DIFFER.
+    - `plio::sim` and `psbus.rs` of `ks10-pl` do not change: the wall
+      clock of the Verilator model advances with its clocks, and the
+      devices take `STOP_TIME`. `neoks10` has no PL processor before step
+      R5, so it does not change.
+    - `ks10-pl info` prints `TICK_MODE` and the increment as `Increment`
+      prints it (`40`, `1000/3`).
+    Reasons:
+    - The model is the authority for the time base in `ks10-pl`. One
+      function changes both sides in the order of decision 64.
+    - The signature has no time field (`spec/capi.toml`, `[signature]`).
+      Without the compare of the counters, an error of a read or of a
+      store shows only when a tick or `RDTIME` moves: 36 000 to 39 000
+      microcycles later in M5. At the LIMIT stops the compare costs 5
+      reads for each 1000 microcycles.
+    - The fake has no clocks, so it cannot model wall clock.
+    - Each session on the Verilator model or the board changes D from 1
+      once, so `TIME_REM` is 0 at the change. The third test of
+      `tests/session.rs` covers the driver with a `TIME_REM` that is not
+      0, and the selftest of `tb_ks10_sys` covers the logic ("Open
+      items").
+    Rejected: a write of the increments and the counters at each start
+    and after each master reset (10 writes with no change); `--ucycle-ns`
+    for `cases` (no session needs it, and the texts of `cases` stay
+    those of step R2e3); a line with `TIME` and `MSEC` in the texts of
+    `cases` (the equal texts of step R2e3 are a check of step R2f).
+69. **The second increment of the board is 1000/3 ns** (2026-12-03,
+    step R2f).
+    - The lockstep session of DSKEC under SUBSM on V117 at the second
+      increment is `ks10-pl lockstep DSKEC.txt --load-cram V117.mem
+      --ucycle-ns 1000/3`. It has one image, on the bitstream with 3
+      clocks and the fill 0.
+    - Its expected text comes from `make cosim-sys`
+      (`sys-lockstep-v117-u333.txt`, with the variable
+      `KS10_LOCK_UCYCLE` = 1000/3). The model gives "END PASS 1.",
+      1 107 220 instructions and 10 658 000 microcycles, with the stops
+      for the PS I/O 1, DOORBELL 345, DEADLINE 3821 and CTY 8
+      **[measured]** 2026-12-03 (M4 of
+      [`pl-core-results.md`](pl-core-results.md), "Step R2f").
+    - `cosim-sys-quick` runs its lockstep session of DSKAA on the ITS
+      microcode twice: at 40 ns, and at 1000/3 ns (M6). Each `make
+      cosim` thus changes the increment and stores the counters. The
+      second run adds about 634 000 microcycles, about 5 s
+      **[estimate]** (the rate of M9).
+    Reasons:
+    - 1000/3 ns is Q 333, R 1, D 3, A 1, B 11 000, M 30 000. Each of the
+      six increment values is not 0, and D is not 1.
+    - D changes from 1 to 3, so the PS must write the scaled MSEC
+      remainder: 1240 becomes 3720 (M4). A whole number of ns keeps D =
+      1 and the remainder: at 250 ns the remainder stays 1240 (M4), and a
+      missing write of the counters is not visible.
+    - The stop pattern changes: 3821 DEADLINE stops in place of 1079,
+      and 1 107 220 instructions in place of 2 729 556 (M1, M4).
+    - The session is short: 10 658 000 microcycles, in place of
+      18 143 000 at 40 ns. It takes about 200 s on the board and about 85
+      s on the Verilator model **[estimate]** (M9).
+    - DSKEC does not pass at each increment (M3). From 10 000 ns to
+      50 000 ns it fails, and from 70 000 ns no instruction completes
+      ("Open items"). A later choice of an increment must run the model
+      first, as this decision does.
+    Rejected: 40 ns (no new increment); 250 ns, 160 ns and 1000 ns (D =
+    1: the scale of decision 64 is not tested; 1000 ns also has 10 084
+    DEADLINE stops); 10/3 ns and 10 ns (A = 0; 112 733 000 and
+    43 934 000 microcycles, about 34 min and 13 min on the board
+    **[estimate]**, the rate of M9); the microcycle time of the real
+    KS10 (no source read gives it: the technical manuals in
+    `references/` have no text layer).
+70. **The checks of step R2f** (2026-12-03). The Plan row names them, and
+    "Verification", "The time base registers", gives the details.
+    - The proof of `ks10_regs` gets the properties P13 (a) to (f) and
+      their covers: the write rules of decisions 62 and 63 in both
+      directions; the store `time_we` as a port write in P1, P2, P9 and
+      P11d; the latch of `TIME`, and P8 for each 64-bit value with a hold
+      register; the read path of the counters.
+    - The selftest of `tb_ks10_sys` gets steps 1 to 9.
+    - Mutants: `make mutate` with `MATCH` on the new lines of
+      `ks10_regs`, `ks10_sys` and `ks10_time`, with `MUTANTS` at least
+      the number of candidates. Each mutant is killed or shown
+      equivalent. A line with no operator gets hand mutants.
+    - `make cosim-sys` gives the texts of step R2e3 for the `cases`
+      sessions and for the two lockstep sessions of step R2e3, and the
+      new session of decision 69. The reference is a copy of those texts
+      made before the change.
+    - `make cosim-long` gives 29 jobs equal. The core does not change, so
+      this is a check of regression.
+    Reasons:
+    - Each rule of decisions 62 and 63 has a property or a selftest step
+      that fails without it.
+    - The equal texts show that version 7 changes nothing that the
+      sessions see at 40 ns.
+    - The new session and the negative runs of M5 show that the PS
+      writes the increments and the counters. In device time the core
+      has no event between the writes, so it cannot see their order. The
+      order of decision 62 (`TIME_HI` last) matters for the staging
+      only, and the selftest checks it.
+    - The quick `cases` session of `make mutate` writes no time register.
+      So for a mutant of the write path, the selftest with seed 1 is the
+      only test that can kill it, and the selftest must reach each bit of
+      each field.
+    Rejected: a `cases` session at 1000/3 ns on the board (the lockstep
+    session and `cosim-sys-quick` already change the increment and store
+    the counters).
 
 ## Microcycle
 
@@ -1865,6 +2273,28 @@ At a DEADLINE or CTY stop, the PS does these steps (decision 45):
   A write of `IO_REPLY_HI` restarts the core. `ks10-pl` answers the I/O
   stops in this way since step R2d (`psbus.rs`).
 
+The time base (decisions 63 to 65, 68). The PS writes the time base
+registers only while the core is stopped and does not wait. It changes
+the increment with `PlCore::change_increment(inc)` (decision 64), in
+`TICK_MODE` DEVICE or OFF:
+
+1. Read `INC_Q` to `INC_M` and the four counters into a `TimeBase`
+   (`Increment::new` and `TimeBase::set`). A value that they do not
+   take is an error, and so is an A, B or M that is not that of
+   `Increment::new(Q, R, D)`.
+2. `TimeBase::set_increment(inc)` on that copy.
+3. Write the five increment registers, then the five counter
+   registers, `TIME_HI` last.
+4. Return the new `TimeBase`.
+
+In `ks10-pl`, the session first compares the `TimeBase` of step 1 with
+that of the model; a difference is DIFFER. It then calls `set_ucycle_ns`
+on the model, reads the core again with `time_base()`, and compares it
+and the result of step 4 with the `TimeBase` of the model. In wall
+clock, the PS first writes `TICK_MODE` OFF, then the increments. A
+change from WALL, and a store in WALL, lose a pending tick (decision
+65); step R5 decides how the PS handles it.
+
 ### Registers
 
 The block `ks10` of `spec/regmap.toml` is the only definition of the
@@ -1903,7 +2333,7 @@ have.
 
 | Step | Registers that version 6 does not have |
 |---|---|
-| R2f (version 7) | TICK_MODE (0x01C), the live TIME and MSEC counters with their remainders, the increments of decision 36, the writes of the four counters (offsets from 0x104) |
+| R2f (version 7) | `TICK_MODE` (0x01C), the live `TIME` and MSEC counters with their remainders, the store of the four counters, and the increments of decision 36 (0x104 to 0x128; the table below, decision 62) |
 | R3 | The HP memory, BRIDGE_CTRL, INVALIDATE_FIRST, INVALIDATE_COUNT, CACHE_HITS, CACHE_MISSES, WAIT_CLOCKS, the ECC event (decision 39), the ECC registers |
 | R5 | BREAKPOINT, WATCH, STOP_AT, HIT, HIT_PC, the instruction record (REC_*) |
 
@@ -1920,6 +2350,45 @@ of version 1 (decision 57). `CSL_DATA_LO` and
 | `DEADLINE_LO`, `DEADLINE_HI` | 0x080, 0x084 | rw | Decision 42 |
 | `CTY_WATCH` | 0x0B0 | rw | ADDRESS 21:0, ENABLE 31 (decision 47) |
 
+Version 7 (step R2f, decision 62) adds the registers of the time base.
+Each value is after the configuration of the PL. A PL reset and
+CTRL.MASTER_RESET do not change them (decision 63). M is 10 000 × D,
+and A + B/M = 41 (Q D + R) / M, as `Increment::new` of
+`emu/ks10-machine/src/time.rs` gives them. The reset values are the
+increments of 40 ns (`Increment::default`).
+
+| Register | Offset | Access | Bits | Reset | Content |
+|---|---|---|---|---|---|
+| `TICK_MODE` | 0x01C | rw | MODE 1:0 | 1 | The event of the time base (decision 36): OFF 0 and 3, DEVICE 1, WALL 2 |
+| `MSEC` | 0x104 | rw | COUNT 11:0 | 0 | The MSEC counter. A read gives the live value. A write goes to a staging register |
+| `MSEC_REM` | 0x108 | rw | 29:0 | 0 | The remainder of the MSEC counter, in units of 1/M counts. Read and write as `MSEC` |
+| `TIME_REM` | 0x10C | rw | 15:0 | 0 | The remainder of `TIME`, in units of 1/D ns. Read and write as `MSEC` |
+| `TIME_LO` | 0x110 | rw | 31:0 | 0 | `TIME`, bits 31:0. A read gives the live value and latches `TIME_HI`. A write goes to a staging register |
+| `TIME_HI` | 0x114 | rw | 31:0 | 0 | `TIME`, bits 63:32. A read gives the latched value. A write stores the four counters in one clock, from the staged values and the written value |
+| `INC_Q` | 0x118 | rw | Q 19:0 | 40 | Q of the increment Q + R/D ns |
+| `INC_RD` | 0x11C | rw | R 15:0, D 31:16 | 0x0001_0000 | R and D |
+| `INC_A` | 0x120 | rw | A 11:0 | 0 | A of the increment A + B/M counts |
+| `INC_B` | 0x124 | rw | B 29:0 | 1640 | B |
+| `INC_M` | 0x128 | rw | M 29:0 | 10 000 | M |
+
+The write rules of version 7 (decisions 62 and 63):
+
+- A write of each of the 11 registers is accepted only while `RUNNING`
+  is 0, no microcycle is in progress, and the core does not wait (no
+  `IO_WAIT` and no `DEV_WAIT`): the rule of the ports of the state. A
+  write of `INC_Q`, `INC_RD`, `INC_A`, `INC_B` or `INC_M` is also lost
+  while `TICK_MODE` is WALL. A lost write sets `BAD_WRITE` and changes
+  no value, also no staging register.
+- A write in the clock of a PL reset is accepted.
+- The staging registers of `MSEC`, `MSEC_REM`, `TIME_REM` and `TIME_LO`
+  keep their values after a store. The PS writes all five counter
+  registers, `TIME_HI` last.
+- An accepted store, and an accepted write of `TICK_MODE` or of an
+  increment register, clears `STATUS.FRESH`. A write of a staging
+  register does not.
+- In WALL, a store takes the place of the event of its clock, and it
+  clears a pending tick, as a change from WALL does (decision 65).
+
 The writes of the PS while the core waits (decision 48). Each lost write
 sets BAD_WRITE. Reads are accepted.
 
@@ -1933,6 +2402,7 @@ sets BAD_WRITE. Reads are accepted.
 | CTRL.MASTER_RESET | Ends the wait | Lost | Lost |
 | CTRL.RUN, CTRL.STEP | Lost | Lost | Lost |
 | `CSL`, `FLAGS`, `ALU_REGS`, `RAM_FILE`, `CRAM`, `PAGE_TABLE`, `RUN_LIMIT`, `MEM_WAIT`, CTRL.TICK | Lost | Lost | Lost |
+| Version 7: `TICK_MODE`, `MSEC`, `MSEC_REM`, `TIME_REM`, `TIME_LO`, `TIME_HI`, `INC_Q`, `INC_RD`, `INC_A`, `INC_B`, `INC_M` | Lost | Lost | Lost |
 
 A 64-bit value has two registers. A read of the low register latches the
 high register, so the PS reads a value that the core changes in one
@@ -2420,6 +2890,117 @@ the ITS microcode does not run at 64 Ki words
 ([`unknowns.md`](unknowns.md)), so the board runs DSKAA to DSKAH only on
 ITS.
 
+**The time base registers** (step R2f, decision 70). The proof of
+`ks10_regs` gets the group P13. The counters of the core are free inputs
+of the harness, as `cycles` is.
+
+- (a) `TICK_MODE` and the increments change only in the clock after a
+  write beat of their offset, while `acc_state` holds, and for the
+  increments not in WALL. In the other direction, each such accepted
+  beat gives its value, masked to the width of the field, also in the
+  clock of a PL reset. A PL reset alone does not change them.
+- (b) The same two directions for the four staging registers.
+- (c) `time_we` is 1 exactly in the clock after an accepted beat of
+  `TIME_HI`, and its data are the staging registers and that beat. P1
+  and P2 include `time_we` as a port write, and P11d as a port that is
+  lost in each wait. P9 includes `time_we` and the accepted writes of
+  `TICK_MODE` and of the increments as writes that clear FRESH; a write
+  of a staging register does not clear it.
+- (d) A write of the 11 registers that is not accepted sets `BAD_WRITE`
+  (P6).
+- (e) P8 for `TIME`, `STOP_TIME`, `INSTRUCTIONS` and `RUN_CLOCKS`, as for
+  `MICROCYCLES`: a read of `_HI` after a read of `_LO` gives bits 63:32
+  of the value at that read of `_LO`, also with reads of the other `_LO`
+  registers between them.
+- (f) A read of `MSEC`, `MSEC_REM` or `TIME_REM` gives, in its field, the
+  value of the input in the clock in which the read multiplexer takes
+  it. A read of `TIME_LO` gives bits 31:0 of the input in the clock in
+  which `rdata` and the hold register load from `v64`.
+- Covers: a store; an increment write after a PL reset; an accepted
+  write in the clock of a PL reset; a lost write of each class; a read
+  of `TIME_HI` after reads of `TIME_LO` and `STOP_TIME_LO` in each order.
+- The time limit of the task `prove` is 600 s. If P13 makes the proof
+  exceed it, the result is a timeout, not a pass. The limit then goes up
+  in `ks10_regs.sby`, with the measured time in the commit.
+
+The selftest of `tb_ks10_sys` gets these steps. The testbench computes
+each expected counter itself, with 128-bit integers and the formula of
+[`time.md`](time.md), "Two counters, one event". It does not take an
+expected value from a read of the core.
+
+1. `VERSION` 7. At power on: `TICK_MODE` 1, the increments of 40 ns, the
+   four counters 0, and `TIME_HI` 0 when it is read before `TIME_LO`.
+   FRESH falls at the first accepted write of `TICK_MODE`, of `INC_Q`
+   and of `TIME_HI`, each from a new power on, and not at a write of
+   `MSEC`.
+2. The counters against exact integers: a loop that writes DBM input 2
+   to the RAM file at 40 ns, then for each increment below the change of
+   decision 64, a run of n microcycles, and the compare of the four
+   counters and of DBM input 2.
+   - 999 024 ns: Q 999 024 (bit 19 of `INC_Q`), A 4095 (each bit of
+     `INC_A`). A tick comes in almost each microcycle.
+   - 1 + 65 534/65 535 ns: R 65 534 and D 65 535 (each bit of `INC_RD`
+     except bit 0 of R), M 655 350 000 (bit 29 of `INC_M`), and a
+     `MSEC_REM` with high bits.
+   - One increment from the seed with D > 1.
+   - Before one of the runs, a store of `TIME` 2^32 − 1000: the run
+     carries into `TIME_HI`, and the read of `TIME_HI` gives 1.
+   - At least one change scales a `TIME_REM` that is not 0.
+3. The store and the staging. Writes of `MSEC` to `TIME_LO` without
+   `TIME_HI` change no counter. `TIME_HI` stores all four, and DBM input
+   2 shows the new MSEC counter in the next microcycle. A second store,
+   after writes of `TIME_LO` and `TIME_HI` only, takes the staged
+   `MSEC`, `MSEC_REM` and `TIME_REM` of the first store. `STOP_TIME` and
+   `DEADLINE` do not change at a store. After the next CTRL.STEP,
+   `STOP_TIME` is the stored `TIME`.
+4. The tick from a store: `MSEC` 07777 and `MSEC_REM` M − 1 with 1 MSEC
+   EN 1. One CTRL.STEP sets the 1 ms flag (`S_LATCHES` bit 1) at the end
+   of that microcycle, not before.
+5. CTRL.TICK with 1 MSEC EN 0 clears the flag of step 4 (decision 66).
+6. Lost writes: each of the 11 registers in a run, in a read wait, in a
+   write wait and in `DEV_WAIT`. Each sets `BAD_WRITE` and changes
+   nothing, also no staging register. A write of `INC_Q` in the clock
+   of a PL reset, with the core stopped, is accepted.
+7. Wall clock: with `TICK_MODE` 2 while the core is stopped, `TIME`
+   advances by the increment in each clock between two reads; the
+   testbench counts the clocks. An `INC_*` write is lost with
+   `BAD_WRITE`, and a store is accepted. `TIME_HI` holds the high half
+   of the read of `TIME_LO` across a carry of bit 31. The pending tick
+   of decision 65: with 1 MSEC EN 1, a stop in WALL longer than one
+   tick, then `TICK_MODE` 1 and one CTRL.STEP give no tick; the same
+   with a store in place of the change of the mode.
+8. OFF: with `TICK_MODE` 0, and again with 3, `TIME` does not change
+   over 1000 clocks and over a CTRL.RUN of 100 microcycles, and no tick
+   comes. Then back to 1.
+9. A PL reset and a CTRL.MASTER_RESET keep `TICK_MODE`, the increments,
+   the staging registers and the counters. `DEADLINE` goes to all ones
+   at the PL reset, as in version 6.
+
+The quick `cases` session of `make mutate` writes no time register, so
+for a mutant of the write path the selftest with seed 1 is the only
+test that can kill it. Step 2 therefore uses fixed increments that reach
+each bit of each field.
+
+The sessions of step R2f on the board. Each starts after a new load of
+the bitstream, with `--build` of its bitstream. The bitstreams are those
+of `make synth-ks10` with 3 clocks and both fills. The expected texts
+come from `make cosim-sys` in `build/tb/ks10/`.
+
+| Session | Fill | Expected text |
+|---|---|---|
+| `ks10-pl info` | Both | `VERSION` 7, `TICK_MODE` DEVICE, increment `40` (no file) |
+| `ks10-pl cases --mem-wait 0`, `--mem-wait 5`, `--load-cram` | Both | `sys-c3_f<fill>-w0.txt`, `-w5.txt`, `-load.txt`: equal to step R2e3 |
+| `ks10-pl cases --quick --not-run-case` | Both | `sys-c3_f<fill>-notrun.txt`: NOT RUN, exit status 1 |
+| `ks10-pl lockstep` DSKAA to DSKAH (ITS) | 0 | `sys-lockstep-its.txt`: equal to step R2e3 |
+| `ks10-pl lockstep` DSKAA to DSKAH, DSKEC, DSKEA (V117) | 0 | `sys-lockstep-v117.txt`: equal to step R2e3 |
+| `ks10-pl lockstep DSKEC.txt --load-cram V117.mem --ucycle-ns 1000/3` | 0 | `sys-lockstep-v117-u333.txt` (new; decision 69) |
+| DSKAI and DSKDA with INHNXM, as in step R2e3 | 0 | Optional: exit status 0, no expected text |
+
+That is 11 loads of a bitstream, without the optional sessions. The new
+session has 4175 device stops and 10 657 LIMIT stops; DSKEC at 40 ns has
+1433 and 18 142 **[measured]** 2026-12-03 (M1 and M4 of
+[`pl-core-results.md`](pl-core-results.md), "Step R2f").
+
 ## Step R1c
 
 Step R1c puts the core of step R1 on the PYNQ-Z2 and checks it there
@@ -2674,7 +3255,9 @@ file of V117 are those of `make cosim-sys` in
 - The wall clock (`TICK_MODE` 2, step R5). `STOP_TIME` is the time at
   the start of the word (decision 43), and the device stops and the
   watch work in the same way. `--pace realtime` sets `DEADLINE` from the
-  wall clock. No test of step R2e covers this.
+  wall clock. No test of step R2e covers this. A change from WALL and a
+  store in WALL lose a pending tick (decision 65); step R5 decides both
+  cases.
 - The paging cases on the DEC microcode V117 with `--load-cram` of the
   Plan row R2c. The paging program of `tb_ks10` and `ks10-pl` uses ITS
   paging (LDBR and the page map of ITS). DSKAA to DSKAG run on V117 in
@@ -2692,28 +3275,33 @@ file of V117 are those of `make cosim-sys` in
   the 1 ms flag of the checkpoint
   ([`checkpoint.md`](checkpoint.md), decision 4). The page table has the
   port `PAGE_TABLE`; the register map has no port for that copy yet.
-- The registers of the time base in step R2f: `TICK_MODE`, Q, R, D, A,
-  B, M and the write of the four counters. The ports exist on the core.
-  `ks10_sys` drives them from registers with `DONT_TOUCH` that its reset
-  loads, and does not write the counters. Step R2f connects them to the
-  register block and removes `DONT_TOUCH`. The PS changes the
-  increments only with `TICK_MODE` off, or in device time while the
-  core is stopped: in wall clock, a new increment takes effect in the
-  next clock. The core keeps the two remainders in the units of the old
-  increment. The model scales them to the new denominators
-  (`TimeBase::set_increment`). So after a change of Q, R or D, the PS
-  also writes the four counters, with the remainders scaled as the model
-  scales them. If both remainders are 0, the write is not necessary.
-- The command `TICK` of the PS (`CTRL`) sets E1 at once, as
-  `Machine::millisecond` of the model. It is not part of the time base.
-  The sessions of `ks10-pl` use it before each case. Step R2f keeps it,
-  or replaces it with a write of the MSEC counter just before its
-  carry, as `tb_ks10` does. A replacement changes the sequence of the
-  sessions and the description in `spec/regmap.toml` together.
-- `ks10-pl` cannot read the live `TIME` or the MSEC counter of the
-  system before step R2f; step R2e3 gives it only `STOP_TIME`. Only the selftest of `tb_ks10_sys` checks the increments of
-  the system: it compares DBM input 2 after two runs of 60 000
-  microcycles with the arithmetic of 40 ns.
+- No session on the Verilator model or the board has a `TIME_REM` that
+  is not 0 at a change of the increment. Each session changes D from 1
+  once, so `TIME_REM` is 0 at the change, and the scale of the MSEC
+  remainder is an exact × 3 (decision 68). The selftest of
+  `tb_ks10_sys` checks the logic with a `TIME_REM` that is not 0, and a
+  test of `tests/session.rs` checks the driver on `FakeKs10`. Only their
+  combination on the Verilator model or the board is missing. Step R5
+  decides whether a session needs it.
+- From about 70 000 ns for each microcycle, no instruction completes on
+  the model: DSKEC on V117 at 70 000, 100 000 and 999 024 ns, and DSKAA
+  on the ITS microcode at 70 000 ns, complete no instruction in
+  10 000 000 microcycles **[measured]** 2026-12-03 (M3 and M10 of
+  [`pl-core-results.md`](pl-core-results.md), "Step R2f"). At 70 000 ns
+  a tick comes in each 14.3 microcycles, and the microcode can take each
+  tick before it completes an instruction **[estimate]** (basis: the
+  interval only). The cause is not examined.
+- DSKEC on V117 fails at 10 000, 30 000 and 50 000 ns for each
+  microcycle. At PC 031740 it prints "ERROR IN KS10 KL-PAGING TEST -
+  INDIRECT PAGE POINTER CHAIN" with CORRECT 777777 770000 and ACTUAL
+  000000 034423, then "UNEXPECTED TIME TO SCAN CHAIN" and "END PASS 1."
+  **[measured]** 2026-12-03 (M3, "Step R2f"). That the test compares
+  the time of the scan with a limit is an **[estimate]** (basis: the
+  text of the message). The listing of DSKEC is not in the files of
+  `make diag` or of `references/`, so the limit is not examined.
+- The offsets of the memory bridge. The plan of version 1 put its
+  registers at 0x104 to 0x124. Version 7 uses 0x104 to 0x128 for the
+  time base (decision 62), so step R3 must take other offsets.
 - The depth of the write queue of the memory bridge. No measurement gives
   it yet: Part C of [`mem-path-experiment.md`](mem-path-experiment.md)
   is to give it, and Part C has not run. Step R3 builds the bridge and
