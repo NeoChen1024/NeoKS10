@@ -1,7 +1,7 @@
 /* verilator lint_off PROCASSINIT */  // the power-on state is the initial values (ks10_core.sv)
 // The register block of the first core on M_AXI_GP0 (docs/pl-core.md, steps
-// R1c, R2c, R2d and R2e): block ks10, version 6, of spec/regmap.toml. One
-// clock (FCLK0).
+// R1c, R2c, R2d, R2e and R2f): block ks10, version 7, of spec/regmap.toml.
+// One clock (FCLK0).
 //
 // The AXI3 slave answers each request (docs/pl-interface.md of the board
 // repository, rule 3). It takes one request at a time: in the idle state it
@@ -57,10 +57,11 @@
 //     core sets `dev_done` at the reply, so the word has no second device
 //     stop. A PL reset does not end the wait, as it does not end an I/O
 //     wait (`io_cmd` is in the core).
-//   - The writes in a wait (decision 48): the ports of the state, CTRL.RUN,
-//     CTRL.STEP and CTRL.TICK need a stopped core that does not wait
-//     (`acc_state`). GUEST needs a stopped core with no microcycle in
-//     progress (`acc`): it is accepted in a read and a device wait. BUS_REQ,
+//   - The writes in a wait (decision 48): the ports of the state, the
+//     registers of the time base, CTRL.RUN, CTRL.STEP and CTRL.TICK need a
+//     stopped core that does not wait (`acc_state`). GUEST needs a stopped
+//     core with no microcycle in progress (`acc`): it is accepted in a read
+//     and a device wait. BUS_REQ,
 //     DEADLINE and CTY_WATCH need RUNNING 0, also in the wait of a write.
 //     CTRL.MASTER_RESET needs `acc` and no device wait; in a read, WRU or
 //     vector wait it ends the wait. The others are lost with BAD_WRITE.
@@ -73,6 +74,16 @@
 //     waits for the answer. In another clock of the run, HALT_NOW ends the
 //     run at once. After the answer, the stop conditions of the microcycle
 //     apply them. The master reset that ends a wait clears them.
+//   - The time base (step R2f; decisions 62 to 65). TICK_MODE and the
+//     increments are registers of this block, and the core (ks10_time)
+//     takes them in each clock. A write of MSEC, MSEC_REM, TIME_REM or
+//     TIME_LO goes to a staging register; the write of TIME_HI gives the
+//     store `time_we` for one clock, with the staged values and the
+//     written word. These writes, and those of TICK_MODE and of the
+//     increments, follow the rule of the ports of the state (`acc_state`);
+//     an increment is also lost in WALL. A PL reset changes none of them:
+//     their loads are outside the branch of `rst`. A read of TIME_LO
+//     latches TIME_HI; MSEC, MSEC_REM and TIME_REM have no latch.
 //   - The signature and the trace (ks10_sig) take a microcycle after its
 //     last wait (decision 49): `sample` is 1 in the clock that checks the
 //     stop conditions if it finds no read, WRU, vector or device stop, and
@@ -232,14 +243,36 @@ module ks10_regs #(
     input  logic [31:0]  signature,
     output logic [11:0]  trace_addr,
     input  logic [31:0]  trace_rdata,
+    // The time base of the core (ks10_time): the live counters, the event
+    // (TICK_MODE), the increments of an event, and the store of the four
+    // counters (decisions 36 and 62).
+    input  logic [63:0]  time_ns,
+    input  logic [15:0]  time_rem,
+    input  logic [11:0]  msec,
+    input  logic [29:0]  msec_rem,
+    output logic [1:0]   tick_mode = 2'(TICK_MODE_RESET),
+    output logic [19:0]  inc_q = 20'(INC_Q_RESET),
+    output logic [15:0]  inc_r = 16'(INC_RD_RESET >> INC_RD_R_LSB),
+    output logic [15:0]  inc_d = 16'(INC_RD_RESET >> INC_RD_D_LSB),
+    output logic [11:0]  inc_a = 12'(INC_A_RESET),
+    output logic [29:0]  inc_b = 30'(INC_B_RESET),
+    output logic [29:0]  inc_m = 30'(INC_M_RESET),
+    output logic         time_we,
+    output logic [63:0]  time_wdata_ns,
+    output logic [15:0]  time_wdata_ns_rem,
+    output logic [11:0]  time_wdata_msec,
+    output logic [29:0]  time_wdata_msec_rem,
     // Internal state for the formal proof (tb/ks10/ks10_regs_formal.sv):
     // {stop_req, resume_q, ce_q, halt_now_req, wv_q, irq_en.STOPPED,
     // dev_wait, the take of a reply (IO_REPLY_HI or DEV_REPLY), fresh,
     // bad_write, cause, step_mode, start_pending, running},
     // and {hold of MICROCYCLES_HI, rmux, wa, ra, rleft, rwait, AXI state,
-    // CTRL.HALT_NOW of the write beat}. The system leaves them open.
+    // CTRL.HALT_NOW of the write beat}, and {RUN_CLOCKS bits 63:32, the
+    // hold registers of TIME_HI, STOP_TIME_HI, INSTRUCTIONS_HI and
+    // RUN_CLOCKS_HI}. The system leaves them open.
     output logic [17:0]  dbg,
-    output logic [114:0] dbg_axi
+    output logic [114:0] dbg_axi,
+    output logic [159:0] dbg_hold
 );
     localparam logic [31:0] CAPS = (32'(CLK_MHZ)      << CAPS_CLK_MHZ_LSB)
                                  | (32'd10            << CAPS_TRACE_LOG2_LSB)
@@ -271,7 +304,7 @@ module ks10_regs #(
     wire [31:0] bmask = {{8{wstrb[3]}}, {8{wstrb[2]}}, {8{wstrb[1]}}, {8{wstrb[0]}}};
 
     // The 64-bit values: a read of _LO latches _HI.
-    logic [31:0] hold_cycles = '0, hold_inst = '0, hold_clocks = '0, hold_stop = '0;
+    logic [31:0] hold_cycles = '0, hold_inst = '0, hold_clocks = '0, hold_stop = '0, hold_time = '0;
     logic [63:0] run_clocks = '0;
     logic [31:0] rmux = '0;
     logic        lo64;
@@ -283,6 +316,7 @@ module ks10_regs #(
             INSTRUCTIONS_LO_OFFSET: v64 = instructions;
             RUN_CLOCKS_LO_OFFSET:   v64 = run_clocks;
             STOP_TIME_LO_OFFSET:    v64 = stop_time;
+            TIME_LO_OFFSET:         v64 = time_ns;
             default: begin
                 v64 = '0;
                 lo64 = 1'b0;
@@ -314,7 +348,9 @@ module ks10_regs #(
                             MICROCYCLES_LO_OFFSET:  hold_cycles <= v64[63:32];
                             INSTRUCTIONS_LO_OFFSET: hold_inst <= v64[63:32];
                             RUN_CLOCKS_LO_OFFSET:   hold_clocks <= v64[63:32];
-                            default:                hold_stop <= v64[63:32];
+                            STOP_TIME_LO_OFFSET:    hold_stop <= v64[63:32];
+                            TIME_LO_OFFSET:         hold_time <= v64[63:32];
+                            default: ;
                         endcase
                     end else rdata <= rmux;
                     st <= S_RDATA;
@@ -459,6 +495,16 @@ module ks10_regs #(
             DEADLINE_HI_OFFSET:     reg_read = deadline[63:32];
             CTY_WATCH_OFFSET:       reg_read = (32'(watch_en)   << CTY_WATCH_ENABLE_LSB)
                                              | (32'(watch_addr) << CTY_WATCH_ADDRESS_LSB);
+            TICK_MODE_OFFSET:       reg_read = {30'd0, tick_mode};
+            MSEC_OFFSET:            reg_read = {20'd0, msec};
+            MSEC_REM_OFFSET:        reg_read = {2'd0, msec_rem};
+            TIME_REM_OFFSET:        reg_read = {16'd0, time_rem};
+            TIME_HI_OFFSET:         reg_read = hold_time;
+            INC_Q_OFFSET:           reg_read = {12'd0, inc_q};
+            INC_RD_OFFSET:          reg_read = (32'(inc_d) << INC_RD_D_LSB) | (32'(inc_r) << INC_RD_R_LSB);
+            INC_A_OFFSET:           reg_read = {20'd0, inc_a};
+            INC_B_OFFSET:           reg_read = {2'd0, inc_b};
+            INC_M_OFFSET:           reg_read = {2'd0, inc_m};
             default:                reg_read = 32'd0;
         endcase
     end
@@ -540,15 +586,31 @@ module ks10_regs #(
                      || cmd_step || cmd_tick;
     assign w_dev_reg = wv_q && (32'(wa_q) == BUS_REQ_OFFSET || 32'(wa_q) == DEADLINE_LO_OFFSET
                                 || 32'(wa_q) == DEADLINE_HI_OFFSET || 32'(wa_q) == CTY_WATCH_OFFSET);
+    // The time base (decisions 62 and 63): TICK_MODE, the staging registers
+    // of the counters, the store (TIME_HI) and the increments.
+    logic w_tick_mode, w_tstage, w_time_hi, w_inc, w_time, wall;
+    assign w_tick_mode = wv_q && 32'(wa_q) == TICK_MODE_OFFSET;
+    assign w_tstage = wv_q && (32'(wa_q) == MSEC_OFFSET || 32'(wa_q) == MSEC_REM_OFFSET
+                               || 32'(wa_q) == TIME_REM_OFFSET || 32'(wa_q) == TIME_LO_OFFSET);
+    assign w_time_hi = wv_q && 32'(wa_q) == TIME_HI_OFFSET;
+    assign w_inc = wv_q && (32'(wa_q) == INC_Q_OFFSET || 32'(wa_q) == INC_RD_OFFSET
+                            || 32'(wa_q) == INC_A_OFFSET || 32'(wa_q) == INC_B_OFFSET
+                            || 32'(wa_q) == INC_M_OFFSET);
+    assign w_time = w_tick_mode || w_tstage || w_time_hi || w_inc;
+    assign wall = tick_mode == TICK_MODE_MODE_WALL;
 
     // The accepted writes, and the lost ones. IO_REPLY_HI ends an I/O wait
     // and DEV_REPLY a device wait; at another time each is lost.
-    logic st_ok, guest_ok, dev_ok, reset_ok, w_lost;
+    logic st_ok, guest_ok, dev_ok, reset_ok, inc_ok, time_cfg_ok, w_lost;
     logic w_reply_hi, io_reply_take, io_reply_lost, w_dev_reply, dev_reply_take, dev_reply_lost;
     logic io_reply_pend = 1'b0, dev_reply_pend = 1'b0;
     assign st_ok    = wv_q && acc_state;
     assign guest_ok = wv_q && acc;
     assign dev_ok   = w_dev_reg && !running;
+    assign inc_ok   = st_ok && w_inc && !wall;
+    // The accepted writes of TICK_MODE and of the increments: they clear
+    // FRESH, as the store does.
+    assign time_cfg_ok = (st_ok && w_tick_mode) || inc_ok;
     assign reset_ok = cmd_master_reset && acc && !dev_waiting;
     assign w_reply_hi = wv_q && 32'(wa_q) == IO_REPLY_HI_OFFSET;
     assign io_reply_take = w_reply_hi && !running && io_waiting;
@@ -559,12 +621,18 @@ module ks10_regs #(
     assign dev_reply_lost = w_dev_reply && !dev_reply_take;
     assign dev_reply = dev_reply_pend;
     assign w_lost = (w_state && !acc_state) || (w_guest && !acc) || (w_dev_reg && running)
-                    || (cmd_master_reset && !reset_ok) || io_reply_lost || dev_reply_lost;
+                    || (cmd_master_reset && !reset_ok) || io_reply_lost || dev_reply_lost
+                    || (w_time && !acc_state) || (w_inc && wall);
     // The write response of a reply waits for the clock after its pulse.
     assign reply_hold = io_reply_take || dev_reply_take || io_reply_pend || dev_reply_pend;
 
     logic [31:0] stage_lo = '0, reply_lo = '0, deadline_lo = '0;
     logic [31:0] cram_st0 = '0, cram_st1 = '0, cram_st2 = '0;
+    // The staging registers of the store of the counters.
+    logic [11:0] tstage_msec = '0;
+    logic [29:0] tstage_msec_rem = '0;
+    logic [15:0] tstage_rem = '0;
+    logic [31:0] tstage_lo = '0;
 
     // In a memory, the even word goes to the staging register and the odd
     // word stores (the fourth word of a microword). ALU_REGS stores only
@@ -578,6 +646,7 @@ module ks10_regs #(
     assign tick     = st_ok && cmd_tick;
     assign master_reset = reset_ok;
     assign pt_we    = st_ok && in_pt;
+    assign time_we  = st_ok && w_time_hi;
 
     assign cram_wdata  = {wd_q[11:0], cram_st2, cram_st1, cram_st0};
     assign ram_wdata   = {wd_q[3:0], stage_lo};
@@ -586,10 +655,14 @@ module ks10_regs #(
     assign flags_wdata = wd_q[17:0];
     assign csl_wdata   = wd_q[6:0];
     assign pt_wdata    = wd_q[13:0];
+    assign time_wdata_ns       = {wd_q, tstage_lo};
+    assign time_wdata_ns_rem   = tstage_rem;
+    assign time_wdata_msec     = tstage_msec;
+    assign time_wdata_msec_rem = tstage_msec_rem;
 
     logic strobe;
     assign strobe = cram_we || ram_we || alu_we || gmem_we || flags_we || csl_we || tick
-                    || master_reset || pt_we;
+                    || master_reset || pt_we || time_we;
 
     // ---- The run control ------------------------------------------------------------
     logic start, step_mode = 1'b0, start_pending = 1'b0, stop_req = 1'b0, halt_now_req = 1'b0;
@@ -640,6 +713,7 @@ module ks10_regs #(
 
     assign irq = irq_en[IRQ_EN_STOPPED_LSB] && !running;
     assign dbg_axi = {hold_cycles, rmux, wa, ra, rleft, rwait, st, cmd_halt_now};
+    assign dbg_hold = {run_clocks[63:32], hold_time, hold_stop, hold_inst, hold_clocks};
     assign dbg = {stop_req, resume_q, ce_q, halt_now_req, wv_q, irq_en[IRQ_EN_STOPPED_LSB], dev_wait,
                   io_reply_take || dev_reply_take, fresh, bad_write, cause, step_mode, start_pending,
                   running};
@@ -667,13 +741,27 @@ module ks10_regs #(
             if (limit_cnt != 32'd0) limit_cnt <= limit_cnt - 32'd1;
         end
         if (running) run_clocks <= run_clocks + 64'd1;
-        if (step || strobe) fresh <= 1'b0;
+        if (step || strobe || time_cfg_ok) fresh <= 1'b0;
         if (w_lost) bad_write <= 1'b1;
         if (st_ok && in_cram && k_cram[1:0] == 2'd0) cram_st0 <= wd_q;
         if (st_ok && in_cram && k_cram[1:0] == 2'd1) cram_st1 <= wd_q;
         if (st_ok && in_cram && k_cram[1:0] == 2'd2) cram_st2 <= wd_q;
         if (((st_ok && (in_ram || in_alu)) || (guest_ok && in_guest)) && !wa_q[2]) stage_lo <= wd_q;
         if (dev_ok && 32'(wa_q) == DEADLINE_LO_OFFSET) deadline_lo <= wd_q;
+        // The time base: a PL reset does not change it (decision 63).
+        if (st_ok && w_tick_mode) tick_mode <= wd_q[1:0];
+        if (st_ok && 32'(wa_q) == MSEC_OFFSET) tstage_msec <= wd_q[11:0];
+        if (st_ok && 32'(wa_q) == MSEC_REM_OFFSET) tstage_msec_rem <= wd_q[29:0];
+        if (st_ok && 32'(wa_q) == TIME_REM_OFFSET) tstage_rem <= wd_q[15:0];
+        if (st_ok && 32'(wa_q) == TIME_LO_OFFSET) tstage_lo <= wd_q;
+        if (inc_ok && 32'(wa_q) == INC_Q_OFFSET) inc_q <= wd_q[19:0];
+        if (inc_ok && 32'(wa_q) == INC_RD_OFFSET) begin
+            inc_r <= wd_q[15:0];
+            inc_d <= wd_q[31:16];
+        end
+        if (inc_ok && 32'(wa_q) == INC_A_OFFSET) inc_a <= wd_q[11:0];
+        if (inc_ok && 32'(wa_q) == INC_B_OFFSET) inc_b <= wd_q[29:0];
+        if (inc_ok && 32'(wa_q) == INC_M_OFFSET) inc_m <= wd_q[29:0];
         if (step) start_pending <= 1'b0;
         if (rst) begin
             running       <= 1'b0;

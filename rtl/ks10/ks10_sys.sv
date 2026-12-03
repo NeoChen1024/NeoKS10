@@ -1,5 +1,5 @@
 /* verilator lint_off PROCASSINIT */  // the power-on state is the initial values (ks10_core.sv)
-// The system of steps R1c to R2e (docs/pl-core.md): the register block on
+// The system of steps R1c to R2f (docs/pl-core.md): the register block on
 // M_AXI_GP0 (ks10_regs), the core (ks10_core), the guest memory of
 // MEM_WORDS words in block RAM (ks10_gmem), and the signature and trace
 // (ks10_sig). It is the design
@@ -10,24 +10,17 @@
 // the core is `core` with `i_seq` and `i_time` in it, the memory `mem`, the
 // register block `regs` and the signature `sig`.
 //
-// The time base of the core (decision 36 of docs/pl-core.md) runs in device
-// time with ucycle_ns = UCYCLE_Q + UCYCLE_R / UCYCLE_D ns, the default 40 ns
-// of the model (docs/time.md), until the register block has TICK_MODE, the
-// increments and TIME (step R2f). The increments of the MSEC counter come
-// from them as in `Increment::new` of emu/ks10-machine (time.rs): M =
-// 10000 D, A + B/M = 41 (Q D + R) / M. The parameters must give a value
-// that the model takes: D 1 to 65535, R < D, 1/65535 ns to 999024 ns.
-module ks10_sys
-  import ks10_core_pkg::*;
-#(
+// The time base of the core (decisions 36 and 62 of docs/pl-core.md):
+// TICK_MODE and the increments are registers of the register block, which
+// the PS writes. After the configuration they give device time at 40 ns,
+// the default of the model (docs/time.md). The block reads the live
+// counters of the core and gives the store of the four counters.
+module ks10_sys #(
     parameter logic [31:0] BUILD        = 32'h0,
     parameter logic [39:0] FILL         = 40'h0,
     parameter int          CYCLE_CLOCKS = 3,
     parameter string       CRAM_FILE    = "rtl/gen/ks10_cram.mem",
-    parameter string       DROM_FILE    = "rtl/gen/ks10_drom.mem",
-    parameter longint      UCYCLE_Q     = 40,
-    parameter longint      UCYCLE_R     = 0,
-    parameter longint      UCYCLE_D     = 1
+    parameter string       DROM_FILE    = "rtl/gen/ks10_drom.mem"
 ) (
     input  logic        clk,
     input  logic        rst,
@@ -61,31 +54,18 @@ module ks10_sys
   // The words of the guest memory: the register MEM_WORDS of spec/regmap.toml.
   localparam int MEM_WORDS = int'(ks10_regmap_pkg::MEM_WORDS_RESET);
 
-  // The time base: TICK_MODE and the increments. They are registers that
-  // `rst` loads with the values of the parameters. DONT_TOUCH keeps them, so
-  // that the synthesis has the adders of ks10_time with inputs that are not
-  // constants, and the path of the wall clock, as with the registers of
-  // step R2f.
-  localparam longint UCYCLE_UNITS = UCYCLE_Q * UCYCLE_D + UCYCLE_R;
-  localparam longint INC_M = 10000 * UCYCLE_D;
-  localparam longint INC_A = 41 * UCYCLE_UNITS / INC_M;
-  localparam longint INC_B = 41 * UCYCLE_UNITS % INC_M;
-  (* dont_touch = "true" *) logic [1:0] tick_mode = TICK_DEVICE;
-  (* dont_touch = "true" *) logic [19:0] inc_q = 20'(UCYCLE_Q);
-  (* dont_touch = "true" *) logic [15:0] inc_r = 16'(UCYCLE_R), inc_d = 16'(UCYCLE_D);
-  (* dont_touch = "true" *) logic [11:0] inc_a = 12'(INC_A);
-  (* dont_touch = "true" *) logic [29:0] inc_b = 30'(INC_B), inc_m = 30'(INC_M);
-  always_ff @(posedge clk) begin
-    if (rst) begin
-      tick_mode <= TICK_DEVICE;
-      inc_q <= 20'(UCYCLE_Q);
-      inc_r <= 16'(UCYCLE_R);
-      inc_d <= 16'(UCYCLE_D);
-      inc_a <= 12'(INC_A);
-      inc_b <= 30'(INC_B);
-      inc_m <= 30'(INC_M);
-    end
-  end
+  // The time base: TICK_MODE and the increments from the register block,
+  // the live counters to it, and the store of the four counters.
+  logic [1:0] tick_mode;
+  logic [19:0] inc_q;
+  logic [15:0] inc_r, inc_d;
+  logic [11:0] inc_a;
+  logic [29:0] inc_b, inc_m;
+  logic time_we;
+  logic [63:0] time_ns, time_wdata_ns;
+  logic [15:0] time_rem, time_wdata_ns_rem;
+  logic [11:0] msec, time_wdata_msec;
+  logic [29:0] msec_rem, time_wdata_msec_rem;
 
   logic step, busy, ce, settled, nicond;
   logic mem_req, mem_we, mem_ack;
@@ -142,12 +122,8 @@ module ks10_sys
   logic io_hold;  // for the co-simulation of the core only
   logic [114:0] regs_dbg_axi;
   logic early_load;  // for the co-simulation of the core only
-  // The time base: no register of the PS reads it before step R2f.
-  logic [63:0] time_ns;
-  logic [15:0] time_rem;
-  logic [11:0] msec;
-  logic [29:0] msec_rem;
-  logic time_tick;
+  logic [159:0] regs_dbg_hold;  // for the formal proof of ks10_regs only
+  logic time_tick;  // for the co-simulation of the core only
   /* verilator lint_on UNUSEDSIGNAL */
 
   (* keep_hierarchy = "yes" *)
@@ -272,8 +248,25 @@ module ks10_sys
       .signature,
       .trace_addr,
       .trace_rdata,
+      .time_ns,
+      .time_rem,
+      .msec,
+      .msec_rem,
+      .tick_mode,
+      .inc_q,
+      .inc_r,
+      .inc_d,
+      .inc_a,
+      .inc_b,
+      .inc_m,
+      .time_we,
+      .time_wdata_ns,
+      .time_wdata_ns_rem,
+      .time_wdata_msec,
+      .time_wdata_msec_rem,
       .dbg(regs_dbg),
-      .dbg_axi(regs_dbg_axi)
+      .dbg_axi(regs_dbg_axi),
+      .dbg_hold(regs_dbg_hold)
   );
 
   (* keep_hierarchy = "yes" *)
@@ -336,11 +329,11 @@ module ks10_sys
       .inc_a,
       .inc_b,
       .inc_m,
-      .time_we(1'b0),
-      .time_wdata_ns(64'd0),
-      .time_wdata_ns_rem(16'd0),
-      .time_wdata_msec(12'd0),
-      .time_wdata_msec_rem(30'd0),
+      .time_we,
+      .time_wdata_ns,
+      .time_wdata_ns_rem,
+      .time_wdata_msec,
+      .time_wdata_msec_rem,
       .o_ce(ce),
       .o_settled(settled),
       .o_nicond(nicond),

@@ -1,13 +1,16 @@
 # Global time
 
-State (2026-12-01): built in step R2b. The microcode-level model,
+State (2026-12-03): built in step R2b. The microcode-level model,
 `ks10-machine`, its C interface, the checkpoint, `neoks10` and
 `ks10-csl` have the time base. The core in the PL has its counters and
 agrees with the model at each microcycle in the co-simulation
 ([`pl-core.md`](pl-core.md), decision 36;
-[`pl-core-results.md`](pl-core-results.md), "Step R2b"). The registers
-of the PS for the time base come in step R2f. Until then, the system of
-the core runs in device time at 40 ns. [`emulator.md`](emulator.md),
+[`pl-core-results.md`](pl-core-results.md), "Step R2b"). Register map
+version 7 of the core (step R2f) gives the PS the registers of the time
+base: `TICK_MODE`, the live counters with one store of the four, and the
+increments ([`pl-core.md`](pl-core.md), decisions 62 to 65). After the
+configuration of the PL they give device time at 40 ns.
+[`emulator.md`](emulator.md),
 "Time", gives the settings. The section "Points decided" lists the
 design decisions of 2026-11-30.
 
@@ -207,9 +210,10 @@ microcycles at `PFTICK` on V117, V123 and V130).
   time), 2 (wall clock), and 0 or 3 (off) ([`pl-core.md`](pl-core.md),
   decision 36). Step R2e3 adds `STOP_TIME`, the device time at the
   start of the word of a stop, and `DEADLINE` to the register block
-  (`spec/regmap.toml`). Step R2f adds the live `TIME`, `TICK_MODE`, the
-  MSEC counter and the increments ([`pl-core.md`](pl-core.md),
-  decisions 43 and 57).
+  (`spec/regmap.toml`). Version 7 of step R2f adds `TICK_MODE`, the live
+  `TIME`, the MSEC counter, their remainders, the store of the four
+  counters and the increments ([`pl-core.md`](pl-core.md), decisions 62
+  to 65).
 
 ### Records and checkpoints
 

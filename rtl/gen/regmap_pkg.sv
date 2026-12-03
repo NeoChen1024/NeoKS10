@@ -372,16 +372,17 @@ package memprobe_regmap_pkg;
   localparam [31:0] HIST_WR_RESP_WIDTH = 32'd32;
 endpackage : memprobe_regmap_pkg
 
-// The first processor core in the PL: the KS10 data path with the ITS microcode (docs/pl-core.md). Version 6: the core of step R2e, with paging, the page table (PAGE_TABLE), nonexistent memory at MEM_WORDS, the master reset (CTRL.MASTER_RESET), the I/O cycles with their stops for the PS (IO_REQUEST, IO_DATA, IO_REPLY; decisions 6 and 34), the device stops with their registers (STOP_TIME, BUS_REQ, DEV_REPLY, DEADLINE, CTY_WATCH, STATUS.DEV_WAIT; decisions 41 to 49 and 57) and a guest memory of 64 Ki words in block RAM (docs/pl-core.md, "Step R1c"). The core does not count the ticks (decision 38). The registers of the later steps are in docs/pl-core.md, "Registers".
+// The first processor core in the PL: the KS10 data path with the ITS microcode (docs/pl-core.md). Version 7: the core of step R2f, with paging, the page table (PAGE_TABLE), nonexistent memory at MEM_WORDS, the master reset (CTRL.MASTER_RESET), the I/O cycles with their stops for the PS (IO_REQUEST, IO_DATA, IO_REPLY; decisions 6 and 34), the device stops with their registers (STOP_TIME, BUS_REQ, DEV_REPLY, DEADLINE, CTY_WATCH, STATUS.DEV_WAIT; decisions 41 to 49 and 57), the time base with TICK_MODE, the live counters, their store and the increments (decisions 62 to 65) and a guest memory of 64 Ki words in block RAM (docs/pl-core.md, "Step R1c"). The core does not count the ticks (decision 38). The registers of the later steps are in docs/pl-core.md, "Registers".
 package ks10_regmap_pkg;
   localparam [31:0] WINDOW_BYTES = 32'h00100000;
   localparam [31:0] ID_VALUE = 32'h4B533130;
-  localparam [31:0] VERSION_VALUE = 32'h00000006;
+  localparam [31:0] VERSION_VALUE = 32'h00000007;
   // Words of 36 bits: A guest word takes two registers or two memory words. The register _LO (or the word 2n) has DEC bits 4 to 35 in bits 31:0; the register _HI (or the word 2n + 1) has DEC bits 0 to 3 in bits 3:0. A value of 40 bits (ALU_REGS) has bits 39:32 in bits 7:0 of the second word. For a write, the first word goes to a staging register, and the write of the second word stores the value. The registers of the state have no latch: the PS reads them only while STATUS.RUNNING is 0.
-  // Values of 64 bits: A 64-bit value (MICROCYCLES, INSTRUCTIONS, RUN_CLOCKS, STOP_TIME, DEADLINE) takes two registers: _LO with bits 31:0, _HI with bits 63:32. For the values that the core changes (MICROCYCLES, INSTRUCTIONS, RUN_CLOCKS, STOP_TIME), a read of _LO latches _HI into a hold register of that value, and a read of _HI gives the hold register. These values can be read while the core runs. Only the PS changes DEADLINE: its two registers have no latch.
-  // Writes while the core runs: A write of a register of the state, of a memory word, of BUS_REQ, DEADLINE or CTY_WATCH, or of CTRL.RUN, STEP, TICK or MASTER_RESET while STATUS.RUNNING is 1 or a microcycle is in progress is lost and sets STATUS.BAD_WRITE. While the core waits for the PS, the note "Writes in a wait" applies. An accepted RUN or STEP clears BAD_WRITE. CTRL.STOP and CTRL.HALT_NOW are always accepted: they never set BAD_WRITE, and from an accepted RUN or STEP to the end of the run, also while the core waits for the PS, they wait until the run stops. A read while the core runs gets an answer; the value of a register of the state or of a memory word is then not defined.
-  // Writes in a wait: The core waits for the PS while STATUS.IO_WAIT or STATUS.DEV_WAIT is 1; RUNNING is then 0 (docs/pl-core.md, decision 48). In each wait the PS can write BUS_REQ, DEADLINE, CTY_WATCH, IRQ_EN, CTRL.STOP and CTRL.HALT_NOW. It can write GUEST in the wait of a read, WRU or vector cycle and in DEV_WAIT, but not in the wait of an I/O write: that microcycle is in progress. IO_REPLY_LO and IO_REPLY_HI answer an I/O wait, and DEV_REPLY answers DEV_WAIT. CTRL.MASTER_RESET ends the wait of a read, WRU or vector cycle. Each other write is lost and sets BAD_WRITE: CTRL.RUN, CTRL.STEP and CTRL.TICK; CTRL.MASTER_RESET in the wait of a write and in DEV_WAIT; IO_REPLY_HI in DEV_WAIT; DEV_REPLY in an I/O wait; and CSL, FLAGS, RUN_LIMIT, MEM_WAIT, ALU_REGS, RAM_FILE, CRAM and PAGE_TABLE in each wait. Reads are accepted. The write response of IO_REPLY_HI or DEV_REPLY comes after the answer has reached the run control: a read of STATUS that the PS starts after it shows RUNNING 1, or the cause of a later stop.
+  // Values of 64 bits: A 64-bit value (MICROCYCLES, INSTRUCTIONS, RUN_CLOCKS, STOP_TIME, TIME, DEADLINE) takes two registers: _LO with bits 31:0, _HI with bits 63:32. For the values that the core changes (MICROCYCLES, INSTRUCTIONS, RUN_CLOCKS, STOP_TIME, TIME), a read of _LO latches _HI into a hold register of that value, and a read of _HI gives the hold register. Each value has its own hold register. These values can be read while the core runs. Only the PS changes DEADLINE: its two registers have no latch.
+  // Writes while the core runs: A write of a register of the state, of a memory word, of a register of the time base (note "Time base"), of BUS_REQ, DEADLINE or CTY_WATCH, or of CTRL.RUN, STEP, TICK or MASTER_RESET while STATUS.RUNNING is 1 or a microcycle is in progress is lost and sets STATUS.BAD_WRITE. While the core waits for the PS, the note "Writes in a wait" applies. An accepted RUN or STEP clears BAD_WRITE. CTRL.STOP and CTRL.HALT_NOW are always accepted: they never set BAD_WRITE, and from an accepted RUN or STEP to the end of the run, also while the core waits for the PS, they wait until the run stops. A read while the core runs gets an answer; the value of a register of the state or of a memory word is then not defined.
+  // Writes in a wait: The core waits for the PS while STATUS.IO_WAIT or STATUS.DEV_WAIT is 1; RUNNING is then 0 (docs/pl-core.md, decision 48). In each wait the PS can write BUS_REQ, DEADLINE, CTY_WATCH, IRQ_EN, CTRL.STOP and CTRL.HALT_NOW. It can write GUEST in the wait of a read, WRU or vector cycle and in DEV_WAIT, but not in the wait of an I/O write: that microcycle is in progress. IO_REPLY_LO and IO_REPLY_HI answer an I/O wait, and DEV_REPLY answers DEV_WAIT. CTRL.MASTER_RESET ends the wait of a read, WRU or vector cycle. Each other write is lost and sets BAD_WRITE: CTRL.RUN, CTRL.STEP and CTRL.TICK; CTRL.MASTER_RESET in the wait of a write and in DEV_WAIT; IO_REPLY_HI in DEV_WAIT; DEV_REPLY in an I/O wait; and CSL, FLAGS, RUN_LIMIT, MEM_WAIT, ALU_REGS, RAM_FILE, CRAM, PAGE_TABLE and the registers of the time base (TICK_MODE, MSEC, MSEC_REM, TIME_REM, TIME_LO, TIME_HI, INC_Q, INC_RD, INC_A, INC_B, INC_M) in each wait. Reads are accepted. The write response of IO_REPLY_HI or DEV_REPLY comes after the answer has reached the run control: a read of STATUS that the PS starts after it shows RUNNING 1, or the cause of a later stop.
   // Device stops: A DOORBELL, DEADLINE or CTY stop comes after the edge of its microcycle (docs/pl-core.md, decisions 41 to 48). DOORBELL: SPEC/APR FLAGS sets APR flag 25 in a microcycle without a page fail. DEADLINE: a SPEC/NICOND word with no page fail and STOP_TIME >= DEADLINE. CTY: a SPEC/NICOND word with no page fail, at or after a processor write of the address of CTY_WATCH. The core then waits with STATUS.DEV_WAIT 1, RUNNING 0 and the CAUSE of the stop. The PS does its function with ks10_machine (docs/pl-core.md, "Run loop"). It writes the guest memory and each of BUS_REQ, DEADLINE and CTY_WATCH that changes, and then DEV_REPLY once. DEV_REPLY ends the wait, and DEV_REPLY.INT10 sets APR flag 31 in that clock. In the next clock the other stop conditions of the microcycle apply, as after the answer to a read; the microcycle has no second device stop. In a CTRL.STEP, the step then ends with CAUSE STEP. A CTRL.HALT_NOW in the wait stops the run after DEV_REPLY with CAUSE OPERATOR. A CTRL.STOP in the wait stops it after DEV_REPLY at a SPEC/NICOND word, or later at the next SPEC/NICOND word or in the halt loop. CTRL.MASTER_RESET in DEV_WAIT is lost. To reset, the PS writes CTRL.HALT_NOW, then DEV_REPLY, waits for RUNNING 0 and DEV_WAIT 0, and then writes CTRL.MASTER_RESET. After each master reset, the PS writes BUS_REQ, DEADLINE and CTY_WATCH of its devices before the next RUN or STEP. A PL reset does not end DEV_WAIT, as it does not end an I/O wait. If a PL reset comes in the clock that finds a device stop, STATUS shows DEV_WAIT 1 and CAUSE NONE, and CAUSE has no defined value; DEV_REPLY ends the wait and continues the run (docs/pl-core.md, decision 58).
+  // Time base: The time base of the core has two counters with a remainder each (docs/pl-core.md, decisions 36 and 62 to 65; docs/time.md, "Two counters, one event"): TIME in ns with TIME_REM in units of 1/D ns, and the MSEC counter with MSEC_REM in units of 1/M counts of 4.1 MHz. Each event of TICK_MODE adds Q + R/D ns and A + B/M counts. A carry out of the 12 bits of the MSEC counter is the 1 ms tick. The PS writes the increments that Increment::new of the model gives: M = 10000 D and A M + B = 41 (Q D + R). The block does not check the values. A write of TICK_MODE, of MSEC, MSEC_REM, TIME_REM, TIME_LO and TIME_HI, or of INC_Q, INC_RD, INC_A, INC_B and INC_M is accepted only while RUNNING is 0, no microcycle is in progress and the core does not wait (IO_WAIT and DEV_WAIT 0). A write of an INC register is also lost while TICK_MODE is WALL. A lost write sets BAD_WRITE and changes no value, also no staging register. A write in the clock of a PL reset is accepted. A PL reset and CTRL.MASTER_RESET change none of these registers and none of the staging registers. A read of MSEC, MSEC_REM or TIME_REM gives the live value and has no latch; the four counters agree with each other only while no event comes: with TICK_MODE OFF, or in DEVICE while RUNNING is 0. A write of an INC register changes no counter: after a change of D the PS writes the four counters with the remainders scaled as TimeBase::set_increment of the model scales them (decision 64), before the next RUN or STEP.
   // Other offsets: An offset that this block does not name reads 0, and a write to it does nothing. The block answers each request (docs/pl-interface.md of the board repository, rule 3).
   // I/O cycles: The devices and the memory status register are on the PS (docs/pl-core.md, decisions 6, 34 and 39). An I/O cycle stops the core with STATUS.IO_WAIT 1 and a CAUSE of the cycle. A read, WRU or vector cycle stops it after the edge of the microcycle that sends the command; a write stops it in the microcycle that sends the data, before its edge (docs/pl-core.md, "Stops inside a microcycle"). IO_REQUEST, and IO_DATA for a write, give the request. The PS answers with ks10_machine::bus: it writes IO_REPLY_LO, then IO_REPLY_HI, which ends the wait. For a read, WRU or vector cycle the word goes to MB in the microcycle that completes the cycle, and IO_REPLY_HI.LATCH sets I/O LATCH at once. For a write, only LATCH counts: a controller took the word, and the edge of the microcycle sets I/O LATCH. If the stop was in a CTRL.RUN, the run continues: the stop conditions of the microcycle apply first, then the next microcycle starts. In a CTRL.STEP, the answer to a write ends the microcycle, and the answer to a read ends the step with CAUSE STEP. While IO_WAIT is 1, CTRL.RUN and CTRL.STEP are lost and set BAD_WRITE. A CTRL.STOP or CTRL.HALT_NOW in the wait waits for the answer and then stops the run (the fields of CTRL).
   // Field forms: The fields of the state registers (S_*) have the forms of the fields of ks10_ucycle in spec/capi.toml. Each description names the field of ks10_ucycle.
@@ -393,7 +394,7 @@ package ks10_regmap_pkg;
 
   // VERSION (ro): Version of this register map.
   localparam [31:0] VERSION_OFFSET = 32'h00000004;
-  localparam [31:0] VERSION_RESET = 32'h00000006;
+  localparam [31:0] VERSION_RESET = 32'h00000007;
   localparam [31:0] VERSION_MASK = 32'hFFFFFFFF;
 
   // BUILD (ro): The first 8 hexadecimal digits of the git commit of the build.
@@ -460,6 +461,17 @@ package ks10_regmap_pkg;
   localparam [31:0] IRQ_EN_STOPPED_LSB = 32'd0;
   localparam [31:0] IRQ_EN_STOPPED_WIDTH = 32'd1;
   localparam [31:0] IRQ_EN_STOPPED_MASK = 32'h00000001;
+
+  // TICK_MODE (rw): The event of the time base (docs/pl-core.md, decisions 36 and 65; note "Time base"). A write follows the rules of the note "Time base"; an accepted write clears STATUS.FRESH. 1 (DEVICE) after the configuration; a PL reset and CTRL.MASTER_RESET do not change it. In WALL the counters take an event in each clock, also while the core is stopped or waits, and a carry in a clock without the end of a microcycle is a pending tick until the end of the next microcycle. A change from WALL clears a pending tick: the tick is lost.
+  localparam [31:0] TICK_MODE_OFFSET = 32'h0000001C;
+  localparam [31:0] TICK_MODE_RESET = 32'h00000001;
+  localparam [31:0] TICK_MODE_MASK = 32'h00000003;
+  localparam [31:0] TICK_MODE_MODE_LSB = 32'd0;
+  localparam [31:0] TICK_MODE_MODE_WIDTH = 32'd2;
+  localparam [31:0] TICK_MODE_MODE_MASK = 32'h00000003;
+  localparam [1:0] TICK_MODE_MODE_OFF = 2'd0;
+  localparam [1:0] TICK_MODE_MODE_DEVICE = 2'd1;
+  localparam [1:0] TICK_MODE_MODE_WALL = 2'd2;
 
   // FILL_LO (ro): Bits 31:0 of the parameter FILL of the core: the fill of the model (Machine::new).
   localparam [31:0] FILL_LO_OFFSET = 32'h00000020;
@@ -702,6 +714,83 @@ package ks10_regmap_pkg;
   localparam [31:0] MEM_WORDS_OFFSET = 32'h00000100;
   localparam [31:0] MEM_WORDS_RESET = 32'h00010000;
   localparam [31:0] MEM_WORDS_MASK = 32'hFFFFFFFF;
+
+  // MSEC (rw): The MSEC counter of DPMC (ks10_ucycle.msec; note "Time base"). A read gives the live value. A write goes to a staging register, and the write of TIME_HI stores it. The counter and the staging register are 0 after the configuration; a PL reset and CTRL.MASTER_RESET change neither.
+  localparam [31:0] MSEC_OFFSET = 32'h00000104;
+  localparam [31:0] MSEC_RESET = 32'h00000000;
+  localparam [31:0] MSEC_MASK = 32'h00000FFF;
+  localparam [31:0] MSEC_COUNT_LSB = 32'd0;
+  localparam [31:0] MSEC_COUNT_WIDTH = 32'd12;
+  localparam [31:0] MSEC_COUNT_MASK = 32'h00000FFF;
+
+  // MSEC_REM (rw): The remainder of the MSEC counter (ks10_ucycle.msec_rem), in units of 1/M counts; below INC_M. Read and write as MSEC.
+  localparam [31:0] MSEC_REM_OFFSET = 32'h00000108;
+  localparam [31:0] MSEC_REM_RESET = 32'h00000000;
+  localparam [31:0] MSEC_REM_MASK = 32'h3FFFFFFF;
+  localparam [31:0] MSEC_REM_REMAINDER_LSB = 32'd0;
+  localparam [31:0] MSEC_REM_REMAINDER_WIDTH = 32'd30;
+  localparam [31:0] MSEC_REM_REMAINDER_MASK = 32'h3FFFFFFF;
+
+  // TIME_REM (rw): The remainder of TIME (ks10_ucycle.time_rem), in units of 1/D ns; below INC_RD.D. Read and write as MSEC.
+  localparam [31:0] TIME_REM_OFFSET = 32'h0000010C;
+  localparam [31:0] TIME_REM_RESET = 32'h00000000;
+  localparam [31:0] TIME_REM_MASK = 32'h0000FFFF;
+  localparam [31:0] TIME_REM_REMAINDER_LSB = 32'd0;
+  localparam [31:0] TIME_REM_REMAINDER_WIDTH = 32'd16;
+  localparam [31:0] TIME_REM_REMAINDER_MASK = 32'h0000FFFF;
+
+  // TIME_LO (rw): TIME, the device time of the core in whole nanoseconds (ks10_ucycle.time_ns), bits 31:0. A read gives the live value and latches TIME_HI (note "Values of 64 bits"). A write goes to a staging register, and the write of TIME_HI stores it. TIME and the staging register are 0 after the configuration; a PL reset and CTRL.MASTER_RESET change neither.
+  localparam [31:0] TIME_LO_OFFSET = 32'h00000110;
+  localparam [31:0] TIME_LO_RESET = 32'h00000000;
+  localparam [31:0] TIME_LO_MASK = 32'hFFFFFFFF;
+
+  // TIME_HI (rw): TIME, bits 63:32. A read gives the value that the last read of TIME_LO latched. A write stores the four counters in one clock (docs/pl-core.md, decision 62): TIME from this value and the staged TIME_LO, and TIME_REM, MSEC and MSEC_REM from their staging registers. The staging registers keep their values after a store, so a store after writes of TIME_LO and TIME_HI alone takes the old staged values of the other three. The PS writes MSEC, MSEC_REM, TIME_REM, TIME_LO and TIME_HI in this order, for example in one burst of 5 beats from MSEC. Each remainder must be below its denominator (TimeBase::set of the model). A store changes neither STOP_TIME nor DEADLINE; the next microcycle loads STOP_TIME. In WALL, the store takes the place of the event of its clock and clears a pending tick (decision 65). An accepted store clears STATUS.FRESH. The write rules are those of the note "Time base".
+  localparam [31:0] TIME_HI_OFFSET = 32'h00000114;
+  localparam [31:0] TIME_HI_RESET = 32'h00000000;
+  localparam [31:0] TIME_HI_MASK = 32'hFFFFFFFF;
+
+  // INC_Q (rw): The increment of TIME at each event, Q + R/D ns: Q (note "Time base"). A write follows the rules of the note "Time base", and is also lost while TICK_MODE is WALL. An accepted write clears STATUS.FRESH and changes no counter. The value of 40 ns after the configuration (Increment::default of the model); a PL reset and CTRL.MASTER_RESET do not change it.
+  localparam [31:0] INC_Q_OFFSET = 32'h00000118;
+  localparam [31:0] INC_Q_RESET = 32'h00000028;
+  localparam [31:0] INC_Q_MASK = 32'h000FFFFF;
+  localparam [31:0] INC_Q_Q_LSB = 32'd0;
+  localparam [31:0] INC_Q_Q_WIDTH = 32'd20;
+  localparam [31:0] INC_Q_Q_MASK = 32'h000FFFFF;
+
+  // INC_RD (rw): R and D of the increment Q + R/D ns, R below D. Written as INC_Q.
+  localparam [31:0] INC_RD_OFFSET = 32'h0000011C;
+  localparam [31:0] INC_RD_RESET = 32'h00010000;
+  localparam [31:0] INC_RD_MASK = 32'hFFFFFFFF;
+  localparam [31:0] INC_RD_R_LSB = 32'd0;
+  localparam [31:0] INC_RD_R_WIDTH = 32'd16;
+  localparam [31:0] INC_RD_R_MASK = 32'h0000FFFF;
+  localparam [31:0] INC_RD_D_LSB = 32'd16;
+  localparam [31:0] INC_RD_D_WIDTH = 32'd16;
+  localparam [31:0] INC_RD_D_MASK = 32'hFFFF0000;
+
+  // INC_A (rw): The increment of the MSEC counter at each event, A + B/M counts of 4.1 MHz: A. Written as INC_Q.
+  localparam [31:0] INC_A_OFFSET = 32'h00000120;
+  localparam [31:0] INC_A_RESET = 32'h00000000;
+  localparam [31:0] INC_A_MASK = 32'h00000FFF;
+  localparam [31:0] INC_A_A_LSB = 32'd0;
+  localparam [31:0] INC_A_A_WIDTH = 32'd12;
+  localparam [31:0] INC_A_A_MASK = 32'h00000FFF;
+
+  // INC_B (rw): B of the increment A + B/M counts, below M. Written as INC_Q.
+  localparam [31:0] INC_B_OFFSET = 32'h00000124;
+  localparam [31:0] INC_B_RESET = 32'h00000668;
+  localparam [31:0] INC_B_MASK = 32'h3FFFFFFF;
+  localparam [31:0] INC_B_B_LSB = 32'd0;
+  localparam [31:0] INC_B_B_WIDTH = 32'd30;
+  localparam [31:0] INC_B_B_MASK = 32'h3FFFFFFF;
+
+  // INC_M (rw): M of the increment A + B/M counts: 10000 D. Written as INC_Q.
+  localparam [31:0] INC_M_OFFSET = 32'h00000128;
+  localparam [31:0] INC_M_RESET = 32'h00002710;
+  localparam [31:0] INC_M_MASK = 32'h3FFFFFFF;
+  localparam [31:0] INC_M_M_LSB = 32'd0;
+  localparam [31:0] INC_M_M_WIDTH = 32'd30;
+  localparam [31:0] INC_M_M_MASK = 32'h3FFFFFFF;
 
   // S_UPC (ro): The microcode address and the stack counter.
   localparam [31:0] S_UPC_OFFSET = 32'h00000300;

@@ -1,7 +1,7 @@
-// Verilator testbench of the system of steps R1c to R2e
+// Verilator testbench of the system of steps R1c to R2f
 // (rtl/ks10/ks10_sys.sv, docs/pl-core.md): the register block, the core,
-// the guest memory and the signature, without the PS7. An AXI3 master in the testbench takes the
-// place of M_AXI_GP0. Its VALID and READY delays and the idle clocks
+// the guest memory and the signature, without the PS7. An AXI3 master in
+// the testbench takes the place of M_AXI_GP0. Its VALID and READY delays and the idle clocks
 // between requests come from the seed.
 //
 // Each request must get its answer within 64 clocks (docs/pl-interface.md
@@ -87,6 +87,10 @@ struct Master {
     Vks10_sys* d;
     Rng rng;
     uint64_t n = 0;  // clocks
+    // The clock of the last AR handshake, and of the last W handshake (the
+    // value of `n` in that clock; the block takes it at the edge that ends
+    // that clock).
+    uint64_t ar_clock = 0, w_clock = 0;
     bool random_ready;
     // Called in the clock of the handshake of each write response.
     std::function<void()> on_b;
@@ -136,6 +140,7 @@ struct Master {
         for (;;) {
             d->eval();
             bool hs = d->arready;
+            if (hs) ar_clock = n;
             clock();
             if (hs) break;
             CHECK(n - start < 64, "no answer to the read address %05x", off);
@@ -187,6 +192,7 @@ struct Master {
             d->wlast = k + 1 == v.size();
             d->eval();
             bool hs = d->wvalid && d->wready;
+            if (hs) w_clock = n;
             clock();
             if (hs) {
                 k++;
@@ -406,6 +412,9 @@ struct Selftest {
             {"CSL", R(CSL), {}, {0}},
             {"CRAM", KS10_CRAM_OFFSET + 16 * 03777, {0, 0, 0}, {0}},
             {"CTRL.TICK", R(CTRL), {}, {KS10_CTRL_TICK_MASK}},
+            {"TICK_MODE", R(TICK_MODE), {}, {KS10_TICK_MODE_MODE_DEVICE}},
+            {"INC_Q", R(INC_Q), {}, {KS10_INC_Q_RESET}},
+            {"TIME_HI", R(MSEC), {0, 0, 0, 0}, {0}},
         };
         for (const Port& p : ports) {
             Master x(seed, true);
@@ -925,10 +934,12 @@ struct Selftest {
     // DEADLINE and CTY_WATCH are accepted. The microcycle of the write is
     // in progress, so the ports of the state are compared after the answer;
     // ALU_REGS is not among them, because the microcode of the IOWRI
-    // writes the 2901 registers. STOP_TIME is the
-    // device time of the word: 40 ns for each microcycle before it, from
-    // the time base of ks10_sys (decision 36). Returns the address of the
-    // JRST . that the last run ends in.
+    // writes the 2901 registers. The registers of the time base are lost in
+    // both waits, and the staging registers keep their values (step R2f).
+    // STOP_TIME is the device time of the word: 40 ns for each microcycle
+    // before it, the increments of TICK_MODE DEVICE after the configuration
+    // (decision 62). Returns the address of the JRST . that the last run
+    // ends in.
     uint32_t io_wait_writes(const CaseFile& cf) {
         uint32_t v;
         uint32_t a = uint32_t(cf.code) + 040;
@@ -969,6 +980,7 @@ struct Selftest {
             m.wr(R(CTY_WATCH), 0);
             set_deadline(~0ull);
         };
+        time_stage();
         // A read wait: STOP_TIME; CTRL.TICK is lost.
         start(iordi, KS10_STATUS_CAUSE_IO_READ, "CTRL.TICK in a read wait: the stop");
         expect(stop_time() == 40 * (microcycles() - 1), "a read stop: STOP_TIME is the time of the word");
@@ -996,7 +1008,9 @@ struct Selftest {
         expect(!FIELD(STATUS, BAD_WRITE) && FIELD(STATUS, IO_WAIT) && m.d->irq,
                "the accepted writes in a read wait: no BAD_WRITE");
         state_ports_lost("a read wait");
+        time_regs_lost("a read wait");
         reply("the ports in a read wait: the answer, then CAUSE LIMIT");
+        staging_kept("a read wait");
         // A write wait: STOP_TIME before the edge; DEV_REPLY and GUEST are
         // lost; BUS_REQ, DEADLINE and CTY_WATCH are accepted.
         start(iowri, KS10_STATUS_CAUSE_IO_WRITE, "the writes in a write wait: the stop");
@@ -1045,7 +1059,9 @@ struct Selftest {
             for (uint32_t& x : w) x = ~x;
             m.write(ports[k].off, w);
         }
+        time_regs_lost("a write wait");
         reply("the ports in a write wait: the answer, then CAUSE LIMIT");
+        staging_kept("a write wait");
         for (size_t k = 0; k < std::size(ports); k++) {
             const std::string what = std::string(ports[k].name) + " in a write wait is lost";
             expect(m.read(ports[k].off, ports[k].words) == before[k], what.c_str());
@@ -1207,7 +1223,9 @@ struct Selftest {
         v = status();
         expect(FIELD(STATUS, DEV_WAIT) && m.rd(R(S_UPC)) == upc0, "MASTER_RESET in DEV_WAIT is lost");
         state_ports_lost("DEV_WAIT");
+        time_regs_lost("DEV_WAIT");
         dev_end("the lost writes in DEV_WAIT: HALT_NOW, then DEV_REPLY");
+        staging_kept("DEV_WAIT");
         // CTRL.TICK, CTRL.MASTER_RESET and CTRL.RUN, each in a new wait:
         // BAD_WRITE.
         for (uint32_t bit : {KS10_CTRL_TICK_MASK, KS10_CTRL_MASTER_RESET_MASK, KS10_CTRL_RUN_MASK}) {
@@ -1270,6 +1288,12 @@ struct Selftest {
             {"RAM_FILE", KS10_RAM_FILE_OFFSET + 8 * 01000, 2},
             {"CRAM", KS10_CRAM_OFFSET + 16 * 03777, 4},
             {"PAGE_TABLE", KS10_PAGE_TABLE_OFFSET + 4 * 0777, 1},
+            {"TICK_MODE", R(TICK_MODE), 1},
+            {"INC_Q", R(INC_Q), 1},
+            {"INC_RD", R(INC_RD), 1},
+            {"INC_A", R(INC_A), 1},
+            {"INC_B", R(INC_B), 1},
+            {"INC_M", R(INC_M), 1},
         };
         uint32_t v = status();
         expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_HALT && (v & KS10_STATUS_HALT_LOOP_MASK),
@@ -1303,6 +1327,24 @@ struct Selftest {
                "a write of BUS_REQ does not change the staged half of DEADLINE");
         m.wr(R(BUS_REQ), 0);
         set_deadline(~0ull);
+        // The counter registers of the time base, each in a run: lost with
+        // BAD_WRITE. The staging registers keep their values, no store comes,
+        // and the counters are those of 40 ns for each microcycle from power
+        // on.
+        for (uint32_t off : {R(MSEC), R(MSEC_REM), R(TIME_REM), R(TIME_LO), R(TIME_HI)}) {
+            m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+            v = status();
+            expect((v & KS10_STATUS_RUNNING_MASK) && !FIELD(STATUS, BAD_WRITE), "the writes in a run: the run");
+            m.wr(off, 0x5A5A5A5Au);
+            v = status();
+            expect(FIELD(STATUS, BAD_WRITE), "a counter register in a run is lost with BAD_WRITE");
+            m.wr(R(CTRL), KS10_CTRL_HALT_NOW_MASK);
+            v = wait_stop();
+            expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_OPERATOR, "a counter register in a run: HALT_NOW");
+            expect_40ns("a counter register in a run is lost: the counters");
+        }
+        staging_kept("a run");
+        expect_40ns("the counters after the writes in a run");
     }
 
     // A SPEC/NICOND word that jumps to itself, at the address of the next
@@ -1532,18 +1574,106 @@ struct Selftest {
                     FILL, KS10_CYCLE_CLOCKS, x);
     }
 
-    // The time base of the system (decision 36 of docs/pl-core.md): device
-    // time with the increments of the parameters of ks10_sys, ucycle_ns
-    // 40 ns, from power on. The word at the address of the next microcycle
-    // becomes a loop that writes DBM input 2 to RAM file address 1000
-    // (RAMADR 7 with # 1000) and clears the 1 ms flag. Bits 24-33 of the
-    // word are bits 2-11 of the MSEC counter before the last microcycle:
-    // after n - 1 microcycles from power on, (n - 1) * 41 * 40 / 10000
-    // counts of 4.1 MHz (docs/time.md). Two runs of 60000 microcycles cross
-    // a carry of the 12 bits. No session of ks10-pl sees the time base
-    // before the registers of step R2f.
-    void time_base() {
-        using u128 = unsigned __int128;
+    // ---- The time base registers (step R2f; decisions 62 to 66 of docs/pl-core.md) ---------
+    // The testbench computes each counter itself, with 128-bit integers and
+    // the formula of docs/time.md, "Two counters, one event": an event adds
+    // Q + R/D ns to TIME and its remainder, and A + B/M counts of 4.1 MHz to
+    // the MSEC counter and its remainder, with M = 10000 D and
+    // A M + B = 41 (Q D + R). A carry out of the 12 bits is the 1 ms tick.
+    using u128 = unsigned __int128;
+    struct Inc {
+        uint64_t q, r, d, a, b, m;
+        bool operator==(const Inc& o) const {
+            return q == o.q && r == o.r && d == o.d && a == o.a && b == o.b && m == o.m;
+        }
+    };
+    static Inc inc_of(uint64_t q, uint64_t r, uint64_t d) {
+        const u128 m = u128(10000) * d, c = u128(41) * (u128(q) * d + r);
+        return {q, r, d, uint64_t(c / m), uint64_t(c % m), uint64_t(m)};
+    }
+    struct Tb {
+        uint64_t ns, ns_rem, msec, msec_rem;
+        bool operator==(const Tb& o) const {
+            return ns == o.ns && ns_rem == o.ns_rem && msec == o.msec && msec_rem == o.msec_rem;
+        }
+    };
+    // n events. Returns the ticks.
+    static uint64_t advance(Tb& t, const Inc& i, uint64_t n) {
+        const u128 x = u128(t.ns_rem) + u128(n) * i.r;
+        t.ns = uint64_t(u128(t.ns) + u128(n) * i.q + x / i.d);
+        t.ns_rem = uint64_t(x % i.d);
+        const u128 y = u128(t.msec_rem) + u128(n) * i.b;
+        const u128 c = u128(t.msec) + u128(n) * i.a + y / i.m;
+        t.msec_rem = uint64_t(y % i.m);
+        t.msec = uint64_t(c % 4096);
+        return uint64_t(c / 4096);
+    }
+    // INC_Q to INC_M in one burst.
+    Inc rd_inc() {
+        auto v = m.read(R(INC_Q), 5);
+        return {v[0], v[1] & 0xFFFFu, v[1] >> 16, v[2], v[3], v[4]};
+    }
+    void wr_inc(const Inc& i) {
+        m.write(R(INC_Q), {uint32_t(i.q), uint32_t(i.r | i.d << 16), uint32_t(i.a), uint32_t(i.b), uint32_t(i.m)});
+    }
+    // The four counters in one burst from MSEC: the read of TIME_LO latches
+    // TIME_HI, the next beat.
+    Tb rd_tb() {
+        auto v = m.read(R(MSEC), 5);
+        return {v[3] | uint64_t(v[4]) << 32, v[2], v[0], v[1]};
+    }
+    // The store: MSEC, MSEC_REM, TIME_REM, TIME_LO, then TIME_HI.
+    void wr_tb(const Tb& t) {
+        m.write(R(MSEC), {uint32_t(t.msec), uint32_t(t.msec_rem), uint32_t(t.ns_rem), uint32_t(t.ns),
+                          uint32_t(t.ns >> 32)});
+    }
+    void expect_tb(const Tb& want, const std::string& what) {
+        const Tb got = rd_tb();
+        checks++;
+        if (!(got == want))
+            FATAL("selftest: %s: TIME %" PRIu64 " rem %" PRIu64 " MSEC %04" PRIo64 " rem %" PRIu64
+                  "; expected TIME %" PRIu64 " rem %" PRIu64 " MSEC %04" PRIo64 " rem %" PRIu64,
+                  what.c_str(), got.ns, got.ns_rem, got.msec, got.msec_rem, want.ns, want.ns_rem, want.msec,
+                  want.msec_rem);
+    }
+    void expect_inc(const Inc& want, const std::string& what) {
+        const Inc got = rd_inc();
+        checks++;
+        if (!(got == want))
+            FATAL("selftest: %s: Q %" PRIu64 " R %" PRIu64 " D %" PRIu64 " A %" PRIu64 " B %" PRIu64 " M %" PRIu64
+                  "; expected Q %" PRIu64 " R %" PRIu64 " D %" PRIu64 " A %" PRIu64 " B %" PRIu64 " M %" PRIu64,
+                  what.c_str(), got.q, got.r, got.d, got.a, got.b, got.m, want.q, want.r, want.d, want.a, want.b,
+                  want.m);
+    }
+    // The change of the increment of decision 64: the counters of the core
+    // with the remainders scaled to the new denominators, rounded down, as
+    // TimeBase::set_increment of the model scales them; the increments
+    // first, then the counters.
+    Tb change_increment(const Inc& to) {
+        const Inc from = rd_inc();
+        Tb t = rd_tb();
+        t.ns_rem = uint64_t(u128(t.ns_rem) * to.d / from.d);
+        t.msec_rem = uint64_t(u128(t.msec_rem) * to.m / from.m);
+        wr_inc(to);
+        wr_tb(t);
+        expect_inc(to, "the increments after a change");
+        expect_tb(t, "the counters after a change of the increment");
+        return t;
+    }
+    // The 1 ms flag (S_LATCHES bit 1, ks10_ucycle.latches).
+    bool one_ms() { return (m.rd(R(S_LATCHES)) >> 1) & 1; }
+    // E1 to 0: CTRL.TICK with 1 MSEC EN 0 (decision 66), then 1 MSEC EN.
+    void clear_one_ms() {
+        m.wr(R(CSL), 0);
+        m.wr(R(CTRL), KS10_CTRL_TICK_MASK);
+        m.wr(R(CSL), 020);
+    }
+
+    // The word at the address of the next microcycle becomes a loop that
+    // writes DBM input 2 to RAM file address 1000 (RAMADR 7 with # 1000) and
+    // clears the 1 ms flag (SPEC/CLRCLK). Bits 24-33 of the word are bits
+    // 2-11 of the MSEC counter before the last microcycle.
+    void dbm_loop() {
         auto set = [](u128 w, int first, int last, uint64_t val) {
             int n = last - first + 1;
             u128 mask = ((u128(1) << n) - 1) << (107 - last);
@@ -1566,23 +1696,384 @@ struct Selftest {
 #undef F
         m.write(KS10_CRAM_OFFSET + 16 * a, {uint32_t(w), uint32_t(w >> 32), uint32_t(w >> 64),
                                              uint32_t(w >> 96) & 0xFFFu});
+    }
+    // DBM input 2 of the last microcycle of the loop: bits 2-11 of `msec`.
+    void expect_dbm(uint64_t msec, const std::string& what) {
+        const uint64_t got = rd_word(KS10_RAM_FILE_OFFSET, 01000);
+        checks++;
+        if ((got >> 2 & 01777) != (msec >> 2) || (got & 0770003) != 0)
+            FATAL("selftest: %s: DBM 2 %012" PRIo64 ", MSEC bits 2-11 %04" PRIo64 " expected", what.c_str(), got,
+                  msec >> 2);
+    }
+
+    // The time base registers from power on (the selftest steps of
+    // docs/pl-core.md, "Verification", "The time base registers"): the
+    // counters against exact integers at fixed increments that set the
+    // high bit of each field, and at one increment from the seed (step 2);
+    // the store and the staging (3); a tick from a store (4); CTRL.TICK
+    // with 1 MSEC EN 0 (5); wall clock and the pending tick (7); OFF (8);
+    // the PL reset and the master reset (9). The core runs the loop of
+    // `dbm_loop`.
+    void time_regs(uint64_t seed) {
+        uint32_t v;
+        Rng rng(seed ^ 0x7A11ull);
+        Inc inc = inc_of(40, 0, 1);
+        expect(m.rd(R(TICK_MODE)) == KS10_TICK_MODE_MODE_DEVICE, "TICK_MODE DEVICE at power on");
+        expect_inc(inc, "the increments of 40 ns at power on");
+        Tb t{0, 0, 0, 0};
+        expect_tb(t, "the counters 0 at power on");
+        // The staging registers are 0 after the configuration: a store of
+        // TIME_HI alone takes them.
+        m.wr(R(TIME_HI), 5);
+        expect_tb({5ull << 32, 0, 0, 0}, "a store of TIME_HI alone after the configuration");
+        wr_tb(t);
+        expect_tb(t, "the counters 0 again");
+        dbm_loop();
         m.wr(R(CSL), 020);  // 1 MSEC EN
-        m.wr(R(RUN_LIMIT), 60000);
-        for (int k = 0; k < 2; k++) {
+        // A run of n microcycles of the loop: the counters, and DBM input 2.
+        auto run = [&](uint32_t n, const std::string& what) {
+            const uint64_t c0 = microcycles();
+            m.wr(R(RUN_LIMIT), n);
             m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
             v = wait_stop();
-            expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_LIMIT, "the loop of DBM 2: CAUSE LIMIT");
-            const uint64_t n = rd64(R(MICROCYCLES_LO));
-            const uint64_t counts = (n - 1) * 41 * 40 / 10000;
-            const uint64_t got = rd_word(KS10_RAM_FILE_OFFSET, 01000);
-            const uint64_t want = (counts % 4096) >> 2;
-            if ((got >> 2 & 01777) != want || (got & 0770003) != 0)
-                FATAL("selftest: DBM 2 after %" PRIu64 " microcycles: %012" PRIo64
-                      ", MSEC bits 2-11 %04" PRIo64 " expected",
-                      n, got, want);
-            checks++;
-            if (k == 1) expect(counts >= 4096, "the runs cross a carry of the MSEC counter");
+            expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_LIMIT && microcycles() == c0 + n,
+                   (what + ": a run of RUN_LIMIT microcycles").c_str());
+            Tb before = t;
+            advance(before, inc, n - 1);
+            const uint64_t ticks = advance(t, inc, n);
+            expect_tb(t, what + ": the counters");
+            expect_dbm(before.msec, what);
+            return ticks;
+        };
+        auto step = [&](const std::string& what) {
+            m.wr(R(CTRL), KS10_CTRL_STEP_MASK);
+            v = wait_stop();
+            expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_STEP, (what + ": CAUSE STEP").c_str());
+        };
+
+        // Step 2: 40 ns from power on, across a carry of the 12 bits.
+        expect(run(30000, "40 ns from power on") >= 1, "40 ns: the run crosses a carry of the MSEC counter");
+        // An increment from the seed with D > 1; its run leaves a TIME_REM
+        // that is not 0.
+        const uint32_t n1 = 4999;
+        Inc seeded;
+        do {
+            const uint64_t d = 2 + rng.below(65534);
+            seeded = inc_of(rng.below(2000), 1 + rng.below(uint32_t(d - 1)), d);
+        } while ((u128(n1) * seeded.r) % seeded.d == 0);
+        inc = seeded;
+        t = change_increment(inc);
+        run(n1, "the increment of the seed");
+        expect(t.ns_rem != 0, "TIME_REM is not 0 after the run of the seed");
+        // 243 + 1/65535 ns: B 652 925 246 has bit 29 of INC_B, and the
+        // change scales a TIME_REM that is not 0.
+        inc = inc_of(243, 1, 65535);
+        expect(inc.b >> 29 == 1, "243 + 1/65535 ns: bit 29 of B");
+        t = change_increment(inc);
+        run(3001, "243 + 1/65535 ns");
+        // 999 024 ns: bit 19 of Q, A 4095; a tick in almost each microcycle.
+        inc = inc_of(999024, 0, 1);
+        expect(inc.q >> 19 == 1 && inc.a == 4095, "999 024 ns: bit 19 of Q, A 4095");
+        t = change_increment(inc);
+        expect(run(2000, "999 024 ns") >= 1990, "999 024 ns: a tick in almost each microcycle");
+        // 1 + 65534/65535 ns: R 65534, D 65535, M 655 350 000 (bit 29 of
+        // INC_M). Then a store of TIME 2^32 - 1000, TIME_REM 65534, MSEC 7777
+        // and MSEC_REM M - 1: the run carries into TIME_HI.
+        inc = inc_of(1, 65534, 65535);
+        expect(inc.m == 655350000 && inc.m >> 29 == 1, "1 + 65534/65535 ns: M 655 350 000");
+        t = change_increment(inc);
+        t = {(1ull << 32) - 1000, 65534, 07777, inc.m - 1};
+        wr_tb(t);
+        expect_tb(t, "a store of TIME 2^32 - 1000");
+        run(n1, "1 + 65534/65535 ns");
+        expect(t.ns >> 32 == 1, "the run carries into TIME_HI");
+
+        // Step 3: the store and the staging. Writes of MSEC to TIME_LO
+        // change no counter; TIME_HI stores the four. STOP_TIME and DEADLINE
+        // do not change at a store; the next step loads STOP_TIME, and DBM
+        // input 2 has the stored MSEC counter. A store of TIME_LO and TIME_HI
+        // alone takes the old staged MSEC, MSEC_REM and TIME_REM.
+        {
+            const uint64_t st0 = stop_time(), dl0 = rd64(R(DEADLINE_LO));
+            const Tb s{0xFEDCBA9876543210ull, 0x5A5A, 05252, 0x15555555};
+            m.write(R(MSEC), {uint32_t(s.msec), uint32_t(s.msec_rem), uint32_t(s.ns_rem), uint32_t(s.ns)});
+            expect_tb(t, "writes of MSEC to TIME_LO without TIME_HI change no counter");
+            m.wr(R(TIME_HI), uint32_t(s.ns >> 32));
+            t = s;
+            expect_tb(t, "TIME_HI stores the four counters");
+            expect(stop_time() == st0 && rd64(R(DEADLINE_LO)) == dl0, "a store changes neither STOP_TIME nor DEADLINE");
+            step("the step after a store");
+            expect(stop_time() == s.ns, "after the step, STOP_TIME is the stored TIME");
+            expect_dbm(s.msec, "the step after a store");
+            advance(t, inc, 1);
+            expect_tb(t, "the step after a store");
+            m.write(R(TIME_LO), {0x0BADF00Du, 0x00000001u});
+            t = {0x000000010BADF00Dull, s.ns_rem, s.msec, s.msec_rem};
+            expect_tb(t, "a store of TIME_LO and TIME_HI alone takes the old staged values");
+            // Each _LO read has its own hold register: a read of TIME_LO
+            // between the reads of STOP_TIME_LO and STOP_TIME_HI, and of
+            // STOP_TIME_LO between those of TIME_LO and TIME_HI.
+            const uint32_t sl = m.rd(R(STOP_TIME_LO));
+            const uint32_t tl = m.rd(R(TIME_LO));
+            expect(sl == uint32_t(s.ns) && tl == uint32_t(t.ns), "the _LO reads of STOP_TIME and TIME");
+            expect(m.rd(R(STOP_TIME_HI)) == uint32_t(s.ns >> 32), "STOP_TIME_HI after a read of TIME_LO");
+            m.rd(R(STOP_TIME_LO));
+            expect(m.rd(R(TIME_HI)) == uint32_t(t.ns >> 32), "TIME_HI after a read of STOP_TIME_LO");
         }
+
+        // Step 4: a tick from a store: MSEC 7777 and MSEC_REM M - 1 with 1
+        // MSEC EN 1. The step sets the 1 ms flag at its end, not before.
+        t.msec = 07777;
+        t.msec_rem = inc.m - 1;
+        wr_tb(t);
+        expect(!one_ms(), "the 1 ms flag is 0 before the step after the store");
+        step("the tick from a store");
+        expect(advance(t, inc, 1) == 1, "the step after the store carries");
+        expect(one_ms(), "the 1 ms flag after the step after the store");
+        expect_dbm(07777, "the tick from a store");
+        expect_tb(t, "the tick from a store");
+        // Step 5: CTRL.TICK with 1 MSEC EN 0 clears the flag (decision 66);
+        // with 1 MSEC EN 1 it sets it.
+        m.wr(R(CSL), 0);
+        m.wr(R(CTRL), KS10_CTRL_TICK_MASK);
+        expect(!one_ms(), "CTRL.TICK with 1 MSEC EN 0 clears the 1 ms flag");
+        m.wr(R(CSL), 020);
+        m.wr(R(CTRL), KS10_CTRL_TICK_MASK);
+        expect(one_ms(), "CTRL.TICK with 1 MSEC EN 1 sets the 1 ms flag");
+        clear_one_ms();
+        expect(!one_ms(), "CTRL.TICK with 1 MSEC EN 0 clears it again");
+        expect_tb(t, "CTRL.TICK changes no counter");
+
+        // Step 7: wall clock while the core is stopped. At 10 ns, TIME
+        // advances by 10 in each clock between two reads of TIME_LO: each
+        // read takes TIME in the same clock after its AR handshake.
+        inc = inc_of(10, 0, 1);
+        t = change_increment(inc);
+        const uint64_t st0 = stop_time();
+        m.wr(R(TICK_MODE), KS10_TICK_MODE_MODE_WALL);
+        expect(m.rd(R(TICK_MODE)) == KS10_TICK_MODE_MODE_WALL, "TICK_MODE WALL");
+        auto rd_time = [&](uint64_t& h) {
+            auto x = m.read(R(TIME_LO), 2);
+            h = m.ar_clock;
+            return x[0] | uint64_t(x[1]) << 32;
+        };
+        uint64_t h1, h2;
+        const uint64_t t1 = rd_time(h1);
+        for (int k = 0; k < 37; k++) m.clock();
+        const uint64_t t2 = rd_time(h2);
+        expect(h2 > h1 && t2 - t1 == 10 * (h2 - h1), "WALL: TIME advances by 10 ns in each clock");
+        expect(stop_time() == st0, "WALL: STOP_TIME does not change while the core is stopped");
+        // A store in WALL is accepted; the counters go on from it.
+        v = status();
+        expect(!FIELD(STATUS, BAD_WRITE), "WALL: no BAD_WRITE before the store");
+        const Tb x{(1ull << 40) + 5, 0, 0123, 777};
+        wr_tb(x);
+        const uint64_t tx = rd_time(h1);
+        v = status();
+        expect(!FIELD(STATUS, BAD_WRITE) && tx > x.ns && tx - x.ns < 10 * 200 && (tx - x.ns) % 10 == 0,
+               "WALL: a store is accepted, and TIME goes on from it");
+        // A write of an increment is lost in WALL with BAD_WRITE.
+        m.wr(R(INC_Q), 11);
+        v = status();
+        expect(FIELD(STATUS, BAD_WRITE), "WALL: a write of INC_Q sets BAD_WRITE");
+        expect_inc(inc, "WALL: a write of INC_Q is lost");
+        // The counters at 1000/3 ns after the clocks of WALL between the beat
+        // of TICK_MODE WALL and the beat of TICK_MODE OFF: each write takes
+        // effect at the end of the clock after its beat.
+        m.wr(R(TICK_MODE), KS10_TICK_MODE_MODE_OFF);
+        inc = inc_of(333, 1, 3);
+        t = change_increment(inc);
+        t = {(1ull << 32) - 7, 2, 04000, 29999};
+        wr_tb(t);
+        m.wr(R(TICK_MODE), KS10_TICK_MODE_MODE_WALL);
+        const uint64_t w1 = m.w_clock;
+        for (int k = 0; k < 5000; k++) m.clock();
+        m.wr(R(TICK_MODE), KS10_TICK_MODE_MODE_OFF);
+        const uint64_t w2 = m.w_clock;
+        expect(advance(t, inc, w2 - w1) >= 1, "WALL: the clocks at 1000/3 ns give a tick");
+        expect_tb(t, "WALL: the counters after the clocks between the writes of TICK_MODE");
+        // The pending tick (decision 65): at 1000/3 ns a carry comes about
+        // each 2997 clocks. After 4000 clocks of WALL from MSEC 0, a step in
+        // WALL takes the pending tick; a step after a change to DEVICE, or
+        // after a store in WALL, does not.
+        auto wall_stop = [&](const char* what) {
+            clear_one_ms();
+            t = rd_tb();
+            t.msec = 0;
+            t.msec_rem = 0;
+            wr_tb(t);
+            m.wr(R(TICK_MODE), KS10_TICK_MODE_MODE_WALL);
+            for (int k = 0; k < 4000; k++) m.clock();
+            expect(!one_ms(), what);
+        };
+        wall_stop("the pending tick: no flag before the step");
+        step("a step in WALL after a stop");
+        expect(one_ms(), "a step in WALL after a stop of more than one tick takes the pending tick");
+        wall_stop("the pending tick: no flag before the change to DEVICE");
+        m.wr(R(TICK_MODE), KS10_TICK_MODE_MODE_DEVICE);
+        step("a step after a change from WALL");
+        expect(!one_ms(), "a change from WALL loses the pending tick");
+        wall_stop("the pending tick: no flag before the store");
+        t = rd_tb();
+        t.msec = 0;
+        t.msec_rem = 0;
+        wr_tb(t);
+        step("a step after a store in WALL");
+        expect(!one_ms(), "a store in WALL loses the pending tick");
+
+        // Step 8: OFF, with TICK_MODE 0 and with 3: no event over 1000
+        // clocks and over a run of 100 microcycles, and no tick, from a
+        // MSEC counter one event before its carry.
+        for (uint32_t off : {0u, 3u}) {
+            const std::string what = "TICK_MODE " + std::to_string(off);
+            m.wr(R(TICK_MODE), off);
+            expect(m.rd(R(TICK_MODE)) == off, (what + " reads back").c_str());
+            clear_one_ms();
+            t = rd_tb();
+            t.msec = 07777;
+            t.msec_rem = inc.m - 1;
+            wr_tb(t);
+            for (int k = 0; k < 1000; k++) m.clock();
+            expect_tb(t, what + ": no change over 1000 clocks");
+            const uint64_t c0 = microcycles();
+            m.wr(R(RUN_LIMIT), 100);
+            m.wr(R(CTRL), KS10_CTRL_RUN_MASK);
+            v = wait_stop();
+            expect(FIELD(STATUS, CAUSE) == KS10_STATUS_CAUSE_LIMIT && microcycles() == c0 + 100,
+                   (what + ": a run of 100 microcycles").c_str());
+            expect_tb(t, what + ": no change over a run of 100 microcycles");
+            expect(!one_ms(), (what + ": no tick").c_str());
+        }
+        m.wr(R(TICK_MODE), KS10_TICK_MODE_MODE_DEVICE);
+        step("DEVICE again");
+        expect(advance(t, inc, 1) == 1 && one_ms(), "DEVICE again: the next event ticks");
+        expect_tb(t, "DEVICE again");
+
+        // Step 9: a PL reset and CTRL.MASTER_RESET keep TICK_MODE, the
+        // increments, the staging registers and the counters; DEADLINE goes
+        // to all ones at the PL reset. TICK_MODE 3 (OFF) keeps the counters.
+        m.wr(R(TICK_MODE), 3);
+        const Tb p{0x0000000276543210ull, 1, 01111, 22222};
+        m.write(R(MSEC), {uint32_t(p.msec), uint32_t(p.msec_rem), uint32_t(p.ns_rem), uint32_t(p.ns)});
+        set_deadline(0x123456789ull);
+        reset_clocks(5);
+        expect(m.rd(R(TICK_MODE)) == 3, "a PL reset keeps TICK_MODE");
+        expect_inc(inc, "a PL reset keeps the increments");
+        expect_tb(t, "a PL reset keeps the counters");
+        expect(rd64(R(DEADLINE_LO)) == ~0ull, "DEADLINE all ones after a PL reset");
+        m.wr(R(TIME_HI), uint32_t(p.ns >> 32));
+        t = p;
+        expect_tb(t, "a PL reset keeps the staging registers");
+        const Tb q{0x0000000355555555ull, 2, 02222, 11111};
+        m.write(R(MSEC), {uint32_t(q.msec), uint32_t(q.msec_rem), uint32_t(q.ns_rem), uint32_t(q.ns)});
+        m.wr(R(CTRL), KS10_CTRL_MASTER_RESET_MASK);
+        v = status();
+        expect(!FIELD(STATUS, BAD_WRITE) && m.rd(R(TICK_MODE)) == 3, "the master reset keeps TICK_MODE");
+        expect_inc(inc, "the master reset keeps the increments");
+        expect_tb(t, "the master reset keeps the counters");
+        m.wr(R(TIME_HI), uint32_t(q.ns >> 32));
+        expect_tb(q, "the master reset keeps the staging registers");
+        // A write of INC_Q in the clock of a PL reset is accepted.
+        write_beat_in_reset(R(INC_Q), 334);
+        expect(m.rd(R(INC_Q)) == 334, "a write of INC_Q in the clock of a PL reset is accepted");
+        std::printf("tb_ks10_sys selftest fill %" PRIo64 " CYCLE_CLOCKS %d: the time base registers: %d checks, "
+                    "the increment of the seed %" PRIu64 " + %" PRIu64 "/%" PRIu64 " ns\n",
+                    FILL, KS10_CYCLE_CLOCKS, checks, seeded.q, seeded.r, seeded.d);
+    }
+
+    // A write beat whose effect (the clock after the beat) comes in the
+    // first clock of a PL reset of 3 clocks.
+    void write_beat_in_reset(uint32_t off, uint32_t val) {
+        auto* d = m.d;
+        d->awaddr = off;
+        d->awlen = 0;
+        d->awid = 0x2C5;
+        d->awvalid = 1;
+        until([&] { return bool(d->awready); }, "a write address");
+        m.clock();
+        d->awvalid = 0;
+        d->wdata = val;
+        d->wstrb = 0xF;
+        d->wlast = 1;
+        d->wvalid = 1;
+        until([&] { return bool(d->wready); }, "a write beat");
+        m.clock();
+        d->wvalid = 0;
+        reset_clocks(3);
+        until([&] { return bool(d->bvalid); }, "the write response across a reset");
+        expect(d->bid == 0x2C5 && d->bresp == 0, "the write response across a reset");
+        d->bready = 1;
+        m.clock();
+        d->bready = 0;
+        d->eval();
+    }
+
+    // The latch of TIME_HI across a carry of bit 31 (step 7), on a master
+    // without random delays: at 10 ns in WALL, a store of TIME 2^32 - 10 j,
+    // then a burst of TIME_LO and TIME_HI. TIME_HI must be the high half of
+    // the TIME of the read of TIME_LO. For one j, TIME_LO is 2^32 - 10: TIME
+    // carries in the next clock, before the beat of TIME_HI.
+    void time_hi_latch() {
+        change_increment(inc_of(10, 0, 1));
+        m.wr(R(TICK_MODE), KS10_TICK_MODE_MODE_WALL);
+        int edge = 0, before = 0, after = 0;
+        for (uint32_t j = 1; j <= 64; j++) {
+            const uint64_t s = (1ull << 32) - 10 * j;
+            wr_tb({s, 0, 0, 0});
+            auto x = m.read(R(TIME_LO), 2);
+            if (x[0] >= uint32_t(s)) {
+                expect(x[1] == 0, "TIME_HI 0 for a TIME_LO before the carry of bit 31");
+                before++;
+                edge += x[0] == 0xFFFFFFF6u;
+            } else {
+                expect(x[1] == 1, "TIME_HI 1 for a TIME_LO after the carry of bit 31");
+                after++;
+            }
+        }
+        expect(edge == 1 && before > 0 && after > 0, "a read of TIME_LO in the last clock before the carry");
+        std::printf("tb_ks10_sys selftest fill %" PRIo64 " CYCLE_CLOCKS %d: TIME_HI across a carry of bit 31: "
+                    "%d reads before the carry, %d after\n", FILL, KS10_CYCLE_CLOCKS, before, after);
+    }
+
+    // Step 6 in the run of the ITS microcode: the 11 registers of the time
+    // base are lost in a run and in each wait. The staging registers hold
+    // `staged` from `time_stage`; `staging_kept` shows them by a store of
+    // TIME_HI alone, and then stores the counters of before again.
+    const Tb staged{0x0000000213579BDFull, 0, 01234, 4321};
+    void time_stage() {
+        m.write(R(MSEC), {uint32_t(staged.msec), uint32_t(staged.msec_rem), uint32_t(staged.ns_rem),
+                          uint32_t(staged.ns)});
+    }
+    void staging_kept(const std::string& what) {
+        const Tb c = rd_tb();
+        m.wr(R(TIME_HI), uint32_t(staged.ns >> 32));
+        expect_tb(staged, what + ": the staging registers keep their values");
+        wr_tb(c);
+        expect_tb(c, what + ": the counters again");
+        time_stage();
+    }
+    // The writes in a wait: each is lost with BAD_WRITE, TICK_MODE, the
+    // increments and the counters keep their values.
+    void time_regs_lost(const std::string& wait) {
+        const uint32_t mode = m.rd(R(TICK_MODE));
+        const Inc inc = rd_inc();
+        const Tb c = rd_tb();
+        m.wr(R(TICK_MODE), mode ^ 3);
+        m.write(R(INC_Q), {uint32_t(~inc.q), uint32_t(~(inc.r | inc.d << 16)), uint32_t(~inc.a), uint32_t(~inc.b),
+                           uint32_t(~inc.m)});
+        m.write(R(MSEC), {~uint32_t(staged.msec), ~uint32_t(staged.msec_rem), ~uint32_t(staged.ns_rem),
+                          ~uint32_t(staged.ns), ~uint32_t(staged.ns >> 32)});
+        uint32_t v = status();
+        expect(FIELD(STATUS, BAD_WRITE) && m.rd(R(TICK_MODE)) == mode,
+               ("TICK_MODE in " + wait + " is lost with BAD_WRITE").c_str());
+        expect_inc(inc, "the increments in " + wait + " are lost");
+        expect_tb(c, "the counter registers in " + wait + " are lost");
+    }
+    // The counters in the run of the ITS microcode: device time at 40 ns
+    // from power on.
+    void expect_40ns(const std::string& what) {
+        const uint64_t n = microcycles();
+        expect_tb({40 * n, 0, n * 1640 / 10000 % 4096, n * 1640 % 10000}, what);
     }
 
     void run(const CaseFile& cf) {
@@ -1605,15 +2096,30 @@ struct Selftest {
         expect(m.rd(R(INSTRUCTIONS_HI)) == 0, "INSTRUCTIONS_HI 0 after the configuration");
         expect(m.rd(R(MICROCYCLES_HI)) == 0, "MICROCYCLES_HI 0 after the configuration");
         expect(m.rd(R(RUN_CLOCKS_HI)) == 0, "RUN_CLOCKS_HI 0 after the configuration");
+        expect(m.rd(R(TIME_HI)) == 0, "TIME_HI 0 after the configuration");
+        // The time base after the configuration (step 1 of the time base
+        // registers): TICK_MODE DEVICE, the increments of 40 ns, which are
+        // the reset values of spec/regmap.toml, and the counters 0.
+        const Inc i40 = inc_of(40, 0, 1);
+        expect(m.rd(R(TICK_MODE)) == KS10_TICK_MODE_RESET && KS10_TICK_MODE_RESET == KS10_TICK_MODE_MODE_DEVICE,
+               "TICK_MODE DEVICE after the configuration");
+        expect(i40.q == KS10_INC_Q_RESET && (i40.r | i40.d << 16) == KS10_INC_RD_RESET &&
+                   i40.a == KS10_INC_A_RESET && i40.b == KS10_INC_B_RESET && i40.m == KS10_INC_M_RESET,
+               "the reset values of the increments are those of 40 ns");
+        expect_inc(i40, "the increments of 40 ns after the configuration");
+        expect_tb({0, 0, 0, 0}, "the counters 0 after the configuration");
         expect(status() == KS10_STATUS_RESET, "STATUS after the configuration (FRESH)");
         reset_checks();
         expect(status() == KS10_STATUS_RESET, "STATUS after a PL reset (FRESH)");
+        expect(m.rd(R(TICK_MODE)) == KS10_TICK_MODE_MODE_DEVICE, "TICK_MODE after a PL reset");
+        expect_inc(i40, "the increments after a PL reset");
+        expect_tb({0, 0, 0, 0}, "the counters after a PL reset");
         expect(rd64(R(MICROCYCLES_LO)) == 0, "MICROCYCLES 0 at power on");
         expect(m.rd(R(SIGNATURE)) == 0, "SIGNATURE 0 at power on");
         dev_regs();
         // Offsets that the block does not name read 0; writes to them do
         // nothing.
-        for (uint32_t off : {0x018u, 0x0B4u, 0x104u, 0x200u, 0x2FCu, 0x350u, 0x488u, 0x540u,
+        for (uint32_t off : {0x018u, 0x0B4u, 0x12Cu, 0x200u, 0x2FCu, 0x350u, 0x488u, 0x540u,
                              0x7FCu, 0x1000u, 0x3000u, 0x14000u, 0x40000u, 0x7FFFCu}) {
             m.wr(off, 0xFFFFFFFFu);
             expect(m.rd(off) == 0, "an offset that the block does not name reads 0");
@@ -1880,7 +2386,6 @@ struct Selftest {
         ctrl_in_wait(cf);
         device_stops(cf, io_wait_writes(cf));
         writes_in_run(cf);
-        time_base();
         vector_cycle();
         std::printf("tb_ks10_sys selftest fill %" PRIo64 " CYCLE_CLOCKS %d: %d checks pass, %" PRIu64
                     " clocks\n",
@@ -1975,5 +2480,15 @@ int main(int argc, char** argv) {
     t.int10_sample(seed);
     t.dev_ctrl_each_clock(seed);
     t.e167_sample(seed);
+    {
+        Master x(seed, true);
+        Selftest u{x};
+        u.time_regs(seed);
+    }
+    {
+        Master x(seed, false);
+        Selftest u{x};
+        u.time_hi_latch();
+    }
     return 0;
 }

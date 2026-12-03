@@ -44,7 +44,8 @@ and the lockstep sessions DSKAA to DSKAH on ITS and DSKAA to DSKAH,
 DSKEC and DSKEA on V117 pass on the Verilator model and on the board
 (2026-12-03), and the system meets timing with 3 clocks. The design of
 step R2f, the registers of the time base, is decided: decisions 62 to 70
-(2026-12-03).
+(2026-12-03). The logic of step R2f, register map version 7, is built;
+the PS side of decision 68 follows.
 
 ## Plan
 
@@ -789,9 +790,9 @@ scan scripts are not in the repository.
       carry in a clock without the end of a microcycle stays pending,
       and E1 takes it once at the end of the next microcycle.
     - The PS gives Q, R, D, A, B and M, and can write the four counters
-      while the core is stopped. Until step R2f, `ks10_sys` gives the
-      increments of 40 ns from its parameters `UCYCLE_Q`, `UCYCLE_R` and
-      `UCYCLE_D`, in device time, and does not write the counters.
+      while the core is stopped, through the registers of version 7
+      (decisions 62 and 63). After the configuration of the PL they give
+      device time at 40 ns.
     - `ks10_time.sv` has the counters. Its cells are not in the set
       STATE of decision 13: in wall clock they load in each clock, so
       each path from them has one clock.
@@ -2298,7 +2299,7 @@ change from WALL, and a store in WALL, lose a pending tick (decision
 ### Registers
 
 The block `ks10` of `spec/regmap.toml` is the only definition of the
-interface; [`regmap.md`](regmap.md) shows it. Version 6 (step R2e3) is
+interface; [`regmap.md`](regmap.md) shows it. Version 7 (step R2f) is
 the block that the logic has: the identification, the run control with
 `CTRL.MASTER_RESET` (decision 37), STATUS, the console register, the
 counts, `MEM_WORDS`, the I/O mailbox (`IO_REQUEST`, `IO_DATA`,
@@ -2310,8 +2311,8 @@ counts, `MEM_WORDS`, the I/O mailbox (`IO_REQUEST`, `IO_DATA`,
 6 adds the device side of the table below, and `STATUS.SCOPE` is gone
 (decision 50). `STATUS` has no NXM bit: a word at `MEM_WORDS` or above is
 a nonexistent memory of the core ("Memory"). In the trace, word 2 bits
-29 to 26 hold E603 bits 1 to 4. Version 7 (step R2f) follows decision
-57.
+29 to 26 hold E603 bits 1 to 4. Version 7 adds the time base: the third
+table below (decision 62).
 This list gives the groups of the plan for the later steps; the second
 table gives the step that adds each register that version 6 does not
 have.

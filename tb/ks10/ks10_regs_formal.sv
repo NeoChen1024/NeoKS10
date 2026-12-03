@@ -1,6 +1,6 @@
 // Formal properties of ks10_regs (rtl/ks10/ks10_regs.sv): the AXI3 slave on
 // M_AXI_GP0, the port writes into the core and the run control (steps R1c,
-// R2c, R2d and R2e of docs/pl-core.md). tb/ks10/ks10_regs.sby runs it.
+// R2c, R2d, R2e and R2f of docs/pl-core.md). tb/ks10/ks10_regs.sby runs it.
 //
 // The board interface requires that the design answers each request in the
 // register window; a request without an answer stops the PS. These
@@ -33,8 +33,9 @@
 //     ARLEN only; BVALID 1 clock after WLAST, BID is AWID; R and B do not
 //     change before READY; OKAY responses. These hold also during and
 //     after a PL reset.
-//   - P1: a port write into the core (the page table and CTRL.MASTER_RESET
-//     included) only while RUNNING is 0 and no microcycle is in progress.
+//   - P1: a port write into the core (the page table, CTRL.MASTER_RESET and
+//     the store of the counters included) only while RUNNING is 0 and no
+//     microcycle is in progress.
 //   - P2: step only without a microcycle in progress, never in the clock of
 //     a port write, never while a read, WRU or vector cycle waits; the
 //     first step of a run only with settled.
@@ -62,9 +63,14 @@
 //     accepted start.
 //   - P6: BAD_WRITE rises only in the clock after a write beat.
 //   - P7: the interrupt is IRQ_EN.STOPPED and not RUNNING.
-//   - P8: a read of MICROCYCLES_HI after a read of MICROCYCLES_LO gives
-//     bits 63:32 of the value at that read of MICROCYCLES_LO.
-//   - P9: FRESH never rises; it falls only at a step or a port write.
+//   - P8: a read of X_HI after a read of X_LO gives bits 63:32 of the
+//     value at that read of X_LO, for MICROCYCLES, INSTRUCTIONS,
+//     RUN_CLOCKS, STOP_TIME and TIME (step R2f: each value has its own hold
+//     register, so reads of the other _LO registers between them do not
+//     change it).
+//   - P9: FRESH never rises; it falls only at a step, a port write (the
+//     store of the counters included), or an accepted write of TICK_MODE or
+//     of an increment, and it falls at each of these.
 //   - P10 (step R2d): the answer to the core (io_reply) comes only in the
 //     clock after a write beat, while the core was stopped and an I/O
 //     cycle waited; an I/O write in a run stops the run, and so does a
@@ -96,6 +102,27 @@
 //   - P12 (decision 49): the signature takes each microcycle once: a
 //     sample comes only for a microcycle that ended and has no sample yet,
 //     and no microcycle starts or ends before the sample of the previous.
+//   - P13 (step R2f, decisions 62 and 63): the time base registers. A beat
+//     is accepted with `acc_state` of the block: RUNNING 0, no microcycle,
+//     no read, WRU or vector wait, no DEV_WAIT and no device stop in that
+//     clock; an increment also needs TICK_MODE not WALL.
+//     (a) TICK_MODE and the increments take the value of each accepted
+//     beat of their offset in the clock after it, masked to their fields,
+//     also in the clock of a PL reset; at any other time they keep their
+//     values (a PL reset alone does not change them).
+//     (b) The same for the four staging registers of the store.
+//     (c) The store (time_we) is 1 exactly in the clock after an accepted
+//     beat of TIME_HI; its data are the staging registers and that beat.
+//     P1, P2, P9 and P11d count it as a port write.
+//     (d) A beat of one of the 11 registers that is not accepted sets
+//     BAD_WRITE.
+//     (e) P8 for TIME, STOP_TIME, INSTRUCTIONS and RUN_CLOCKS.
+//     (f) A read of MSEC, MSEC_REM or TIME_REM gives, in its field, the
+//     input in the clock in which the read multiplexer (rmux) takes it; a
+//     read of TIME_LO gives bits 31:0 of the input in the clock in which
+//     RDATA and the hold register load; a read of TICK_MODE or of an
+//     increment gives its value.
+//     The counters of the core are free inputs, as `cycles` is.
 module ks10_regs_formal (
     input logic        clk,
     input logic        rst,
@@ -133,7 +160,12 @@ module ks10_regs_formal (
     input logic [35:0] io_data,
     // The device stops of the core: free, with the assumptions above.
     input logic        dev_doorbell, dev_due, dev_watch, dev_done,
-    input logic [63:0] stop_time
+    input logic [63:0] stop_time,
+    // The time base of the core: free.
+    input logic [63:0] time_ns,
+    input logic [15:0] time_rem,
+    input logic [11:0] msec,
+    input logic [29:0] msec_rem
 );
     localparam int FETCH = 5;
     localparam int CC = 3;
@@ -172,6 +204,17 @@ module ks10_regs_formal (
     logic [6:0]  bus_req;
     logic        watch_en, dev_reply, dev_reply_int10, sample;
     logic [21:0] watch_addr;
+    logic [1:0]  tick_mode;
+    logic [19:0] inc_q;
+    logic [15:0] inc_r, inc_d;
+    logic [11:0] inc_a;
+    logic [29:0] inc_b, inc_m;
+    logic        time_we;
+    logic [63:0] time_wdata_ns;
+    logic [15:0] time_wdata_ns_rem;
+    logic [11:0] time_wdata_msec;
+    logic [29:0] time_wdata_msec_rem;
+    logic [159:0] dbg_hold;
 
     ks10_regs #(.FETCH(FETCH), .CYCLE_CLOCKS(CC)) dut (
         .clk(clk), .rst(rst),
@@ -204,7 +247,13 @@ module ks10_regs_formal (
         .gmem_addr(gmem_addr),
         .gmem_we(gmem_we), .gmem_wdata(gmem_wdata), .gmem_rdata(gmem_rdata), .mem_wait(mem_wait),
         .signature(signature),
-        .trace_addr(trace_addr), .trace_rdata(trace_rdata), .dbg(dbg), .dbg_axi(dbg_axi)
+        .trace_addr(trace_addr), .trace_rdata(trace_rdata),
+        .time_ns(time_ns), .time_rem(time_rem), .msec(msec), .msec_rem(msec_rem),
+        .tick_mode(tick_mode), .inc_q(inc_q), .inc_r(inc_r), .inc_d(inc_d), .inc_a(inc_a),
+        .inc_b(inc_b), .inc_m(inc_m), .time_we(time_we), .time_wdata_ns(time_wdata_ns),
+        .time_wdata_ns_rem(time_wdata_ns_rem), .time_wdata_msec(time_wdata_msec),
+        .time_wdata_msec_rem(time_wdata_msec_rem),
+        .dbg(dbg), .dbg_axi(dbg_axi), .dbg_hold(dbg_hold)
     );
 
     logic running, first, step_mode, bad_write, fresh, irq_en0, wv_q;
@@ -226,7 +275,9 @@ module ks10_regs_formal (
                            S_WRESP = 3'd4;
     logic strobe;
     assign strobe = cram_we || ram_we || alu_we || flags_we || csl_we || tick || gmem_we
-                    || master_reset || pt_we;
+                    || master_reset || pt_we || time_we;
+    logic [31:0] run_clocks_hi, hold_time, hold_stop, hold_inst, hold_clocks;
+    assign {run_clocks_hi, hold_time, hold_stop, hold_inst, hold_clocks} = dbg_hold;
 
     // ---- The core (ks10_seq) ------------------------------------------------------------
     logic [2:0] idle = 3'(CC - 1);
@@ -374,20 +425,118 @@ module ks10_regs_formal (
         if (ce) owed <= 1'b1;
         else if (sample) owed <= 1'b0;
 
-    // P8: the latched high half of MICROCYCLES.
-    logic [31:0] exp_hi = '0;
-    logic exp_ok = 1'b0;
+    // P8: the latched high half of each 64-bit value with a hold register:
+    // MICROCYCLES, and (P13e) INSTRUCTIONS, RUN_CLOCKS, STOP_TIME and TIME.
+    logic [31:0] exp_hi = '0, exp_hi_inst = '0, exp_hi_clocks = '0, exp_hi_stop = '0,
+                 exp_hi_time = '0;
+    logic exp_ok = 1'b0, exp_ok_inst = 1'b0, exp_ok_clocks = 1'b0, exp_ok_stop = 1'b0,
+          exp_ok_time = 1'b0;
     // The read register takes the word of a beat at the end of the clock
     // with AXI state RFETCH and rwait 0.
-    logic cap_lo;
-    assign cap_lo = d_st == S_RFETCH && d_rwait == 3'd0
-                    && 32'(d_ra) == ks10_regmap_pkg::MICROCYCLES_LO_OFFSET;
+    logic cap;
+    assign cap = d_st == S_RFETCH && d_rwait == 3'd0;
     always_ff @(posedge clk) begin
-        if (rst) exp_ok <= 1'b0;
-        else if (cap_lo) begin
-            exp_hi <= cycles[63:32];
-            exp_ok <= 1'b1;
+        if (rst) begin
+            exp_ok <= 1'b0;
+            exp_ok_inst <= 1'b0;
+            exp_ok_clocks <= 1'b0;
+            exp_ok_stop <= 1'b0;
+            exp_ok_time <= 1'b0;
+        end else if (cap) begin
+            if (32'(d_ra) == ks10_regmap_pkg::MICROCYCLES_LO_OFFSET) begin
+                exp_hi <= cycles[63:32];
+                exp_ok <= 1'b1;
+            end
+            if (32'(d_ra) == ks10_regmap_pkg::INSTRUCTIONS_LO_OFFSET) begin
+                exp_hi_inst <= instructions[63:32];
+                exp_ok_inst <= 1'b1;
+            end
+            if (32'(d_ra) == ks10_regmap_pkg::RUN_CLOCKS_LO_OFFSET) begin
+                exp_hi_clocks <= run_clocks_hi;
+                exp_ok_clocks <= 1'b1;
+            end
+            if (32'(d_ra) == ks10_regmap_pkg::STOP_TIME_LO_OFFSET) begin
+                exp_hi_stop <= stop_time[63:32];
+                exp_ok_stop <= 1'b1;
+            end
+            if (32'(d_ra) == ks10_regmap_pkg::TIME_LO_OFFSET) begin
+                exp_hi_time <= time_ns[63:32];
+                exp_ok_time <= 1'b1;
+            end
         end
+    end
+
+    // ---- P13: the time base registers ----------------------------------------------------
+    // The write beat of the last clock, as the block sees it in `wv_q`: its
+    // offset and its data with WSTRB.
+    logic        b_v = 1'b0;
+    logic [19:0] b_off = '0;
+    logic [31:0] b_data = '0;
+    always_ff @(posedge clk) begin
+        b_v    <= wvalid && wready;
+        b_off  <= w_addr;
+        b_data <= wdata & {{8{wstrb[3]}}, {8{wstrb[2]}}, {8{wstrb[1]}}, {8{wstrb[0]}}};
+    end
+    function automatic logic at(input logic [19:0] a, input logic [31:0] off);
+        at = 32'(a) == off;
+    endfunction
+    logic b_tm, b_inc, b_stage, b_hi, b_time, acc_h, wall, b_inc_ok, b_cfg_ok;
+    assign b_tm    = b_v && at(b_off, ks10_regmap_pkg::TICK_MODE_OFFSET);
+    assign b_inc   = b_v && (at(b_off, ks10_regmap_pkg::INC_Q_OFFSET) || at(b_off, ks10_regmap_pkg::INC_RD_OFFSET)
+                             || at(b_off, ks10_regmap_pkg::INC_A_OFFSET) || at(b_off, ks10_regmap_pkg::INC_B_OFFSET)
+                             || at(b_off, ks10_regmap_pkg::INC_M_OFFSET));
+    assign b_stage = b_v && (at(b_off, ks10_regmap_pkg::MSEC_OFFSET) || at(b_off, ks10_regmap_pkg::MSEC_REM_OFFSET)
+                             || at(b_off, ks10_regmap_pkg::TIME_REM_OFFSET)
+                             || at(b_off, ks10_regmap_pkg::TIME_LO_OFFSET));
+    assign b_hi    = b_v && at(b_off, ks10_regmap_pkg::TIME_HI_OFFSET);
+    assign b_time  = b_tm || b_inc || b_stage || b_hi;
+    // The rule of the ports of the state (acc_state of the block).
+    assign acc_h   = !running && !busy && !io_cmd && !dev_wait && !dev_stop_f;
+    assign wall    = tick_mode == ks10_regmap_pkg::TICK_MODE_MODE_WALL;
+    assign b_inc_ok = b_inc && acc_h && !wall;
+    assign b_cfg_ok = (b_tm && acc_h) || b_inc_ok;
+    // P13f: the live counters in the field of their register, for the
+    // offset of the read; and the word of TICK_MODE or of an increment.
+    function automatic logic live(input logic [19:0] a);
+        live = at(a, ks10_regmap_pkg::MSEC_OFFSET) || at(a, ks10_regmap_pkg::MSEC_REM_OFFSET)
+               || at(a, ks10_regmap_pkg::TIME_REM_OFFSET);
+    endfunction
+    logic [31:0] live_w, cfg_w;
+    always_comb begin
+        if (at(d_ra, ks10_regmap_pkg::MSEC_OFFSET)) live_w = {20'd0, msec};
+        else if (at(d_ra, ks10_regmap_pkg::MSEC_REM_OFFSET)) live_w = {2'd0, msec_rem};
+        else live_w = {16'd0, time_rem};
+        if (at(d_ra, ks10_regmap_pkg::TICK_MODE_OFFSET)) cfg_w = {30'd0, tick_mode};
+        else if (at(d_ra, ks10_regmap_pkg::INC_Q_OFFSET)) cfg_w = {12'd0, inc_q};
+        else if (at(d_ra, ks10_regmap_pkg::INC_RD_OFFSET)) cfg_w = {inc_d, inc_r};
+        else if (at(d_ra, ks10_regmap_pkg::INC_A_OFFSET)) cfg_w = {20'd0, inc_a};
+        else if (at(d_ra, ks10_regmap_pkg::INC_B_OFFSET)) cfg_w = {2'd0, inc_b};
+        else cfg_w = {2'd0, inc_m};
+    end
+    function automatic logic cfg(input logic [19:0] a);
+        cfg = at(a, ks10_regmap_pkg::TICK_MODE_OFFSET) || at(a, ks10_regmap_pkg::INC_Q_OFFSET)
+              || at(a, ks10_regmap_pkg::INC_RD_OFFSET) || at(a, ks10_regmap_pkg::INC_A_OFFSET)
+              || at(a, ks10_regmap_pkg::INC_B_OFFSET) || at(a, ks10_regmap_pkg::INC_M_OFFSET);
+    endfunction
+    // The live word of the clock before, and its copy at the capture.
+    logic [31:0] live_q = '0, live_cap = '0, tlo_cap = '0;
+    always_ff @(posedge clk) begin
+        live_q <= live_w;
+        if (cap) begin
+            live_cap <= live_q;
+            tlo_cap <= time_ns[31:0];
+        end
+    end
+    // The covers of the reads of TIME_HI after reads of TIME_LO and
+    // STOP_TIME_LO, in each order (P13e), and of a write after a PL reset.
+    logic [1:0] seq_ts = '0, seq_st = '0;
+    logic rst_seen_ever = 1'b0;
+    always_ff @(posedge clk) begin
+        if (rst) rst_seen_ever <= 1'b1;
+        if (cap && at(d_ra, ks10_regmap_pkg::TIME_LO_OFFSET)) seq_ts <= 2'd1;
+        else if (cap && at(d_ra, ks10_regmap_pkg::STOP_TIME_LO_OFFSET) && seq_ts == 2'd1) seq_ts <= 2'd2;
+        if (cap && at(d_ra, ks10_regmap_pkg::STOP_TIME_LO_OFFSET)) seq_st <= 2'd1;
+        else if (cap && at(d_ra, ks10_regmap_pkg::TIME_LO_OFFSET) && seq_st == 2'd1) seq_st <= 2'd2;
     end
 
     // ---- Properties ---------------------------------------------------------------------
@@ -426,6 +575,41 @@ module ks10_regs_formal (
                 assert(rmux == hold_cycles);
             if (d_st == S_RDATA && 32'(d_ra) == ks10_regmap_pkg::MICROCYCLES_HI_OFFSET)
                 assert(rdata == hold_cycles);
+            // P13e: P8 for INSTRUCTIONS, RUN_CLOCKS, STOP_TIME and TIME.
+            if (rvalid && at(r_addr, ks10_regmap_pkg::INSTRUCTIONS_HI_OFFSET) && exp_ok_inst)
+                assert(rdata == exp_hi_inst);
+            if (rvalid && at(r_addr, ks10_regmap_pkg::RUN_CLOCKS_HI_OFFSET) && exp_ok_clocks)
+                assert(rdata == exp_hi_clocks);
+            if (rvalid && at(r_addr, ks10_regmap_pkg::STOP_TIME_HI_OFFSET) && exp_ok_stop)
+                assert(rdata == exp_hi_stop);
+            if (rvalid && at(r_addr, ks10_regmap_pkg::TIME_HI_OFFSET) && exp_ok_time)
+                assert(rdata == exp_hi_time);
+            if (exp_ok_inst) assert(hold_inst == exp_hi_inst);
+            if (exp_ok_clocks) assert(hold_clocks == exp_hi_clocks);
+            if (exp_ok_stop) assert(hold_stop == exp_hi_stop);
+            if (exp_ok_time) assert(hold_time == exp_hi_time);
+            if (d_st == S_RFETCH && d_rwait <= 3'(FETCH - 2)) begin
+                if (at(d_ra, ks10_regmap_pkg::INSTRUCTIONS_HI_OFFSET)) assert(rmux == hold_inst);
+                if (at(d_ra, ks10_regmap_pkg::RUN_CLOCKS_HI_OFFSET)) assert(rmux == hold_clocks);
+                if (at(d_ra, ks10_regmap_pkg::STOP_TIME_HI_OFFSET)) assert(rmux == hold_stop);
+                if (at(d_ra, ks10_regmap_pkg::TIME_HI_OFFSET)) assert(rmux == hold_time);
+            end
+            if (d_st == S_RDATA) begin
+                if (at(d_ra, ks10_regmap_pkg::INSTRUCTIONS_HI_OFFSET)) assert(rdata == hold_inst);
+                if (at(d_ra, ks10_regmap_pkg::RUN_CLOCKS_HI_OFFSET)) assert(rdata == hold_clocks);
+                if (at(d_ra, ks10_regmap_pkg::STOP_TIME_HI_OFFSET)) assert(rdata == hold_stop);
+                if (at(d_ra, ks10_regmap_pkg::TIME_HI_OFFSET)) assert(rdata == hold_time);
+            end
+            // P13f: the live counters, TIME_LO, TICK_MODE and the increments.
+            if (d_st == S_RFETCH && d_rwait <= 3'(FETCH - 2) && live(d_ra)) assert(rmux == live_q);
+            if (d_st == S_RDATA && live(d_ra)) assert(rdata == live_cap);
+            if (d_st == S_RDATA && at(d_ra, ks10_regmap_pkg::TIME_LO_OFFSET)) assert(rdata == tlo_cap);
+            if (d_st == S_RFETCH && d_rwait <= 3'(FETCH - 2) && cfg(d_ra)) assert(rmux == cfg_w);
+            if (d_st == S_RDATA && cfg(d_ra)) assert(rdata == cfg_w);
+            // P13c: the store, exactly in the clock after an accepted beat of
+            // TIME_HI, with that beat as bits 63:32 of TIME.
+            assert(time_we == (b_hi && acc_h));
+            if (time_we) assert(time_wdata_ns[63:32] == b_data);
         end
     always_comb
         if (!init && !rst) begin
@@ -445,7 +629,7 @@ module ks10_regs_formal (
             // P11d: the ports of the state are lost in each wait; the
             // master reset in the wait of a write and in DEV_WAIT.
             if (dev_wait || io_waits)
-                assert(!(cram_we || ram_we || alu_we || flags_we || csl_we || tick || pt_we));
+                assert(!(cram_we || ram_we || alu_we || flags_we || csl_we || tick || pt_we || time_we));
             if (dev_wait || io_wwait) assert(!master_reset);
             // P11e: the signature takes the microcycle of a read, WRU or
             // vector wait that a master reset ends.
@@ -543,9 +727,47 @@ module ks10_regs_formal (
             if ($past(master_reset)) assert(bus_req == 7'd0);
             // P11f: RUNNING in the clock after the pulse of a reply.
             if (rtake_2 && !$past(rst)) assert(running);
-            // P9
+            // P9 (with P13c): FRESH falls only at a step, a port write or an
+            // accepted write of TICK_MODE or of an increment, and it falls
+            // at each of them.
             assert(!(fresh && !$past(fresh)));
-            if (!fresh && $past(fresh)) assert($past(step) || $past(strobe));
+            if (!fresh && $past(fresh)) assert($past(step) || $past(strobe) || $past(b_cfg_ok));
+            if ($past(step || strobe || b_cfg_ok)) assert(!fresh);
+        end
+
+    // P13a, b, d: also through a PL reset.
+    always_ff @(posedge clk)
+        if (!init) begin
+            // (a) TICK_MODE and the increments.
+            if ($past(b_tm && acc_h)) assert(tick_mode == $past(b_data[1:0]));
+            else assert(tick_mode == $past(tick_mode));
+            if ($past(b_inc_ok && at(b_off, ks10_regmap_pkg::INC_Q_OFFSET))) assert(inc_q == $past(b_data[19:0]));
+            else assert(inc_q == $past(inc_q));
+            if ($past(b_inc_ok && at(b_off, ks10_regmap_pkg::INC_RD_OFFSET)))
+                assert(inc_r == $past(b_data[15:0]) && inc_d == $past(b_data[31:16]));
+            else assert(inc_r == $past(inc_r) && inc_d == $past(inc_d));
+            if ($past(b_inc_ok && at(b_off, ks10_regmap_pkg::INC_A_OFFSET))) assert(inc_a == $past(b_data[11:0]));
+            else assert(inc_a == $past(inc_a));
+            if ($past(b_inc_ok && at(b_off, ks10_regmap_pkg::INC_B_OFFSET))) assert(inc_b == $past(b_data[29:0]));
+            else assert(inc_b == $past(inc_b));
+            if ($past(b_inc_ok && at(b_off, ks10_regmap_pkg::INC_M_OFFSET))) assert(inc_m == $past(b_data[29:0]));
+            else assert(inc_m == $past(inc_m));
+            // (b) The staging registers, which the data of the store show.
+            if ($past(b_stage && acc_h && at(b_off, ks10_regmap_pkg::MSEC_OFFSET)))
+                assert(time_wdata_msec == $past(b_data[11:0]));
+            else assert(time_wdata_msec == $past(time_wdata_msec));
+            if ($past(b_stage && acc_h && at(b_off, ks10_regmap_pkg::MSEC_REM_OFFSET)))
+                assert(time_wdata_msec_rem == $past(b_data[29:0]));
+            else assert(time_wdata_msec_rem == $past(time_wdata_msec_rem));
+            if ($past(b_stage && acc_h && at(b_off, ks10_regmap_pkg::TIME_REM_OFFSET)))
+                assert(time_wdata_ns_rem == $past(b_data[15:0]));
+            else assert(time_wdata_ns_rem == $past(time_wdata_ns_rem));
+            if ($past(b_stage && acc_h && at(b_off, ks10_regmap_pkg::TIME_LO_OFFSET)))
+                assert(time_wdata_ns[31:0] == $past(b_data));
+            else assert(time_wdata_ns[31:0] == $past(time_wdata_ns[31:0]));
+            // (d) A beat of a time base register that is not accepted sets
+            // BAD_WRITE.
+            if ($past(b_time && !acc_h) || $past(b_inc && wall)) assert(bad_write);
         end
 
     // Reachability (ks10_regs.sby, task cover).
@@ -605,5 +827,34 @@ module ks10_regs_formal (
             cover(sp_beat_q && wv_q && dev_wait);
             cover(sp_beat_q && wv_q && io_cmd);
             cover(sp_beat_q && wv_q && io_wwait);
+            // P13: a store; an accepted write of TICK_MODE (to WALL) and of
+            // each increment; a write after a PL reset and in the clock of
+            // one; each lost write; the reads of P8 and of P13f.
+            cover(time_we);
+            cover(time_we && fresh);
+            cover(b_tm && acc_h && b_data[1:0] == ks10_regmap_pkg::TICK_MODE_MODE_WALL);
+            cover(b_inc_ok && at(b_off, ks10_regmap_pkg::INC_RD_OFFSET));
+            cover(b_inc_ok && rst_seen_ever);
+            cover(b_stage && acc_h && at(b_off, ks10_regmap_pkg::MSEC_REM_OFFSET));
+            cover(b_hi && !acc_h && running);
+            cover(b_stage && io_cmd);
+            cover(b_tm && io_wwait);
+            cover(b_inc && dev_wait);
+            cover(b_inc && acc_h && wall);
+            cover(b_stage && dev_stop_f);
+            cover(rvalid && at(r_addr, ks10_regmap_pkg::TIME_HI_OFFSET) && seq_ts == 2'd2);
+            cover(rvalid && at(r_addr, ks10_regmap_pkg::TIME_HI_OFFSET) && seq_st == 2'd2);
+            cover(rvalid && at(r_addr, ks10_regmap_pkg::STOP_TIME_HI_OFFSET) && exp_ok_stop && exp_ok_time);
+            cover(rvalid && at(r_addr, ks10_regmap_pkg::INSTRUCTIONS_HI_OFFSET) && exp_ok_inst);
+            cover(rvalid && at(r_addr, ks10_regmap_pkg::RUN_CLOCKS_HI_OFFSET) && exp_ok_clocks);
+            cover(rvalid && at(r_addr, ks10_regmap_pkg::MSEC_REM_OFFSET));
+            cover(rvalid && at(r_addr, ks10_regmap_pkg::TIME_LO_OFFSET));
+            cover(rvalid && at(r_addr, ks10_regmap_pkg::INC_RD_OFFSET));
+        end
+    // An accepted write in the clock of a PL reset.
+    always_comb
+        if (!init) begin
+            cover(rst && b_inc_ok);
+            cover(rst && time_we);
         end
 endmodule

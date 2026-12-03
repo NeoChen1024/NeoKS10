@@ -593,17 +593,19 @@ pub mod memprobe {
     };
 }
 
-/// The first processor core in the PL: the KS10 data path with the ITS microcode (docs/pl-core.md). Version 6: the core of step R2e, with paging, the page table (PAGE_TABLE), nonexistent memory at MEM_WORDS, the master reset (CTRL.MASTER_RESET), the I/O cycles with their stops for the PS (IO_REQUEST, IO_DATA, IO_REPLY; decisions 6 and 34), the device stops with their registers (STOP_TIME, BUS_REQ, DEV_REPLY, DEADLINE, CTY_WATCH, STATUS.DEV_WAIT; decisions 41 to 49 and 57) and a guest memory of 64 Ki words in block RAM (docs/pl-core.md, "Step R1c"). The core does not count the ticks (decision 38). The registers of the later steps are in docs/pl-core.md, "Registers".
+/// The first processor core in the PL: the KS10 data path with the ITS microcode (docs/pl-core.md). Version 7: the core of step R2f, with paging, the page table (PAGE_TABLE), nonexistent memory at MEM_WORDS, the master reset (CTRL.MASTER_RESET), the I/O cycles with their stops for the PS (IO_REQUEST, IO_DATA, IO_REPLY; decisions 6 and 34), the device stops with their registers (STOP_TIME, BUS_REQ, DEV_REPLY, DEADLINE, CTY_WATCH, STATUS.DEV_WAIT; decisions 41 to 49 and 57), the time base with TICK_MODE, the live counters, their store and the increments (decisions 62 to 65) and a guest memory of 64 Ki words in block RAM (docs/pl-core.md, "Step R1c"). The core does not count the ticks (decision 38). The registers of the later steps are in docs/pl-core.md, "Registers".
 ///
 /// Words of 36 bits: A guest word takes two registers or two memory words. The register _LO (or the word 2n) has DEC bits 4 to 35 in bits 31:0; the register _HI (or the word 2n + 1) has DEC bits 0 to 3 in bits 3:0. A value of 40 bits (ALU_REGS) has bits 39:32 in bits 7:0 of the second word. For a write, the first word goes to a staging register, and the write of the second word stores the value. The registers of the state have no latch: the PS reads them only while STATUS.RUNNING is 0.
 ///
-/// Values of 64 bits: A 64-bit value (MICROCYCLES, INSTRUCTIONS, RUN_CLOCKS, STOP_TIME, DEADLINE) takes two registers: _LO with bits 31:0, _HI with bits 63:32. For the values that the core changes (MICROCYCLES, INSTRUCTIONS, RUN_CLOCKS, STOP_TIME), a read of _LO latches _HI into a hold register of that value, and a read of _HI gives the hold register. These values can be read while the core runs. Only the PS changes DEADLINE: its two registers have no latch.
+/// Values of 64 bits: A 64-bit value (MICROCYCLES, INSTRUCTIONS, RUN_CLOCKS, STOP_TIME, TIME, DEADLINE) takes two registers: _LO with bits 31:0, _HI with bits 63:32. For the values that the core changes (MICROCYCLES, INSTRUCTIONS, RUN_CLOCKS, STOP_TIME, TIME), a read of _LO latches _HI into a hold register of that value, and a read of _HI gives the hold register. Each value has its own hold register. These values can be read while the core runs. Only the PS changes DEADLINE: its two registers have no latch.
 ///
-/// Writes while the core runs: A write of a register of the state, of a memory word, of BUS_REQ, DEADLINE or CTY_WATCH, or of CTRL.RUN, STEP, TICK or MASTER_RESET while STATUS.RUNNING is 1 or a microcycle is in progress is lost and sets STATUS.BAD_WRITE. While the core waits for the PS, the note "Writes in a wait" applies. An accepted RUN or STEP clears BAD_WRITE. CTRL.STOP and CTRL.HALT_NOW are always accepted: they never set BAD_WRITE, and from an accepted RUN or STEP to the end of the run, also while the core waits for the PS, they wait until the run stops. A read while the core runs gets an answer; the value of a register of the state or of a memory word is then not defined.
+/// Writes while the core runs: A write of a register of the state, of a memory word, of a register of the time base (note "Time base"), of BUS_REQ, DEADLINE or CTY_WATCH, or of CTRL.RUN, STEP, TICK or MASTER_RESET while STATUS.RUNNING is 1 or a microcycle is in progress is lost and sets STATUS.BAD_WRITE. While the core waits for the PS, the note "Writes in a wait" applies. An accepted RUN or STEP clears BAD_WRITE. CTRL.STOP and CTRL.HALT_NOW are always accepted: they never set BAD_WRITE, and from an accepted RUN or STEP to the end of the run, also while the core waits for the PS, they wait until the run stops. A read while the core runs gets an answer; the value of a register of the state or of a memory word is then not defined.
 ///
-/// Writes in a wait: The core waits for the PS while STATUS.IO_WAIT or STATUS.DEV_WAIT is 1; RUNNING is then 0 (docs/pl-core.md, decision 48). In each wait the PS can write BUS_REQ, DEADLINE, CTY_WATCH, IRQ_EN, CTRL.STOP and CTRL.HALT_NOW. It can write GUEST in the wait of a read, WRU or vector cycle and in DEV_WAIT, but not in the wait of an I/O write: that microcycle is in progress. IO_REPLY_LO and IO_REPLY_HI answer an I/O wait, and DEV_REPLY answers DEV_WAIT. CTRL.MASTER_RESET ends the wait of a read, WRU or vector cycle. Each other write is lost and sets BAD_WRITE: CTRL.RUN, CTRL.STEP and CTRL.TICK; CTRL.MASTER_RESET in the wait of a write and in DEV_WAIT; IO_REPLY_HI in DEV_WAIT; DEV_REPLY in an I/O wait; and CSL, FLAGS, RUN_LIMIT, MEM_WAIT, ALU_REGS, RAM_FILE, CRAM and PAGE_TABLE in each wait. Reads are accepted. The write response of IO_REPLY_HI or DEV_REPLY comes after the answer has reached the run control: a read of STATUS that the PS starts after it shows RUNNING 1, or the cause of a later stop.
+/// Writes in a wait: The core waits for the PS while STATUS.IO_WAIT or STATUS.DEV_WAIT is 1; RUNNING is then 0 (docs/pl-core.md, decision 48). In each wait the PS can write BUS_REQ, DEADLINE, CTY_WATCH, IRQ_EN, CTRL.STOP and CTRL.HALT_NOW. It can write GUEST in the wait of a read, WRU or vector cycle and in DEV_WAIT, but not in the wait of an I/O write: that microcycle is in progress. IO_REPLY_LO and IO_REPLY_HI answer an I/O wait, and DEV_REPLY answers DEV_WAIT. CTRL.MASTER_RESET ends the wait of a read, WRU or vector cycle. Each other write is lost and sets BAD_WRITE: CTRL.RUN, CTRL.STEP and CTRL.TICK; CTRL.MASTER_RESET in the wait of a write and in DEV_WAIT; IO_REPLY_HI in DEV_WAIT; DEV_REPLY in an I/O wait; and CSL, FLAGS, RUN_LIMIT, MEM_WAIT, ALU_REGS, RAM_FILE, CRAM, PAGE_TABLE and the registers of the time base (TICK_MODE, MSEC, MSEC_REM, TIME_REM, TIME_LO, TIME_HI, INC_Q, INC_RD, INC_A, INC_B, INC_M) in each wait. Reads are accepted. The write response of IO_REPLY_HI or DEV_REPLY comes after the answer has reached the run control: a read of STATUS that the PS starts after it shows RUNNING 1, or the cause of a later stop.
 ///
 /// Device stops: A DOORBELL, DEADLINE or CTY stop comes after the edge of its microcycle (docs/pl-core.md, decisions 41 to 48). DOORBELL: SPEC/APR FLAGS sets APR flag 25 in a microcycle without a page fail. DEADLINE: a SPEC/NICOND word with no page fail and STOP_TIME >= DEADLINE. CTY: a SPEC/NICOND word with no page fail, at or after a processor write of the address of CTY_WATCH. The core then waits with STATUS.DEV_WAIT 1, RUNNING 0 and the CAUSE of the stop. The PS does its function with ks10_machine (docs/pl-core.md, "Run loop"). It writes the guest memory and each of BUS_REQ, DEADLINE and CTY_WATCH that changes, and then DEV_REPLY once. DEV_REPLY ends the wait, and DEV_REPLY.INT10 sets APR flag 31 in that clock. In the next clock the other stop conditions of the microcycle apply, as after the answer to a read; the microcycle has no second device stop. In a CTRL.STEP, the step then ends with CAUSE STEP. A CTRL.HALT_NOW in the wait stops the run after DEV_REPLY with CAUSE OPERATOR. A CTRL.STOP in the wait stops it after DEV_REPLY at a SPEC/NICOND word, or later at the next SPEC/NICOND word or in the halt loop. CTRL.MASTER_RESET in DEV_WAIT is lost. To reset, the PS writes CTRL.HALT_NOW, then DEV_REPLY, waits for RUNNING 0 and DEV_WAIT 0, and then writes CTRL.MASTER_RESET. After each master reset, the PS writes BUS_REQ, DEADLINE and CTY_WATCH of its devices before the next RUN or STEP. A PL reset does not end DEV_WAIT, as it does not end an I/O wait. If a PL reset comes in the clock that finds a device stop, STATUS shows DEV_WAIT 1 and CAUSE NONE, and CAUSE has no defined value; DEV_REPLY ends the wait and continues the run (docs/pl-core.md, decision 58).
+///
+/// Time base: The time base of the core has two counters with a remainder each (docs/pl-core.md, decisions 36 and 62 to 65; docs/time.md, "Two counters, one event"): TIME in ns with TIME_REM in units of 1/D ns, and the MSEC counter with MSEC_REM in units of 1/M counts of 4.1 MHz. Each event of TICK_MODE adds Q + R/D ns and A + B/M counts. A carry out of the 12 bits of the MSEC counter is the 1 ms tick. The PS writes the increments that Increment::new of the model gives: M = 10000 D and A M + B = 41 (Q D + R). The block does not check the values. A write of TICK_MODE, of MSEC, MSEC_REM, TIME_REM, TIME_LO and TIME_HI, or of INC_Q, INC_RD, INC_A, INC_B and INC_M is accepted only while RUNNING is 0, no microcycle is in progress and the core does not wait (IO_WAIT and DEV_WAIT 0). A write of an INC register is also lost while TICK_MODE is WALL. A lost write sets BAD_WRITE and changes no value, also no staging register. A write in the clock of a PL reset is accepted. A PL reset and CTRL.MASTER_RESET change none of these registers and none of the staging registers. A read of MSEC, MSEC_REM or TIME_REM gives the live value and has no latch; the four counters agree with each other only while no event comes: with TICK_MODE OFF, or in DEVICE while RUNNING is 0. A write of an INC register changes no counter: after a change of D the PS writes the four counters with the remainders scaled as TimeBase::set_increment of the model scales them (decision 64), before the next RUN or STEP.
 ///
 /// Other offsets: An offset that this block does not name reads 0, and a write to it does nothing. The block answers each request (docs/pl-interface.md of the board repository, rule 3).
 ///
@@ -618,7 +620,7 @@ pub mod ks10 {
     /// Value of the ID register.
     pub const ID_VALUE: u32 = 0x4b53_3130;
     /// Version of the register map.
-    pub const VERSION_VALUE: u32 = 6;
+    pub const VERSION_VALUE: u32 = 7;
 
     /// Constant. Identifies the design. Read it before any other register. Access: ro.
     pub const ID: Reg = Reg {
@@ -629,7 +631,7 @@ pub mod ks10 {
     /// Version of this register map. Access: ro.
     pub const VERSION: Reg = Reg {
         offset: 0x004,
-        reset: 0x0000_0006,
+        reset: 0x0000_0007,
     };
 
     /// The first 8 hexadecimal digits of the git commit of the build. Access: ro.
@@ -654,6 +656,12 @@ pub mod ks10 {
     pub const IRQ_EN: Reg = Reg {
         offset: 0x014,
         reset: 0x0000_0000,
+    };
+
+    /// The event of the time base (docs/pl-core.md, decisions 36 and 65; note "Time base"). A write follows the rules of the note "Time base"; an accepted write clears STATUS.FRESH. 1 (DEVICE) after the configuration; a PL reset and CTRL.MASTER_RESET do not change it. In WALL the counters take an event in each clock, also while the core is stopped or waits, and a carry in a clock without the end of a microcycle is a pending tick until the end of the next microcycle. A change from WALL clears a pending tick: the tick is lost. Access: rw.
+    pub const TICK_MODE: Reg = Reg {
+        offset: 0x01c,
+        reset: 0x0000_0001,
     };
 
     /// Bits 31:0 of the parameter FILL of the core: the fill of the model (Machine::new). Access: ro.
@@ -816,6 +824,66 @@ pub mod ks10 {
     pub const MEM_WORDS: Reg = Reg {
         offset: 0x100,
         reset: 0x0001_0000,
+    };
+
+    /// The MSEC counter of DPMC (ks10_ucycle.msec; note "Time base"). A read gives the live value. A write goes to a staging register, and the write of TIME_HI stores it. The counter and the staging register are 0 after the configuration; a PL reset and CTRL.MASTER_RESET change neither. Access: rw.
+    pub const MSEC: Reg = Reg {
+        offset: 0x104,
+        reset: 0x0000_0000,
+    };
+
+    /// The remainder of the MSEC counter (ks10_ucycle.msec_rem), in units of 1/M counts; below INC_M. Read and write as MSEC. Access: rw.
+    pub const MSEC_REM: Reg = Reg {
+        offset: 0x108,
+        reset: 0x0000_0000,
+    };
+
+    /// The remainder of TIME (ks10_ucycle.time_rem), in units of 1/D ns; below INC_RD.D. Read and write as MSEC. Access: rw.
+    pub const TIME_REM: Reg = Reg {
+        offset: 0x10c,
+        reset: 0x0000_0000,
+    };
+
+    /// TIME, the device time of the core in whole nanoseconds (ks10_ucycle.time_ns), bits 31:0. A read gives the live value and latches TIME_HI (note "Values of 64 bits"). A write goes to a staging register, and the write of TIME_HI stores it. TIME and the staging register are 0 after the configuration; a PL reset and CTRL.MASTER_RESET change neither. Access: rw.
+    pub const TIME_LO: Reg = Reg {
+        offset: 0x110,
+        reset: 0x0000_0000,
+    };
+
+    /// TIME, bits 63:32. A read gives the value that the last read of TIME_LO latched. A write stores the four counters in one clock (docs/pl-core.md, decision 62): TIME from this value and the staged TIME_LO, and TIME_REM, MSEC and MSEC_REM from their staging registers. The staging registers keep their values after a store, so a store after writes of TIME_LO and TIME_HI alone takes the old staged values of the other three. The PS writes MSEC, MSEC_REM, TIME_REM, TIME_LO and TIME_HI in this order, for example in one burst of 5 beats from MSEC. Each remainder must be below its denominator (TimeBase::set of the model). A store changes neither STOP_TIME nor DEADLINE; the next microcycle loads STOP_TIME. In WALL, the store takes the place of the event of its clock and clears a pending tick (decision 65). An accepted store clears STATUS.FRESH. The write rules are those of the note "Time base". Access: rw.
+    pub const TIME_HI: Reg = Reg {
+        offset: 0x114,
+        reset: 0x0000_0000,
+    };
+
+    /// The increment of TIME at each event, Q + R/D ns: Q (note "Time base"). A write follows the rules of the note "Time base", and is also lost while TICK_MODE is WALL. An accepted write clears STATUS.FRESH and changes no counter. The value of 40 ns after the configuration (Increment::default of the model); a PL reset and CTRL.MASTER_RESET do not change it. Access: rw.
+    pub const INC_Q: Reg = Reg {
+        offset: 0x118,
+        reset: 0x0000_0028,
+    };
+
+    /// R and D of the increment Q + R/D ns, R below D. Written as INC_Q. Access: rw.
+    pub const INC_RD: Reg = Reg {
+        offset: 0x11c,
+        reset: 0x0001_0000,
+    };
+
+    /// The increment of the MSEC counter at each event, A + B/M counts of 4.1 MHz: A. Written as INC_Q. Access: rw.
+    pub const INC_A: Reg = Reg {
+        offset: 0x120,
+        reset: 0x0000_0000,
+    };
+
+    /// B of the increment A + B/M counts, below M. Written as INC_Q. Access: rw.
+    pub const INC_B: Reg = Reg {
+        offset: 0x124,
+        reset: 0x0000_0668,
+    };
+
+    /// M of the increment A + B/M counts: 10000 D. Written as INC_Q. Access: rw.
+    pub const INC_M: Reg = Reg {
+        offset: 0x128,
+        reset: 0x0000_2710,
     };
 
     /// The microcode address and the stack counter. Access: ro.
@@ -1025,7 +1093,7 @@ pub mod ks10 {
             width: 1,
         };
 
-        /// One 1 ms tick of the timer (DPMC E1), as Machine::millisecond of the model. Accepted as RUN. Access: wo.
+        /// One 1 ms tick of the timer (DPMC E1), as Machine::millisecond of the model: E1 takes 1 MSEC EN at once, so with 1 MSEC EN 0 it clears E1 (docs/pl-core.md, decision 66). Accepted as RUN. Access: wo.
         pub const TICK: Field = Field {
             lsb: 5,
             width: 1,
@@ -1047,6 +1115,24 @@ pub mod ks10 {
             lsb: 0,
             width: 1,
         };
+    }
+
+    /// Fields of [`TICK_MODE`].
+    pub mod tick_mode {
+        use super::Field;
+
+        /// OFF (0, and 3): no event. DEVICE: one event at the end of each microcycle (device time). WALL: one event in each clock (wall clock). Access: rw.
+        pub const MODE: Field = Field {
+            lsb: 0,
+            width: 2,
+        };
+
+        /// Values of [`MODE`].
+        pub mod mode {
+            pub const OFF: u32 = 0;
+            pub const DEVICE: u32 = 1;
+            pub const WALL: u32 = 2;
+        }
     }
 
     /// Fields of [`MEM_WAIT`].
@@ -1099,13 +1185,13 @@ pub mod ks10 {
             width: 1,
         };
 
-        /// A write was lost because the core ran (note "Writes while the core runs"). An accepted RUN or STEP clears it. Access: ro.
+        /// A write was lost: the core ran or waited (notes "Writes while the core runs" and "Writes in a wait"), or an INC register was written while TICK_MODE is WALL (note "Time base"). An accepted RUN or STEP clears it. Access: ro.
         pub const BAD_WRITE: Field = Field {
             lsb: 4,
             width: 1,
         };
 
-        /// 1 from the configuration of the PL until the first microcycle or the first accepted write of the state. A PL reset does not set it. Access: ro.
+        /// 1 from the configuration of the PL until the first microcycle or the first accepted write of the state: a port of the state, a store of the counters (TIME_HI), TICK_MODE or an INC register. A write of MSEC, MSEC_REM, TIME_REM or TIME_LO alone does not clear it. A PL reset does not set it. Access: ro.
         pub const FRESH: Field = Field {
             lsb: 5,
             width: 1,
@@ -1292,6 +1378,100 @@ pub mod ks10 {
         pub const ENABLE: Field = Field {
             lsb: 31,
             width: 1,
+        };
+    }
+
+    /// Fields of [`MSEC`].
+    pub mod msec {
+        use super::Field;
+
+        /// The 12 bits of 4.1 MHz. DBM input 2 reads bits 2 to 11. Access: rw.
+        pub const COUNT: Field = Field {
+            lsb: 0,
+            width: 12,
+        };
+    }
+
+    /// Fields of [`MSEC_REM`].
+    pub mod msec_rem {
+        use super::Field;
+
+        /// The remainder. Access: rw.
+        pub const REMAINDER: Field = Field {
+            lsb: 0,
+            width: 30,
+        };
+    }
+
+    /// Fields of [`TIME_REM`].
+    pub mod time_rem {
+        use super::Field;
+
+        /// The remainder. Access: rw.
+        pub const REMAINDER: Field = Field {
+            lsb: 0,
+            width: 16,
+        };
+    }
+
+    /// Fields of [`INC_Q`].
+    pub mod inc_q {
+        use super::Field;
+
+        /// Q, whole nanoseconds. Access: rw.
+        pub const Q: Field = Field {
+            lsb: 0,
+            width: 20,
+        };
+    }
+
+    /// Fields of [`INC_RD`].
+    pub mod inc_rd {
+        use super::Field;
+
+        /// R, the numerator. Access: rw.
+        pub const R: Field = Field {
+            lsb: 0,
+            width: 16,
+        };
+
+        /// D, the denominator: 1 to 65535. Access: rw.
+        pub const D: Field = Field {
+            lsb: 16,
+            width: 16,
+        };
+    }
+
+    /// Fields of [`INC_A`].
+    pub mod inc_a {
+        use super::Field;
+
+        /// A, whole counts. Access: rw.
+        pub const A: Field = Field {
+            lsb: 0,
+            width: 12,
+        };
+    }
+
+    /// Fields of [`INC_B`].
+    pub mod inc_b {
+        use super::Field;
+
+        /// B, the numerator. Access: rw.
+        pub const B: Field = Field {
+            lsb: 0,
+            width: 30,
+        };
+    }
+
+    /// Fields of [`INC_M`].
+    pub mod inc_m {
+        use super::Field;
+
+        /// M, the denominator. Access: rw.
+        pub const M: Field = Field {
+            lsb: 0,
+            width: 30,
         };
     }
 

@@ -57,10 +57,8 @@ module ks10_time
     output logic [9:0]  msec_count_d,  // bits 24-33 of the MSEC counter after this clock
     output logic        tick     // with `ce`: E1 takes 1 MSEC EN at this edge
 );
-  // Step R2b: no register of the PS reads TIME yet (step R2f of
-  // docs/pl-core.md). DONT_TOUCH keeps its counter in the synthesis.
-  (* dont_touch = "true" *) logic [63:0] ns_q = '0;
-  (* dont_touch = "true" *) logic [15:0] ns_rem_q = '0;
+  logic [63:0] ns_q = '0;
+  logic [15:0] ns_rem_q = '0;
   assign time_ns = ns_q;
   assign time_rem = ns_rem_q;
 

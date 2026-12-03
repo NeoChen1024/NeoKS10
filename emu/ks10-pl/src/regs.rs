@@ -117,11 +117,25 @@ mod tests {
     use super::*;
 
     // The values are read by hand from spec/regmap.toml (block ks10,
-    // version 6) and from rtl/gen/ks10_cram.mem.
+    // version 7) and from rtl/gen/ks10_cram.mem.
     #[test]
     fn register_map() {
         assert_eq!(rm::ID_VALUE, 0x4B53_3130);
-        assert_eq!(rm::VERSION_VALUE, 6);
+        assert_eq!(rm::VERSION_VALUE, 7);
+        assert_eq!(rm::TICK_MODE.offset, 0x01C);
+        assert_eq!(rm::tick_mode::mode::DEVICE, 1);
+        assert_eq!(rm::tick_mode::mode::WALL, 2);
+        assert_eq!(rm::MSEC.offset, 0x104);
+        assert_eq!(rm::MSEC_REM.offset, 0x108);
+        assert_eq!(rm::TIME_REM.offset, 0x10C);
+        assert_eq!(rm::TIME_LO.offset, 0x110);
+        assert_eq!(rm::TIME_HI.offset, 0x114);
+        assert_eq!(rm::INC_Q.offset, 0x118);
+        assert_eq!(rm::INC_RD.offset, 0x11C);
+        assert_eq!(rm::inc_rd::D.mask(), 0xFFFF_0000);
+        assert_eq!(rm::INC_A.offset, 0x120);
+        assert_eq!(rm::INC_B.offset, 0x124);
+        assert_eq!(rm::INC_M.offset, 0x128);
         assert_eq!(rm::CTRL.offset, 0x010);
         assert_eq!(rm::ctrl::STEP.mask(), 1 << 2);
         assert_eq!(rm::ctrl::MASTER_RESET.mask(), 1 << 3);
@@ -163,6 +177,36 @@ mod tests {
         assert_eq!(rm::GUEST.offset, 0x80000);
         assert_eq!(rm::GUEST.depth, 131072);
         assert_eq!(rm::MEM_WORDS.reset, 65536);
+    }
+
+    // The reset values of the time base registers are the increments of
+    // the model's default (docs/pl-core.md, decision 62), so that
+    // spec/regmap.toml has no value by hand: TICK_MODE DEVICE, and Q, R,
+    // D, A, B and M of `Increment::default()`.
+    #[test]
+    fn time_base_reset_values() {
+        let inc = ks10_machine::time::Increment::default();
+        let (q, r, d) = inc.ns_parts();
+        let (a, b, m) = inc.msec_parts();
+        assert_eq!(
+            rm::tick_mode::MODE.get(rm::TICK_MODE.reset),
+            rm::tick_mode::mode::DEVICE
+        );
+        assert_eq!(u64::from(rm::inc_q::Q.get(rm::INC_Q.reset)), q);
+        assert_eq!(u64::from(rm::inc_rd::R.get(rm::INC_RD.reset)), r);
+        assert_eq!(u64::from(rm::inc_rd::D.get(rm::INC_RD.reset)), d);
+        assert_eq!(u64::from(rm::inc_a::A.get(rm::INC_A.reset)), a);
+        assert_eq!(u64::from(rm::inc_b::B.get(rm::INC_B.reset)), b);
+        assert_eq!(u64::from(rm::inc_m::M.get(rm::INC_M.reset)), m);
+        for reg in [
+            rm::MSEC,
+            rm::MSEC_REM,
+            rm::TIME_REM,
+            rm::TIME_LO,
+            rm::TIME_HI,
+        ] {
+            assert_eq!(reg.reset, 0);
+        }
     }
 
     #[test]

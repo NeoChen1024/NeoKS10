@@ -105,9 +105,18 @@ set ps_cells [get_cells -hierarchical -filter {IS_SEQUENTIAL && (NAME =~ sys/reg
 # report from the old list can stop Vivado ("instance has no parentViewLH").
 set state [get_cells -hierarchical -filter {IS_SEQUENTIAL && NAME =~ sys/core/* && NAME !~ sys/core/i_seq/* && NAME !~ sys/core/i_time/*}]
 report_timing -from $state -to $ps_cells -max_paths 10 -nworst 1 -path_type full -file paths_ps.rpt
-# The paths from the time base and its increments (sys/inc_*, sys/tick_mode):
-# each has one clock (decision 36).
-set time_from [get_cells -hierarchical -filter {IS_SEQUENTIAL && (NAME =~ sys/core/i_time/* || NAME =~ sys/inc_* || NAME =~ sys/tick_mode*)}]
+# The paths from the time base, from TICK_MODE and the increments, and from
+# the staging registers of the store of the counters (sys/regs, decision
+# 67): each has one clock (decision 36). The store loads the copy of the
+# MSEC counter in ks10_apr, in STATE, in one clock. Stop if the set is
+# empty or has no cell of the register block: the names of the cells move.
+set time_from [get_cells -hierarchical -filter {IS_SEQUENTIAL && (NAME =~ sys/core/i_time/* || NAME =~ sys/regs/tick_mode* || NAME =~ sys/regs/inc_* || NAME =~ sys/regs/tstage_*)}]
+set time_regs [get_cells -hierarchical -filter {IS_SEQUENTIAL && (NAME =~ sys/regs/tick_mode* || NAME =~ sys/regs/inc_* || NAME =~ sys/regs/tstage_*)}]
+puts "time base set: [llength $time_from] cells, [llength $time_regs] of sys/regs"
+if {[llength $time_from] == 0 || [llength $time_regs] == 0} {
+    puts "ERROR: the set of paths_time.rpt is empty or has no cell of sys/regs"
+    exit 1
+}
 report_timing -from $time_from -max_paths 10 -nworst 1 -path_type full -file paths_time.rpt
 report_utilization -file utilization.rpt
 report_utilization -hierarchical -file utilization_hier.rpt
