@@ -67,7 +67,7 @@ impl std::fmt::Display for Stop {
 }
 
 /// The register E603 of DPE5: values of the previous cycle. Each line is
-/// 0 at power on, for each fill (docs/pl-core.md, decision 30).
+/// 0 at power on, for each fill (archive/ucode-core/docs/pl-core.md, decision 30).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Flags603 {
     pub func_01: bool,
@@ -100,7 +100,7 @@ const BYTE_BITS: [(u32, u32); 5] = [(0, 6), (7, 13), (14, 20), (21, 27), (28, 35
 
 /// DBM input 7, the number field in both halves (ks10, "DBM": "#"). It
 /// also gives the RAM file address of `RAMADR` 7 and the input of
-/// `SPEC/FLAGS`, for each value of DBM (docs/pl-core.md, decision 31).
+/// `SPEC/FLAGS`, for each value of DBM (archive/ucode-core/docs/pl-core.md, decision 31).
 fn number_word(mw: Microword) -> W36 {
     let n = u64::from(get(mw, u::NUM));
     W36::wrap((n << 18) | n)
@@ -166,7 +166,7 @@ pub struct Pxct {
 
 /// An entry of the page table **[manual]** (M8621-0-DPM6 rev C, E130 to
 /// E192): 14 bits, with no CACHEABLE bit and no parity
-/// (docs/pl-core.md, decision 33). The default is the entry at power on:
+/// (archive/ucode-core/docs/pl-core.md, decision 33). The default is the entry at power on:
 /// not valid, for each fill.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PageEntry {
@@ -227,7 +227,7 @@ pub struct Csl {
 /// The state of the KS10 bus for the I/O cycles of the processor
 /// (docs/microcode-model.md, "I/O cycles"). An answered cycle sets I/O
 /// LATCH at once; there is no I/O BUSY time and no data cycle
-/// (docs/pl-core.md, decision 34).
+/// (archive/ucode-core/docs/pl-core.md, decision 34).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Bus {
     /// I/O LATCH (CRA2 E148 R2) and the copy that `SKIP/-IO BUSY` reads
@@ -244,7 +244,7 @@ pub struct Bus {
 
 /// An I/O read, WRU or vector cycle that sent its command in a
 /// microcycle: the request of the core to the PS and the answer
-/// (docs/pl-core.md, "Stops inside a microcycle").
+/// (archive/ucode-core/docs/pl-core.md, "Stops inside a microcycle").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IoRead {
     /// The bus address of VMA after its load ([`Machine::bus_address`]).
@@ -259,7 +259,7 @@ pub struct IoRead {
 }
 
 /// An I/O write that sent its data in a microcycle: the request of the
-/// core to the PS and whether a controller took it (docs/pl-core.md,
+/// core to the PS and whether a controller took it (archive/ucode-core/docs/pl-core.md,
 /// "Stops inside a microcycle").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IoWrite {
@@ -275,7 +275,7 @@ pub struct IoWrite {
 }
 
 /// What a microcycle wrote, and what the bus and the devices gave in it,
-/// for the co-simulation with the logic (`ks10-capi`; docs/pl-core.md,
+/// for the co-simulation with the logic (`ks10-capi`; archive/ucode-core/docs/pl-core.md,
 /// "Verification"). The model sets a field when the event happens and
 /// does not clear it: the caller clears the log before a step. `dp` is
 /// set in each microcycle.
@@ -392,7 +392,7 @@ pub struct Machine {
     /// loaded VMA.
     pub vma_sweep: bool,
     /// The page table by VMA 18–26: two halves of 256 entries by VMA 18.
-    /// Each entry is invalid at power on (docs/pl-core.md, decision 33).
+    /// Each entry is invalid at power on (archive/ucode-core/docs/pl-core.md, decision 33).
     /// The processor has no cache directory (decision 29).
     pub page_table: Vec<PageEntry>,
     /// PAGE WRITE EN **[manual]** (DPMC E3 R0): `SPEC/PAGE WRITE` of the
@@ -678,7 +678,7 @@ impl Machine {
     /// word, from address 0 to 3777. The 8080 does this before it starts
     /// the microcode (BT.GO, SM1), so a caller does a master reset after
     /// it. The diagnostic address stays as it is: only the cleared word of
-    /// the microinstruction register reads it (docs/pl-core.md, decision
+    /// the microinstruction register reads it (archive/ucode-core/docs/pl-core.md, decision
     /// 37).
     pub fn load_cram(&mut self, cram: &[Microword]) {
         assert_eq!(cram.len(), crate::cram::CRAM_WORDS);
@@ -926,7 +926,7 @@ impl Machine {
             // function (ks10, "# REDEFINED WHEN USED AS AC CONTROL"). The
             // address is always AC + ACN, the function ACALU 62: each
             // `RAMADR` 1 word of the supported microcodes has it
-            // (docs/pl-core.md, decision 40). `cram::warnings` names a word
+            // (archive/ucode-core/docs/pl-core.md, decision 40). `cram::warnings` names a word
             // with another ACALU.
             1 => {
                 let n4 = get(mw, u::ACN) as u8;
@@ -957,7 +957,7 @@ impl Machine {
             }
             6 => vma_ram,
             // #: the bits of the number field that DBM input 7 gives, bits
-            // 26–28 and 11–17, for each value of DBM (docs/pl-core.md,
+            // 26–28 and 11–17, for each value of DBM (archive/ucode-core/docs/pl-core.md,
             // decision 31).
             7 => {
                 let d = number_word(mw);
@@ -1028,7 +1028,7 @@ impl Machine {
     /// and the DPE/M clock is off (CSL5 E52, E45, E54): the word does
     /// nothing in the data path **[manual]** (M8616-0-CSL5 rev D;
     /// EK-OKS10-TM-002 5.4.1, bit 79). It holds what a page fail holds
-    /// (docs/pl-core.md, decision 32). While FE SIGN is 1, the DPE/M clock
+    /// (archive/ucode-core/docs/pl-core.md, decision 32). While FE SIGN is 1, the DPE/M clock
     /// also needs CSL5 FS (1) (E53), which this model takes as 1
     /// (docs/unknowns.md).
     pub fn step(&mut self) -> Result<(), Stop> {
@@ -1072,7 +1072,7 @@ impl Machine {
     /// The first device time (ns) at which the 8080 or a device can do
     /// something, if the processor does not change their state: the
     /// minimum of `Console::deadline` with word 32 and `Io::deadline`. The
-    /// PS writes it as `DEADLINE` of the core (docs/pl-core.md, decision
+    /// PS writes it as `DEADLINE` of the core (archive/ucode-core/docs/pl-core.md, decision
     /// 42).
     pub fn device_deadline(&self) -> u64 {
         let cty = self
@@ -1286,7 +1286,7 @@ impl Machine {
     /// E1 is clocked by the timer, not by the DPE/M clock **[manual]**
     /// (M8621-0-DPMC rev D, E1; docs/data-path.md, "1 ms timer"). So a
     /// tick sets it also in a page fail and in a `MULTI SHIFT` word with FE
-    /// SIGN 0, in which only the copy E3 holds (docs/pl-core.md, decision
+    /// SIGN 0, in which only the copy E3 holds (archive/ucode-core/docs/pl-core.md, decision
     /// 32).
     fn time_event(&mut self) {
         let tick = if self.wall_clock {
@@ -1345,7 +1345,7 @@ impl Machine {
             (self.upc, self.sp, self.stack) = (upc, sp, stack);
         } else {
             // The DPE/M clock is off (CSL5 E52, E45, E54), as in a page
-            // fail (docs/pl-core.md, decision 32): the 2901 unit, E603, SC,
+            // fail (archive/ucode-core/docs/pl-core.md, decision 32): the 2901 unit, E603, SC,
             // FE, the copy of the 1 ms flag, PAGE WRITE EN, the write of the
             // page table, INTERRUPT REQ and the bus requests hold. The check
             // above leaves these as the only data path state that the word
@@ -1368,7 +1368,7 @@ impl Machine {
         let (multi_prec, divide) = (w.multi_prec, w.divide);
         let f = self.e603;
         // DPE5 E503, E602 (docs/data-path.md, "DIVIDE and MULTI PREC").
-        // Each line of E603 is defined (docs/pl-core.md, decision 30).
+        // Each line of E603 is defined (archive/ucode-core/docs/pl-core.md, decision 30).
         let flag_carry_out = divide && f.carry_out;
         let flag_carry_02 = multi_prec && f.carry_02;
         // MULTI SHIFT reaches only F 37 of a left shift of F with the shift
@@ -1393,7 +1393,7 @@ impl Machine {
             divide_shift: flag_carry_out,
         };
 
-        // DP before the clock: Y with D = 0, for each user (docs/pl-core.md,
+        // DP before the clock: Y with D = 0, for each user (archive/ucode-core/docs/pl-core.md,
         // decision 30).
         let early = self.alu.early(&c);
         let dp_early = early.y;
@@ -1435,7 +1435,7 @@ impl Machine {
         // STOP MAIN MEMORY (DPM5 E47): AC REF or DPM6 PAGE FAIL (E54, PAGE
         // FAIL EN: PF ERR EN or INT OR ERR) **[manual]** (M8621-0-DPM5 rev
         // B; DPM6 rev C). The processor has no cache, so no CACHE HIT
-        // (docs/pl-core.md, decision 29).
+        // (archive/ucode-core/docs/pl-core.md, decision 29).
         let stop_main_memory = ac_ref || pf_err || int_or_err;
         // A page fail (DPM6 E72 PAGE FAIL EN: PF ERR EN or INT OR ERR) in
         // the word that completes the cycle: DPM5 E21 PAGE FAIL DELAY,
@@ -1514,7 +1514,7 @@ impl Machine {
         let force_ramfile = ac_ref && memory_delay && self.cycle.read;
         // DPMA E22, E54: the RAM file takes the DBus at the end of an AC
         // write. It takes no cache data: the processor has no cache
-        // (docs/pl-core.md, decision 29).
+        // (archive/ucode-core/docs/pl-core.md, decision 29).
         let ramfile_write = self.memory_cycle && mem_wait && ac_ref && !self.cycle.read;
 
         let (fmwrite, ir_load, xr_load) = (w.fmwrite, w.ir_load, w.xr_load);
@@ -1591,7 +1591,7 @@ impl Machine {
                 io_now = true;
                 // An I/O write: the data goes to the controller in this
                 // word. If the controller takes it, I/O LATCH sets at the
-                // clock (docs/pl-core.md, decision 34).
+                // clock (archive/ucode-core/docs/pl-core.md, decision 34).
                 let a = address as u32;
                 let byte = self.vma_flags.io_byte;
                 let now = self.now();
@@ -1700,7 +1700,7 @@ impl Machine {
         }
         // The requests and the deadline after the I/O cycles of the word
         // and before its devices: the PS gives them to the core at an I/O
-        // stop (docs/pl-core.md, decision 54). The deadline only in a word
+        // stop (archive/ucode-core/docs/pl-core.md, decision 54). The deadline only in a word
         // with an I/O cycle.
         let devices = self.io.requests();
         self.log.io_bus_req = devices;
@@ -1741,7 +1741,7 @@ impl Machine {
 
     /// PAGE WRITE **[manual]** (DPMA E119, E134): the entry by VMA 18–26
     /// takes DP 18, 21, VMA USER and DP 25–35 (DPM6). The entry has no
-    /// CACHEABLE bit, so DP 22 goes nowhere (docs/pl-core.md, decision
+    /// CACHEABLE bit, so DP 22 goes nowhere (archive/ucode-core/docs/pl-core.md, decision
     /// 33). The write takes place in the next word **[microcode]**
     /// (itspag: "Load page table on next instruction").
     fn write_page_table(&mut self, dp: W36) {
@@ -1762,7 +1762,7 @@ impl Machine {
     /// BYTE and VMA I/O from DP 12, 13 and 10 (M8621-0-DPM4, E115, E72).
     /// `previous` is PREVIOUS EN and `SPEC/PREVIOUS`. `flags` are the
     /// program flags before the clock of the word: VMA takes USER and PCU
-    /// as they are before the loads of the word (docs/pl-core.md, decision
+    /// as they are before the loads of the word (archive/ucode-core/docs/pl-core.md, decision
     /// 32).
     fn load_vma(
         &mut self,
@@ -1808,7 +1808,7 @@ impl Machine {
 
     /// The DBus (DPE3, DPE4). FORCE RAMFILE turns the DBM select into the
     /// RAM file select (M8620-0-DPE3 rev B, E70).
-    /// `dp` is DP before the clock (docs/pl-core.md, decision 30).
+    /// `dp` is DP before the clock (archive/ucode-core/docs/pl-core.md, decision 30).
     fn dbus(&self, mw: Microword, dp: W40, force_ramfile: bool) -> Result<W36, Stop> {
         let mut sel = get(mw, u::DBUS);
         if force_ramfile && sel == 3 {
@@ -1853,7 +1853,7 @@ impl Machine {
     }
 
     /// The DBM mixer (M8621-0-DPM1 and DPM2 rev B). `dp` is DP before the
-    /// clock: Y with D = 0 (docs/pl-core.md, decision 30). If DP depends
+    /// clock: Y with D = 0 (archive/ucode-core/docs/pl-core.md, decision 30). If DP depends
     /// on D, DP and the DBus form a loop that the hardware does not define;
     /// the inputs of DP then take Y with D = 0.
     fn dbm(&self, mw: Microword, dp: W36) -> Result<W36, Stop> {
@@ -2017,7 +2017,7 @@ impl Machine {
     /// The model has no wait cycles. VMA JUST LOADED does not delay a
     /// page fail: it is 0 in the word that completes the cycle, as after a
     /// wait for the memory **[estimate]** (docs/unknowns.md;
-    /// docs/pl-core.md, decision 33).
+    /// archive/ucode-core/docs/pl-core.md, decision 33).
     fn page_fail(&mut self, mw: Microword) {
         self.sp = (self.sp + 1) & 15;
         self.stack[usize::from(self.sp)] = self.upc;
@@ -2202,7 +2202,7 @@ impl Machine {
                 }
                 // NICOND: TRAP CYCLE is NOT NICOND 09 (CRA2 E159), from
                 // NICOND before the clock: the value of the dispatch of the
-                // word (docs/pl-core.md, decision 32). The word ends an
+                // word (archive/ucode-core/docs/pl-core.md, decision 32). The word ends an
                 // instruction; the devices run to its time.
                 5 => {
                     self.trap_cycle = nicond.unwrap_or_else(|| self.nicond()) < 4;
@@ -2599,7 +2599,7 @@ impl Machine {
     /// before the cycles of the word set it: E98 takes the old I/O LATCH
     /// (DISP & SKIP EN with SYNC, E31), so `SKIP/-IO BUSY` reads the copy
     /// from the end of the previous microcycle, and `CLR IO LATCH` clears
-    /// the latch (docs/pl-core.md, decision 34).
+    /// the latch (archive/ucode-core/docs/pl-core.md, decision 34).
     fn bus_clock(&mut self, clr_latch: bool) {
         let b = &mut self.bus;
         b.io_latch_skip = b.io_latch;
@@ -2611,7 +2611,7 @@ impl Machine {
     /// that starts it. The controller reads its register now. The answer
     /// comes from `ks10_machine::bus`: its word reaches MB in the word that
     /// completes the cycle, and it sets I/O LATCH at once if it has I/O
-    /// DATA CYCLE (docs/pl-core.md, decision 34). A cycle with no answer
+    /// DATA CYCLE (archive/ucode-core/docs/pl-core.md, decision 34). A cycle with no answer
     /// leaves the latch at 0.
     fn io_command(&mut self) -> Result<(), Stop> {
         let address = self.bus_address() as u32;
@@ -2689,7 +2689,7 @@ impl Machine {
     /// microcode uses.
     ///
     /// The clears of MRINT are one control, [`Machine::ctrl_master_reset`]
-    /// (docs/pl-core.md, decision 37).
+    /// (archive/ucode-core/docs/pl-core.md, decision 37).
     ///
     /// While SM1 runs, register 100 has only the parity bits (PARBT AND
     /// 140), so 1 MSEC EN and CACHE EN are 0. The wait in HLTCM (DELAY.
@@ -2942,7 +2942,7 @@ impl Machine {
     }
 
     /// The master reset of the core in the PL, `CTRL.MASTER_RESET`
-    /// (docs/pl-core.md, decision 37): the microcode address 0; RUN,
+    /// (archive/ucode-core/docs/pl-core.md, decision 37): the microcode address 0; RUN,
     /// CONTINUE, EXECUTE, 1 MSEC EN, CACHE EN and HALT LOOP 0; DP RESET
     /// (the APR flags, NXM ERR, BAD DATA ERR); the bus RESET (the bus
     /// state, and the devices of the model, which are on the PS for the
@@ -3162,7 +3162,7 @@ impl Machine {
             high |= match sel & 3 {
                 // The diagnostic address register (CRA1 E516 to E521). It
                 // reads 0 outside the cleared word of the microinstruction
-                // register (docs/pl-core.md, decision 37).
+                // register (archive/ucode-core/docs/pl-core.md, decision 37).
                 0 => diag >> 4 & 0o377,
                 1 => sbr_ret >> 4,
                 2 => 0b0011_0000 | rom_j_high,
@@ -3186,7 +3186,7 @@ impl Machine {
                     u16::from(self.e603.qr_37) << 2
                 }
                 // PAGE FAIL: the backplane inputs EU1, FE2, FL2 and FS2
-                // are 0 (docs/pl-core.md, decision 33).
+                // are 0 (archive/ucode-core/docs/pl-core.md, decision 33).
                 3 => 0,
                 // NICOND: MEMORY CYCLE and NICOND 09–11.
                 4 => (u16::from(self.memory_cycle) << 3) | self.nicond(),
@@ -3460,7 +3460,7 @@ mod tests {
 
     // The tick sets E1 at the end of the microcycle, after the copy E3 ← E1
     // and after CLR 1 MSEC: a tick in a SPEC/CLRCLK word stays pending
-    // (docs/pl-core.md, decision 36).
+    // (archive/ucode-core/docs/pl-core.md, decision 36).
     #[test]
     fn a_tick_in_a_clrclk_word_stays_pending() {
         let mut m = zero_machine();
@@ -3519,7 +3519,7 @@ mod tests {
         // EK-OKS10-TM-002 5.4.6: with the register clear, J is 0, no skip,
         // and the dispatch selects the diagnostic address. The word takes
         // 2 ticks (T = 0, 5.2.1). Outside the cleared word, DIAG ADR reads
-        // 0 (docs/pl-core.md, decision 37).
+        // 0 (archive/ucode-core/docs/pl-core.md, decision 37).
         let mut m = Machine::new(
             vec![Microword::from_bits(0); CRAM_WORDS],
             vec![0; DROM_WORDS],
@@ -3707,7 +3707,7 @@ mod tests {
             .with(u::J, j)
     }
 
-    // The processor has no cache of the KS10 (docs/pl-core.md, decision
+    // The processor has no cache of the KS10 (archive/ucode-core/docs/pl-core.md, decision
     // 29): with CACHE EN and a valid page, each read goes to
     // main memory. A device write between two reads of the same word is
     // seen at the second read, and the RAM file at 1000 to 1777 takes no
@@ -3756,7 +3756,7 @@ mod tests {
 
     // A word with an ADD of D and A (source DA) whose DBus takes DP
     // (DBUS 1): DP before the clock is Y with D = 0, the A register
-    // (docs/pl-core.md, decision 30). With A = 000003,,000000, D is A and
+    // (archive/ucode-core/docs/pl-core.md, decision 30). With A = 000003,,000000, D is A and
     // the sum D + A is 000006,,000000.
     #[test]
     fn a_d_source_with_dbus_dp_takes_y_with_d_zero() {
@@ -3872,7 +3872,7 @@ mod tests {
 
     // The RAM file address of RAMADR 7 and the input of SPEC/FLAGS are the
     // bits of the number field that DBM input 7 gives, for each value of
-    // DBM (docs/pl-core.md, decision 31). Here DBM is 6, MB.
+    // DBM (archive/ucode-core/docs/pl-core.md, decision 31). Here DBM is 6, MB.
     #[test]
     fn ramadr_7_and_spec_flags_take_the_number_field() {
         // FMWRITE of the DBus (MB) with RAMADR 7: the address is # 08-17.
@@ -3985,7 +3985,7 @@ mod tests {
     }
 
     // Each entry of the page table is invalid at power on, for each fill
-    // (docs/pl-core.md, decision 33): a virtual read with PAGE EN of an
+    // (archive/ucode-core/docs/pl-core.md, decision 33): a virtual read with PAGE EN of an
     // entry that nothing wrote page-fails in the word that completes it,
     // and the model does not stop.
     #[test]
@@ -4017,7 +4017,7 @@ mod tests {
 
     // A page write with VMA SWEEP and VMA 18 0 writes the entry of VMA
     // 19-26 in both halves; with VMA 18 1 only in the right half. Without
-    // VMA SWEEP, VMA 18 selects the half (docs/pl-core.md, decision 33). The entry takes VALID, WRITEABLE, VMA USER and the
+    // VMA SWEEP, VMA 18 selects the half (archive/ucode-core/docs/pl-core.md, decision 33). The entry takes VALID, WRITEABLE, VMA USER and the
     // page, and not DP 22 (no CACHEABLE).
     #[test]
     fn a_page_write_with_vma_sweep_writes_both_halves() {
@@ -4084,7 +4084,7 @@ mod tests {
     }
 
     // In a dispatch on the page fail (DISP 03, 23, 43, 63), the inputs
-    // EU1, FE2, FL2 and FS2 are 0 (docs/pl-core.md, decision 33). With a
+    // EU1, FE2, FL2 and FS2 are 0 (archive/ucode-core/docs/pl-core.md, decision 33). With a
     // dispatch ROM of 0, AREAD 08-11 is 0 and AREAD 04-07 is 0010 (data
     // path, "The next address").
     #[test]
@@ -4104,7 +4104,7 @@ mod tests {
         }
     }
 
-    // The master reset clears PAGE WRITE EN (docs/pl-core.md, decision
+    // The master reset clears PAGE WRITE EN (archive/ucode-core/docs/pl-core.md, decision
     // 37): the first word after the reset does no page write that a word
     // before the reset asked for.
     #[test]
@@ -4187,7 +4187,7 @@ mod tests {
         }
     }
 
-    // The I/O cycles of decision 34 (docs/pl-core.md). The status register
+    // The I/O cycles of decision 34 (archive/ucode-core/docs/pl-core.md). The status register
     // of adapter 3 is UBASTA, 3,,763100 (ksdefs, UBASTA); 3,,000100 has no
     // device (docs/unknowns.md). Bits of the VMA flags in DP (ks10, "VMA
     // FLAGS"): 03 READ CYCLE, 05 WRITE CYCLE, 08 PHYSICAL, 10 VMA I/O, 11

@@ -3,8 +3,8 @@
 State (2026-11-30): `neoks10` boots ITS on `ks10-core-soft` and on
 `ks10-core-uop`, and builds ITS from source on `ks10-core-soft`. The
 processor `pl` and the host side of the CH11 and the IMP are not built.
-`ks10-core-soft` gets no new functions until the core in the PL runs ITS
-(decision 29).
+`ks10-core-soft` is the reference of the pipelined core
+([`architecture.md`](architecture.md), "Design decisions", decision 6).
 
 This document is the design of the emulator program in `emu/`. It covers
 step 1 of the plan in [`architecture.md`](architecture.md) (the software
@@ -34,9 +34,8 @@ The crates of `emu/`:
 |---|---|
 | `pdp10` | `Word`, octal text, instruction decode generated from `spec/instructions.*`, the cases of `spec/impldef.toml` |
 | `ks10-machine` | The machine around the processor ([`machine.md`](machine.md)): the memory with the ECC of the KS10 memory controller, the stop conditions of the operator ("Debug stops"), the processor state of a checkpoint (`spec/state.toml`), the Unibus adapters and the devices, the device registers from `spec/devices.*`, the 8080 console words, the 8080 boot commands, the SAV loader, the size of the memory |
-| `ks10-core-soft` | `Machine`: the software processor (interpreter), paging, APR, PI, timers. It gets no new functions until the core in the PL runs ITS (decision 29) |
+| `ks10-core-soft` | `Machine`: the software processor (interpreter), paging, APR, PI, timers. It is the reference of the pipelined core |
 | `ks10-core-uop` | The microcode-level model ([`microcode-model.md`](microcode-model.md)) |
-| `ks10-capi` | The C interface of the microcode-level model, a static library (`spec/capi.toml`) |
 | `ks10-csl` | For tests only: the CSL board with the DEC 8080 console program, on `ks10-core-uop` ([`csl-model.md`](csl-model.md)) |
 | `neoks10` (the binary `neoks10`) | Command line, configuration, operator console, control socket, scripts, image tools, the host layer (record and replay) |
 | `plio` | Access to the PL: the register map, the register window, the memory region |
@@ -60,14 +59,10 @@ program has these properties:
 - The type `Word` of the crate `pdp10` holds 36 bits in a `u64`, with
   the octal text and the field helpers.
 - The `unsafe` code is in `plio::mmio` (the memory region of step 5 and
-  the registers of the PL) and in `ks10-capi`. All other code is safe.
+  the registers of the PL). All other code is safe.
 - Generators write the decoders and the constants from `spec/`: the
   instructions, the device registers, the register map, the cases of
-  `spec/impldef.toml`, the processor state, the ECC and the C interface.
-- `ks10-capi` exports C functions of the microcode-level model: create a
-  machine, run to the next instruction record, read and write memory
-  ([`microcode-model.md`](microcode-model.md), "The C interface").
-  `ks10-core-soft` has no C interface.
+  `spec/impldef.toml`, the processor state and the ECC.
 - A disk transfer reads or writes the image file directly into the guest
   memory with `pread` and `pwrite`, if the adapter map gives contiguous
   memory.
@@ -133,9 +128,8 @@ same CTY output and the same number of instructions, 520597475.
 ### Time
 
 [`time.md`](time.md) gives the time base in nanoseconds (step R2b of
-[`pl-core.md`](pl-core.md)). The microcode-level model, `ks10-machine`,
-`neoks10`, `ks10-csl` and the core in the PL have it. [`unified-core.md`](unified-core.md) proposes one
-processor in software in place of two, with some points decided.
+[`pl-core.md`](../archive/ucode-core/docs/pl-core.md)). The microcode-level model, `ks10-machine`,
+`neoks10` and `ks10-csl` have it.
 `ks10-core-soft` keeps the instruction count as its time (decision 29).
 
 - The device time of `ks10-core-soft` is its instruction count, 1000 ns
@@ -240,8 +234,7 @@ guest, and the virtual time does not change.
 - After a step that printed on the CTY, no passes follow. Thus a script
   and `expect` see the text at the same count as with steps.
 - `Machine::step` does no passes at once. It stays the reference of the
-  pipelined core. The first core in the PL is compared with
-  `ks10-core-uop` ([`microcode-model.md`](microcode-model.md)).
+  pipelined core.
 - `--no-idle` or `[machine] idle = false` does steps only. It is for a
   comparison.
 
@@ -957,8 +950,7 @@ and its time setting from its record, not from the file.
 ### Processor model
 
 The software processor in `emu/ks10-core-soft` follows the contract of
-[`conformance.md`](conformance.md): levels A and B. It gets no new
-functions until the core in the PL runs ITS (decision 29). These parts
+[`conformance.md`](conformance.md): levels A and B. These parts
 are modelled as hardware state, not as microcode steps:
 
 - The page table of the pager (512 entries, one for each DEC page). The
@@ -1063,9 +1055,9 @@ measurements in [`impldef.md`](impldef.md).
     the same ITS terminal ("DZ11 lines").
 16. 2026-11-27: a microcode-level model of the KS10: a model
     of the data path runs the microcode that the ITS build assembles
-    (`KSHACK; MCR 262`, copied to `RAM RAM`). Reason: the first core in
-    the PL has the same goal, and the model is its reference at each
-    microcycle ([`microcode-model.md`](microcode-model.md)).
+    (`KSHACK; MCR 262`, copied to `RAM RAM`). Reason: it is the
+    executable form of the microcode, and it decides questions between
+    the sources ([`microcode-model.md`](microcode-model.md)).
 17. 2026-11-27: KLH10 is a second reference emulator, next to SIMH.
     Reason: a second emulator finds more cases in the differential runs
     ([`verification.md`](verification.md)).
@@ -1123,12 +1115,12 @@ measurements in [`impldef.md`](impldef.md).
     start-only keys ("Configuration file"). Reason: `run` reads the file
     once, before the first instruction, so each key is a start-time
     setting.
-29. 2026-11-29: `ks10-core-soft` gets no new functions until the core in
-    the PL runs ITS. It keeps the instruction count as its time. Reason:
-    each function of the machine is made twice today, in
-    `ks10-core-soft` and in the microcode-level model
-    ([`unified-core.md`](unified-core.md), "The problem"). The core in
-    the PL needs only the model as its reference.
+29. 2026-12-24: `ks10-core-soft` gets the functions that the pipelined
+    core needs from its reference, and that the PS needs to run an
+    instruction for the core ([`architecture.md`](architecture.md),
+    "Design decisions", decisions 5 and 6). It keeps the instruction
+    count as its time (2026-11-29). Step P2 decides the time of the
+    pipelined core.
 
 ## Open items
 
@@ -1153,8 +1145,7 @@ measurements in [`impldef.md`](impldef.md).
 - A continue after a halt. The microcode turns off the PI system at a
   halt (`inout.50`, WRTHSB: "TURN OFF PI SYSTEM"), and the 8080 CO does
   not turn it on (`cmds.m80`, `COCMD`) **[its]**. `emu/ks10-core-soft`
-  does not model a continue after a halt. By decision 29, this waits
-  until the core in the PL runs ITS.
+  does not model a continue after a halt.
 - The disk of `make its-build` has no microcode. **[measured]**
   2026-11-29: `KSFEDR` printed "File too small. Nothing was written." for
   `.;RAM RAM`, and the log of the build has no run of MICRO. Thus the

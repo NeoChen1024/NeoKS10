@@ -118,7 +118,7 @@ fn io_instructions() {
 /// the one that sends the command or the data (inout, `IOWAIT` to `IOW4`).
 /// An answered cycle sets I/O LATCH at the clock of that word, and
 /// `SKIP/-IO BUSY` reads the copy from the end of the previous
-/// microcycle (docs/pl-core.md, decision 34). So IOWAIT still sees 0 and
+/// microcycle (archive/ucode-core/docs/pl-core.md, decision 34). So IOWAIT still sees 0 and
 /// goes to the loop word (IOW1 + 1), which sees the latch and goes to IOW1.
 /// IOW1 clears the latch; IOW2 still sees the copy 1 and goes to IOW3,
 /// IOW3 clears again, and IOW4 sees 0 and goes to the `RETURN [1]` at

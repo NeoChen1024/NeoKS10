@@ -85,7 +85,7 @@ one of these kinds:
   ([`verification.md`](verification.md), "Which programs apply") is not
   the cause: a run at 128 Ki words without that page runs. The board of
   steps R2c to R2f has 64 Ki words, so it runs only DSKAA to DSKAH on
-  the ITS microcode ([`pl-core.md`](pl-core.md), decision 56).
+  the ITS microcode ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 56).
 
 ## The microcode-level model
 
@@ -106,12 +106,12 @@ microcode does not have.
   every `DISP/MUL` word has `J` bit 10 set; no word uses `DISP/PAGE
   FAIL`. The model takes EA1, EF1 and EK1 as inactive. Since step R2c,
   the model and the core take EU1, FE2, FL2 and FS2 as 0
-  ([`pl-core.md`](pl-core.md), decision 33).
+  ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 33).
 - **Answer not found.** Which registers DP RESET and CRAM RESET clear
   **[its]** (hcore.m80, MRINT). DP RESET clears the APR flags
   **[manual]** (MP00540 DPMA E23, E87; DPMB). At a master reset
   (`console_reset`), the model and the core set the CRAM address to 0
-  and clear the list of decision 37 of [`pl-core.md`](pl-core.md) with
+  and clear the list of decision 37 of [`pl-core.md`](../archive/ucode-core/docs/pl-core.md) with
   one control. The power-up sequence sets the rest of the state that
   the microcode uses. For `ks10-csl`, the model treats CRAM RESET as a
   microword of all 0 bits that dispatches on the diagnostic address
@@ -129,7 +129,7 @@ microcode does not have.
   as 0 in the word that completes the cycle, so a page fail takes place
   in that word also if the word before it loaded VMA **[estimate]**.
   The model and the core keep this definition
-  ([`pl-core.md`](pl-core.md), decision 33).
+  ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 33).
 - **Answer not found.** The D input of CSL5 E53 (FS (1)). While `MULTI SHIFT` and FE SIGN are
   both 1, the DPE/M clock needs FS (1) **[manual]** (MP00540 CSL5 rev D,
   E52, E45). The model clocks the data path at each repeat, as the
@@ -154,7 +154,7 @@ microcode does not have.
   bus cycles after COM/ADR **[manual]** (EK-OKS10-TM-002 5.6.5;
   M8621-0-DPMC rev D, E4). The microcode-level model adds no time for the
   wait, and the core in the PL does the same since step R2c
-  ([`pl-core.md`](pl-core.md), "Memory").
+  ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), "Memory").
 - **Answer not found.** What a Unibus adapter does on a read or a write of an address with no
   device. The model gives no answer, so I/O LATCH stays 0 and IOWAIT
   ends in the page fail "nonexistent I/O register" (inout, IOW5; ksdefs,
@@ -173,13 +173,13 @@ microcode does not have.
   boot loader sweeps both tables with `WRUBR` at 1004, its fifth
   instruction **[measured]** 2026-11-27
   (`emu/ks10-core-uop/tests/its_boot.rs`). Since step R2a, the model has
-  no cache directory ([`pl-core.md`](pl-core.md), decision 29). Since
+  no cache directory ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 29). Since
   step R2c, each entry of the page table is invalid at power on, with no
   parity (decision 33).
 - **Answer not found.** Three orders of effects in one microcycle that
   the drawings do not decide. No word of ITS 262, V117, V123 or V130 can
   show a difference **[measured]** 2026-11-30 (a static scan;
-  [`pl-core.md`](pl-core.md), decision 32). The model and the core take
+  [`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 32). The model and the core take
   the values before the clock in each of them (decision 32):
   - A VMA load in a word that also loads the program flags. VMA takes
     USER and PCU before the flag load. The flip-flops of DPE9 change at
@@ -202,7 +202,7 @@ microcode does not have.
   ITS 0121 and 3320), which the next word masks **[measured]**
   2026-11-30 (a static scan of ITS 262, V117, V123 and V130). The model
   and the core take Y with D = 0 for DP before the clock in each word,
-  and `RAMADR` 7 takes the number field ([`pl-core.md`](pl-core.md),
+  and `RAMADR` 7 takes the number field ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md),
   decisions 30 and 31). The PS check warns on such a word, but not for
   the bits outside an inserted byte (decision 40).
 

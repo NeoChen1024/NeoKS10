@@ -1,4 +1,4 @@
-# memprobe gp0 on the PYNQ-Z2, design memprobe-100 (build a4249ad), kernel 6.18.65, PS idle, 2026-11-29 (docs/pl-core.md, "Stop cost").
+# memprobe gp0 on the PYNQ-Z2, design memprobe-100 (build a4249ad), kernel 6.18.65, PS idle, 2026-11-29 (archive/ucode-core/docs/pl-core.md, "Stop cost").
 # Two runs; cycles of FCLK_CLK0 at 100 MHz (10 ns). interrupt: from DONE in the PL to the wake of read() on the UIO device; poll: to the read of STATUS that sees DONE.
 run,measure,n,min,median,p90,p99,p999,max
 1,read,100000,15,15,16,17,19,7769

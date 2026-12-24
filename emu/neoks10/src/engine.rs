@@ -2617,7 +2617,7 @@ mod tests {
         // A checkpoint of another list of the processor state: format 3
         // with the SHA-256 of spec/state.toml before step R2c, whose page
         // table entries had a written bit and a cacheable bit
-        // (docs/pl-core.md, decision 33).
+        // (archive/ucode-core/docs/pl-core.md, decision 33).
         let text = String::from_utf8_lossy(&before[..start]).replace(
             ks10_machine::state::SOURCE_SHA256,
             "1c6fc684efab38ed1a16db532d4e6b302bc76d1d0c418fc8e38b4064bf117a4a",

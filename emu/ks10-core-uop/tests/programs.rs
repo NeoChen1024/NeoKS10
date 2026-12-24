@@ -1,4 +1,4 @@
-//! The program cases of `cases::programs` (docs/pl-core.md, steps R2c and
+//! The program cases of `cases::programs` (archive/ucode-core/docs/pl-core.md, steps R2c and
 //! R2d) and `cases::device_programs` (step R2e) on the model: each runs
 //! from the halt loop with CONTINUE and RUN to its HALT. The expected
 //! words come from the ITS microcode and system sources, the device
@@ -241,7 +241,7 @@ fn cty_output_after_the_doorbell() {
     }
 }
 
-// The NOT RUN case (docs/pl-core.md, decision 50): IORD of 0,,100 is an I/O
+// The NOT RUN case (archive/ucode-core/docs/pl-core.md, decision 50): IORD of 0,,100 is an I/O
 // read of controller 0 that is neither the console register nor the memory
 // status register, and the model stops there (ks10_machine::bus::read).
 #[test]

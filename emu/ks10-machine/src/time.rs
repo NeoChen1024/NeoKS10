@@ -1,5 +1,5 @@
 //! The time base of the machine: `time_ns` and the MSEC counter with its
-//! 1 ms tick (docs/time.md, "Two counters, one event"; docs/pl-core.md,
+//! 1 ms tick (docs/time.md, "Two counters, one event"; archive/ucode-core/docs/pl-core.md,
 //! decision 36). The microcode-level model, the machine and the
 //! co-simulation use this one implementation.
 //!

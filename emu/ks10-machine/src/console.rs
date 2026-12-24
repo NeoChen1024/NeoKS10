@@ -377,7 +377,7 @@ mod tests {
     }
 
     // The device times wrap as `time_ns` of the time base wraps
-    // (docs/pl-core.md, decision 53): a doorbell and an input character
+    // (archive/ucode-core/docs/pl-core.md, decision 53): a doorbell and an input character
     // near 2^64 ns give no panic.
     #[test]
     fn the_device_times_wrap() {

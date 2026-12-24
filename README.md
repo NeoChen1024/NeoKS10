@@ -7,11 +7,10 @@ The goal is the fastest KS10: no part copies the speed or the timing of
 a real KS10 ([`docs/architecture.md`](docs/architecture.md), "Design
 decisions").
 
-The processor is the KS10 data path in the FPGA, and it runs the real ITS
-microcode. Memory, disks, tapes, terminals and a model of the 8080
-console are software on the ARM cores of the same chip. A second core,
-a pipelined PDP-10 of its own design, comes later; it follows the
-contract of [`docs/conformance.md`](docs/conformance.md).
+The processor in the FPGA will be a pipelined PDP-10 of its own design. It
+follows the contract of [`docs/conformance.md`](docs/conformance.md) and
+is not built yet. Memory, disks, tapes, terminals and a model of the 8080
+console are software on the ARM cores of the same chip.
 
 ## Status
 
@@ -36,17 +35,12 @@ contract of [`docs/conformance.md`](docs/conformance.md).
   and device diagnostics").
 - The memory path between the FPGA and the ARM memory is measured on the
   board ([`docs/mem-path-experiment.md`](docs/mem-path-experiment.md)).
-- The first core in the FPGA has the data path, the microsequencer and a
-  control RAM that the ARM side loads, the time base of
-  [`docs/time.md`](docs/time.md), paging and the I/O cycles: each I/O
-  cycle stops the core, and the ARM side answers it with the devices of
-  the emulator. It agrees with the model at each microcycle in
-  simulation, also in the first DEC diagnostics
-  ([`docs/pl-core.md`](docs/pl-core.md)). The core with paging also ran
-  its programs on the board and agreed with the model at each
-  microcycle. The core with I/O and the device stops also runs DEC
-  diagnostics on the board, with the devices of the ARM side, and
-  agrees with the model at each stop.
+- An earlier core in the FPGA ran the ITS microcode on the KS10 data path.
+  On the board, it passed DEC diagnostics and agreed with the model. By
+  estimate, it is too slow for the goal, so its work ended. It is in
+  [`archive/ucode-core`](archive/ucode-core/README.md).
+- The next step is the pipelined core. It starts with a performance model
+  of the pipeline, and with the emulator as its reference.
 
 The parts, the plan and the state of each step are in
 [`docs/architecture.md`](docs/architecture.md).
@@ -99,7 +93,6 @@ the documents. The main ones:
 - [`docs/emulator.md`](docs/emulator.md): the design of `neoks10`.
 - [`docs/microcode-model.md`](docs/microcode-model.md): the
   microcode-level model.
-- [`docs/pl-core.md`](docs/pl-core.md): the first core in the PL.
 - [`docs/discrepancies.md`](docs/discrepancies.md): the cases in which
   two sources disagree.
 

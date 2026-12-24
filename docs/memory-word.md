@@ -249,7 +249,7 @@ An error must not stay silent. Each event goes to three places:
 - The ECC covers the PS memory and the AXI path. It does not cover the
   cache, the write queue before the encoder, or the processor.
 - The delay of the data cycle is a wait for memory. It adds clocks and no
-  microcycle ([`pl-core.md`](pl-core.md), decision 3), so the model does
+  microcycle ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 3), so the model does
   not count it.
 - The memory status register is in the PL, because the processor reads
   in the PL set its error fields. The PS reads and writes it through the

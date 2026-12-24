@@ -4,15 +4,19 @@ State (2026-12-01): built. On the ITS microcode, the model boots ITS to
 a login. On the DEC microcode, it boots TOPS-10 7.04 to "Why reload:".
 It runs the DEC diagnostics on both ([`verification.md`](verification.md),
 "Diagnostics"). Since step R2a, the model and the first core have no
-cache of the KS10 ([`pl-core.md`](pl-core.md), decision 29). Since step
+cache of the KS10 ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 29). Since step
 R2b, the model counts device time in microcycles, and the 1 ms tick is
 the carry of the MSEC counter ("The time base"; [`time.md`](time.md)).
 
 `emu/ks10-core-uop` is a model of the KS10 at the level of the microcode. A
 model of the data path runs the microcode that the ITS build assembles.
 If the sources disagree about an instruction, this model decides
-(AGENTS.md, "Sources of truth"). It is also the model that the logic in
-`rtl/` is compared with ([`architecture.md`](architecture.md)).
+(AGENTS.md, "Sources of truth"). It was also the reference of the
+archived microcode core
+([`archive/ucode-core`](../archive/ucode-core/README.md)), which this
+document calls the first core. Since 2026-12-24 the model gets only
+corrections ([`architecture.md`](architecture.md), "Design decisions",
+decision 6).
 [`data-path.md`](data-path.md) gives what each microword field does,
 from the field definitions and the drawings.
 
@@ -278,7 +282,7 @@ model **[measured]** (2026-11-29):
 - The monitor prints `KS10 07-Oct-88` and `Why reload:` after 986698
   instructions in total, at 40 ns for each microcycle **[measured]**
   2026-12-01 (`tests/tops10_tape.rs`). Before decision 34 of
-  [`pl-core.md`](pl-core.md), the count was 982175. With the time base
+  [`pl-core.md`](../archive/ucode-core/docs/pl-core.md), the count was 982175. With the time base
   in instructions, the count was 687836, and `neoks10` gave the same
   count (2026-11-29).
 - The monitor sends each character with even parity in bit 7. A test
@@ -296,13 +300,13 @@ devices behind them, and main memory. The uop `Machine` implements
 run on it.
 
 A function is either modelled or a stop with "unmodelled". The model
-does not guess a value. Decision 28 of [`pl-core.md`](pl-core.md)
+does not guess a value. Decision 28 of [`pl-core.md`](../archive/ucode-core/docs/pl-core.md)
 permits the model and the first core to change a function together to
 its simplest definition, each change as a dated decision. This applies
 where the hardware is undefined, an estimate or an unknown, or where no
 supported microcode and no applicable diagnostic can see a difference.
 Decisions 29 to 32 and 40, and the DIAG ADR of decision 37, are such
-changes (step R2a of [`pl-core.md`](pl-core.md)).
+changes (step R2a of [`pl-core.md`](../archive/ucode-core/docs/pl-core.md)).
 
 ### The initial state
 
@@ -335,22 +339,22 @@ The hardware has the same dependence on its state at power on.
 - The arithmetic unit with the shifts, DIVIDE, MULTI PREC and E603. The
   lines of E603 are 0 at power on. A line that a word does not drive
   takes a value: FL 02 is F 02 in a word that shifts left, and QR 37 is
-  Q 37 in the other words ([`pl-core.md`](pl-core.md), decision 30).
+  Q 37 in the other words ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 30).
 - DP before the clock is Y of the 2901 function with D = 0
   (`Alu::early`). The DBus, the DBM inputs of DP, the byte insertion and
   SCAD of the DBM inputs take it. If DP depends on D and the DBus takes
   DP, the hardware has a loop that it does not define; the model then
-  gives Y with D = 0 ([`pl-core.md`](pl-core.md), decision 30). The loads
+  gives Y with D = 0 ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 30). The loads
   of SC and FE, the dispatch on SCAD 00 and EXP TEST take SCAD of the DP
   of the word.
 - The DBus with FORCE RAMFILE for an AC reference; all DBM inputs and the
   byte insertion.
 - The RAM file with `RAMADR` 0, 1, 2, 4, 6 and 7, and RAMFILE WRITE for
   an AC write. `RAMADR` 1 is always AC + ACN, the `ACALU` function of
-  each such word of the supported microcodes ([`pl-core.md`](pl-core.md),
+  each such word of the supported microcodes ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md),
   decision 40). The address of `RAMADR` 7 and the input of `SPEC/FLAGS`
   are the bits of the number field that DBM input 7 gives, for each
-  value of DBM (decision 31 of [`pl-core.md`](pl-core.md)).
+  value of DBM (decision 31 of [`pl-core.md`](../archive/ucode-core/docs/pl-core.md)).
 - SCAD with all inputs; SC and FE.
 - IR, AC, XR with XR PREV; the program flags with `SPEC/FLAGS`,
   `SPEC/ASHOV` and `SPEC/EXPTST`; the other special functions, except
@@ -363,12 +367,12 @@ The hardware has the same dependence on its state at power on.
   in the PL (`Machine::set_memory_words`, `ks10_uop_set_memory_words`).
 - The page table and the translation ("The page table"). The model has
   no cache of the KS10: CACHE EN gives no hit, and each read goes to
-  main memory ([`pl-core.md`](pl-core.md), decision 29).
+  main memory ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 29).
 - The effects in one word take the values before the clock: a VMA load
   takes USER and PCU before the flag load of the word, and `SPEC/NICOND`
   loads TRAP CYCLE from the NICOND value of the dispatch of the word. A
   `MULTI SHIFT` word with FE SIGN 0 holds what a page fail holds
-  ([`pl-core.md`](pl-core.md), decision 32).
+  ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 32).
 - The APR, the interrupt system, and the page fail from INT OR ERR ("The
   APR, interrupts and page fails").
 - I/O cycles, the I/O LATCH, `SPEC/CLR IO LATCH` and `SPEC/CLR IO BUSY`
@@ -411,18 +415,18 @@ The model stops with "unmodelled" in these cases (the calls of
 An I/O cycle is a memory function with VMA I/O, WRU or VECTOR. All I/O
 is physical **[manual]** (EK-OKS10-TM-002 5.6.3). The model gives no
 bus time: an answered cycle sets I/O LATCH at once
-([`pl-core.md`](pl-core.md), decision 34).
+([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 34).
 
 - **Command/address.** The word that starts a read cycle sends the
   command/address. The word that completes the cycle reads MB. If the
   data cycle has not come yet, the processor clock waits for it
   **[manual]** (5.6.1). In the model, the controller gives its answer
   after the clock of the word that starts the cycle. The word that
-  completes the cycle takes the answer into MB ([`pl-core.md`](pl-core.md), decision 34).
+  completes the cycle takes the answer into MB ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 34).
 - **Write.** The word that completes a write cycle sends the data. The
   controller then asserts I/O BUSY **[manual]** (5.3.6). In the model,
   the controller takes the word in that word, before its clock, and
-  gives no I/O BUSY ([`pl-core.md`](pl-core.md), decision 34).
+  gives no I/O BUSY ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 34).
 - **I/O LATCH** (CRA2 E148, E183, E184). In the KS10, I/O BUSY and I/O
   DATA CYCLE set the latch, and `CLR IO LATCH` clears it. The skip
   input NOT I/O LATCH comes from E98, which loads at SYNC (E31). So
@@ -430,10 +434,10 @@ bus time: an answered cycle sets I/O LATCH at once
   model, at the clock of each word, E98 takes the latch, and `CLR IO
   LATCH` clears the latch. Then the cycle of the word sets the latch if
   its answer sets it. A cycle with no answer leaves the latch at 0.
-  `CLR IO BUSY` has no effect ([`pl-core.md`](pl-core.md), decision 34).
+  `CLR IO BUSY` has no effect ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 34).
 
 The answers come from `ks10_machine::bus`. An answer is the word and one
-bit, "sets I/O LATCH". The column "Sets I/O LATCH" follows decision 34 of [`pl-core.md`](pl-core.md):
+bit, "sets I/O LATCH". The column "Sets I/O LATCH" follows decision 34 of [`pl-core.md`](../archive/ucode-core/docs/pl-core.md):
 an answer with I/O DATA CYCLE sets the latch, and a write sets it if a
 controller takes the word. The other writes of controller 0 are not
 taken.
@@ -442,7 +446,7 @@ taken.
 |---|---|---|---|
 | Read, controller 0, address bit 19 | The console instruction register | If the 8080 set I/O DATA CYCLE in register 114 | CSL4 E90, E106; 5.3.6 **[manual]**; `cmds.m80` EXINT **[its]** |
 | Read, controller 0, address 100000 | The memory status register (`ks10-machine`, `MemStatus`) | Yes: I/O DATA CYCLE | 5.7.8 **[manual]** |
-| Write, controller 0, address 100000 | The memory status register takes the word | Yes | [`pl-core.md`](pl-core.md), decision 39 |
+| Write, controller 0, address 100000 | The memory status register takes the word | Yes | [`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 39 |
 | Read, controller 1 or 3 | The register of the adapter or the device | Yes: I/O DATA CYCLE | 5.3.6, 5.9.5 **[manual]** |
 | Write, controller 1 or 3 | The adapter or the device takes the word | Yes | 5.3.6 **[manual]** |
 | WRU | Bit 18 + n for each adapter n that requests on the level | No: no data cycle | 5.3.7, 5.6.2 **[manual]** |
@@ -465,7 +469,7 @@ register (8080 registers 102 to 112) and the data cycle bit of register
   of a boot command: MRINT clears RUN, EXECUTE and CONTINUE, and gives
   CRAM RESET, DP RESET and the bus RESET. The model does these clears
   with one control, `Machine::ctrl_master_reset`, as the core does
-  (`CTRL.MASTER_RESET`, [`pl-core.md`](pl-core.md), decision 37): the
+  (`CTRL.MASTER_RESET`, [`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 37): the
   CRAM address 0, RUN, CONTINUE, EXECUTE, 1 MSEC EN, CACHE EN and HALT
   LOOP 0, DP RESET, the bus RESET, and PAGE WRITE EN 0. TRAP EN, the
   APR enables and the page table keep their values. SM1 deposits all
@@ -491,7 +495,7 @@ register (8080 registers 102 to 112) and the data cycle bit of register
   `cram_reset` clears the microinstruction register (`mir_clear`). The
   next cycle runs the zero word, whose dispatch selects the diagnostic
   address (5.4.6). In any other word, DIAG ADR reads 0
-  ([`pl-core.md`](pl-core.md), decision 37). `run_ticks` runs the processor for a number of ticks;
+  ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 37). `run_ticks` runs the processor for a number of ticks;
   the model of the board uses it while CLK RUN is set.
   `cram_write` writes 12 bits of the control RAM word at the diagnostic
   address, with the diagnostic function 0 to 7. The bits of each
@@ -506,7 +510,7 @@ M8621-0-DPMC rev D **[manual]**. The microcode fills the page table on a
 page fail (itspag, `PFMAP`) with the page write. The translation of an
 address is in [`data-path.md`](data-path.md), "Paging". The cache of the
 KS10 (DPM7) is in [`data-path.md`](data-path.md), "The cache"; the model
-does not have it ([`pl-core.md`](pl-core.md), decision 29).
+does not have it ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 29).
 
 - **Page table** (DPM6). It has 512 entries, by VMA 18–26. Each RAM pair
   has the address VMA 19–26. NOT VMA 18 enables the left half, and VMA
@@ -514,7 +518,7 @@ does not have it ([`pl-core.md`](pl-core.md), decision 29).
   WRITEABLE from DP 21, USER from VMA USER, and the physical page 16–26
   from DP 25–35: 14 bits. It has no CACHEABLE bit and no parity, and
   each entry is invalid at power on, for each fill
-  ([`pl-core.md`](pl-core.md), decision 33). The master reset does not
+  ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 33). The master reset does not
   clear it. `ks10_uop_page_table` and `ks10_uop_set_page_table` read and
   write an entry in the form of `uop_page_table` of
   [`state.md`](state.md): bit 13 VALID, 12 WRITEABLE, 11 USER, 10–0 the
@@ -575,7 +579,7 @@ request" and "The cycle in the registers".
   no time for the three bus cycles ([`unknowns.md`](unknowns.md)). A
   memory cycle to a word at the size of main memory or above sets NXM
   ERR and page-fails in the same word (`Machine::nonexistent_memory`),
-  as the core does at `MEM_WORDS` ([`pl-core.md`](pl-core.md),
+  as the core does at `MEM_WORDS` ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md),
   "Memory").
 - **Memory errors** (M8621-0-DPMC rev D, E37, E4, E10, E23). Main memory
   gives each word with the result of its check bits
@@ -595,7 +599,7 @@ request" and "The cycle in the registers".
   (M8621-0-DPMC rev D). It is 1 for one tick after a word that loads
   VMA. The model takes it as 0 in the word that completes a cycle: it
   does not delay a page fail ([`unknowns.md`](unknowns.md);
-  [`pl-core.md`](pl-core.md), decision 33).
+  [`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 33).
 - **Page fail dispatch.** DBM input 0 gives the dispatch in bits 18–21
   (DPM6 E116, E115, E9, E47, E124, E41). PAGING OK enables the 74148
   E116. Its inputs are page not valid, USER of the page and of VMA
@@ -631,14 +635,14 @@ implementation for the model and the machine).
 - A carry out of the 12 bits of the MSEC counter is the 1 ms tick
   (`Machine::time_event`). DPMC E1 takes 1 MSEC EN at the end of the
   microcycle of the carry, after the copy E3 ← E1 and after `CLR 1
-  MSEC` of the word ([`pl-core.md`](pl-core.md), decision 36). A tick in
+  MSEC` of the word ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 36). A tick in
   a word with `SPEC/CLRCLK` thus stays pending, and a tick can come
   inside a long instruction, for example a BLT.
 - The timer clocks E1, not the DPE/M clock **[manual]**
   (M8621-0-DPMC rev D, E1; [`data-path.md`](data-path.md), "1 ms
   timer"). So the tick also sets E1 in a page fail and in a `MULTI
   SHIFT` word with FE SIGN 0. In these words only the copy E3 holds
-  (decision 32 of [`pl-core.md`](pl-core.md) names the copy, not E1).
+  (decision 32 of [`pl-core.md`](../archive/ucode-core/docs/pl-core.md) names the copy, not E1).
 - Each `SPEC/NICOND` word counts one instruction. At that word, the CTY
   service of the 8080 and the devices first run to the device time.
   Then the count increases. A device event thus runs at the first
@@ -766,7 +770,7 @@ The result is the run of `step` alone, at each instruction count:
   stopped 244 187 times, against 121 271 times with the time base in
   instructions **[measured]** 2026-11-30 (a program outside the
   repository that runs the workload with `step_idle` and counts)
-  ([`pl-core-results.md`](pl-core-results.md), "Step R2b").
+  ([`pl-core-results.md`](../archive/ucode-core/docs/pl-core-results.md), "Step R2b").
 
 **[measured]** 2026-11-29, with the time base in instructions:
 
@@ -800,11 +804,10 @@ These functions need the ITS microcode:
 
 ### The instruction record
 
-The co-simulation of [`pl-core.md`](pl-core.md) compares the logic in
-`rtl/` with the model at each microcycle. The logic also gives a record
-at each completed instruction, and the model gives the same record.
-`emu/ks10-core-uop/src/record.rs` defines it. `ks10_uop_step` also gives
-a record of each microcycle ("The C interface").
+The model gives a record at each completed instruction.
+`emu/ks10-core-uop/src/record.rs` defines it. `Stepper::step`
+(`ucycle.rs`) also gives a record of each microcycle, which the
+co-simulation of the archived core used.
 
 - The model takes the record at the end of each microword with
   `SPEC/NICOND`, after all writes of that word.
@@ -882,68 +885,6 @@ model that takes the page table but not the copy fails at the point with
 a tick due after 3 300 793 instructions: after the first instruction,
 its time base is 32 microcycles ahead of A.
 
-### The C interface
-
-`emu/ks10-capi` is the C interface of the model, for the testbench of the
-co-simulation. `spec/capi.toml` defines it; `make gen` writes the header
-`tb/gen/ks10_capi.h` and the Rust types of the crate. Each function of the
-crate has the function type of `spec/capi.toml`, so a function that
-differs does not compile.
-
-- `ks10_uop_new`, `ks10_uop_master_reset`, `ks10_uop_deposit` and
-  `ks10_uop_start` make a model, run its power-up sequence, load a
-  program and start it with ST.
-- `ks10_uop_next_record` runs to the next instruction record, or stops
-  after a number of microcycles (`KS10_LIMIT`, for example in the halt
-  loop).
-- `ks10_uop_step` runs one microcycle and writes a microcycle record
-  (`ks10_ucycle`): the state after the microcycle, the writes of the
-  microcycle, and the log of the bus and the devices (the answer to an
-  I/O cycle, INT 10, the bus request lines, the device writes to main
-  memory). For the I/O cycles of the microcycle, the record has the
-  request and the answer (`io`, `io_address`, `io_word`,
-  `io_write_address`, `io_data`). `bus` has I/O LATCH, its copy for
-  `SKIP/-IO BUSY` and the pending read ("I/O cycles").
-  `ks10_uop_take_record` gives the instruction record of the last step,
-  and `ks10_uop_device_writes` the words of the device writes. The model
-  keeps the log in `Machine::log` (`CycleLog`).
-- The record also has `io_bus_req` and `io_deadline`: the bus requests
-  of the devices and the deadline after the I/O cycles of the word and
-  before its devices. The PS writes them as `BUS_REQ` and `DEADLINE` at
-  an I/O stop ([`pl-core.md`](pl-core.md), decisions 44 and 54).
-  `io_deadline` is 0 in a word without an I/O cycle. A word that does
-  not reach the step of the data path (a page fail) has the requests
-  from before the word.
-- The functions of the device side ([`pl-core.md`](pl-core.md),
-  decision 54): `ks10_uop_device_deadline` gives
-  `Machine::device_deadline` and the watch of word 32 in the form of
-  `CTY_WATCH` (ENABLE and address 32 while host input waits).
-  `ks10_uop_bus_requests` gives `Io::requests`. `ks10_uop_cty_output`
-  gives the CTY text. `ks10_uop_script_answer` and
-  `ks10_uop_script_tick` are the `Script` of the console; a tick returns
-  1 if the console got input. `ks10_uop_attach_disk` attaches a disk
-  image for reading and writing. `ks10_uop_boot_disk_load` is the disk
-  part of BT (`boot::boot_disk_load`) without the microcode load, the
-  master reset and the start. `ks10_uop_set_console_data` sets the
-  console data word for EXECUTE. Each runs no microcycle.
-- `ks10_uop_ctrl_master_reset` does the clears of `CTRL.MASTER_RESET`
-  without a microcycle ([`pl-core.md`](pl-core.md), decision 37). The
-  caller then deposits all ones in word 0 and runs to HALT LOOP; that
-  reaches the microcycle and the address of `ks10_uop_master_reset`.
-- `ks10_uop_set_memory_words` makes the words at a size and above
-  nonexistent; it cannot make main memory larger.
-  `ks10_uop_page_table` and `ks10_uop_set_page_table` read and write an
-  entry of the page table, as the port `PAGE_TABLE` of the core does.
-- `ks10_uop_set_ucycle_ns` sets `ucycle_ns` as Q + R/D ns, and
-  `ks10_uop_set_time` sets `time_ns`, the MSEC counter and their
-  remainders. Each refuses a value outside the range of
-  [`time.md`](time.md) with `KS10_BAD_ARG`. The microcycle record has
-  the four counters after the microcycle and the bit `tick`: the MSEC
-  counter carried at the end of the microcycle.
-- A stop of the model gives `KS10_STOP`, and `ks10_uop_stop_text` gives
-  its reason. A NULL pointer gives `KS10_NULL`. A panic does not cross
-  the interface: it gives `KS10_PANIC`.
-
 ## Tests of the model
 
 The tests are in `emu/ks10-core-uop/tests/`, unless the list says
@@ -982,7 +923,7 @@ the make targets that run them.
   - **[measured]** 2026-12-02: an IOWRI and an IORDI of the status
     register of adapter 3 each pass through IOWAIT in the same 7 words,
     with both fills (`an_answered_io_cycle_passes_iowait_in_seven_words`;
-    [`pl-core.md`](pl-core.md), decision 34). The model before decision
+    [`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 34). The model before decision
     34 took 10 words.
   - IORDI and IOWRI of 3,,100, an address with no device, leave I/O
     LATCH at 0 and give the page fail word 201203000100: `%PFNXI`,
@@ -1000,10 +941,6 @@ the make targets that run them.
   write for each of MOVEM and AOS. Expected values: the instructions and
   the definition of the record, with a hash computed by the test ("The
   instruction record").
-- `tb/capi/smoke.cpp`: `make check` builds it. It links the static
-  library and runs the program of `record.rs` through the C interface
-  ("The C interface"). **[measured]** 2026-11-28: it gets the same
-  records.
 - `resume.rs`: the start at an instruction boundary ("Start at an
   instruction boundary"). With the disk, the expected values are the
   run of machine A, which does not stop. The tests without the disk
@@ -1045,7 +982,7 @@ the make targets that run them.
   `HARD`) and KSDEFS.
 - `programs.rs`: the program cases of the co-simulation
   (`cases::programs` and `cases::device_programs`,
-  [`pl-core.md`](pl-core.md), "Verification") on the model, with both
+  [`pl-core.md`](../archive/ucode-core/docs/pl-core.md), "Verification") on the model, with both
   fills. The device programs: the CH11 interrupts twice through vector
   270, and its handler reads the host number 177002 from XMT (ITS
   config.202, MYCHAD; ch11.defs1). The DZ11 interrupts once through the
@@ -1080,7 +1017,7 @@ the make targets that run them.
   word 32. Expected values: these cycles of the program, at their
   physical addresses, and no AC reference.
 - `deadline.rs`: the protocol of the PS for the device stops of the
-  core ([`pl-core.md`](pl-core.md), decision 54), on `Stepper::step`. A
+  core ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 54), on `Stepper::step`. A
   microcycle with a device effect where the protocol predicts no stop is
   a miss. **[measured]** 2026-12-02, at 40 ns for each microcycle:
   - The ITS boot to IN OPERATION with the start of `tb_ks10
@@ -1275,7 +1212,7 @@ generated from `spec/impldef.toml`).
     places where the ITS microcode keeps its state, and on the ITS idle
     loop.
 11. 2026-11-30. The model takes the simplest definitions of step R2a of
-    [`pl-core.md`](pl-core.md): no cache of the KS10 (decision 29), DP
+    [`pl-core.md`](../archive/ucode-core/docs/pl-core.md): no cache of the KS10 (decision 29), DP
     before the clock as Y with D = 0 and defined E603 lines (decision
     30), the number field for `RAMADR` 7 and `SPEC/FLAGS` (decision 31),
     the values before the clock (decision 32), DIAG ADR 0 outside the

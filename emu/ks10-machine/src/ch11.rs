@@ -225,7 +225,7 @@ mod tests {
     }
 
     // The device times wrap as `time_ns` of the time base wraps
-    // (docs/pl-core.md, decision 53): a transmission that starts near
+    // (archive/ucode-core/docs/pl-core.md, decision 53): a transmission that starts near
     // 2^64 ns gives no panic.
     #[test]
     fn the_device_times_wrap() {

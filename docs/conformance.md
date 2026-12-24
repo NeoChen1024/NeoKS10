@@ -1,10 +1,10 @@
 # Conformance
 
 This document gives what a processor of this project must do to be a
-correct KS10 for ITS. It has three levels. The first core runs the ITS
-microcode on the KS10 data path, so it follows the microcode in all three
-levels. A later pipelined core of its own design follows levels A and B
-only.
+correct KS10 for ITS. It has three levels. The microcode-level model runs
+the ITS microcode on the KS10 data path, so it follows the microcode in
+all three levels. The pipelined core has its own design and follows levels
+A and B only.
 
 ## The behaviour of the KS10
 
@@ -60,8 +60,8 @@ differential runs come from it. Those cases have level A in the table.
 ## Open cases
 
 A case with the level open is not classified yet (`spec/impldef.toml`).
-The table records the choice of each core in it. The first core follows
-the microcode, as in each level. When a source classifies the case, it
+The table records the choice of each core in it. The microcode-level model
+follows the microcode, as in each level. When a source classifies the case, it
 gets level A, or level B with the evidence that "Rules for the levels"
 gives.
 
@@ -103,9 +103,8 @@ for its restart.
   the sources decides the behaviour of the KS10
   ([`AGENTS.md`](../AGENTS.md), "Sources of truth"). Each core follows
   it. A reference emulator that follows the PRM gets a mask in its run.
-- The core with the KS10 data path stays available as a bitstream. It
-  separates a question of the contract from an error of the pipelined
-  core.
+- `ks10-core-uop` separates a question of the contract from an error of
+  the pipelined core: it runs the same instructions on the microcode.
 - A memory error comes only from an injection, from the force check
   bits of the guest, or from a fault of the hardware
   ([`memory-word.md`](memory-word.md)). Each core gives the effects of
@@ -114,13 +113,10 @@ for its restart.
 
 ## Comparisons
 
-- `ks10-core-uop` is the reference of the core with the KS10 data path.
-  The co-simulation compares them at each microcycle, exactly.
 - `ks10-core-soft` is the reference of the pipelined core. The two are
-  compared at each instruction, by this contract.
-  [`unified-core.md`](unified-core.md) proposes to replace
-  `ks10-core-soft` by a fast path of the model. Its decided points of
-  2026-11-29 freeze `ks10-core-soft` until the PL core runs ITS.
+  compared at each instruction, by this contract. The core gives the
+  instruction at which it takes each interrupt and device event, and
+  `ks10-core-soft` takes the event at the same instruction.
 - `ks10-core-uop` and `ks10-core-soft` are compared at each instruction.
   Each difference between them is a case of level B in
   [`impldef.md`](impldef.md), an item of level C, or an error of one of

@@ -1,14 +1,17 @@
 # Global time
 
-State (2026-12-03): built in step R2b. The microcode-level model,
-`ks10-machine`, its C interface, the checkpoint, `neoks10` and
-`ks10-csl` have the time base. The core in the PL has its counters and
-agrees with the model at each microcycle in the co-simulation
-([`pl-core.md`](pl-core.md), decision 36;
-[`pl-core-results.md`](pl-core-results.md), "Step R2b"). Register map
+State (2026-12-24): built. The microcode-level model, `ks10-machine`, the
+checkpoint, `neoks10` and `ks10-csl` have the time base. The time of the
+pipelined core is open: it has no microcycles
+([`architecture.md`](architecture.md), step P2). "The core" in this
+document is the archived microcode core
+([`archive/ucode-core`](../archive/ucode-core/README.md)). It has the
+counters and agrees with the model at each microcycle in the co-simulation
+([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 36;
+[`pl-core-results.md`](../archive/ucode-core/docs/pl-core-results.md), "Step R2b"). Register map
 version 7 of the core (step R2f) gives the PS the registers of the time
 base: `TICK_MODE`, the live counters with one store of the four, and the
-increments ([`pl-core.md`](pl-core.md), decisions 62 to 65). After the
+increments ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decisions 62 to 65). After the
 configuration of the PL they give device time at 40 ns. The PS changes
 the increment with `PlCore::change_increment` of `ks10-pl`: it reads the
 counters, scales the remainders as `TimeBase::set_increment` does, and
@@ -113,11 +116,11 @@ Examples:
   build of step R1c took 4.26 clocks of 10 ns for each microcycle
   **[measured]** (2026-11-30, `ks10-pl cases`, the bitstream with 3
   clocks and fill 0: 55 827 microcycles in 237 831 clocks;
-  [`pl-core-results.md`](pl-core-results.md), "Step R1c"). So 40 ns is
+  [`pl-core-results.md`](../archive/ucode-core/docs/pl-core-results.md), "Step R1c"). So 40 ns is
   near the real time of a microcycle of the core. A smaller value makes
   a faster machine for the guest.
 - In the PL, the clocks of a microcycle (`CYCLE_CLOCKS`, decision 13 of
-  [`pl-core.md`](pl-core.md)) and `ucycle_ns` do not depend on each
+  [`pl-core.md`](../archive/ucode-core/docs/pl-core.md)) and `ucycle_ns` do not depend on each
   other. In device time, `--pace realtime` holds the core at this time
   with `DEADLINE` (step R2e3). In wall clock, the guest sees the speed of
   the core.
@@ -134,7 +137,7 @@ Examples:
   reads a copy of these bits that loads at the end of each microcycle.
   In device time the copy equals the counter. In wall clock it does not
   change inside a microcycle, so the paths from it keep the clocks of a
-  microcycle ([`pl-core.md`](pl-core.md), decisions 13 and 36).
+  microcycle ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decisions 13 and 36).
 - **The devices and the 8080** keep their place in the program: they run
   at the instruction boundary (`SPEC/NICOND`). Each device event has a
   time in nanoseconds, and runs at the first boundary at or after that
@@ -184,7 +187,7 @@ for each value (`emu/ks10-core-uop/tests/diag.rs`,
   `a_tick_in_a_clrclk_word_stays_pending` of `ks10-core-uop`, and the
   tests of the tick in the record of the C interface. In the core, the
   directed cases of `tb_ks10` test it
-  ([`pl-core-results.md`](pl-core-results.md), "Step R2b").
+  ([`pl-core-results.md`](../archive/ucode-core/docs/pl-core-results.md), "Step R2b").
 
 DSKEC also meets the new tick: at 40 ns it reaches the path of the tick
 in a page fail (`SKIP/-1 MS`, `PFTICK`, `CLRCLK`, `TOCK`) **[measured]**
@@ -207,17 +210,17 @@ microcycles at `PFTICK` on V117, V123 and V130).
   nanoseconds of `time_ns`. The model has no rate and no register of the
   last tick.
 - A device time plus a delay wraps at 2^64 ns, as `time_ns` does
-  ([`pl-core.md`](pl-core.md), decision 53). `Io::shift_time` and
+  ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 53). `Io::shift_time` and
   `Console::shift_time` clamp: they move a checkpoint to another time
   base.
 - The core in the PL has the counters in `ks10_time.sv`, with the
   increments Q, R, D, A, B and M as inputs, and `TICK_MODE` 1 (device
-  time), 2 (wall clock), and 0 or 3 (off) ([`pl-core.md`](pl-core.md),
+  time), 2 (wall clock), and 0 or 3 (off) ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md),
   decision 36). Step R2e3 adds `STOP_TIME`, the device time at the
   start of the word of a stop, and `DEADLINE` to the register block
   (`spec/regmap.toml`). Version 7 of step R2f adds `TICK_MODE`, the live
   `TIME`, the MSEC counter, their remainders, the store of the four
-  counters and the increments ([`pl-core.md`](pl-core.md), decisions 62
+  counters and the increments ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decisions 62
   to 65).
 
 ### Records and checkpoints
@@ -266,7 +269,7 @@ Design decisions of 2026-11-30:
      ([`architecture.md`](architecture.md), decision 2).
    - The `T` field does not set the length of a microcycle of the core
      in the PL. A wait for memory adds clocks, not microcycles
-     (decisions 2 and 3 of [`pl-core.md`](pl-core.md)). A count of
+     (decisions 2 and 3 of [`pl-core.md`](../archive/ucode-core/docs/pl-core.md)). A count of
      microcycles is the same in the model and in the core.
    - The default is near the time of a microcycle on the board. A
      deterministic run on the board then behaves like a run with the

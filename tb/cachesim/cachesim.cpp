@@ -6,7 +6,7 @@
 // the kind in bits 22 and 23 (0 read, 1 instruction fetch, 2 write of the
 // processor, 3 write of a device), the instruction count in bits 24 to 63.
 //
-// The model of the PL cache (docs/pl-core.md, "Memory"):
+// The model of the PL cache (archive/ucode-core/docs/pl-core.md, "Memory"):
 //   - A read of the processor (kinds 0 and 1) that misses loads the line.
 //   - A write of the processor is write-through: it updates a line that
 //     holds the word and allocates no line.

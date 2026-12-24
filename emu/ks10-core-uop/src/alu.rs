@@ -91,7 +91,7 @@ pub struct Outputs {
     /// The line DPE1 FL 02 between bit 01 and bit 02 of the main register.
     /// In a word that shifts left and does not shift F, the 2901 pin is an
     /// input that nothing drives (Am2901A, Figure 4): the line then takes F
-    /// 02 (docs/pl-core.md, decision 30).
+    /// 02 (archive/ucode-core/docs/pl-core.md, decision 30).
     pub fl_02: bool,
     /// The line DPE1-2 QR 37 at the right end of Q. In a word that shifts
     /// right and does not shift F, nothing drives it: the line then takes
@@ -121,7 +121,7 @@ impl Outputs {
 /// registers and the controls ([`Alu::early`]).
 #[derive(Clone, Copy, Debug)]
 pub struct Early {
-    /// DP before the clock: Y with D = 0 (docs/pl-core.md, decision 30).
+    /// DP before the clock: Y with D = 0 (archive/ucode-core/docs/pl-core.md, decision 30).
     pub y: W40,
     /// F and the carries with D = 0.
     zero: (u64, bool, bool),
@@ -262,7 +262,7 @@ impl Alu {
     /// The results before the clock that do not need the DBus
     /// ([`Early`]). Each user of DP before the clock takes Y with D = 0,
     /// also where Y depends on D: the hardware does not define the loop
-    /// through D, DBM and the DBus (docs/pl-core.md, decision 30).
+    /// through D, DBM and the DBus (archive/ucode-core/docs/pl-core.md, decision 30).
     pub fn early(&self, c: &Controls) -> Early {
         let zero = self.function(c, W40::ZERO);
         Early {
@@ -345,7 +345,7 @@ impl Alu {
             // The slice of bits 02–05 drives FL 02 (its RAM3 pin) only in
             // RAMQU and RAMU (Am2901A, Figure 4). In the other words the
             // line takes F 02, the value of the core of step R1
-            // (docs/pl-core.md, decision 30).
+            // (archive/ucode-core/docs/pl-core.md, decision 30).
             fl_02 = f02;
             if shift_f {
                 let mut v = (f << 1) & ALL;
@@ -382,7 +382,7 @@ impl Alu {
             // The rightmost slice drives QR 37 (its Q0 pin) in RAMQD and
             // RAMD (Am2901A, Figure 4): the field codes 6 and 7. In the
             // other words the line takes Q 37 as well, the value of the
-            // core of step R1 (docs/pl-core.md, decision 30).
+            // core of step R1 (archive/ucode-core/docs/pl-core.md, decision 30).
             qr_37 = bit(q, I37);
             if shift_f {
                 let mut v = f >> 1;
@@ -443,7 +443,7 @@ mod tests {
         }
     }
 
-    // DP before the clock is Y with D = 0 (docs/pl-core.md, decision 30),
+    // DP before the clock is Y with D = 0 (archive/ucode-core/docs/pl-core.md, decision 30),
     // also where Y depends on D. The sum D + A with A = 000003,,000000:
     // a D of all zeros gives A itself, a D of all ones A - 1.
     #[test]
@@ -464,8 +464,8 @@ mod tests {
     }
 
     // The lines of E603 that the word does not drive (Am2901A, Figure 4)
-    // take the values of the core of step R1 (docs/pl-core.md, decision
-    // 30; rtl/ks10/ks10_alu.sv, `fl_02`, `qr_37`): FL 02 is F 02 in a word
+    // take the values of the core of step R1 (archive/ucode-core/docs/pl-core.md, decision
+    // 30; archive/ucode-core/rtl/ks10/ks10_alu.sv, `fl_02`, `qr_37`): FL 02 is F 02 in a word
     // that shifts left, QR 37 is Q 37 in a word that shifts right.
     #[test]
     fn undriven_shift_lines_take_f02_and_q37() {

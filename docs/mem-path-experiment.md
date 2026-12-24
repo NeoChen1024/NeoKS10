@@ -11,7 +11,7 @@ decisions that use the results. "Record of results" has the results.
 ## Purpose
 
 The processor is in the PL. The guest memory is in the PS DDR3. The PL
-core keeps a cache and a write queue ([`pl-core.md`](pl-core.md),
+core keeps a cache and a write queue ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md),
 decision 8). The experiment answers these questions:
 
 1. How many reads and writes does the guest make, and where?
@@ -21,8 +21,12 @@ decision 8). The experiment answers these questions:
 5. How fast can the PS program use the same memory through a non-cached
    mapping?
 
+The first core of this document is the archived microcode core
+([`archive/ucode-core`](../archive/ucode-core/README.md)). The measurements
+of the path also apply to the pipelined core.
+
 The answers give the clock of the HP port, the cache size, the line size
-and the refill order of the first core ([`pl-core.md`](pl-core.md),
+and the refill order of the first core ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md),
 decisions 1, 8 and 11). They also give the evidence for the non-cached
 mapping on the PS ([`architecture.md`](architecture.md), "Parts"). The
 depth of the write queue needs Part C, which is open.
@@ -37,7 +41,7 @@ Parts A and B.
   trace. The microcode-level model has it (`Machine::trace`,
   `emu/ks10-core-uop/examples/mem_trace.rs`). Its trace has the cycles on
   the bus: an AC reference is not in it. The model and the design have
-  no cache of the KS10 ([`pl-core.md`](pl-core.md), decision 29), so the
+  no cache of the KS10 ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 29), so the
   trace has each other read.
 - Part B needs the PS/PL interface of the board repository: the reserved
   memory region, the UIO node and the PL clocks. See `docs/pl-interface.md`
@@ -101,7 +105,7 @@ that does not meet timing is recorded, not fixed. Reasons:
   150 MHz").
 
 The first core also runs the HP port at 100 MHz
-([`pl-core.md`](pl-core.md), decision 1).
+([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 1).
 
 - The registers on M_AXI_GP0 use FCLK0 (100 MHz). They answer also when the
   MMCM is not locked.
@@ -222,8 +226,8 @@ Notes:
 - B6 shows if the path keeps the order of a write and a later read. If
   it does not, the cache must hold a read until the write to the same
   word has its response. The PL cache holds such a read in each case
-  ([`pl-core.md`](pl-core.md), "Memory").
-- B3w decides the refill of the PL cache ([`pl-core.md`](pl-core.md),
+  ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), "Memory").
+- B3w decides the refill of the PL cache ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md),
   decision 11). The DDR controller takes INCR and WRAP bursts (UG585
   10.1.1); B3w shows if the AFI of an HP port passes them. If WRAP does
   not work, a refill starts at the start of the line, and the processor
@@ -261,7 +265,7 @@ Notes:
 9. Put the output into `docs/data/` and the results section of this file.
 
 `memprobe gp0` uses the same design for the time of a register access and
-of the interrupt ([`pl-core.md`](pl-core.md), "Stop cost").
+of the interrupt ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), "Stop cost").
 
 ## Part C: the two parts together
 
@@ -285,36 +289,36 @@ used.
 
 - **Cache size, line size, associativity, refill order.** Decided:
   16 Ki words, lines of 8 words, 2 ways, and a WRAP refill from the word
-  of the processor ([`pl-core.md`](pl-core.md), decision 11). Inputs:
+  of the processor ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 11). Inputs:
   A1, B1 to B3, B3w (M3), and the block RAM that remains for the core
   (decision 11 gives the RAMB36 count).
 - **Clock of the HP port.** Decided: 100 MHz, the clock of the core
-  ([`pl-core.md`](pl-core.md), decision 1). Inputs: M1 to M3 at
+  ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 1). Inputs: M1 to M3 at
   100 MHz; B7 at 50 MHz and 150 MHz.
 - **Data width of the HP port.** Decided: 64-bit beats. A word is one
-  64-bit value ([`pl-core.md`](pl-core.md), decision 8), and a line of
+  64-bit value ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 8), and a line of
   8 words is one 8-beat burst (decision 11). Inputs: B7 at 32 bits
   (M2c): 1-beat 32-bit reads do not overlap, and a port keeps one data
   width from a reset of the PS.
 - **One HP port, or one for reads and one for writes.** Decided: one
-  port, HP0 ([`pl-core.md`](pl-core.md), decision 11 and "Parts of the
+  port, HP0 ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 11 and "Parts of the
   core"). Inputs: B4, B5, B6 (M2a, M2b). The design does not rely on the
-  order that B6 observed ([`pl-core.md`](pl-core.md), "Memory").
+  order that B6 observed ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), "Memory").
 - **Write-through cache, or a different design.** Decided before Part C:
-  write-through ([`pl-core.md`](pl-core.md), "Memory"). These results
+  write-through ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), "Memory"). These results
   and facts support it:
   - With a write-through cache, the guest memory is current when the
     write queue is empty. The PS reads guest memory only in that state
-    ([`pl-core.md`](pl-core.md), decision 8), so it needs no flush of
+    ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 8), so it needs no flush of
     the PL cache.
   - The writes use a small part of the port **[estimate]**. Basis: 0.19
     writes for each active instruction (A1), at 3.0 to 4.3 million
-    instructions in each second ([`pl-core.md`](pl-core.md), "Speed" in
+    instructions in each second ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), "Speed" in
     "Microcycle"),
     give less than 1 million writes in each second. One port accepted
     about 57 million 1-beat writes in each second (M2b).
-- **Depth of the write queue.** Open. Part C gives it. Step R3 of
-  [`pl-core.md`](pl-core.md) builds the memory bridge.
+- **Depth of the write queue.** Open. Part C gives it. Step P5 of
+  [`architecture.md`](architecture.md) builds the memory bridge.
 - **Non-cached mapping on the PS, or the ACP port.** Decided: the
   non-cached mapping ([`architecture.md`](architecture.md), "Parts").
   Inputs: B8 (the B8 entry) and the full B9 (M1). The ACP port is not
@@ -330,7 +334,7 @@ repository.
 ### A1: the ITS boot on the microcode-level model
 
 **[measured]** 2026-11-30, commit 14153bf (step R2a of
-[`pl-core.md`](pl-core.md): the model without the cache of the KS10),
+[`pl-core.md`](../archive/ucode-core/docs/pl-core.md): the model without the cache of the KS10),
 x86-64 host. Method: `make mem-trace` (the boot of
 `emu/ks10-core-uop/tests/its_boot.rs`: BT, `its` ESC G, a login,
 `:listf sys;`, fill 0, `step_idle`, 1000 instructions for each
@@ -772,5 +776,5 @@ latency read --beats N --count 10000` without and with `--wrap K`, then
   first beat of an INCR burst. A refill of 8 words from the word of the
   processor thus gives that word after 190 ns, where an INCR burst from
   the start of the line gives the last word after 260 ns. This confirms
-  the refill of [`pl-core.md`](pl-core.md), decision 11.
+  the refill of [`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 11.
 

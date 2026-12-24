@@ -3,7 +3,8 @@
 This document is the reference of the KS10 data path: the field
 definitions of the ITS microcode and the drawings of MP00540. The
 microcode-level model ([`microcode-model.md`](microcode-model.md)) and
-the first core in the PL ([`pl-core.md`](pl-core.md)) follow it.
+the archived microcode core ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md)), the "core" of this
+document, follow it.
 
 It gives what each microword field does. The field values and
 their names are in the field definitions of `ks10` **[microcode]**; the
@@ -36,7 +37,7 @@ One microinstruction takes one processor cycle of 2 to 5 clock ticks
 (`T` field: ticks minus 2) **[manual]** (EK-OKS10-TM-002, 5.4.1, bits
 70–71). The model counts cycles and ticks; it does not model the ticks
 inside a cycle. The first core counts only the cycles
-([`pl-core.md`](pl-core.md), decision 38).
+([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 38).
 
 - If `MULTI SHIFT` is 1, the microinstruction repeats until FE bit 0 is
   0. If FE bit 0 is already 0, the microinstruction is a no-op
@@ -44,7 +45,7 @@ inside a cycle. The first core counts only the cycles
   and FE SIGN are both 1 (M8616-0-CSL5 rev D, E52, E33). Thus the word
   repeats with the same address and stack. If FE SIGN is 0, the DPE/M
   clock is off (E52, E45, E54); the model and the core then hold what a
-  page fail holds ([`pl-core.md`](pl-core.md), decision 32). If FE SIGN
+  page fail holds ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 32). If FE SIGN
   is 1, the DPE/M clock also needs FS (1) (E53), which is not traced
   ([`unknowns.md`](unknowns.md)). The model stops on some of these
   words ([`microcode-model.md`](microcode-model.md), "Stops").
@@ -145,7 +146,7 @@ RUN, 6 EK1, 7 always. Bit 08 is MEMORY CYCLE (DPM6) **[manual]** (CRA2
 E216; CRA1 E120). TRAP CYCLE is NOT NICOND 09. `SPEC/NICOND` latches it
 (CRA2 E108, E159). The model and the core latch the NICOND value from
 before the clock, the value of the dispatch of the word
-([`pl-core.md`](pl-core.md), decision 32).
+([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 32).
 
 TRAP 1, 2 and 3 come from a decoder of the trap flags **[manual]**. It
 is enabled only if CSL4 TRAP EN AND DPEB TRAP EN (M8620-0-DPE9 rev B,
@@ -283,7 +284,7 @@ PREC`, such as `[AR]_-[AR]-.25, MULTI PREC/1` of DFSB (flt), the value of
 FL 02 has no effect, and the model does not need it. The model and the
 core give a line that the word does not drive a value: FL 02 is F 02 in
 a word that shifts left, and QR 37 is Q 37 in the other words
-([`pl-core.md`](pl-core.md), decision 30).
+([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 30).
 
 The flag Q 37 is the input of the MUL dispatch (CRA1 E121).
 
@@ -294,7 +295,7 @@ right 10 VMA bits (0), DP (1), the RAM file (2), or DBM (3). If `DBUS`
 selects DBM with MB, and the reference is an AC or a cache hit, the RAM
 file is selected instead **[manual]** (5.5.2) **[microcode]** (ks10,
 `DBUS`). The model and the core have no cache, so only an AC reference
-does this ([`pl-core.md`](pl-core.md), decision 29).
+does this ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 29).
 
 The DBM mixer (`DBM`) selects: APR flags and the page fail dispatch (0),
 five copies of SCAD bits 1–7 (1), the exponent and the 1 ms counter (2),
@@ -325,7 +326,7 @@ The inputs in detail **[manual]** (MP00540):
   the MSEC counter of the time base, and its carry is the 1 ms tick
   ([`time.md`](time.md); [`microcode-model.md`](microcode-model.md),
   "Device time"). In the core, DBM reads a copy of bits 24–33 that
-  loads at the end of each microcycle ([`pl-core.md`](pl-core.md),
+  loads at the end of each microcycle ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md),
   decision 36).
 - **DBM input 5** (VMA; M8621-0-DPM1 and DPM2 rev B). The left half has
   00 VMA USER, 02 FETCH, 03 MEM READ, 04 MEM WR-TEST, 05 MEM WRITE, 07
@@ -340,7 +341,7 @@ The inputs in detail **[manual]** (MP00540):
   byte insertion: only the inserted byte is defined (`[]_FE`: simple,
   JFFO; extend, `EDNOP1`). In both uses the next word masks the other
   bits. The model and the core take Y with D = 0 for DP before the clock
-  in each word, so these bits are 0 in `[]_FE` ([`pl-core.md`](pl-core.md),
+  in each word, so these bits are 0 in `[]_FE` ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md),
   decision 30).
 
 ## RAM file
@@ -373,7 +374,7 @@ and E13 through E3. Bits 06–09 come from E22, E23, E24 and E21.
 `RAMADR/#` takes the address through DBM. Of the 173 words that use the
 RAM file with `RAMADR/#`, all have `DBM/#` **[measured]** 2026-11-27 (a
 scan of the ITS listing 262). The model and the core take the number
-field bits 08–17 for each value of DBM ([`pl-core.md`](pl-core.md),
+field bits 08–17 for each value of DBM ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md),
 decision 31). For `RAMADR` 1, they take AC + ACN, the function `ACALU`
 62 of each such word of the supported microcodes (decision 40).
 
@@ -426,7 +427,7 @@ The flags read the left half of the DBM mixer, not the microword.
 `CHANGE FLAGS` is `SPEC/FLAGS` only, and `DBM` defaults to `#`, so DBM
 bit n is bit n of the number field **[microcode]** (ks10, `DBM` "D,7" and
 the macro `CHANGE FLAGS`). The model and the core take the number field
-for each value of DBM ([`pl-core.md`](pl-core.md), decision 31). With
+for each value of DBM ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 31). With
 LOAD = DBM 15, CARRY = DBM 17, JFCL EN = DBM 14, each with `SPEC/FLAGS`, the registers load at the clock
 **[manual]** (M8620-0-DPE9 rev A1, PDF page 133):
 
@@ -542,19 +543,19 @@ microcode fills the entry from the page tables in memory that
 [`microcode-model.md`](microcode-model.md), "The page table".
 
 The model and the core keep the two halves of the table, and take the
-simplest definition for the rest ([`pl-core.md`](pl-core.md), decision
+simplest definition for the rest ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision
 33): an entry has VALID, WRITEABLE, USER and the page (14 bits), with
 no CACHEABLE bit and no parity, and each entry is invalid at power on.
 A memory cycle to a word at the size of main memory or above sets NXM
 ERR and page-fails in the same word. The core takes the size from
-`MEM_WORDS` ([`pl-core.md`](pl-core.md), "Memory").
+`MEM_WORDS` ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), "Memory").
 
 ### The cache
 
 The KS10 has a cache of 512 words in the RAM file at 1000 to 1777, with
 a directory on DPM7 **[manual]** (M8621-0-DPM7 rev B, M8621-0-DPMA rev
 B). The model and the first core do not have it
-([`pl-core.md`](pl-core.md), decision 29). The readings stay here as a
+([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 29). The readings stay here as a
 reference of the data path.
 
 - **Cache directory** (DPM7). It has 512 entries, by VMA 27–35, in two
@@ -613,7 +614,7 @@ starting word loaded **[manual]**:
   The second term writes the cache data: the RAM file gets the DBus at
   each memory cycle. The address comes from `RAMADR` of the word. The
   model and the core have only the first term (decision 29 of
-  [`pl-core.md`](pl-core.md)).
+  [`pl-core.md`](../archive/ucode-core/docs/pl-core.md)).
 - INT OR ERR is (MEMORY CYCLE AND NOT VMA PHYSICAL AND NOT MEM WRITE AND
   (INT OR 1MS)) OR NXM ERR OR BAD DATA EN (DPM6 E15, E9). E16 latches INT
   (DPEB INTERRUPT REQ) and 1MS (DPMC 1 MSEC) at MEM WAIT. INT OR ERR
@@ -622,7 +623,7 @@ starting word loaded **[manual]**:
 - DPM5 E21 gives PAGE FAIL DELAY in the word that completes the cycle:
   MEMORY DELAY AND PAGE FAIL EN AND NOT VMA JUST LOADED (M8621-0-DPM5
   rev B). The model and the core take VMA JUST LOADED as 0 there, so it
-  does not delay a page fail ([`pl-core.md`](pl-core.md), decision 33;
+  does not delay a page fail ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 33;
   [`unknowns.md`](unknowns.md)).
 
 ### I/O LATCH
@@ -643,7 +644,7 @@ From M8622-0-CRA2 rev B, EK-0KS10-TM-001 and M8620-0-DPEB rev B
 The microcode waits for the latch in IOWAIT. If the latch stays 0, IOW5
 gives the page fail with `%PFNXI` **[microcode]** (`inout`, IOWAIT,
 IOW5). The model and the core have no bus time
-([`pl-core.md`](pl-core.md), decision 34):
+([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 34):
 
 - An answered cycle sets I/O LATCH at the clock of the word that sends
   its command or its data. An answer sets it if the KS10 answers with
@@ -708,6 +709,6 @@ through E3 R2. E3 R3 copies E1 at each clock and gives DPMC 1 MSEC.
 The model and the core take the carry out of the 12 bits of the MSEC
 counter as the 1 ms step. E1 takes 1 MSEC EN at the end of the
 microcycle of the carry, after the copy E3 ← E1 and after `CLR 1 MSEC`
-([`pl-core.md`](pl-core.md), decision 36). The timer clocks E1, not the
+([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 36). The timer clocks E1, not the
 DPE/M clock, so the step also sets E1 in a page fail and in a `MULTI
 SHIFT` word with FE SIGN 0, in which E3 holds (decision 32).

@@ -458,11 +458,11 @@ the control RAM.
 Both are sources of rank 3. The drawing gives the chips of the data path
 (AGENTS.md, "Sources of truth"), so the project uses 16 places. The
 microcode-level model (`emu/ks10-core-uop/src/machine.rs`, the field
-`stack`) and the first core (`rtl/ks10/ks10_cra.sv`) have 16 places and
+`stack`) and the first core (`archive/ucode-core/rtl/ks10/ks10_cra.sv`) have 16 places and
 a 4-bit counter that wraps. The two statements differ only if the
 microcode nests more than 15 calls. In the co-simulation of step R1 the
 stack holds at most 5 places
-([`pl-core-results.md`](pl-core-results.md), "Step R1").
+([`pl-core-results.md`](../archive/ucode-core/docs/pl-core-results.md), "Step R1").
 
 ## The word in AC block 7 after bad data
 
@@ -526,7 +526,7 @@ scan of memory (`its.1652`, `PARSCN`, `UMOVE C,0` with `AC7CTX`).
 With the switches INHBLT and INHNXM (right half 014000; DSKDAT.MAC, SEQ
 0050, `INHNXM==4000`), DSKDA passes at 64 Ki words on the model. At 512 Ki
 words it skips NXMTST, so the runs before step R2e never reached it
-([`pl-core-results.md`](pl-core-results.md), "Step R2e", M18).
+([`pl-core-results.md`](../archive/ucode-core/docs/pl-core-results.md), "Step R2e", M18).
 
 A DEC microcode that fails on the model can point to an error of the
 data path ([`AGENTS.md`](../AGENTS.md), "Sources of truth", rank 1).
@@ -626,7 +626,7 @@ model and the core do not change. The case stays open:
 Until then, the narrowed check applies. DSKDA runs with INHNXM (014000)
 below 256 Ki words: on the board, and on the model at 64 Ki words. `make
 cosim-long` runs it at 512 Ki words, where it skips NXMTST
-([`pl-core.md`](pl-core.md), decision 55).
+([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 55).
 
 ## Memory status register: the write of POWER FAIL
 

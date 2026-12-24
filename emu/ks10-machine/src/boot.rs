@@ -280,7 +280,7 @@ pub fn boot_disk_with(
 /// reset and before the start (LBINT: FILEINIT, then BT.GO): the home
 /// block, the page of file pointers, and the first page of the pre-boot
 /// `pre` at 1000; then the words 36 to 40 (PASSSRC). The co-simulation
-/// runs the master reset and the start on both sides (docs/pl-core.md,
+/// runs the master reset and the start on both sides (archive/ucode-core/docs/pl-core.md,
 /// "Verification", "The device side").
 pub fn boot_disk_load(m: &mut impl Processor, unit: u16, pre: PreBoot) -> Result<(), BootError> {
     read_page(m, unit, 0, 1)?;

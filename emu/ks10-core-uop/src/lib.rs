@@ -15,14 +15,9 @@
 //! - [`drom`]: the dispatch ROM word.
 //! - [`alu`]: the 40-bit arithmetic unit and its shift mixers.
 //! - [`machine`]: the microsequencer and the rest of the data path.
-//! - [`record`]: the record of a completed instruction, for the
-//!   co-simulation with `rtl/`.
-//! - [`ucycle`]: the record of a microcycle and a stepper that gives it,
-//!   for the co-simulation with `rtl/` and the check of the core in the PL.
-//! - [`sig`]: the signature of the microcycles (`sig_layout` is generated
-//!   from spec/capi.toml).
-//! - [`cases`]: the single-instruction cases of the tests, of the
-//!   co-simulation and of the check on the board.
+//! - [`record`]: the record of a completed instruction.
+//! - [`ucycle`]: the record of a microcycle and a stepper that gives it.
+//! - [`cases`]: the single-instruction cases of the tests.
 
 pub mod alu;
 pub mod cram;
@@ -32,9 +27,6 @@ pub mod fields;
 pub mod cases;
 pub mod machine;
 pub mod record;
-pub mod sig;
-#[rustfmt::skip]
-pub mod sig_layout;
 pub mod ucycle;
 #[rustfmt::skip]
 pub mod ucode;

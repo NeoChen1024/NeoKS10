@@ -211,7 +211,7 @@ APR in these two ways with PAGING OK. Step R2 adds the page table, and
 this scope bit goes away.
 
 **Questions on the model.** Two results of the model in words where DP
-depends on D are not certain ([`unknowns.md`](unknowns.md), "The
+depends on D are not certain ([`unknowns.md`](../../../docs/unknowns.md), "The
 microcode-level model"). The ITS microcode has no such word. The core
 gives the results of the model there.
 
@@ -550,7 +550,7 @@ listing of `SYS;`), the values that "Workload" of
 [`pl-core.md`](pl-core.md) estimated. 83 % of the reads complete in the
 microcycle after the start. `make mem-trace` gives 26 891 139 reads, and
 0.56 % misses for the PL cache of decision 11, about the same number of
-misses as with the cache of the KS10 ([`mem-path-experiment.md`](mem-path-experiment.md),
+misses as with the cache of the KS10 ([`mem-path-experiment.md`](../../../docs/mem-path-experiment.md),
 A1). The estimate of "Speed" stays.
 
 **The fixes after the review** **[measured]** 2026-11-30, on the head
@@ -583,7 +583,7 @@ Not done in this step: a run on the board, the builds with 2 clocks.
 
 ## Step R2b
 
-Step R2b builds the time base of decision 36 ([`time.md`](time.md)) in
+Step R2b builds the time base of decision 36 ([`time.md`](../../../docs/time.md)) in
 the model, the emulator and the core. Three commits, and fixes after
 a review:
 
@@ -605,7 +605,7 @@ a review:
   processor refuses the setting of the other. A record of the model has
   the input `ucycle_ns`; a replay refuses a record without it. The
   checkpoint of the model has its page table and the copy of the 1 ms
-  flag ([`checkpoint.md`](checkpoint.md), decision 4). `ks10-csl`
+  flag ([`checkpoint.md`](../../../docs/checkpoint.md), decision 4). `ks10-csl`
   counts the stopped time of the typist at 1000 ns for each
   instruction.
 - bad95ba, the core. `ks10_time.sv` has the counters, outside the set
@@ -618,7 +618,7 @@ a review:
   counters. It has new directed cases and the check `--wall`.
 - 4712859, fixes of the model and of the load of `ks10-core-soft`. A
   loop that reads DBM input 2 goes at once only up to the next change
-  of the bits that it reads ([`microcode-model.md`](microcode-model.md),
+  of the bits that it reads ([`microcode-model.md`](../../../docs/microcode-model.md),
   "Loops at once"). `ks10-core-soft` takes a tick that is due in a
   checkpoint of the model before its next instruction, also below
   `per_ms` instructions.
@@ -639,7 +639,7 @@ f6aeeef:
   1705000054, core 1705000050 (the copy of the 1 ms flag).
 - DSKDA with all switches 0 at 250 ns passes (`END PASS 1.` after
   124 576 503 instructions). The model before the step fails it with
-  "INTERRUPT DID NOT OCCUR DURING BLT". [`time.md`](time.md), "DSKDA",
+  "INTERRUPT DID NOT OCCUR DURING BLT". [`time.md`](../../../docs/time.md), "DSKDA",
   gives the limit of `ucycle_ns` and the copy of the model that holds
   the tick until the `NICOND` word.
 - DSKEC at 40 ns reaches `PFTICK` in 3, 3 and 2 microcycles on V117,
@@ -657,11 +657,11 @@ f6aeeef:
   model that ignores the part of the model in the state fails all 11
   forks. A copy that takes the page table but not the copy of the
   1 ms flag fails the fork with a tick due after 3 300 793 instructions
-  ([`microcode-model.md`](microcode-model.md), "Start at an instruction
+  ([`microcode-model.md`](../../../docs/microcode-model.md), "Start at an instruction
   boundary").
 - `make its-checkpoint`: `soft-soft` and `uop-uop` give the CTY output,
   the state hash and the disk of the first run; `soft-uop` and
-  `uop-soft` list `SYS;` ([`emulator.md`](emulator.md), "Checkpoints").
+  `uop-soft` list `SYS;` ([`emulator.md`](../../../docs/emulator.md), "Checkpoints").
 - A record of the model without `ucycle_ns` is refused. The test of
   this fails on a copy without the check.
 - The 24 counts of `make diag-soft`, and the CTY output of the soft ITS
@@ -818,7 +818,7 @@ the two days with the same counts. On the model, a microcycle costs
 about 4 % more: 75 ns against 72 ns, over 12 million instructions of
 the boot with the same microcycles **[measured]** 2026-11-30 (a program
 outside the repository). The passes at once of the idle loop also stop
-twice as often ([`microcode-model.md`](microcode-model.md), "Loops at
+twice as often ([`microcode-model.md`](../../../docs/microcode-model.md), "Loops at
 once"). The cause of the gain from f6aeeef to 9b98f04 is not examined.
 
 **Counts that changed** **[measured]**, at 40 ns for each microcycle.
@@ -837,11 +837,11 @@ times, so they run more instructions, most of them in wait loops:
 | `make csl`: `IN OPERATION` through the 8080 program | 101 910 387 states, 12 000 354 instructions | 118 762 261 states, 16 492 419 instructions (2026-12-01) |
 | ITS boot of `neoks10 --cpu uop` and its replay | 137 370 648 | 520 597 475 (2026-11-30) |
 
-- The DEC diagnostics: [`verification.md`](verification.md), "DEC
+- The DEC diagnostics: [`verification.md`](../../../docs/verification.md), "DEC
   diagnostics on the model" and "DEC diagnostics on the DEC microcode".
   All programs still pass. The CTY output delay of 1 ms is now about
   5300 instructions of the model, against 1000 **[measured]**
-  2026-12-01 (DSKAI, [`verification.md`](verification.md), "DEC
+  2026-12-01 (DSKAI, [`verification.md`](../../../docs/verification.md), "DEC
   diagnostics on the model"). The programs wait for each character, so
   this is a probable cause of the larger counts **[estimate]**.
 - The ITS boot of the model prints "Fair share = 90%", against 77 %
@@ -870,7 +870,7 @@ core. Two commits:
   `Machine::set_memory_words` sets the size of main memory. The C
   interface gets `ks10_uop_ctrl_master_reset` and
   `ks10_uop_set_memory_words`. `uop_page_table` of `spec/state.toml` has
-  14 bits ([`checkpoint.md`](checkpoint.md), decision 4).
+  14 bits ([`checkpoint.md`](../../../docs/checkpoint.md), decision 4).
 - 0272297, the core, the system and the checks. `ks10_mem` has the page
   table in distributed RAM with a port for the PS, the page fail, PF DISP
   and NXM at `MEM_WORDS`. `ks10_seq` loads the page fail and NXM at the
@@ -1797,7 +1797,7 @@ The programs of the methods are not in the repository:
 | M16 | Page writes | ITS boot to IN OPERATION 605 694; DSKEC 576 659; DSKEA 3 147 627; DSKCG on V117 4 341 953 | Protocol |
 | M17 | `tb_ks10 --diag DSKAH` (1 471 411 microcycles, 0 page writes), user CPU time on a quiet host (load 2 to 8) | The build of `make cosim-diag` (3 clocks, `-O1`, all compares): 9.91 s, 148 500 microcycles/s. `-O3`: 8.67 s, 169 700/s. `-O3`, public arrays in place of the read ports of the 2901 registers, the stack and the page table, with the compares of the Q port, index 17 and the RAM file port: 5.50 s and 5.47 s, 268 500/s; without those compares 5.35 s. 1 clock, `-O3`, without the compare of the stack and the 2901 registers: 2.07 s, 711 000/s. On a loaded host (load 19 to 53), about 1.9 times slower | Rate |
 | M17a | Microcycles of the programs, with the master reset before each | DSKAI to DSKCF (64 passes): ITS 469.1 M, V117 469.5 M. DSKCG: ITS 18.1 M (tests 1 to 8), V117 319.2 M. DSKBA: ITS 614.7 M, V117 83.6 M. DSKEA V117 50.7 M; DSKEC V117 18.16 M; DSKDA V117 906.5 M; DSMMB V117 566.0 M | `tests/diag.rs` on the model. Its DSKAH (223 907 instructions, 1 471 474 microcycles) differs from the table of "Step R2d" (223 905, 1 471 411) because of the master reset |
-| M18 | 64 Ki words on the model | V117: every SMCPU program (DSKEB not run), DSMMB and DSMMC pass. V123 and V130: every SMCPU program passes; DSKEC prints "END PASS 1." after 2 729 156 (V123) and 2 841 586 (V130) instructions. DSKDA with the right half 010000 fails at 64 Ki and at 128 Ki words ([`discrepancies.md`](discrepancies.md), "DSKDA: the NXM test below 256 Ki words"), and passes with 014000 after 22 383 968 instructions. The SUBSM programs on ITS make no progress below 112 Ki words ([`unknowns.md`](unknowns.md)). With the EXECUTE start, every V117 program stops at 1065 at 64 Ki words | 64 Ki words |
+| M18 | 64 Ki words on the model | V117: every SMCPU program (DSKEB not run), DSMMB and DSMMC pass. V123 and V130: every SMCPU program passes; DSKEC prints "END PASS 1." after 2 729 156 (V123) and 2 841 586 (V130) instructions. DSKDA with the right half 010000 fails at 64 Ki and at 128 Ki words ([`discrepancies.md`](../../../docs/discrepancies.md), "DSKDA: the NXM test below 256 Ki words"), and passes with 014000 after 22 383 968 instructions. The SUBSM programs on ITS make no progress below 112 Ki words ([`unknowns.md`](../../../docs/unknowns.md)). With the EXECUTE start, every V117 program stops at 1065 at 64 Ki words | 64 Ki words |
 | M19 | The Verilator model of `ks10_sys` through `plio::sim` | One CTRL.RUN of 2 000 000 microcycles: 126.9 s (15 800 microcycles/s), with 929 713 reads of STATUS. The fast pass of `ks10-pl cases` (415 cases, 55 827 microcycles): 9.4 s | A script on the pipe protocol of `plio::sim` |
 
 **[estimate]** M20, the register time of a stop. Basis: the medians of
@@ -1843,7 +1843,7 @@ The core and `tb_ks10` do not change.
   `ks10_uop_script_tick`, `ks10_uop_attach_disk`,
   `ks10_uop_boot_disk_load` and `ks10_uop_set_console_data`, and the
   status codes `KS10_FILE` and `KS10_BOOT`.
-  [`microcode-model.md`](microcode-model.md), "The C interface", gives
+  [`microcode-model.md`](../../../docs/microcode-model.md), "The C interface", gives
   them.
 - `boot::boot_disk_with` is the microcode load, the master reset,
   `boot::boot_disk_load` and the start.
@@ -1897,7 +1897,7 @@ A test that fails without its change **[measured]** 2026-12-02:
 
 DSKDA below 256 Ki words: the sources read (the V117 and ITS listings,
 the PRM and EK-OKS10-TM-002) show no error of the data path of the
-model ([`discrepancies.md`](discrepancies.md), "DSKDA: the NXM test
+model ([`discrepancies.md`](../../../docs/discrepancies.md), "DSKDA: the NXM test
 below 256 Ki words"). The model and the core do not change. The case
 stays open, and the narrowed check applies: 512 Ki words in `make
 cosim-long`, INHNXM below 256 Ki words on the board.
@@ -1960,7 +1960,7 @@ doorbell stop to the run control as SCOPE.
   the doorbell" is gone, and no new end appears.
 - `make cosim-diag`: DSKAA to DSKAH pass on ITS, V117, V123 and V130 as
   in step R2d. DSKEC under SUBSM ends "END PASS 1." with no "ERROR" on
-  V117, V123 and V130 ([`verification.md`](verification.md), "DEC
+  V117, V123 and V130 ([`verification.md`](../../../docs/verification.md), "DEC
   diagnostics on the core in the PL").
 - `make cosim-sys`: the 24 texts of the sessions are the same as before
   the step, byte for byte.
@@ -2022,7 +2022,7 @@ doorbell stop to the run control as SCOPE.
   was the longest job: 4217 s of wall time. So no job needs the fallback
   of 1 clock.
 - DSKDA runs at 512 Ki words, so it skips its NXM test
-  ([`discrepancies.md`](discrepancies.md), "DSKDA: the NXM test below
+  ([`discrepancies.md`](../../../docs/discrepancies.md), "DSKDA: the NXM test below
   256 Ki words").
 
 The array compare of the long build finds a fault **[measured]**
@@ -2245,7 +2245,7 @@ PS part (the row `make cross` on the commit with the fix of
   clocks 125 equal; the NOT RUN session ends as NOT RUN with exit status
   1. The lockstep session of DSKAA passes in 7.8 s. `make cosim` took
   1339 s.
-- `make cosim-diag`: the counts of step R2e2 ([`verification.md`](verification.md)).
+- `make cosim-diag`: the counts of step R2e2 ([`verification.md`](../../../docs/verification.md)).
 - `make -j verify` with the disk: pass.
 - `make cross`: pass; the session tests of `ks10-pl` take 377 s under
   qemu-arm.
@@ -2256,7 +2256,7 @@ PS part (the row `make cross` on the commit with the fix of
   lockstep sessions on the build with 3 clocks and the fill 0: DSKAA to
   DSKAH on ITS pass in 49.5 s; DSKAA to DSKAH, DSKEC and DSKEA on V117
   pass in 575.4 s (DSKEC 142.4 s, DSKEA 382.7 s;
-  [`verification.md`](verification.md), "DEC diagnostics on the core in
+  [`verification.md`](../../../docs/verification.md), "DEC diagnostics on the core in
   the PL", has the counts).
 - `make cosim-sys-quick` alone took 403 s, above the 4 min of the plan.
   Its 25 sessions of `ks10-pl` took 358.6 s in sum; before the step its

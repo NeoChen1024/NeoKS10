@@ -12,29 +12,31 @@ program `neoks10`, which supplies the memory and all the devices.
 
 | Part | Where | Contents |
 |---|---|---|
-| Processor | PL | The KS10 data path. It runs the microcode of the ITS build. Later, a second core: a pipelined PDP-10 of its own design ([`conformance.md`](conformance.md)) |
+| Processor | PL | A pipelined PDP-10 of its own design that runs ITS ([`conformance.md`](conformance.md)). It is not built yet |
 | Console | PS, software | A high-level model of the 8080 console: the console words, the boot, examine, deposit, halt and continue ([`console-interface.md`](console-interface.md)). It does not run the 8080 program, and it has no time base of its own. It reaches the processor through the console registers of the PS/PL interface |
 | Main memory | PS DDR3 | 512 Ki words **[its]** (`TSYSM==512.`, machine `DB` of the ITS build), 8 bytes for each 36-bit word (4 MiB) |
-| Memory bridge | PL | A write-through cache of 16 Ki words in block RAM, with lines of 8 words and 2 ways ([`pl-core.md`](pl-core.md), decision 11, and "Memory"). A write queue to the PS memory. The ECC of the KS10 memory controller ([`memory-word.md`](memory-word.md)) |
+| Memory bridge | PL | A write-through cache of 16 Ki words in block RAM, with lines of 8 words and 2 ways ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 11, and "Memory"). A write queue to the PS memory. The ECC of the KS10 memory controller ([`memory-word.md`](memory-word.md)) |
 | Devices | PS, software | Disk (RH11, RP06), tape (RH11, TM03), terminal lines (DZ11), Chaosnet (CH11), IMP interface |
 | Front panel | PL to HDMI | Lamps only. The PL makes the video signal. It has no switches and does not change the processor state |
 | Operation | PS, software | The operator console of `neoks10`: a command line, a configuration file, a control socket and scripts. Its escape character is Ctrl-]. The functions of the prompt `KS10>` of the 8080 program (`msg.m80`, `KSPRMT`) **[its]** are commands of the operator console |
 
-The first core runs the ITS microcode: ITS paging and the ITS I/O
-instructions. Systems other than ITS are not excluded ("Design
-decisions", decision 1). The microcode-level model already runs the DEC
-microcode, which TOPS-10 and TOPS-20 need
+The pipelined core runs ITS first: ITS paging and the ITS I/O
+instructions. Its design keeps TOPS-10 and TOPS-20 possible ("Design
+decisions", decision 4). The microcode-level model already runs the DEC
+microcode, which these systems need
 ([`microcode-model.md`](microcode-model.md), "DEC microcode").
 
 The software processor `ks10-core-soft` gives the behaviour of the ITS
 microcode only (ITS paging and the ITS I/O instructions). It does not
-run microcode. It gets no new functions until the core in the PL runs
-ITS. [`emulator.md`](emulator.md), "Design decisions", decision 29,
-gives this decision of 2026-11-29. [`unified-core.md`](unified-core.md) proposes to replace
-`ks10-core-soft` by a fast path of the microcode-level model.
-[`time.md`](time.md) gives the time base of the microcode-level model
-and the core in the PL since step R2b: nanoseconds and the 4.1 MHz MSEC
-counter, with fractional remainders.
+run microcode. It is the reference of the pipelined core ("Design
+decisions", decision 6). [`time.md`](time.md) gives the time base of the
+microcode-level model: nanoseconds and the 4.1 MHz MSEC counter, with
+fractional remainders.
+
+An earlier core in the PL ran the ITS microcode on the KS10 data path. Its
+work ended at step R2f. It is in
+[`archive/ucode-core`](../archive/ucode-core/README.md), without
+maintenance ("Design decisions", decision 3).
 
 The PS maps the guest memory without the CPU cache. Thus the PS and the
 PL see the same data without cache maintenance. On the board, `memprobe
@@ -58,9 +60,10 @@ PS to the region").
   The other emulators are references for tests only.
 - **A software processor makes the system usable without the PL.** The
   emulator has an interpreter for the full instruction set.
-- **The real microcode is the reference of the first core.** A model of
-  the KS10 data path runs the microcode of the ITS build. The logic of the
-  first core is compared with this model.
+- **The real microcode decides questions about the processor.** A model of
+  the KS10 data path runs the microcode of the ITS build. If
+  `ks10-core-soft` and another source differ, this model gives the
+  behaviour of the microcode.
 - **The real console program decides questions about the console.** The
   system in daily use has a high-level console. A model of the 8080 that
   runs the DEC console program is for tests only, with the
@@ -75,12 +78,47 @@ PS to the region").
 2. 2026-11-30: the design goal is the fastest KS10. No part reproduces
    the speed or the timing of a real KS10. The reason: a copy of the
    speed or the timing of a KS10 adds logic to the core and detail to
-   the model, and it has no value for this goal. The model and the first
-   core can change a function together to its simplest definition, each
-   change as a dated decision ([`pl-core.md`](pl-core.md), decision 28).
+   the model, and it has no value for this goal. The model can change a
+   function to its simplest definition, each change as a dated decision ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 28).
    This applies where the hardware is undefined, an estimate or an
    unknown. It also applies where no supported microcode and no
    applicable diagnostic can see a difference.
+3. 2026-12-24: the core in the PL is a pipelined core of its own design.
+   The work on the core with the KS10 data path ends at step R2f, and its
+   files are in [`archive/ucode-core`](../archive/ucode-core/README.md).
+   Steps R3 to R5 of its plan are not done. The reasons:
+   - It is slow by its structure. The estimate is 3.0 million
+     instructions in each second with 3 clocks for each microcycle, and
+     4.3 million with 2 clocks **[estimate]**
+     ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), "Microcycle",
+     "Speed"). The builds with 2 clocks miss timing. Both estimates are
+     below the goal of 4.5 MIPS ("Plan").
+   - The microcycles set most of that time, not the memory. An
+     instruction takes about 10 microcycles.
+   - The core must agree with the model at each microcycle. Much of that
+     work is on behaviour that no program can see. The pipelined core
+     does not have this behaviour.
+   - `ks10-core-uop` already gives an exact machine to compare with. A
+     second one in logic is not necessary.
+4. 2026-12-24: the pipelined core runs ITS first. TOPS-10 and TOPS-20 stay
+   possible. The functions that differ between ITS and the DEC systems
+   are in parts with a clear boundary: paging and the page fail word, the
+   privileged I/O instructions and the process tables. No other part
+   assumes ITS. Thus a later step can add the DEC form without a new
+   pipeline. For the DEC systems, `ks10-core-uop` with a DEC microcode is
+   the reference, because `ks10-core-soft` has only the ITS form.
+5. 2026-12-24: the pipelined core does not need all the instructions in
+   logic. At an instruction that it does not have, the core stops before
+   the instruction. The PS runs the instruction with `ks10-core-soft` on
+   the state of the core, and writes the result back. The reason: ITS can
+   run on the core early, with the frequent instructions in logic. Later
+   steps move more instructions into the logic. Examples of rare
+   instructions are EXTEND and the double-precision floating point.
+6. 2026-12-24: `ks10-core-soft` is the reference of the pipelined core, at
+   each instruction ([`conformance.md`](conformance.md), "Comparisons").
+   It gets the functions that this comparison needs. `ks10-core-uop`
+   stays as the executable form of the microcode, for questions between
+   sources. It gets only corrections.
 
 ## Components
 
@@ -88,32 +126,29 @@ PS to the region").
 |---|---|---|
 | Instruction table | `spec/instructions.toml` | One definition of each instruction. Decoders, documents and coverage lists come from it ([`instructions.md`](instructions.md)) |
 | Device register table | `spec/devices.toml` | One definition of each I/O device register ([`devices.md`](devices.md)) |
-| Register map | `spec/regmap.toml` | One definition of the PS/PL interface. A SystemVerilog package and Rust constants come from it ([`regmap.md`](regmap.md)) |
-| C interface table | `spec/capi.toml` | One definition of the C interface of the microcode-level model. A C header and the Rust declarations come from it |
+| Register map | `spec/regmap.toml` | One definition of the PS/PL interface. Now it has only the block of the memory path test. A SystemVerilog package and Rust constants come from it ([`regmap.md`](regmap.md)) |
 | Checkpoint state | `spec/state.toml` | The list of the processor state of a checkpoint ([`state.md`](state.md), [`checkpoint.md`](checkpoint.md)) |
 | Check bits | `spec/ecc.toml` | The check bits of the KS10 memory controller, for Rust and SystemVerilog ([`memory-word.md`](memory-word.md)) |
 | Implementation differences | `spec/impldef.toml` | One case for each behaviour in which the implementations differ, with the choice of each core ([`impldef.md`](impldef.md)) |
-| Microcode assembler | `spec/micro.py` | Assembles the ITS microcode. The model tables and the control RAM files of the core come from its output |
+| Microcode assembler | `spec/micro.py` | Assembles the ITS microcode. The model tables come from its output |
 | Word and tables | `emu/pdp10` | The 36-bit word type, the instruction tables and the implementation differences, from `spec/` |
 | Machine | `emu/ks10-machine` | The machine around the processor: memory, ECC, Unibus adapters, devices, the console words and the boot commands, debug stops, the checkpoint state, and the disk and tape image formats ([`machine.md`](machine.md)) |
 | Software processor | `emu/ks10-core-soft` | The interpreter of the full instruction set ([`emulator.md`](emulator.md), "Processor model") |
 | Microcode-level model | `emu/ks10-core-uop` | The data path and the assembled ITS microcode, or a DEC microcode that the console loads ([`microcode-model.md`](microcode-model.md)) |
-| C interface | `emu/ks10-capi` | A static library of the microcode-level model, for the co-simulation and the PL bridge |
 | CSL board model | `emu/ks10-csl` | For tests only: a model of the CSL board that runs the DEC console program. With `ks10-core-uop`, it boots ITS from the disk to `IN OPERATION` ([`csl-model.md`](csl-model.md)) |
 | PL access | `emu/plio` | The access of the PS to the PL on Linux: the register window, the reserved memory region and the width of the HP ports |
 | Memory path test | `emu/memprobe`, `rtl/memprobe/` | The program and the logic of the memory path test ([`mem-path-experiment.md`](mem-path-experiment.md)) |
 | Emulator program | `emu/neoks10` | Configuration, operator console, control socket, scripts, the host side of the devices and the creation of new images ([`emulator.md`](emulator.md)) |
-| Processor core | `rtl/ks10/` | The KS10 data path in SystemVerilog. It is multi-cycle ([`pl-core.md`](pl-core.md)) |
 | Memory bridge | Not built | In SystemVerilog: the cache, the write queue and the AXI master to the PS memory |
 | Panel | Not built | In SystemVerilog: the lamp brightness and the HDMI signal |
 | Pipelined core | Not built | In SystemVerilog: a PDP-10 of its own design that runs ITS. It follows levels A and B of [`conformance.md`](conformance.md), not the microcode steps |
+| Microcode core | `archive/ucode-core/` | The archived core with the KS10 data path, without maintenance ([`README.md`](../archive/ucode-core/README.md)) |
 | Differential tests | `emu/ks10-core-soft/tests/oracle.rs`, `oracle/` | Rust tests that run random single instructions on `ks10-core-soft` and on SIMH `pdp10-ks` and KLH10, and compare the results. `oracle/` has the pinned commits and the trace patches ([`verification.md`](verification.md), "Differential runs") |
-| Test tools | `tb/` | Verilator co-simulation, mutation, SymbiYosys proofs, the cache model and the C caller of the C interface |
+| Test tools | `tb/` | Verilator co-simulation, mutation, SymbiYosys proofs and the cache model |
 
 ## Target
 
-The microcode-level model and the first core follow one configuration of
-the machine:
+The microcode-level model follows one configuration of the machine:
 
 - **The microcode** is that of the ITS build, `KSHACK; MCR 262`
   ([`microcode-model.md`](microcode-model.md)). The DEC microcodes V117,
@@ -137,8 +172,8 @@ each comparison is in [`conformance.md`](conformance.md), "Comparisons".
 
 1. **External references**: the sources of [`AGENTS.md`](../AGENTS.md),
    "Sources of truth", and ITS itself, which must boot and build itself.
-2. **`ks10-core-uop`**: the reference of the first core, at each
-   microcycle.
+2. **`ks10-core-uop`**: the executable form of the microcode. It decides
+   questions between the sources.
 3. **`ks10-core-soft`**: the reference of the pipelined core, at each
    instruction.
 4. **The two models**: compared at each instruction. The differences are
@@ -161,21 +196,39 @@ test runs.
 | 2 | The same emulator runs on the PS of the board | It builds for the board and passes its tests in qemu-arm. It has not run on the board |
 | 3 | Measurements of the PS/PL memory path | Part B is measured, and Part A for the ITS boot. The PL cache is decided. Part C is open ([`mem-path-experiment.md`](mem-path-experiment.md)) |
 | 4a | The microcode-level model | Done. It boots ITS to a login. With the DEC microcode, it boots TOPS-10 7.04 to "Why reload:" ([`microcode-model.md`](microcode-model.md)) |
-| 4b | The processor core, which agrees with the model in co-simulation | Steps R0 to R2d are done in simulation: the core with paging and the I/O cycles agrees with the model, also in DSKAA to DSKAH on the ITS microcode and on the DEC microcodes V117, V123 and V130. The cores of steps R2c to R2e also agree on the board. The design of step R2e (the device stops and the lockstep mode) is decided. Its first part R2e1, the model and the C interface for the device side, is done. Its second part R2e2, the device stops of the core, is done in simulation: the core agrees with the model in the ITS boot to IN OPERATION and in the SMCPU programs. Its third part R2e3, the register block of version 6 and the lockstep mode of `ks10-pl`, is done: on the board, the core agrees with the model in DSKAA to DSKAH on ITS and in DSKEC and DSKEA on V117 at each stop. Step R2f, the registers of the time base (register map version 7) and their use in `ks10-pl`, is done, also on the board ([`pl-core.md`](pl-core.md), "Plan") |
-| 5 | The core runs on the board with the devices on the PS | Not started. The interface is designed ([`pl-core.md`](pl-core.md), "Interface to `neoks10`") |
+| 4b | The core with the KS10 data path, which agrees with the model in co-simulation | Ended at step R2f and archived ("Design decisions", decision 3). It passes its co-simulation, and the DEC diagnostics of its board sessions |
+| 5 | The pipelined core runs ITS on the board, with the devices on the PS ("Steps of the pipelined core") | Not started |
 | 6 | Front panel on HDMI, Chaosnet, IMP interface | The CH11 and IMP registers are modelled with no network. The rest is not started |
-| 7 | The pipelined core ([`conformance.md`](conformance.md)) | Not started |
 
 Goals for the speed (not measurements):
 
-- Each core is as fast as its design permits ("Design decisions",
-  decision 2). [`pl-core.md`](pl-core.md), "Speed" in "Microcycle",
-  estimates the speed of the first core.
+- The core is as fast as its design permits ("Design decisions",
+  decision 2).
 - The pipelined core runs at more than 4.5 MIPS on a workload of this
   project, for example an assembly of a fixed source with MIDAS under
   ITS. 4.5 MIPS is the figure of the English Wikipedia article "Foonly"
   for the Foonly F1 (revision 1373290044, read 2026-11-28). The article
   names no benchmark.
+
+### Steps of the pipelined core
+
+| Step | Result | Check |
+|---|---|---|
+| P1 | A performance model in software. It reads traces of `ks10-core-soft`: the instruction mix, the dependencies and the memory references. It gives the clocks for each instruction of each candidate pipeline | The mix agrees with the counts of the emulator. The memory references agree with Part A of [`mem-path-experiment.md`](mem-path-experiment.md) |
+| P2 | The design document: the pipeline, the instruction record, the stop for the PS (decision 5), the register block, the boundary of the DEC form (decision 4), and the time | The open cases of [`impldef.md`](impldef.md) have a choice for this core |
+| P3 | The integer instructions on a memory of the testbench, without paging | The record of each instruction against `ks10-core-soft`; the first DEC diagnostics |
+| P4 | Paging, traps, interrupts and the I/O instructions with the devices on the PS | The same comparison in the ITS boot; the DEC diagnostics |
+| P5 | The memory bridge: the cache, the write queue and the AXI master | Co-simulation with an AXI model of random latency; a proof of the order; the timing report |
+| P6 | `neoks10` with the core in the PL | The ITS boot on the board; a replay on `ks10-core-soft` |
+| P7 | More instructions in logic, and fewer stalls | The goal for the speed |
+
+Proposed for step P2, not decided: the pipeline is in order and starts one
+instruction in each clock at most. Its first form waits at each
+dependency. Bypasses come after the comparisons pass.
+
+An interrupt and a device event come at an instruction that depends on the
+clocks of the core. So in a comparison the core gives the instruction of
+each event, and `ks10-core-soft` takes the event at the same instruction.
 
 ## Documents
 
@@ -189,7 +242,6 @@ decisions.
 | [`emulator.md`](emulator.md) | The program `neoks10` and the Rust workspace: time, the operator console, the control RAM, debug stops, checkpoints, scripts, the DZ11 lines |
 | [`machine.md`](machine.md) | The machine around the processor (`emu/ks10-machine`): the configuration, the Unibus devices, the 8080 console, the device model, the image formats |
 | [`microcode-model.md`](microcode-model.md) | The microcode-level model `ks10-core-uop`: the microcode of the ITS build, the DEC microcodes, the model and its tests |
-| [`pl-core.md`](pl-core.md) | The first core in the PL and its interface to `neoks10` |
 | [`memory-word.md`](memory-word.md) | The storage word in the PS memory, the ECC of the KS10 and the watch registers |
 | [`checkpoint.md`](checkpoint.md) | Checkpoints: contents, loading, test items |
 | [`console-interface.md`](console-interface.md) | The effects of the high-level console, against the DEC 8080 program, and the plan of their comparison |
@@ -200,7 +252,7 @@ decisions.
 | Document | Contents |
 |---|---|
 | [`time.md`](time.md) | One time base in nanoseconds for all the cores |
-| [`unified-core.md`](unified-core.md) | One processor in software: the microcode-level model with a fast path |
+| [`unified-core.md`](unified-core.md) | One processor in software: the microcode-level model with a fast path. Set aside on 2026-12-24 |
 
 **Reference and record.**
 
@@ -208,7 +260,6 @@ decisions.
 |---|---|
 | [`data-path.md`](data-path.md) | The KS10 data path: what each microword field does, from the field definitions and MP00540 |
 | [`csl-registers.md`](csl-registers.md) | The registers and the wiring of the CSL board, from MP00540 |
-| [`pl-core-results.md`](pl-core-results.md) | The results of the steps of the first core in the PL: co-simulation, mutants, timing, the run on the board |
 | [`verification.md`](verification.md) | How each part is tested: the reference implementations, the tests, the differential runs, the DEC diagnostics, and the current result of each |
 | [`mem-path-experiment.md`](mem-path-experiment.md) | The plan and the results of the PS/PL memory path experiment. The data files are in `docs/data/` |
 
@@ -229,6 +280,11 @@ decisions.
 | [`impldef.md`](impldef.md) | `spec/impldef.toml` |
 | [`state.md`](state.md) | `spec/state.toml` |
 | [`console.md`](console.md) | The command table of `emu/neoks10` |
+
+**Archive.** [`archive/ucode-core`](../archive/ucode-core/README.md) has
+the core with the KS10 data path, with its design (`pl-core.md`) and its
+results (`pl-core-results.md`). Many comments and documents cite decisions
+of `pl-core.md`: those decisions also define the model.
 
 **Rules.** [`AGENTS.md`](../AGENTS.md) gives the rules for work in this
 repository. [`README.md`](../README.md) is the entry for visitors.

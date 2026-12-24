@@ -455,7 +455,7 @@ pub fn cram_from_file(bytes: &[u8]) -> Result<(Vec<Microword>, &'static str), St
 }
 
 /// A class of the check of a control RAM before the PS loads it
-/// (docs/pl-core.md, decisions 12 and 40): a word that the decisions of
+/// (archive/ucode-core/docs/pl-core.md, decisions 12 and 40): a word that the decisions of
 /// step R2 define and that no supported microcode has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum WarningClass {
@@ -557,7 +557,7 @@ fn dbus_dp(w: Microword) -> (bool, bool) {
 }
 
 /// The warnings of the check of a control RAM before the PS loads it
-/// (docs/pl-core.md, decisions 12 and 40): one for each word in each class
+/// (archive/ucode-core/docs/pl-core.md, decisions 12 and 40): one for each word in each class
 /// of [`WarningClass`]. A word of all 0 bits is a place that the assembly
 /// did not fill; the check skips it. The control RAMs of the supported
 /// microcodes give no warning.
@@ -632,7 +632,7 @@ mod tests {
     use crate::fields::u;
 
     // The check of decision 40 gives no warning for the ITS microcode
-    // (docs/pl-core.md, decisions 30 to 40: each class is a word that no
+    // (archive/ucode-core/docs/pl-core.md, decisions 30 to 40: each class is a word that no
     // supported microcode has). tests/diag.rs checks the DEC microcodes.
     #[test]
     fn the_its_microcode_gives_no_warning() {

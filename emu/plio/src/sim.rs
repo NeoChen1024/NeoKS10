@@ -1,6 +1,6 @@
 //! The register window of the Verilator model of a design: a testbench
 //! that runs as a child process and answers register accesses on its
-//! standard input and output (for example `tb/ks10/tb_ks10_sys.cpp
+//! standard input and output (for example `archive/ucode-core/tb/ks10/tb_ks10_sys.cpp
 //! --serve`). The same driver code then runs on the board and on the model.
 //!
 //! The protocol is lines of text; offsets and values are hexadecimal:

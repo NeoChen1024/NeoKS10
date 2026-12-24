@@ -1,5 +1,5 @@
 //! The answers of the KS10 bus to the I/O cycles of the processor
-//! (docs/microcode-model.md, "I/O cycles"; docs/pl-core.md, decisions 6,
+//! (docs/microcode-model.md, "I/O cycles"; archive/ucode-core/docs/pl-core.md, decisions 6,
 //! 34 and 39).
 //!
 //! The microcode-level model and the run of the core in the PL use these
@@ -9,7 +9,7 @@
 //! An answer is the word and one bit: whether it sets I/O LATCH. It has no
 //! times. An answered cycle sets I/O LATCH at once: at the clock of the
 //! microcycle that sends the command of a read, WRU or vector cycle, or the
-//! data of a write (docs/pl-core.md, decision 34). The memory status
+//! data of a write (archive/ucode-core/docs/pl-core.md, decision 34). The memory status
 //! register is on the PS as a device (decision 39): its reads and writes
 //! come here too.
 
@@ -36,7 +36,7 @@ pub enum ReadCycle {
     Vector { address: u32, level: u8 },
 }
 
-/// The console instruction register as the bus sees it (docs/pl-core.md,
+/// The console instruction register as the bus sees it (archive/ucode-core/docs/pl-core.md,
 /// decision 10).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ConsoleRegister {
@@ -48,7 +48,7 @@ pub struct ConsoleRegister {
 }
 
 /// The answer of a controller to a read, WRU or vector cycle: the fields
-/// of `IO_REPLY` (docs/pl-core.md, "Registers").
+/// of `IO_REPLY` (archive/ucode-core/docs/pl-core.md, "Registers").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Answer {
     /// The word.
@@ -69,7 +69,7 @@ pub struct Unmodelled(pub &'static str);
 /// The answers that set I/O LATCH are those with I/O DATA CYCLE: a read of
 /// an adapter, a vector, a read of the memory status register, and a read
 /// of the console register if the 8080 selected I/O DATA CYCLE. A WRU
-/// answer does not set it (docs/pl-core.md, decision 34).
+/// answer does not set it (archive/ucode-core/docs/pl-core.md, decision 34).
 pub fn read(
     io: &mut Io,
     memory: &Memory,
@@ -128,7 +128,7 @@ pub fn read(
 
 /// An I/O write cycle of `value` to the bus address `address` at device
 /// time `now`, a byte write if `byte`. Returns whether a controller takes
-/// the word: then the write sets I/O LATCH (docs/pl-core.md, decision 34).
+/// the word: then the write sets I/O LATCH (archive/ucode-core/docs/pl-core.md, decision 34).
 /// The memory status register takes each write (decision 39).
 pub fn write(
     io: &mut Io,

@@ -367,7 +367,7 @@ fn a_state_without_the_model_part_clears_the_page_table() {
     assert_eq!(back.without_implementation(), s);
 }
 
-// An entry of the page table has 14 bits (docs/pl-core.md, decision 33):
+// An entry of the page table has 14 bits (archive/ucode-core/docs/pl-core.md, decision 33):
 // each value of 14 bits comes back the same through the state, and a
 // value with a higher bit is refused.
 #[test]

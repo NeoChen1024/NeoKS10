@@ -8,23 +8,16 @@ only, with the microcode-level model ([`architecture.md`](architecture.md)).
 
 Design decision 2026-11-28: the high-level console keeps the simpler
 behaviour of the rows below. It serves each processor in daily use:
-`ks10-core-soft`, `ks10-core-uop` in `neoks10`, the first core in the
-PL and the later pipelined core. An operating system is not likely to
+`ks10-core-soft`, `ks10-core-uop` in `neoks10` and the pipelined core. An operating system is not likely to
 rely on the exact behaviour of the 8080 program. The exact behaviour is
 checked only in the tests of `emu/ks10-csl`: there, the model of the
 8080 runs the real program with `ks10-core-uop`
 ([`csl-model.md`](csl-model.md)).
 
-For the first core in the PL, each entry for `ks10-core-uop` applies
-through the registers `CSL` and `CTRL` and the memory `CRAM` of the
-register block ([`regmap.md`](regmap.md); [`pl-core.md`](pl-core.md),
-"Interface to `neoks10`"). The console data word stays on the PS, and
-the PS answers its I/O read ([`pl-core.md`](pl-core.md), decision 51).
-The CTY service of the communication words also stays on the PS: the
-core stops at the doorbell, at the deadline of the service and after a
-write of word 32 while input waits, and the PS runs `Console` of
-`emu/ks10-machine` there (decisions 45 to 47). Since step R2e3, `ks10-pl`
-has this stop service (`emu/ks10-pl/src/service.rs`, decision 56).
+For the archived microcode core, [`pl-core.md`](../archive/ucode-core/docs/pl-core.md),
+"Interface to `neoks10`", gives how the PS serves these effects. Step P2 of
+[`architecture.md`](architecture.md) decides the interface of the pipelined
+core.
 
 This document lists each effect of the console that the KS10 side can
 see. For each effect it gives the source in the 8080 program and what the

@@ -1,5 +1,5 @@
 //! The protocol of the PS for the device stops of the core, on the model
-//! alone (docs/pl-core.md, decisions 42 to 47 and 54).
+//! alone (archive/ucode-core/docs/pl-core.md, decisions 42 to 47 and 54).
 //!
 //! The PS gives the core a deadline D, a watch W of word 32 and the bus
 //! requests R. It changes them only at a stop of the core, or after a
@@ -21,7 +21,7 @@
 //! stop). A microcycle that has one is a miss: the core would not have
 //! stopped there. The test steps the model with `Stepper::step`, one
 //! microcycle at a time, as the co-simulation does; `step_idle` would
-//! jump over words (docs/pl-core.md, decision 19).
+//! jump over words (archive/ucode-core/docs/pl-core.md, decision 19).
 //!
 //! The runs must give 0 misses: the ITS boot to IN OPERATION
 //! (`KS10_ITS_DISK`, `make microcode`), DSKEC on the DEC microcode V117
@@ -299,7 +299,7 @@ const NO_IO_DEADLINE: &str = "without a new D at the I/O stops";
 const NO_DOORBELL: &str = "without the doorbell stop";
 
 /// The ITS boot to IN OPERATION with the start of `tb_ks10 --its-boot`
-/// (docs/pl-core.md, "Verification", "The device side"): power on, the
+/// (archive/ucode-core/docs/pl-core.md, "Verification", "The device side"): power on, the
 /// master reset with all ones in word 0 and the run to the halt loop; the
 /// disk part of BT; EXECUTE of JRST 1000 with CONTINUE and I/O DATA CYCLE
 /// to the halt loop; then RUN, CONTINUE, TRAP EN, 1 MSEC EN and CACHE EN.

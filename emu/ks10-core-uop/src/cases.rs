@@ -1,9 +1,9 @@
 //! The single-instruction cases of the ITS microcode on the model: the
 //! fixed cases, the random cases from fixed seeds, and the cases with flags
 //! set. `tests/instructions.rs` runs them on the model and on
-//! `ks10-core-soft`; `examples/cosim_cases.rs` writes them for the
-//! co-simulation of the logic (tb/ks10); `ks10-pl` runs them on the core in
-//! the PL (docs/pl-core.md, step R1c). This module is the one list.
+//! `ks10-core-soft`. The co-simulation (`tb/ks10`) and the program
+//! `ks10-pl` of the archived core (archive/ucode-core) ran them on the
+//! logic. This module is the one list.
 
 use crate::alu::W40;
 use crate::ucode;
@@ -789,7 +789,7 @@ pub fn flag_cases() -> Vec<Case> {
 }
 
 /// Cases for words of the microcode that the lists above do not run, so
-/// that the co-simulation of the logic (tb/ks10) compares them. Each
+/// that the co-simulation of the logic (archive/ucode-core/tb/ks10) compares them. Each
 /// group names the words of the listing (build/microcode/mcr.262) and the
 /// part of the logic that only these words use.
 pub fn coverage_cases() -> Vec<Case> {
@@ -976,12 +976,12 @@ pub fn cosim_only_cases() -> Vec<Case> {
 /// interrupt of the 8080 **[microcode]** (inout.50, WRAPR, WRAPR2: "TURN
 /// OFF INTERRUPT 8080" after the load). The fill a5a5a5a5a5 sets the flag
 /// at power on, so the case runs after the master reset of
-/// docs/pl-core.md, decision 37, which clears the APR flags. In the
+/// archive/ucode-core/docs/pl-core.md, decision 37, which clears the APR flags. In the
 /// co-simulation it is a normal case since step R2e2: the core stops with
 /// DOORBELL in the microcycle in which the model sets the flag
 /// (`cosim_cases` writes it as a `reset_case` line). `ks10-pl cases` runs
 /// it after a master reset at the end of the normal cases since step R2e3
-/// (docs/pl-core.md, decision 50).
+/// (archive/ucode-core/docs/pl-core.md, decision 50).
 pub fn scope_cases() -> Vec<Case> {
     vec![Case {
         name: "WRAPR doorbell".into(),
@@ -992,7 +992,7 @@ pub fn scope_cases() -> Vec<Case> {
     }]
 }
 
-/// The case that must end as NOT RUN in the co-simulation (docs/pl-core.md,
+/// The case that must end as NOT RUN in the co-simulation (archive/ucode-core/docs/pl-core.md,
 /// decision 50): an I/O read of controller 0 at an address other than the
 /// console register (bit 19) and the memory status register (100000), at
 /// which the model stops (`ks10_machine::bus::read`). IORD (712) takes the
@@ -1014,7 +1014,7 @@ pub fn not_run_cases() -> Vec<Case> {
 /// **[microcode]** ks10, `HALT=1`). `check` lists the words that the
 /// co-simulation and `ks10-pl` compare after the halt, with the halt code
 /// and PC at 0 and 1. The programs are for the co-simulation and for
-/// `ks10-pl` (docs/pl-core.md, steps R2c and R2d): paging, nonexistent
+/// `ks10-pl` (archive/ucode-core/docs/pl-core.md, steps R2c and R2d): paging, nonexistent
 /// memory and the I/O instructions.
 #[derive(Clone)]
 pub struct Program {
@@ -1049,7 +1049,7 @@ pub struct Program {
 ///   `HALTED`, `DUMP`; itspag, `PFD`, code 5, `HARD`), which traps through
 ///   440 to 442 to a second WRHSB of 500 and a HALT.
 ///
-/// The I/O programs of step R2d (docs/pl-core.md, decision 34) use the
+/// The I/O programs of step R2d (archive/ucode-core/docs/pl-core.md, decision 34) use the
 /// ITS I/O instructions (inout.50, "ITS IO INSTRUCTIONS": IORDI and IOWRI
 /// address adapter 3, IORDQ and IOWRQ adapter 1, IORD and IOWR take the
 /// address from E). Their results go to memory with MOVEM.
@@ -1207,7 +1207,7 @@ pub fn programs() -> Vec<Program> {
     vec![paging, nxm, io, no_device, console, wru]
 }
 
-/// The device programs of step R2e (docs/pl-core.md, decision 54,
+/// The device programs of step R2e (archive/ucode-core/docs/pl-core.md, decision 54,
 /// "Verification", "The device side"), for the ITS microcode. They are not
 /// in [`programs`]: the core of step R2d has no device stop, so
 /// `tb_ks10` runs them from step R2e2 and `ks10-pl` from step R2e3.

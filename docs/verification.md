@@ -43,11 +43,11 @@ This project reads it as a reference only
 - Each instruction: random differential runs against the reference
   emulator; see [Differential runs](#differential-runs).
 - The DEC KS10 diagnostics (`make diag`); see [Diagnostics](#diagnostics).
-- The device side of the core in the PL: `tests/deadline.rs` of
+- The device side of the archived microcode core: `tests/deadline.rs` of
   `emu/ks10-core-uop` runs the protocol of the PS for the device stops
   on the model alone, and must give no miss on the ITS boot (`make
   microcode`), DSKEC on V117 and DSKAI (`make diag-uop`). Three
-  negative runs must give misses ([`pl-core.md`](pl-core.md), decision
+  negative runs must give misses ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision
   54; [`microcode-model.md`](microcode-model.md), "Tests of the
   model").
 - `make its-boot KS10_ITS_DISK=PATH`: PATH is `rp0.dsk` of the ITS build
@@ -77,11 +77,11 @@ This project reads it as a reference only
   26.42 MIPS, and the model, at 40 ns for each microcycle, did 23975785
   instructions at 1.21 to 1.22 MIPS, in three runs each. The two
   processors do not run in step, so their counts differ.
-  [`pl-core-results.md`](pl-core-results.md), "Step R2b", gives the
+  [`pl-core-results.md`](../archive/ucode-core/docs/pl-core-results.md), "Step R2b", gives the
   rates before that step. Since step R2d (decision 34 of
-  [`pl-core.md`](pl-core.md)), the model does 23982048 instructions, at
+  [`pl-core.md`](../archive/ucode-core/docs/pl-core.md)), the model does 23982048 instructions, at
   1.27 to 1.29 MIPS **[measured]** 2026-12-02 (commit 11646b1;
-  [`pl-core-results.md`](pl-core-results.md), "Step R2d").
+  [`pl-core-results.md`](../archive/ucode-core/docs/pl-core-results.md), "Step R2d").
 
   A comparison with SIMH `pdp10-ks` **[measured]** 2026-11-28, x86-64
   host: SIMH at the commit of `oracle/sims.pin`, `neoks10` after commit
@@ -316,7 +316,7 @@ that date, `make diag` ran the programs on the software processor only):
 - `DSKEB` tests the cache. Its AC block test passes. The tests
   `PHYCHK`, `CACCHK`, `HOALIT`, `UECHEK` and `EUCHEK` tell a hit from a
   miss with `RDTIME` against a threshold (DSKEBM.MAC). The design has no
-  cache of the KS10 ([`pl-core.md`](pl-core.md), decision 29), so these
+  cache of the KS10 ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 29), so these
   tests do not apply. The time base of the model also counts
   instructions, so a page takes the same time in each case
   ([DEC diagnostics on the model](#dec-diagnostics-on-the-model)).
@@ -388,127 +388,6 @@ PENDING: it is neither a pass nor a failure.
   first cache test, "PHYSICAL EXEC CACHE CHECK, CACHE HITS WHEN MISSES
   EXPECTED". This run on the ITS microcode has not run again since the
   model lost its cache (step R2a).
-
-### DEC diagnostics on the core in the PL
-
-`make cosim-diag` runs the programs that run alone, DSKAA to DSKAH, and
-DSKEC under SUBSM, on the Verilator model of the core of
-[`pl-core.md`](pl-core.md). The model
-runs beside it, and the two are compared at each microcycle
-([`pl-core.md`](pl-core.md), "Verification"). The build has 3 clocks for
-each microcycle and the fill 0, as `tests/diag.rs` has. The programs run
-on the ITS microcode of the build. They run again on the DEC microcodes
-V117, V123 and V130 of "DEC diagnostics on the DEC microcode" (the
-variable `KS10_DIAG_COSIM_UCODES`). The testbench loads each through the
-port of the PS into a build with an empty control RAM, and the model
-gets the same words (`tb_ks10 --load-cram`).
-
-**[measured]** 2026-12-02, the core of step R2d (PASCNT is octal):
-
-| Microcode | DSKAA to DSKAG | Microcycles compared | DSKAH | Microcycles compared |
-|---|---|---|---|---|
-| ITS | Pass (PASCNT 100) | 3 428 249 | Pass (PASCNT 10), 952 WRU cycles | 1 471 411 |
-| V117 | Pass (PASCNT 100) | 3 425 626 | Pass (PASCNT 10), 952 WRU cycles | 1 470 110 |
-| V123 | Pass (PASCNT 100) | 3 425 626 | Pass (PASCNT 10), 952 WRU cycles | 1 470 110 |
-| V130 | Pass (PASCNT 100) | 3 425 626 | Pass (PASCNT 10), 952 WRU cycles | 1 470 110 |
-
-No microcycle differs. DSKAH has WRU cycles, and the testbench answers
-each I/O stop of the core with the answer of the model. These programs
-write no page table entry, so they do not test paging.
-[`pl-core-results.md`](pl-core-results.md), "Step R2c" and "Step R2d",
-gives the count of each program.
-
-DSKEC, the paging diagnostic of the DEC microcode, runs on V117, V123
-and V130 only (the variable `KS10_DIAG_COSIM_SUBSM`). It runs under
-SUBSM with the switches of "DEC diagnostics on the DEC microcode", and
-its pass criterion is "END PASS 1." on the CTY with no "ERROR". The
-script of the CTY of the model answers the questions of SUBSM, and the
-testbench serves the device stops of the core with the model
-([`pl-core.md`](pl-core.md), decision 54).
-
-**[measured]** 2026-12-02, the core of step R2e2, `make cosim-diag`:
-
-| Microcode | Result | Instructions | Microcycles compared | Page writes (with VMA SWEEP) | Page fail words | Device stops: doorbell, deadline, CTY |
-|---|---|---|---|---|---|---|
-| V117 | "END PASS 1." | 2 729 156 | 18 140 835 | 576 659 (554 606) | 22 964 | 344, 1079, 8 |
-| V123 | "END PASS 1." | 2 729 156 | 18 140 835 | 576 659 (554 606) | 22 964 | 344, 1079, 8 |
-| V130 | "END PASS 1." | 2 841 586 | 18 127 347 | 576 659 (554 606) | 22 963 | 345, 1079, 8 |
-
-No microcycle differs, and each device stop of the core is the stop
-that the testbench predicts.
-
-`make cosim-long` runs the long programs on one build of the core with
-3 clocks, the fill 0 and 512 Ki words ([`pl-core.md`](pl-core.md),
-decision 55). The SMCPU programs that run under SUBSM run on the ITS
-microcode and on V117, with the switches and the ends of
-`emu/ks10-core-uop/tests/diag.rs`: "END PASS n." for the iterations n
-of SMCPU.CMD, and DSKCG on the ITS microcode up to test 9. DSKDA runs on
-V117 with the right half of the switches 010000. The ITS boot runs to
-"IN OPERATION" on a copy of the disk image.
-
-**[measured]** 2026-12-02, the core of step R2e2, `make -j8 cosim-long`:
-
-| Microcode | Programs | Result | Microcycles compared |
-|---|---|---|---|
-| ITS | The ITS boot | "IN OPERATION" | 126 122 504 |
-| ITS | DSKAI to DSKCF (11 programs) | "END PASS 64." each, no "ERROR" | 469 053 171 |
-| ITS | DSKCG | Tests 1 to 8, no "ERROR" | 18 065 341 |
-| ITS | DSKBA | "END PASS 1.", no "ERROR" | 614 705 118 |
-| V117 | DSKAI to DSKCF (11 programs) | "END PASS 64." each, no "ERROR" | 469 492 786 |
-| V117 | DSKCG | "END PASS 64.", no "ERROR" | 319 200 830 |
-| V117 | DSKBA, DSKEA | "END PASS 1.", no "ERROR" | 83 643 446, 50 667 541 |
-| V117 | DSKDA, right half 010000 | "END PASS 1.", no "ERROR" | 906 534 873 |
-
-No microcycle differs. [`pl-core-results.md`](pl-core-results.md),
-"Step R2e2", gives the count of each job and the rate.
-
-`ks10-pl lockstep` runs DEC diagnostics on the system `ks10_sys`: on the
-board, or on its Verilator model with `--sim`
-([`pl-core.md`](pl-core.md), decision 56, and "Verification", "The
-lockstep mode"). The core runs at full speed with `RUN_LIMIT` 1000, and
-the PS serves its stops with its own devices and its own `Console`. At
-each stop the model steps to the same microcycle, and the cause, the
-counts, `STOP_TIME`, the signature and the effects of the PS must be
-those of the model. At each LIMIT stop and at the end of each program,
-`TIME`, `TIME_REM`, `MSEC` and `MSEC_REM` of the core are compared with
-the time base of the model. At the end of each program the state, all
-guest memory, the page table and the CTY text of the PS are compared.
-`make cosim-sys` runs three sessions on the Verilator model of the build
-with 3 clocks and the fill 0, each from one power on. The third changes
-the increment of both sides to 1000/3 ns after the power-up
-(`--ucycle-ns`; [`pl-core.md`](pl-core.md), decisions 64, 68 and 69).
-
-**[measured]** 2026-12-03, `make cosim-sys` on the fix commit of step
-R2e3, b5ac61c4 (the times are those of the `.log` files):
-
-| Session | Programs | Result | Microcycles | Stops for the PS: I/O, DOORBELL, DEADLINE, CTY | Time |
-|---|---|---|---|---|---|
-| `sys-lockstep-its.txt` | DSKAA to DSKAH, ITS microcode | Pass (PASCNT 100, DSKAH 10) | 4 898 000 | 952, 0, 196, 0 | 47.1 s |
-| `sys-lockstep-v117.txt` | DSKAA to DSKAH, V117 | Pass (PASCNT 100, DSKAH 10) | 4 894 000 | 952, 0, 195, 0 | 47.5 s |
-| The same session | DSKEC under SUBSM, V117 | "END PASS 1." | 18 143 000 | 1, 345, 1080, 8 | 140.0 s |
-| The same session | DSKEA under SUBSM, V117 | "END PASS 1." | 50 634 000 | 70, 359, 2187, 8 | 372.2 s |
-
-Each program passes, and each stop is equal. The microcycles of a
-program count from the master reset before it to the stop at which its
-end shows, a multiple of `RUN_LIMIT`. The time of a row is the sum of
-its programs; the ITS session takes 48.8 s and the V117 session 561.5 s.
-
-**[measured]** 2026-12-03, the same two sessions on the board, with the
-bitstream of `BUILD` b5ac61c4 and the fill 0: each standard output is
-equal, byte for byte, to the text of `make cosim-sys`. The ITS session
-takes 90.8 s, and the V117 session 1350.5 s (DSKEC 331.7 s, DSKEA
-928.2 s). [`pl-core-results.md`](pl-core-results.md), "Step R2e3", has
-all the board sessions.
-
-**[measured]** 2026-12-03, `make cosim-sys` on f107c53 (step R2f): the
-texts of the two sessions of the table above are byte for byte those of
-step R2e3.
-The third session, `sys-lockstep-v117-u333.txt`, DSKEC under SUBSM on
-V117 at 1000/3 ns: "END PASS 1.", 1 107 220 instructions, 10 658 000
-microcycles, equal at 10 657 LIMIT stops; stops for the PS: I/O 1,
-DOORBELL 345, DEADLINE 3821, CTY 8; 86.0 s. At the change, `TIME` is
-25 640 ns, and the MSEC remainder 1240 of 10 000 becomes 3720 of
-30 000.
 
 ### DEC diagnostics on the DEC microcode
 
@@ -662,7 +541,7 @@ from the files of `ks_diag_gs.tap.bz2`:
   each microcycle: the same programs pass, and DSKEB stops in the same
   way, after 21251827 instructions in total (`tests/dsxla.rs`).
 - **[measured]** 2026-12-02, the I/O cycles of decision 34 of
-  [`pl-core.md`](pl-core.md): the same programs pass, and DSKEB stops
+  [`pl-core.md`](../archive/ucode-core/docs/pl-core.md): the same programs pass, and DSKEB stops
   in the same way, after 21255049 instructions in total.
 - A test of the test: without the check of the user bit of a page table
   entry (`page_fails`), the microcode did no instruction for 10 million

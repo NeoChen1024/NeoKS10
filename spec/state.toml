@@ -254,7 +254,7 @@ kind = "bits"
 width = 14
 count = 512
 implementation = "ks10-core-uop"
-doc = "The page table of the pager by VMA 18 to 26: bits 0 to 10 the physical page (DP 25 to 35), bit 11 USER, bit 12 writeable (DP 21), bit 13 valid (DP 18). The entry has no cacheable bit and no parity, and each entry is 0 (not valid) at power on (docs/pl-core.md, decision 33)."
+doc = "The page table of the pager by VMA 18 to 26: bits 0 to 10 the physical page (DP 25 to 35), bit 11 USER, bit 12 writeable (DP 21), bit 13 valid (DP 18). The entry has no cacheable bit and no parity, and each entry is 0 (not valid) at power on (archive/ucode-core/docs/pl-core.md, decision 33)."
 source = "[manual] M8621-0-DPM6 rev C (the page table RAM), M8621-0-DPMA E119, E134 (PAGE WRITE); [microcode] itspag, PAGE-REFILL"
 
 [[field]]

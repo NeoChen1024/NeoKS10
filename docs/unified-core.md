@@ -1,8 +1,11 @@
 # One processor in software
 
-State (2026-11-29): a proposal, under discussion. The section "Points
-decided" lists the design decisions of 2026-11-29; the rest is not
-decided yet. Today the project has two processors in software:
+State (2026-12-24): set aside. `ks10-core-soft` is the reference of the
+pipelined core and stays a separate processor
+([`architecture.md`](architecture.md), "Design decisions", decision 6).
+The section "Points decided" lists the design decisions of 2026-11-29 for
+the case that the work starts again. The project has two processors in
+software:
 `ks10-core-soft` and the microcode-level model `ks10-core-uop`
 ([`emulator.md`](emulator.md), "Processor model";
 [`microcode-model.md`](microcode-model.md)).
@@ -60,7 +63,7 @@ with the value that the microcode leaves:
   analysis below gives the real list.
 - The program flags, VMA and its flags, the cycle type, MB, SC, FE, the
   APR, PI and the page table. The model has no cache of the KS10 since
-  step R2a ([`pl-core.md`](pl-core.md), decision 29).
+  step R2a ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 29).
 - Main memory, and the counts: instructions and microcycles.
 
 A part that each instruction writes before it reads it (for example a
@@ -150,10 +153,6 @@ changes the state.
 
 Design decisions of 2026-11-29:
 
-1. The work waits until the core in the PL runs ITS
-   ([`pl-core.md`](pl-core.md), "Plan"). The PL needs only the reference
-   mode. Until then, `ks10-core-soft` gets no new functions, and it keeps
-   the instruction count as its time. The record of this decision is
-   decision 29 of [`emulator.md`](emulator.md), "Design decisions".
+1. The work waits until the core in the PL runs ITS.
 2. With the one processor, the cases of [`impldef.md`](impldef.md) in
    which `ks10-core-soft` follows the PRM change to follow the microcode.

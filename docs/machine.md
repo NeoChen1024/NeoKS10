@@ -190,15 +190,15 @@ each difference.
   the time base of the model and of its C interface: `time_ns`, the
   MSEC counter and their remainders.
 - A device time plus a delay wraps at 2^64 ns, as `time_ns` wraps
-  ([`pl-core.md`](pl-core.md), decision 53): the times of the CTY
+  ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 53): the times of the CTY
   service and of the next input, the RH11 and TM03 events, the DZ11 poll
   and transmitter, and the CH11 transmission. So a guest near 2^64 ns
   causes no panic. The behaviour after the wrap is not a goal (2^64 ns is
   584 years). `Io::shift_time` keeps its clamp: it moves a checkpoint to
   another time base.
 - `ks10_machine::bus` gives the answers of the bus to the I/O cycles of
-  the microcode-level model and of the core in the PL (`ks10-pl` now,
-  `neoks10` in step 5; [`pl-core.md`](pl-core.md), decisions 6, 34 and
+  the microcode-level model and of the archived microcode core
+  ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decisions 6, 34 and
   39). An answer is the word and one bit, "sets I/O LATCH", with no
   times. `bus::read` answers a read, WRU or vector cycle, or gives no
   answer for an address with no device. `bus::write` gives whether a
@@ -226,7 +226,7 @@ each difference.
   (`dr.m80`) on the emulated RH11. `boot::boot_disk_load` is its disk
   part, between the master reset and the start: the co-simulation runs
   the reset and the start on the model and the core
-  ([`pl-core.md`](pl-core.md), "Verification", "The device side"). The `MB` command runs `MTASEQ` and
+  ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), "Verification", "The device side"). The `MB` command runs `MTASEQ` and
   `QTXFR` on the emulated TM03 (`emu/ks10-machine/src/boot.rs`). `MT`
   first reads the microcode file with the same lists; only a processor
   with a control RAM takes it.

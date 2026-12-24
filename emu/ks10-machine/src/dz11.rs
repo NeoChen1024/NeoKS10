@@ -201,7 +201,7 @@ impl Dz11 {
 
     /// Set the period of the receive poll to `ns` ns of device time, for a
     /// test: with a long period, a missing device stop of the
-    /// co-simulation is not hidden by the poll (docs/pl-core.md, decision
+    /// co-simulation is not hidden by the poll (archive/ucode-core/docs/pl-core.md, decision
     /// 54). The default is [`CHAR_TIME`].
     pub fn set_poll_period(&mut self, ns: u64) {
         self.poll_period = ns;
@@ -410,7 +410,7 @@ mod tests {
     }
 
     // The device times wrap as `time_ns` of the time base wraps
-    // (docs/pl-core.md, decision 53): the receive poll, its deadline and
+    // (archive/ucode-core/docs/pl-core.md, decision 53): the receive poll, its deadline and
     // the busy time of a transmitter near 2^64 ns give no panic. After
     // the wrap, the poll comes at once and starts again from its time.
     #[test]

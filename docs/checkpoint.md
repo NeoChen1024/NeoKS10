@@ -8,9 +8,7 @@ model from a checkpoint of the model repeats the run that saved it
 (decision 4)
 ([`emulator.md`](emulator.md), "Checkpoints", gives the file format).
 Recipes, test items, the runs of segments, and the load into a core in
-the simulation or on the board are not built. `ks10-core-soft` gets no
-new functions until the core in the PL runs ITS
-([`emulator.md`](emulator.md), "Design decisions", decision 29).
+the simulation or on the board are not built.
 
 A checkpoint is the state of the machine at one instruction boundary. A
 processor that loads it continues the run from that point. The run needs
@@ -39,7 +37,7 @@ no boot and no work before the point.
    `ks10-core-soft` clears its page table, as before. Since step R2c,
    each entry of `uop_page_table` has 14 bits: bit 13 VALID, 12
    WRITEABLE, 11 USER, 10–0 the page, as the port `PAGE_TABLE` of the
-   core ([`pl-core.md`](pl-core.md), decision 33). Reasons:
+   core ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 33). Reasons:
    - In device time each microcycle adds to the time
      ([`time.md`](time.md)). Without the page table, the refills after a
      load take microcycles, and the ticks come at other instructions.
@@ -112,7 +110,7 @@ recipes, which do not exist yet.
 Not in a checkpoint:
 
 - The cache of the memory bridge. No processor of this project has the
-  cache of the KS10 ([`pl-core.md`](pl-core.md), decision 29).
+  cache of the KS10 ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 29).
 - The pager of `ks10-core-soft`. It clears its pager at each load. The
   model clears its page table at the load of a checkpoint of
   `ks10-core-soft`. The run fills them again.
@@ -122,8 +120,8 @@ Not in a checkpoint:
 
 The list of the processor state has one definition in `spec/state.toml`,
 with a generator ([`state.md`](state.md)). The Rust code takes the list
-from it. The C interface and the register map of the core will take
-it from there too.
+from it. The register map of the pipelined core will take it from there
+too.
 
 ## Where a checkpoint is taken
 
@@ -160,8 +158,8 @@ A test item or a benchmark item is:
 |---|---|
 | `ks10-core-soft` | It sets its state from the checkpoint (built) |
 | `ks10-core-uop` | It sets the machine state, with the page table and the copy of the 1 ms flag of a checkpoint of the model, and puts the microcode at the NICOND dispatch, before the fetch of the next instruction (built; [`microcode-model.md`](microcode-model.md), "Start at an instruction boundary") |
-| A core in the simulation | Through the C interface of the model and the same state list |
-| A core on the board | Through the register block of the core ([`pl-core.md`](pl-core.md), "Registers"). The PS writes the memory directly |
+| A core in the simulation | From the same state list. Step P2 of the plan ([`architecture.md`](architecture.md)) decides the interface |
+| A core on the board | Through the register block of the core. The PS writes the memory directly |
 
 ## What a core in the PL must have
 
@@ -174,14 +172,12 @@ These are requirements for the register block of each core:
    with that count. This uses the stop of the watch registers
    ([`memory-word.md`](memory-word.md)).
 4. A command that clears the cache, the page table and the cache
-   directory. The first core has no cache of the KS10, and its page
-   table has the port `PAGE_TABLE` (step R2c): the PS writes the 512
-   entries.
+   directory.
 5. For a record on the board: each input from the PS gets the device
-   time of the stop ([`pl-core.md`](pl-core.md), decision 7, and
+   time of the stop ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 7, and
    "Determinism").
 6. A path that loads and reads the time base: `TIME`, the MSEC counter,
-   their remainders and the increments ([`pl-core.md`](pl-core.md),
+   their remainders and the increments ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md),
    decision 36). A run from a checkpoint of the model repeats the saving
    run only if the core also takes the page table and the copy of the
    1 ms flag (decision 4). The page table has its port since step R2c.

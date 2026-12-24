@@ -1,8 +1,8 @@
-//! The record of a microcycle (`ks10_ucycle` of spec/capi.toml) and a
-//! stepper that gives it after each microcycle (docs/pl-core.md,
-//! "Verification"). The C interface (`ks10-capi`) and the driver of the
-//! core in the PL (`ks10-pl`) use the same record, so the model has one
-//! mapping to it.
+//! The record of a microcycle (`ks10_ucycle` of
+//! archive/ucode-core/spec/capi.toml) and a stepper that gives it after
+//! each microcycle (archive/ucode-core/docs/pl-core.md, "Verification").
+//! The C interface (`ks10-capi`) and the driver (`ks10-pl`) of the
+//! archived core used this record.
 //!
 //! The fields have the forms of `ks10_ucycle`; guest words are [`W36`],
 //! the 2901 registers and Q are [`W40`].
@@ -18,12 +18,12 @@ use ks10_machine::console::{CTYIN, Script};
 use pdp10::{Half, W36};
 
 /// The watch of the CTY input in the form of the register `CTY_WATCH` of
-/// the core (docs/pl-core.md, decision 47): ENABLE (bit 31) with the
+/// the core (archive/ucode-core/docs/pl-core.md, decision 47): ENABLE (bit 31) with the
 /// address of word 32 in bits 21 to 0.
 pub const CTY_WATCH_ENABLE: u32 = 1 << 31;
 
 /// The record of a microcycle: the state after it and its log. Each field
-/// is the field of the same name of `ks10_ucycle` (spec/capi.toml).
+/// is the field of the same name of `ks10_ucycle` (archive/ucode-core/spec/capi.toml).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UCycle {
     pub cycles: u64,
@@ -185,7 +185,7 @@ impl UCycle {
                 | bit(m.xr_prev, 18)
                 | bit(m.pxct.on, 20)
                 | u32::from(m.pxct.bits & 15) << 24,
-            // Each line of E603 is defined (docs/pl-core.md, decision 30):
+            // Each line of E603 is defined (archive/ucode-core/docs/pl-core.md, decision 30):
             // bits 9 to 12 are 1.
             e603: bit(e.func_01, 0)
                 | bit(e.carry_02, 1)
@@ -255,7 +255,7 @@ impl UCycle {
 
 /// The model, stepped one microcycle at a time with a [`UCycle`] after
 /// each, and the console actions between microcycles (the functions of
-/// `ks10_uop_*` in spec/capi.toml). After a stop of the model, the stepper
+/// `ks10_uop_*` in archive/ucode-core/spec/capi.toml). After a stop of the model, the stepper
 /// stays stopped.
 pub struct Stepper {
     m: Machine,
@@ -426,7 +426,7 @@ impl Stepper {
     }
 
     /// The deadline and the watch that the PS gives the core
-    /// (docs/pl-core.md, decisions 42 and 47): [`Machine::device_deadline`],
+    /// (archive/ucode-core/docs/pl-core.md, decisions 42 and 47): [`Machine::device_deadline`],
     /// and [`CTY_WATCH_ENABLE`] with the address of word 32 while host
     /// input waits (`Console::input` not empty), else 0. The model reads
     /// word 32 for the next input only then (`Console::deadline`).

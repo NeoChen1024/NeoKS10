@@ -38,7 +38,7 @@ use ks10_machine::time::{DEFAULT_UCYCLE_NS, Increment};
 
 // DSKEB tells cache hits from misses by time: RDTIME before and after a
 // page of JFCLs (DSKEBM.MAC, PHYCHK, CACCHK). The processor has no cache
-// of the KS10 (docs/pl-core.md, decision 29).
+// of the KS10 (archive/ucode-core/docs/pl-core.md, decision 29).
 const DSKEB: &str = "cache hits by time, and the processor has no cache (decision 29)";
 
 /// The most microcycles without an instruction: no instruction of the
@@ -386,7 +386,7 @@ fn smcpu_dec_v130() {
 }
 
 /// The check of a control RAM before the PS loads it (`cram::warnings`,
-/// docs/pl-core.md, decision 40) gives no warning for the DEC microcodes
+/// archive/ucode-core/docs/pl-core.md, decision 40) gives no warning for the DEC microcodes
 /// V117, V123 and V130: each class is a word that no supported microcode
 /// has. A microcode whose file is missing is SKIPPED.
 #[test]
