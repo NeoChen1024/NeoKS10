@@ -21,7 +21,9 @@ use pdp10::instructions as ins;
 
 use cache::Cache;
 use operands::{Class, Kind};
-use pipe::{Branch, CAUSES, COSTS, Config, EIGHT, FIVE, Misses, Pipe, SEVEN, SIX, on_the_ps};
+use pipe::{
+    ALONE, Branch, CAUSES, COSTS, Config, EIGHT, FIVE, Misses, Pairs, Pipe, SEVEN, SIX, on_the_ps,
+};
 use trace::{Fetch, Insn, Tracer};
 
 const LIMIT: u64 = 4_000_000_000;
@@ -34,6 +36,7 @@ const fn config(name: &'static str, shape: pipe::Shape, branch: Branch) -> Confi
         early: false,
         branch,
         shared_port: true,
+        pairs: Pairs::None,
     }
 }
 
@@ -42,9 +45,36 @@ const fn early(c: Config) -> Config {
     Config { early: true, ..c }
 }
 
+/// `c` with the early results and two instructions in each clock. With two
+/// ports, a write does not stop a read.
+const fn two(ports: usize, aligned: bool, c: Config) -> Config {
+    Config {
+        early: true,
+        shared_port: ports == 1,
+        pairs: Pairs::Two {
+            ports,
+            aligned,
+            over_skip: false,
+        },
+        ..c
+    }
+}
+
+/// `c`, a candidate with pairs and a table, with pairs over a skip.
+const fn over_skip(c: Config) -> Config {
+    Config {
+        pairs: Pairs::Two {
+            ports: 2,
+            aligned: false,
+            over_skip: true,
+        },
+        ..c
+    }
+}
+
 /// The candidates: first one function after the other on the shape of 7
 /// stages, then the shapes.
-const CONFIGS: [Config; 14] = [
+const CONFIGS: [Config; 25] = [
     Config {
         bypass: false,
         ..config("a no bypass, wait at a branch", SEVEN, Branch::Wait)
@@ -65,6 +95,40 @@ const CONFIGS: [Config; 14] = [
     early(config("g, 6 stages", SIX, Branch::Stack)),
     early(config("h, 6 stages", SIX, Branch::Table)),
     early(config("h, 8 stages", EIGHT, Branch::Table)),
+    two(
+        1,
+        true,
+        config("g, pairs, 1 port, even", SIX, Branch::Stack),
+    ),
+    two(1, false, config("g, pairs, 1 port", SIX, Branch::Stack)),
+    two(
+        1,
+        true,
+        config("h, pairs, 1 port, even", SIX, Branch::Table),
+    ),
+    two(1, false, config("h, pairs, 1 port", SIX, Branch::Table)),
+    two(
+        2,
+        true,
+        config("h, pairs, 2 ports, even", SIX, Branch::Table),
+    ),
+    two(2, false, config("h, pairs, 2 ports", SIX, Branch::Table)),
+    two(2, false, config("h, pairs, 2 ports", FIVE, Branch::Table)),
+    two(2, false, config("h, pairs, 2 ports", SEVEN, Branch::Table)),
+    Config {
+        shared_port: false,
+        ..early(config("h, write port", SIX, Branch::Table))
+    },
+    over_skip(two(
+        2,
+        false,
+        config("h, pairs over a skip", FIVE, Branch::Table),
+    )),
+    over_skip(two(
+        2,
+        false,
+        config("h, pairs over a skip", SIX, Branch::Table),
+    )),
 ];
 
 #[derive(Default)]
@@ -231,7 +295,10 @@ impl Model {
         for c in CAUSES {
             print!(" {:>9}", format!("{c:?}"));
         }
-        println!(" {:>6} {:>6} {:>6}", "MIPS", "PS 160", "1000");
+        println!(
+            " {:>6} {:>6} {:>6} {:>7}",
+            "MIPS", "PS 160", "1000", "Paired"
+        );
         for p in &self.pipes {
             let k = p.instructions as f64;
             let cpi = p.total() as f64 / k;
@@ -244,11 +311,24 @@ impl Model {
             }
             let ps = |clocks: f64| 100.0 / (cpi + clocks * n.ps as f64 / k);
             println!(
-                " {:>6.1} {:>6.1} {:>6.1}",
+                " {:>6.1} {:>6.1} {:>6.1} {:>6.1}%",
                 100.0 / cpi,
                 ps(160.0),
-                ps(1000.0)
+                ps(1000.0),
+                of(p.paired)
             );
+        }
+        print!("\n{:<34} {:<18}", "The second place is empty, %", "Stages");
+        for c in ALONE {
+            print!(" {:>10}", format!("{c:?}"));
+        }
+        println!();
+        for p in self.pipes.iter().filter(|p| p.paired > 0) {
+            print!("{:<34} {:<18}", p.config.name, p.config.shape.name);
+            for c in ALONE {
+                print!(" {:>10.1}", of(p.alone[c as usize]));
+            }
+            println!();
         }
     }
 }

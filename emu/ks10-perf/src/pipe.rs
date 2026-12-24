@@ -1,5 +1,5 @@
-//! The clocks of an in-order pipeline that starts at most one instruction
-//! in each clock.
+//! The clocks of an in-order pipeline that starts at most one or two
+//! instructions in each clock ([`Pairs`]).
 //!
 //! The stages are F (one or two), D, A, T, M, X and W: fetch, decode,
 //! address, page table, memory, execution, write of the AC. A shape can
@@ -80,6 +80,26 @@ pub enum Branch {
     Table,
 }
 
+/// Which two instructions can be in D in the same clock. In each case:
+/// neither needs a result of the other, neither has more than one clock of
+/// work, the first one does not change the PC (a skip can be the first
+/// one), and neither is an XCT or a serial instruction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pairs {
+    /// One instruction in each clock.
+    None,
+    /// At most `ports` memory references in the pair. With `aligned`, the
+    /// first instruction is at an even address and the second one follows
+    /// it: the fetch gives one pair of words and has no buffer. With
+    /// `over_skip`, a skip that the table predicts goes with the
+    /// instruction at PC+2: the fetch gives at least 3 words.
+    Two {
+        ports: usize,
+        aligned: bool,
+        over_skip: bool,
+    },
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
     pub name: &'static str,
@@ -94,6 +114,7 @@ pub struct Config {
     pub branch: Branch,
     /// A write of the cache takes a clock in which no read can start.
     pub shared_port: bool,
+    pub pairs: Pairs,
 }
 
 /// The clocks of the parts outside the pipeline.
@@ -156,6 +177,37 @@ pub const CAUSES: [Cause; 10] = [
     Cause::Miss,
     Cause::Refill,
     Cause::Queue,
+];
+
+/// Why the second place of a clock is empty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
+pub enum Alone {
+    /// The first instruction changed the PC.
+    Moved,
+    /// The first instruction has more than one clock of work, or it is
+    /// serial or an XCT.
+    FirstWork,
+    /// The same for the instruction after it.
+    SecondWork,
+    /// That instruction needs an AC that is not there: for its address, or
+    /// for its execution.
+    Address,
+    Operand,
+    /// The pair has too many memory references.
+    Ports,
+    /// The word was not there, or the addresses do not make a pair.
+    Fetch,
+}
+
+pub const ALONE: [Alone; 7] = [
+    Alone::Moved,
+    Alone::FirstWork,
+    Alone::SecondWork,
+    Alone::Address,
+    Alone::Operand,
+    Alone::Ports,
+    Alone::Fetch,
 ];
 
 /// The misses of the references of one instruction.
@@ -228,7 +280,18 @@ pub struct Pipe {
     /// The clock at which the skip before this instruction is known, if the
     /// fetch went past this instruction.
     past: u64,
+    /// The instruction in the clock before `next`, if a second one can go
+    /// with it: its PC and its memory references. Else the reason, or no
+    /// reason if the clock is full.
+    first: Result<(u32, usize), Option<Alone>>,
+    /// The next instruction has only the second place of its clock: a
+    /// skipped word has the first one.
+    half: bool,
     pub instructions: u64,
+    /// The instructions in the second place of a pair.
+    pub paired: u64,
+    /// The clocks with one instruction, for each reason.
+    pub alone: [u64; ALONE.len()],
     pub clocks: [u64; CAUSES.len()],
 }
 
@@ -246,7 +309,11 @@ impl Pipe {
             queue: 0,
             predictor: Predictor::new(),
             past: 0,
+            first: Err(None),
+            half: false,
             instructions: 0,
+            paired: 0,
+            alone: [0; ALONE.len()],
             clocks: [0; CAUSES.len()],
         }
     }
@@ -258,6 +325,8 @@ impl Pipe {
     /// Start the counts again; the state of the pipeline stays.
     pub fn clear(&mut self) {
         self.instructions = 0;
+        self.paired = 0;
+        self.alone = [0; ALONE.len()];
         self.clocks = [0; CAUSES.len()];
     }
 
@@ -284,9 +353,25 @@ impl Pipe {
         let c = self.config;
         let s = c.shape;
         let o = &i.ops;
-        let mut t = self.next;
         self.instructions += 1;
-        self.clocks[Cause::Base as usize] += 1;
+        let simple = !matches!(o.kind, Kind::Serial | Kind::Execute) && self.work(i) == 0;
+        let pair = match self.goes_with_first(i) {
+            Ok(()) if !simple => Err(Some(Alone::SecondWork)),
+            Ok(()) if misses.fetch => Err(Some(Alone::Fetch)),
+            x => x,
+        };
+        if let Err(Some(why)) = pair {
+            self.alone[why as usize] += 1;
+        }
+        let second = pair.is_ok();
+        let half = std::mem::take(&mut self.half);
+        let mut t = if second {
+            self.paired += 1;
+            self.next - 1
+        } else {
+            self.clocks[Cause::Base as usize] += 1;
+            self.next
+        };
 
         // The word.
         self.wait(&mut t, self.fetched, Cause::Control);
@@ -339,17 +424,8 @@ impl Pipe {
         // The work: each address calculation that waits for a word takes
         // the clocks from the address adder to the end of the memory read.
         let start = t;
-        let reads = i.refs[i.early_refs..].iter().filter(|r| !r.1).count() as u64;
         let writes = i.refs.iter().filter(|r| r.1).count() as u64;
-        let ports = if c.shared_port {
-            reads + i.refs[i.early_refs..].iter().filter(|r| r.1).count() as u64
-        } else {
-            reads.max(i.refs[i.early_refs..].iter().filter(|r| r.1).count() as u64)
-        };
-        let work = u64::from(i.passes) * (s.memory + 1 - s.address)
-            + ports.max(1)
-            + u64::from(extra_clocks(i.op))
-            - 1;
+        let work = self.work(i);
         t += work;
         self.clocks[Cause::Work as usize] += work;
         let until = t + u64::from(misses.data) * self.costs.miss;
@@ -385,12 +461,93 @@ impl Pipe {
         }
 
         self.next = t + 1;
-        self.control(i, start, t);
+        let over = matches!(
+            c.pairs,
+            Pairs::Two {
+                over_skip: true,
+                ..
+            }
+        );
+        let moves = i.taken && !(over && o.kind == Kind::Skip);
+        self.first = if second || half {
+            Err(None)
+        } else if moves {
+            Err(Some(Alone::Moved))
+        } else if !simple {
+            Err(Some(Alone::FirstWork))
+        } else {
+            Ok((i.pc, i.refs.len()))
+        };
+        self.control(i, start, t, second || half);
         start
     }
 
+    /// The clocks of the instruction in D after the first one: each address
+    /// calculation that waits for a word takes the clocks from the address
+    /// adder to the end of the memory read.
+    fn work(&self, i: &Insn) -> u64 {
+        let s = self.config.shape;
+        let last = &i.refs[i.early_refs..];
+        let writes = last.iter().filter(|r| r.1).count() as u64;
+        let reads = last.len() as u64 - writes;
+        let ports = if self.config.shared_port {
+            reads + writes
+        } else {
+            reads.max(writes)
+        };
+        u64::from(i.passes) * (s.memory + 1 - s.address)
+            + ports.max(1)
+            + u64::from(extra_clocks(i.op))
+            - 1
+    }
+
+    /// The instruction can be in D in the same clock as the one before it,
+    /// or the reason why it cannot.
+    fn goes_with_first(&self, i: &Insn) -> Result<(), Option<Alone>> {
+        let Pairs::Two { ports, aligned, .. } = self.config.pairs else {
+            return Err(None);
+        };
+        let (pc, refs) = self.first?;
+        let s = self.config.shape;
+        let t = self.next - 1;
+        let late = |ready: &[u64; 16], mask: u16, stage: u64| {
+            (0..16).any(|k| mask >> k & 1 != 0 && ready[k] > t + stage)
+        };
+        let fetched = match i.fetch {
+            Fetch::Ac(k) => fetch_after(self.operand[usize::from(k)], s),
+            Fetch::Memory(a) => fetch_after(self.stored(a), s),
+            Fetch::Execute => u64::MAX,
+        };
+        let apart = aligned && !(pc % 2 == 0 && i.pc == pc + 1);
+        if apart || self.fetched > t || fetched > t {
+            Err(Some(Alone::Fetch))
+        } else if late(&self.address, i.index | i.ops.address, s.address) {
+            Err(Some(Alone::Address))
+        } else if late(&self.operand, i.ops.read, s.execute)
+            || (i.refs.iter()).any(|r| !r.1 && self.stored(r.0) > t + s.execute)
+        {
+            Err(Some(Alone::Operand))
+        } else if refs + i.refs.len() > ports {
+            Err(Some(Alone::Ports))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// The clock of the word after a skipped word, which passes empty. With
+    /// pairs, the skipped word has the second place in the clock of the
+    /// skip, or the first place of the next clock.
+    fn skipped(&mut self, t: u64, last: bool) -> u64 {
+        if self.config.pairs == Pairs::None {
+            return t + 2;
+        }
+        self.half = last;
+        t + 1
+    }
+
     /// The clock at which the next instruction can be in D, from its fetch.
-    fn control(&mut self, i: &Insn, start: u64, t: u64) {
+    /// `last`: the instruction is in the last place of its clock.
+    fn control(&mut self, i: &Insn, start: u64, t: u64, last: bool) {
         let s = self.config.shape;
         let kind = i.ops.kind;
         let branch = self.config.branch;
@@ -415,7 +572,7 @@ impl Pipe {
                     Kind::Jump => adder,
                     Kind::Return => memory,
                     // The next word is in the pipeline already.
-                    Kind::Skip if i.taken && !i.jump_after => t + 2,
+                    Kind::Skip if i.taken && !i.jump_after => self.skipped(t, last),
                     _ => execute,
                 }
             }
@@ -432,7 +589,7 @@ impl Pipe {
             Kind::Skip | Kind::CondJump if branch == Branch::Wait => execute,
             Kind::Skip if matches!(branch, Branch::Past | Branch::Stack) => {
                 if i.taken {
-                    t + 2
+                    self.skipped(t, last)
                 } else {
                     if i.jump_after {
                         self.past = execute;
@@ -442,7 +599,7 @@ impl Pipe {
             }
             Kind::Skip => match (i.taken, i.jump_after) {
                 (false, _) => return,
-                (true, false) => t + 2,
+                (true, false) => self.skipped(t, last),
                 (true, true) => execute,
             },
             Kind::CondJump => {
@@ -480,6 +637,7 @@ mod tests {
         early: false,
         branch: Branch::Static,
         shared_port: true,
+        pairs: Pairs::None,
     };
 
     /// `op a,e(x)` at `pc`, with a memory operand if E is one. The next
@@ -648,5 +806,85 @@ mod tests {
         }
         assert_eq!(p.total(), 100 + p.clocks[Cause::Queue as usize]);
         assert_eq!(p.clocks[Cause::Queue as usize], 100 * 2 - 32 - 99);
+    }
+
+    #[test]
+    fn two_instructions_in_one_clock() {
+        let two = |ports, aligned| Config {
+            branch: Branch::Past,
+            pairs: Pairs::Two {
+                ports,
+                aligned,
+                over_skip: false,
+            },
+            ..FULL
+        };
+        // Four immediate instructions with no common AC.
+        let free: Vec<Insn> = (0..4)
+            .map(|k| insn(0o1001 + k, MOVEI, k as usize, 0, 0, 0o1002 + k))
+            .collect();
+        assert_eq!(clocks(two(1, false), &free), [0, 0, 1, 1]);
+        // From an odd address, the first one has no partner.
+        assert_eq!(clocks(two(1, true), &free), [0, 1, 1, 2]);
+        // The second one needs the result of the first one.
+        let chain = [
+            insn(0o1000, MOVEI, 1, 0, 0, 0o1001),
+            insn(0o1001, ADD, 1, 0o2000, 0, 0o1002),
+        ];
+        assert_eq!(clocks(two(1, false), &chain), [0, 1]);
+        // Two reads need two ports.
+        let reads = [
+            insn(0o1000, MOVE, 1, 0o2000, 0, 0o1001),
+            insn(0o1001, MOVE, 2, 0o2001, 0, 0o1002),
+        ];
+        assert_eq!(clocks(two(1, false), &reads), [0, 1]);
+        assert_eq!(clocks(two(2, false), &reads), [0, 0]);
+
+        // A skip that skips: the skipped word is the second one, and the
+        // word after it is in the next clock. If the skip is the second
+        // one, the skipped word is the first one of the next clock, and
+        // the word after it is the second one.
+        let skip = insn(0o1001, SKIPE, 0, 0o2000, 0, 0o1003);
+        let after = [
+            insn(0o1003, MOVEI, 1, 0, 0, 0o1004),
+            insn(0o1004, MOVEI, 2, 0, 0, 0o1005),
+        ];
+        let first = [skip.clone(), after[0].clone(), after[1].clone()];
+        assert_eq!(clocks(two(1, false), &first), [0, 1, 1]);
+        let before = insn(0o1000, MOVEI, 3, 0, 0, 0o1001);
+        let second = [before, skip, after[0].clone(), after[1].clone()];
+        assert_eq!(clocks(two(1, false), &second), [0, 0, 1, 2]);
+
+        // SKIPE that does not skip, with the JRST after it: the JRST goes
+        // with it, and its target waits for X of the skip (4): D 6.
+        let mut skip = insn(0o1000, SKIPE, 0, 0o2000, 0, 0o1001);
+        skip.jump_after = true;
+        let program = [
+            skip,
+            insn(0o1001, JRST, 0, 0o3000, 0, 0o3000),
+            insn(0o3000, MOVEI, 1, 0, 0, 0o3001),
+        ];
+        assert_eq!(clocks(two(1, false), &program), [0, 0, 6]);
+    }
+
+    #[test]
+    fn a_skip_goes_with_the_word_after_the_skipped_one() {
+        let c = Config {
+            branch: Branch::Table,
+            pairs: Pairs::Two {
+                ports: 1,
+                aligned: false,
+                over_skip: true,
+            },
+            ..FULL
+        };
+        // Twice SKIPE / (skipped) / JRST back. The first time, the table
+        // does not know the skip: the skipped word is the second one, and
+        // JRST has D 1, its target D 3. The second time, JRST goes with the
+        // skip.
+        let skip = insn(0o1000, SKIPE, 0, 0o2000, 0, 0o1002);
+        let back = insn(0o1002, JRST, 0, 0o1000, 0, 0o1000);
+        let twice = [skip.clone(), back.clone(), skip, back];
+        assert_eq!(clocks(c, &twice), [0, 1, 3, 3]);
     }
 }

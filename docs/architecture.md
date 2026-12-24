@@ -210,6 +210,11 @@ Goals for the speed (not measurements):
   ITS. 4.5 MIPS is the figure of the English Wikipedia article "Foonly"
   for the Foonly F1 (revision 1373290044, read 2026-11-28). The article
   names no benchmark.
+- Under consideration as the long-term goal: an in-order core that starts
+  two instructions in each clock. [`perf-model.md`](perf-model.md), "Two
+  instructions in each clock", estimates 11 to 20 % more speed than the
+  same core with one instruction. It comes after step P7, because the
+  functions of that step help both cores.
 
 ### Steps of the pipelined core
 

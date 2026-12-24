@@ -9,7 +9,7 @@ decided.
 executed instruction to a model of each candidate pipeline. A candidate is
 a set of functions, for example a bypass, on a shape of 5 to 8 stages. The
 result is the number of clocks for each instruction (CPI), divided into its
-causes. `make perf KS10_ITS_DISK=<rp0.dsk>` prints the report in about 20 s.
+causes. `make perf KS10_ITS_DISK=<rp0.dsk>` prints the report in about 35 s.
 
 ## Method
 
@@ -29,8 +29,9 @@ loop are not in the counts.
 An XCT and the instruction that it executes are two instructions. An
 interrupt, a trap or a page fail is one instruction of the class Exception.
 
-**The pipeline** (`pipe.rs`) is in order and starts at most one instruction
-in each clock. An instruction that must wait does so in D. The stages are:
+**The pipeline** (`pipe.rs`) is in order. It starts at most one instruction
+in each clock, or two in the candidates of "Two instructions in each
+clock". An instruction that must wait does so in D. The stages are:
 
 | Stage | Work |
 |---|---|
@@ -159,6 +160,56 @@ The clocks of three candidates for each cause, MIDAS:
   is faster only if its clock is more than 13 % faster.
 - The refills cost as much as the misses, with the assumption of 10 clocks.
 
+## Two instructions in each clock
+
+**[estimate]** 2026-12-25, `make perf`. These candidates start two
+instructions in one clock (a pair) under these conditions:
+
+- The second instruction does not need a result of the first one.
+- Each of the two has one clock of work.
+- The first one does not change the PC. A skip can be the first one.
+- Neither is an XCT, a UUO, an I/O instruction or a change of the mode.
+
+All rows have 6 stages and the functions of candidate h. "2 ports" is a
+cache that does two references in each clock. The first two rows have no
+pairs. The second one is the base of the comparison for 2 ports: a write
+does not stop a read. The speed is the inverse of the CPI, without the time
+of the I/O cycles.
+
+| Candidate | CPI, boot | CPI, MIDAS | Second place used, boot | MIDAS | Speed against the base |
+|---|---|---|---|---|---|
+| h | 2.16 | 2.13 | — | — | — |
+| h, a write does not stop a read | 2.05 | 2.04 | — | — | 1 |
+| Pairs, 1 port, at even addresses only | 2.03 | 2.03 | 12 % | 9 % | 1.01, 1.00 |
+| Pairs, 1 port | 1.94 | 1.99 | 21 % | 14 % | 1.06, 1.03 |
+| Pairs, 2 ports | 1.79 | 1.83 | 26 % | 20 % | 1.15, 1.11 |
+| Pairs, 2 ports, also over a skip | 1.72 | 1.78 | 33 % | 25 % | 1.20, 1.14 |
+
+"Second place used" is the share of the instructions that are the second
+one of a pair. "Over a skip" means: if the table predicts that a skip skips,
+the skip and the instruction at PC+2 are a pair. The fetch then gives at
+least 3 words in each clock.
+
+Why the second place is empty, with 2 ports, in % of the instructions:
+
+| Reason | Boot | MIDAS | Boot, over a skip | MIDAS, over a skip |
+|---|---|---|---|---|
+| The first instruction changes the PC | 25.6 | 26.9 | 9.1 | 12.1 |
+| The first instruction has more work, or is serial | 7.0 | 10.2 | 7.1 | 10.3 |
+| The second one waits for an AC of its execution | 8.6 | 12.9 | 8.1 | 13.6 |
+| The second one waits for an AC of its address | 1.9 | 5.0 | 2.2 | 5.1 |
+| Another reason | 5.0 | 5.0 | 7.2 | 8.0 |
+
+- The changes of the PC are the largest limit, more than the dependencies.
+  The pair over a skip removes more than half of it.
+- A pair needs the table of targets, two references in each clock and a
+  fetch of more than two words. With one port and a fetch of even pairs,
+  the gain is at most about 1 %.
+- At 1.78 clocks for each instruction, 1.03 clocks are not the start of
+  instructions: the work, the wrong fetches, the misses and the refills.
+  Pairs do not change them. Their reduction also helps a core without
+  pairs. So it comes first.
+
 ## Limits
 
 - One workload, on one machine configuration.
@@ -183,3 +234,9 @@ These points are not decided:
    path of X with the bypass.
 4. The design of the page table gets a study: a table for each mode, or
    more ways.
+5. The design keeps two instructions in each clock possible:
+   - The fetch gives a line segment of 4 words into a buffer, not one word.
+   - The 16 ACs of the current block are in a form that can get more ports.
+   - The record for the comparison can have two instructions in one clock.
+   - Each instruction has a class for the rules of the pairs, from
+     `spec/instructions.toml`.
