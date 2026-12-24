@@ -1,11 +1,11 @@
 # The pipelined core
 
-State (2026-12-25): a proposal, the first part of step P2 of the plan
+State (2026-12-25): the design of step P2 of the plan
 ([`architecture.md`](architecture.md), "Steps of the pipelined core").
-Decisions 3 to 6 of [`architecture.md`](architecture.md) are decided. Each
-other choice in this document is a proposal until "Points decided" lists
-it. "Open questions" has the choices that need a decision first. No logic
-of the core exists, only the timing experiment.
+Decisions 3 to 6 of [`architecture.md`](architecture.md) and "Points
+decided" are decided. Each other choice in this document is a proposal,
+which the step that builds it can change. No logic of the core exists, only
+the timing experiment.
 
 The core is a PDP-10 of its own design in the PL. It follows levels A and B
 of [`conformance.md`](conformance.md). Its reference is `ks10-core-soft`,
@@ -24,7 +24,7 @@ its speed.
 
 ## The shape
 
-The proposal is 6 stages: F D A M X W, at 100 MHz.
+The core has 6 stages: F D A M X W, at 100 MHz ("Points decided", 1).
 
 | Stages | Shortest period | CPI (candidate h), boot and MIDAS | Time for one instruction, boot and MIDAS |
 |---|---|---|---|
@@ -65,8 +65,8 @@ table or a full write queue stops it, and then all stages stop.
   instruction and the words of a BLT need more than one address. The
   instruction then stays in D and sends one pass for each address. The last
   pass makes the results.
-- **Long functions.** The multiplier and the divider stop D until their
-  result is in W.
+- **Long functions.** The multiplier, the divider and the floating point
+  unit stop D until their result is in W.
 
 | Group | Passes | Memory in the last pass |
 |---|---|---|
@@ -77,7 +77,8 @@ table or a full write queue stops it, and then all stages stop.
 | LDB, DPB, ILDB, IDPB | 2 | The pointer first, then the byte |
 | BLT | 1 for each word | A read and a write |
 | Doubles (DMOVE, DADD) | 2 | One word in each pass |
-| EXTEND, floating point, DMUL, DDIV | None | The PS runs them ("Open questions", question 2) |
+| Floating point | 1, or 2 for a double | The floating point unit ("Points decided", 2) |
+| EXTEND, DMUL, DDIV | None | The PS runs them |
 
 Instructions that a page fail or an interrupt can divide keep the rules of
 the KS10: BLT writes its position into the AC, and a byte instruction uses
@@ -183,8 +184,8 @@ complete. `STATUS` gives the cause:
 - A register access takes 120 to 150 ns
   ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), "Stop cost").
   So such an instruction takes about 10 µs **[estimate]** (basis: 40 reads
-  and 30 writes of 32 bits). [`perf-model.md`](perf-model.md) found no such
-  instruction in its workload.
+  and 30 writes of 32 bits). An instruction can stay on the PS only if it is
+  rare in each workload that matters.
 - The bus request lines of the devices are a register that the PS writes.
 
 ## The register block
@@ -261,10 +262,10 @@ These parts have an interface, and one form for ITS now:
 ## The implementation-defined cases
 
 [`impldef.md`](impldef.md) has the choice `open` for this core in 15 of its
-cases. The proposal: the core takes the choice of `ks10-core-soft` in each
-case, because it is the reference. Then the comparison needs no mask. Where
-`ks10-core-soft` is open itself (`float-unnormalized`), the case stays open
-until the floating point unit.
+cases. The core takes the choice of `ks10-core-soft` in each case, because
+it is the reference ("Points decided", 3). Then the comparison needs no
+mask. Where `ks10-core-soft` is open itself (`float-unnormalized`), the
+floating point unit needs a decision first.
 
 ## Two instructions in each clock
 
@@ -320,35 +321,35 @@ fetch.
 
 ## Steps after this one
 
-Step P3 has three parts, each with its comparison:
+Step P3 has four parts, each with its comparison:
 
 1. The pipeline of form 1 with the instructions of one pass, on a memory of
    the testbench. The follower mode of `ks10-core-soft`.
 2. The passes: indirect addresses, bytes, stack, BLT, doubles; the
    multiplier and the divider.
-3. Form 2. The DEC diagnostics that need no paging, against the same
+3. The floating point unit, single and double precision. Before its design,
+   a workload with more floating point gives the use of each operation.
+4. Form 2. The DEC diagnostics that need no paging, against the same
    records.
-
-## Open questions
-
-Each one has a proposal:
-
-1. **The number of stages.** Proposal: 6.
-2. **The floating point.** The workload has 0.001 % of it. Proposal: all
-   floating point runs on the PS at first, not only the doubles. A unit in
-   the logic comes with step P7.
-3. **The implementation-defined cases.** Proposal: the choice of
-   `ks10-core-soft` in each case.
-4. **MOVNM with a page fail.** The microcode saves the new flags, and
-   `ks10-core-soft` the old ones ([`emulator.md`](emulator.md), "Open
-   items"). Proposal: the old flags, as level A of
-   [`conformance.md`](conformance.md) tells for a page fail at E. W changes
-   the flags, so this is also the simple form.
-5. **The time.** Proposal: the core counts the wall clock, and a comparison
-   takes the events from the core.
-6. **The first form.** Proposal: form 1 in step P3, although form 2 is
-   30 to 50 % faster. Its faults are easier to find.
 
 ## Points decided
 
-None yet.
+Design decisions of 2026-12-25:
+
+1. The core has 6 stages: F D A M X W. Reason: "The shape".
+2. Floating point runs in the logic, single and double precision. The unit
+   is a part of step P3. Until it exists, the PS runs these instructions
+   ("The stop for the PS"). Reason: in a small program of MacLisp, 1.2 % of
+   the instructions are floating point ([`perf-model.md`](perf-model.md),
+   "The instruction mix"). At 10 µs for each one on the PS, they add 12
+   clocks to each instruction **[estimate]**, and the program runs at about
+   one sixth of the speed.
+3. In each implementation-defined case, the core takes the choice of
+   `ks10-core-soft`.
+4. A page fail of MOVNM saves the old flags, as `ks10-core-soft` does.
+   Reason: this is level A of [`conformance.md`](conformance.md) for a page
+   fail at E, and W changes the flags last. The microcode saves the new
+   flags ([`emulator.md`](emulator.md), "Open items").
+5. The core counts the wall clock. In a comparison, the core gives the
+   instruction of each event, and `ks10-core-soft` follows.
+6. Step P3 starts with form 1 of "Waits and bypasses".

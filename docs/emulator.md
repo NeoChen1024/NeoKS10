@@ -1154,7 +1154,8 @@ measurements in [`impldef.md`](impldef.md).
   as [`conformance.md`](conformance.md), "Level A", tells for each page
   fail at E. **[measured]** 2026-12-25, `tests/ecc.rs` of
   `emu/ks10-core-uop`, MOVNM of 0: 300000 against 0 in the left half. The
-  choice for this case is open.
+  pipelined core does as `ks10-core-soft` ([`core.md`](core.md), "Points
+  decided", 4).
 - The disk of `make its-build` has no microcode. **[measured]**
   2026-11-29: `KSFEDR` printed "File too small. Nothing was written." for
   `.;RAM RAM`, and the log of the build has no run of MICRO. Thus the

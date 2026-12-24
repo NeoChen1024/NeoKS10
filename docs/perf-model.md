@@ -9,14 +9,15 @@ decided.
 executed instruction to a model of each candidate pipeline. A candidate is
 a set of functions, for example a bypass, on a shape of 5 to 8 stages. The
 result is the number of clocks for each instruction (CPI), divided into its
-causes. `make perf KS10_ITS_DISK=<rp0.dsk>` prints the report in about 35 s.
+causes. `make perf KS10_ITS_DISK=<rp0.dsk>` prints the report in about 40 s.
 
 ## Method
 
 **The workload** is that of `make mips`: ITS boots from the disk, a user
-logs in, and MIDAS assembles STINK. The report has two parts: the boot to
-the login, and the assembly with the login before it. The passes of the idle
-loop are not in the counts.
+logs in, and MIDAS assembles STINK. Then MacLisp adds the sines of the
+square roots of 1 to 1024. The report has three parts: the boot to the
+login, the assembly, and MacLisp with its start. The passes of the idle loop
+are not in the counts.
 
 **The trace** (`trace.rs`) has these data for each instruction:
 
@@ -57,7 +58,7 @@ Each of these values is an input of the model, not a result:
 | A refill of the page table | 10 | None: no design exists |
 | IMUL, MUL | 4 | None. A multiplier of DSP slices with 4 registers |
 | IDIV, DIV | 38 | None. A divider with 1 bit in each clock |
-| FAD, FMP, FDV | 5, 6, 31 | None. The workload has almost no floating point |
+| FAD, FMP, FDV | 5, 6, 31 | None |
 | An I/O cycle that the PS answers | 160 | 1.1 to 1.6 µs of register time for a stop of the archived core ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), "Stop cost") |
 
 - The cache has 16 Ki words, lines of 8 words and 2 ways, for the fetch and
@@ -71,8 +72,8 @@ Each of these values is an input of the model, not a result:
 
 **[measured]** 2026-12-25, `make perf`:
 
-- The run has 141 760 364 instructions, with 118 516 885 in the idle loop.
-  The sum is the sum of the record of `make mips` for `ks10-core-soft`:
+- The boot and MIDAS have 141 760 364 instructions, with 118 516 885 in the
+  idle loop. The sum is the sum of the record of `make mips` for `ks10-core-soft`:
   23 384 751 and 118 375 613
   ([`pl-core-results.md`](../archive/ucode-core/docs/pl-core-results.md),
   "Step R2b"). `make mips` counts some passes of the idle loop as
@@ -80,11 +81,13 @@ Each of these values is an input of the model, not a result:
 - The decoder of the model (`operands.rs`) takes the operands from
   `spec/instructions.toml` and the PRM. The processor gives the ACs that
   change and its memory references. The two agree in each of the
-  23 237 369 instructions compared. `make perf` fails if they differ.
+  25 048 659 instructions compared. `make perf` fails if they differ.
 - The boot has 0.40 reads and 0.16 writes for each instruction. Part A of
   [`mem-path-experiment.md`](mem-path-experiment.md) has 0.41 and 0.19 on
   the microcode-level model. Its counts also have the reads and writes of
   the refills of the page table, 0.02 of each.
+- MacLisp prints −52.214211. A calculation with double precision outside the
+  emulator gives −52.2142107.
 - The unit tests of `pipe.rs` compare the clock of each instruction of short
   programs with values made by hand from the diagram of the stages.
 
@@ -92,26 +95,30 @@ Each of these values is an input of the model, not a result:
 
 **[measured]** 2026-12-25, `make perf`:
 
-| Quantity | Boot | MIDAS |
-|---|---|---|
-| Instructions | 19 343 685 | 4 503 305 |
-| Skips that skip, and do not skip | 17.5 %, 20.7 % | 17.2 %, 9.3 % |
-| A jump after the skip, in these two cases | 9.2 %, 7.5 % | 9.9 %, 4.5 % |
-| Conditional jumps that jump, and do not jump | 8.0 %, 3.8 % | 3.4 %, 0.7 % |
-| Jumps with the target in the word | 12.6 % | 11.5 % |
-| POPJ | 0.8 % | 4.3 % |
-| Instructions with an index register | 23.4 % | 17.6 % |
-| The instruction before writes an AC of the address | 6.5 % | 7.7 % |
-| Misses of the cache for each instruction | 0.0100 | 0.0072 |
-| Refills of the page table for each instruction | 0.0194 | 0.0156 |
-| I/O cycles | 0.287 % | 0.039 % |
-| Instructions in the ACs, outside the idle loop | 0.0 % | 0.0 % |
+| Quantity | Boot | MIDAS | MacLisp |
+|---|---|---|---|
+| Instructions | 19 343 685 | 4 503 305 | 1 821 561 |
+| Skips that skip, and do not skip | 17.5 %, 20.7 % | 17.2 %, 9.3 % | 13.9 %, 7.0 % |
+| A jump after the skip, in these two cases | 9.2 %, 7.5 % | 9.9 %, 4.5 % | 9.8 %, 3.8 % |
+| Conditional jumps that jump, and do not jump | 8.0 %, 3.8 % | 3.4 %, 0.7 % | 2.8 %, 4.6 % |
+| Jumps with the target in the word | 12.6 % | 11.5 % | 10.3 % |
+| POPJ | 0.8 % | 4.3 % | 3.4 % |
+| Instructions with an index register | 23.4 % | 17.6 % | 33.3 % |
+| The instruction before writes an AC of the address | 6.5 % | 7.7 % | 14.0 % |
+| Misses of the cache for each instruction | 0.0100 | 0.0072 | 0.0058 |
+| Refills of the page table for each instruction | 0.0194 | 0.0156 | 0.0199 |
+| Floating point | 0.001 % | 0.000 % | 1.211 % |
+| I/O cycles | 0.287 % | 0.039 % | 0.084 % |
+| Instructions in the ACs, outside the idle loop | 0.0 % | 0.0 % | 6.7 % |
 
 - Skips and jumps are 64 % of the instructions of the boot, and 48 % of
   those of MIDAS.
-- EXTEND, the double-precision floating point, DMUL and DDIV do not occur.
-  So on this workload, their execution on the PS costs no time
-  ([`architecture.md`](architecture.md), "Design decisions", decision 5).
+- The programs differ much. MacLisp has 1000 times more floating point than
+  the boot, more code in the ACs, and twice the dependencies of the address.
+  So one program does not show that an instruction is rare. MacLisp also
+  interprets this loop: a compiled numeric program has more floating point.
+- EXTEND, the double-precision floating point, DMUL and DDIV occur 2 times
+  in the three parts. No program here is known to use them.
 
 ## Results
 
@@ -148,6 +155,8 @@ The clocks of three candidates for each cause, MIDAS:
 | Refills of the page table | 0.16 | 0.16 | 0.16 |
 | The write queue is full | 0.03 | 0.03 | 0.03 |
 
+- MacLisp gives 4.18 for a (7 stages), and 2.51 for g and 2.15 for h with 6
+  stages. These are near the values of MIDAS. The floating point runs in the logic here.
 - Each candidate is above the goal of 4.5 MIPS
   ([`architecture.md`](architecture.md), "Plan"), also the simplest one.
 - The change of the PC is the largest cause. The bypass alone gives only 3
@@ -209,7 +218,8 @@ Why the second place is empty, with 2 ports, in % of the instructions:
 
 ## Limits
 
-- One workload, on one machine configuration.
+- Three programs, on one machine configuration. None of them is a numeric
+  program that a compiler made.
 - `ks10-core-soft` has one tick of the 1 ms clock in 1000 instructions. A
   core of 40 MIPS has one in 40 000. So the counts have too many clock
   interrupts.

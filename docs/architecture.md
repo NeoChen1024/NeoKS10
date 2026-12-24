@@ -112,8 +112,9 @@ PS to the region").
    the instruction. The PS runs the instruction with `ks10-core-soft` on
    the state of the core, and writes the result back. The reason: ITS can
    run on the core early, with the frequent instructions in logic. Later
-   steps move more instructions into the logic. Examples of rare
-   instructions are EXTEND and the double-precision floating point.
+   steps move more instructions into the logic. EXTEND is an example of a
+   rare instruction. Floating point is not: it gets a unit in the logic
+   ([`core.md`](core.md), "Points decided", 2).
 6. 2026-12-24: `ks10-core-soft` is the reference of the pipelined core, at
    each instruction ([`conformance.md`](conformance.md), "Comparisons").
    It gets the functions that this comparison needs. `ks10-core-uop`
@@ -221,17 +222,12 @@ Goals for the speed (not measurements):
 | Step | Result | Check |
 |---|---|---|
 | P1 | Done ([`perf-model.md`](perf-model.md)). A performance model in software. It reads traces of `ks10-core-soft`: the instruction mix, the dependencies and the memory references. It gives the clocks for each instruction of each candidate pipeline | The mix agrees with the counts of the emulator. The memory references agree with Part A of [`mem-path-experiment.md`](mem-path-experiment.md) |
-| P2 | In progress ([`core.md`](core.md)). The design document: the pipeline, the instruction record, the stop for the PS (decision 5), the register block, the boundary of the DEC form (decision 4), and the time | The open cases of [`impldef.md`](impldef.md) have a choice for this core |
-| P3 | The integer instructions on a memory of the testbench, without paging | The record of each instruction against `ks10-core-soft`; the first DEC diagnostics |
+| P2 | Done, except the register block ([`core.md`](core.md)). The design document: the pipeline, the instruction record, the stop for the PS (decision 5), the register block, the boundary of the DEC form (decision 4), and the time | The open cases of [`impldef.md`](impldef.md) have a choice for this core |
+| P3 | The integer and floating point instructions on a memory of the testbench, without paging | The record of each instruction against `ks10-core-soft`; the first DEC diagnostics |
 | P4 | Paging, traps, interrupts and the I/O instructions with the devices on the PS | The same comparison in the ITS boot; the DEC diagnostics |
 | P5 | The memory bridge: the cache, the write queue and the AXI master | Co-simulation with an AXI model of random latency; a proof of the order; the timing report |
 | P6 | `neoks10` with the core in the PL | The ITS boot on the board; a replay on `ks10-core-soft` |
 | P7 | More instructions in logic, and fewer stalls | The goal for the speed |
-
-Proposed for step P2, not decided: the pipeline is in order and starts one
-instruction in each clock at most. Its first form waits at each
-dependency. Bypasses come after the comparisons pass.
-[`perf-model.md`](perf-model.md), "Proposals for step P2", has more points.
 
 An interrupt and a device event come at an instruction that depends on the
 clocks of the core. So in a comparison the core gives the instruction of

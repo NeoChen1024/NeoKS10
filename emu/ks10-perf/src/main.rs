@@ -4,7 +4,8 @@
 //! Usage: `ks10-perf DISK COPY`. The program copies the disk image DISK of
 //! the ITS build to COPY and does the workload of `make mips` on
 //! `ks10-core-soft`: it boots ITS, logs in and assembles STINK with MIDAS.
-//! It prints one report for the boot and one for the assembly. The passes
+//! Then MacLisp adds sines of square roots. It prints one report for each
+//! part. The passes
 //! of the idle loop are not in the counts.
 
 mod cache;
@@ -26,7 +27,7 @@ use pipe::{
 };
 use trace::{Fetch, Insn, Tracer};
 
-const LIMIT: u64 = 4_000_000_000;
+const LIMIT: u64 = 400_000_000;
 
 const fn config(name: &'static str, shape: pipe::Shape, branch: Branch) -> Config {
     Config {
@@ -357,6 +358,15 @@ fn main() -> Result<(), String> {
     script.answer("DELRNM", "\x1a");
     script.answer("Fair", ":login neoks\r");
     script.answer("LOGIN  NEOKS", ":midas sys1;ts stink_sysen2;stink\r");
+    // Floating point: the sum of the sines of 1024 square roots in MacLisp
+    // (its numbers are octal), and then a text that the echo does not have.
+    script.answer(":KILL", ":lisp\r");
+    script.answer("Alloc?", "n\r");
+    script.answer(
+        "*",
+        "(do ((i 1 (1+ i)) (s 0.0 (+$ s (sin (sqrt (float i)))))) \
+         ((> i 2000) (print s) (princ (* 111 1001))))\r",
+    );
     let mut tracer = Tracer::default();
     let mut model = Model {
         cache: Cache::default(),
@@ -364,7 +374,13 @@ fn main() -> Result<(), String> {
         counts: Counts::default(),
         writer: [0; 16],
     };
-    let (mut seen, mut idle, mut assembly) = (0, 0u64, false);
+    let (mut seen, mut idle) = (0, 0u64);
+    // Each part of the workload with the text that ends it.
+    let mut phases = vec![
+        ("Boot to the login", "LOGIN  NEOKS"),
+        ("MIDAS assembles STINK", ":KILL"),
+        ("MacLisp, sines and square roots", "111111"),
+    ];
     loop {
         if m.count >= LIMIT {
             return Err(format!("no end after {LIMIT} instructions"));
@@ -378,12 +394,14 @@ fn main() -> Result<(), String> {
                 .iter()
                 .map(|c| char::from(c & 0o177))
                 .collect();
-            if !assembly && text.contains("LOGIN  NEOKS") {
-                model.report("Boot to the login");
+            while let Some(&(title, end)) = phases.first()
+                && text.contains(end)
+            {
+                model.report(title);
                 model.clear();
-                assembly = true;
+                phases.remove(0);
             }
-            if text.contains(":KILL") {
+            if phases.is_empty() {
                 break;
             }
         }
@@ -404,8 +422,14 @@ fn main() -> Result<(), String> {
             model.cache.invalidate(a);
         }
     }
-    model.report("MIDAS assembles STINK");
     let _ = std::fs::remove_file(copy);
+    println!(
+        "\nThe end of the CTY output: {:?}",
+        m.console.output[m.console.output.len().saturating_sub(120)..]
+            .iter()
+            .map(|c| char::from(c & 0o177))
+            .collect::<String>()
+    );
     let c = &tracer.checks;
     println!(
         "\n{} steps, {idle} of them in the idle loop. Decoder against processor: {} compared, {} AC and {} memory differences",
