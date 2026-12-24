@@ -221,7 +221,7 @@ Goals for the speed (not measurements):
 | Step | Result | Check |
 |---|---|---|
 | P1 | Done ([`perf-model.md`](perf-model.md)). A performance model in software. It reads traces of `ks10-core-soft`: the instruction mix, the dependencies and the memory references. It gives the clocks for each instruction of each candidate pipeline | The mix agrees with the counts of the emulator. The memory references agree with Part A of [`mem-path-experiment.md`](mem-path-experiment.md) |
-| P2 | The design document: the pipeline, the instruction record, the stop for the PS (decision 5), the register block, the boundary of the DEC form (decision 4), and the time | The open cases of [`impldef.md`](impldef.md) have a choice for this core |
+| P2 | In progress ([`core.md`](core.md)). The design document: the pipeline, the instruction record, the stop for the PS (decision 5), the register block, the boundary of the DEC form (decision 4), and the time | The open cases of [`impldef.md`](impldef.md) have a choice for this core |
 | P3 | The integer instructions on a memory of the testbench, without paging | The record of each instruction against `ks10-core-soft`; the first DEC diagnostics |
 | P4 | Paging, traps, interrupts and the I/O instructions with the devices on the PS | The same comparison in the ITS boot; the DEC diagnostics |
 | P5 | The memory bridge: the cache, the write queue and the AXI master | Co-simulation with an AXI model of random latency; a proof of the order; the timing report |
@@ -249,6 +249,7 @@ decisions.
 | [`emulator.md`](emulator.md) | The program `neoks10` and the Rust workspace: time, the operator console, the control RAM, debug stops, checkpoints, scripts, the DZ11 lines |
 | [`machine.md`](machine.md) | The machine around the processor (`emu/ks10-machine`): the configuration, the Unibus devices, the 8080 console, the device model, the image formats |
 | [`microcode-model.md`](microcode-model.md) | The microcode-level model `ks10-core-uop`: the microcode of the ITS build, the DEC microcodes, the model and its tests |
+| [`core.md`](core.md) | The pipelined core: the proposal of its design, and the timing experiment |
 | [`perf-model.md`](perf-model.md) | The performance model of the pipelined core: the method, the instruction mix and the candidates |
 | [`memory-word.md`](memory-word.md) | The storage word in the PS memory, the ECC of the KS10 and the watch registers |
 | [`checkpoint.md`](checkpoint.md) | Checkpoints: contents, loading, test items |

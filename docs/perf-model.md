@@ -227,12 +227,14 @@ These points are not decided:
 2. The interface of the fetch permits a prediction from the start. This is
    the function with the largest gain.
 3. A timing experiment decides the number of stages, before the other
-   logic: the path of the address, the page table and the cache, and the
-   path of X with the bypass.
-4. The design of the page table gets a study: a table for each mode, or
-   more ways.
+   logic. It is done: [`core.md`](core.md), "The timing experiment",
+   proposes 6 stages.
+4. The refill of the page table is fast. ITS clears the table often, and
+   this causes nearly all of the refills ([`core.md`](core.md), "Memory").
+   A table for each mode or more ways do not help.
 5. The design keeps two instructions in each clock possible:
-   - The fetch gives a line segment of 4 words into a buffer, not one word.
+   - The fetch gives a segment of 4 words of a line into a buffer, not one
+     word.
    - The 16 ACs of the current block are in a form that can get more ports.
    - The record for the comparison can have two instructions in one clock.
    - Each instruction has a class for the rules of the pairs, from

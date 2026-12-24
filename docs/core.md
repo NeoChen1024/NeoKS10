@@ -1,0 +1,354 @@
+# The pipelined core
+
+State (2026-12-25): a proposal, the first part of step P2 of the plan
+([`architecture.md`](architecture.md), "Steps of the pipelined core").
+Decisions 3 to 6 of [`architecture.md`](architecture.md) are decided. Each
+other choice in this document is a proposal until "Points decided" lists
+it. "Open questions" has the choices that need a decision first. No logic
+of the core exists, only the timing experiment.
+
+The core is a PDP-10 of its own design in the PL. It follows levels A and B
+of [`conformance.md`](conformance.md). Its reference is `ks10-core-soft`,
+at each instruction. [`perf-model.md`](perf-model.md) gives the estimates of
+its speed.
+
+## Decided before this document
+
+| Decision of [`architecture.md`](architecture.md) | Effect on the core |
+|---|---|
+| 2: the fastest KS10, no copy of its timing | No function has the time of a KS10 |
+| 3: a pipelined core of its own design | No microcode in the core |
+| 4: ITS first, TOPS-10 and TOPS-20 stay possible | "The boundary for the DEC systems" |
+| 5: an instruction that is not in the logic runs on the PS | "The stop for the PS" |
+| 6: `ks10-core-soft` is the reference | "The comparison" |
+
+## The shape
+
+The proposal is 6 stages: F D A M X W, at 100 MHz.
+
+| Stages | Shortest period | CPI (candidate h), boot and MIDAS | Time for one instruction, boot and MIDAS |
+|---|---|---|---|
+| 5: F D M X W | 10.8 ns | 2.09, 2.05 | 22.6 ns, 22.1 ns |
+| **6: F D A M X W** | 9.2 ns | 2.16, 2.13 | **19.9 ns, 19.6 ns** |
+| 7: F D A T M X W | 8.8 ns | 2.33, 2.32 | 20.5 ns, 20.4 ns |
+
+**[estimate]** The period is from "The timing experiment", the CPI from
+[`perf-model.md`](perf-model.md). The last column is their product, without
+the I/O cycles and with the misses at the same number of clocks.
+
+- 5 stages do not reach 100 MHz: the read of the AC, the adder and the page
+  table are in one clock.
+- 7 stages give a period that is 5 % shorter and need 8 to 9 % more clocks.
+- The three shapes have the same limit in X: the condition of a skip or a
+  jump gives the address of the next fetch.
+
+## Work in the stages
+
+The stages are those of [`perf-model.md`](perf-model.md). An instruction
+that must wait does so in D. After D, only a cache miss, a refill of the page
+table or a full write queue stops it, and then all stages stop.
+
+| Stage | Work |
+|---|---|
+| F | The read of the cache and its tags for the fetch; the selection of the way |
+| D | The decode; the read of the ACs; the rules for the wait; the target of a jump with its address in the word |
+| A | The index register plus Y; the test for an address below 20 (octal); the page table |
+| M | The read of the cache and its tags for the operand; the selection of the way |
+| X | The function; the condition of a skip or a jump; the change of the PC |
+| W | The write of the ACs, the flags and the memory |
+
+- **One place for the results.** Only W changes the state of the machine.
+  An instruction reaches W only if it has no page fail, no trap and no
+  interrupt. So each event is at an instruction boundary, and the
+  instructions after it leave nothing.
+- **More than one pass.** An indirect word, the pointer of a byte
+  instruction and the words of a BLT need more than one address. The
+  instruction then stays in D and sends one pass for each address. The last
+  pass makes the results.
+- **Long functions.** The multiplier and the divider stop D until their
+  result is in W.
+
+| Group | Passes | Memory in the last pass |
+|---|---|---|
+| Moves, halfwords, Boolean, tests, compares, skips, ADD, SUB | 1 | Read, write, or both |
+| Jumps, PUSHJ, JSP, AOBJN | 1 | None, or the write of the stack |
+| PUSH, POP, POPJ | 1 or 2 | One read, one write |
+| Each level of an indirect address | 1 more | A read |
+| LDB, DPB, ILDB, IDPB | 2 | The pointer first, then the byte |
+| BLT | 1 for each word | A read and a write |
+| Doubles (DMOVE, DADD) | 2 | One word in each pass |
+| EXTEND, floating point, DMUL, DDIV | None | The PS runs them ("Open questions", question 2) |
+
+Instructions that a page fail or an interrupt can divide keep the rules of
+the KS10: BLT writes its position into the AC, and a byte instruction uses
+the flag First Part Done ([`emulator.md`](emulator.md), "Processor
+model").
+
+## Waits and bypasses
+
+The first form is simple. The later forms change only the time, so the
+comparison of the first form is also theirs.
+
+| Form | Rule | Candidate of [`perf-model.md`](perf-model.md) |
+|---|---|---|
+| 1 | D waits until each AC that the instruction reads is in the AC file. The fetch waits at each instruction that can change the PC | a |
+| 2 | The bypass to X and to the address adder. The fetch goes on with PC+1 | c |
+| 3 | The fetch goes past a jump after a skip. A stack of return addresses | d, e |
+| 4 | A table of targets | h |
+
+Each form has a parameter of the logic that switches it off. So a fault can
+be tested against the form before it.
+
+## The fetch
+
+- The PC of the fetch is a physical address with its virtual address. The
+  next word of the same DEC page (512 words) needs no page table.
+- The cache gives a segment of 4 words into a buffer of 8 words. D takes one
+  word from the buffer.
+- X, A and D can change the PC, in this order of priority: the oldest
+  instruction wins.
+- **Code that changes itself** is level A. W compares the address of each
+  store with the words in F, D and the buffer. If one is equal, the
+  instructions after the store start again. The same rule holds for a
+  write of an AC, if the PC is below 20 (octal). **[estimate]** 2026-12-25,
+  `make perf`: outside the idle loop, the waits for this rule are 0.000
+  clocks for each instruction.
+
+## The ACs
+
+- 8 blocks of 16 words. A read has the current block, or the previous block
+  for XCTR ([`conformance.md`](conformance.md), "Level A").
+- One copy of LUT RAM for each read port: the index register, the AC, and
+  the AC at E. One write port. An instruction that writes two ACs uses W
+  twice.
+
+## Memory
+
+- **The cache** is that of [`mem-path-experiment.md`](mem-path-experiment.md),
+  "Decisions": 16 Ki words, lines of 8 words, 2 ways, write-through, no
+  allocation on a write.
+- **Two copies of the cache**, one for the fetch and one for the data. A
+  write goes to both. Thus a write needs no read port, and the fetch and
+  the data never wait for each other. One copy uses 18 RAMB36 of the 140 of
+  the chip.
+- **The page table** has 512 entries, as on the KS10, with a second copy
+  for the jumps in D. Both have the same content.
+- **The refill** reads the word of the ITS page table through the cache of
+  the data, clears the age bit with a write, and loads two entries.
+  **[measured]** 2026-12-25 (a temporary counter in the pager of
+  `ks10-core-soft`, the workload of [`perf-model.md`](perf-model.md)): ITS
+  clears the page table 41 648 times. That causes nearly all of the
+  453 519 refills. Only 1076 refills (0.2 %) come from an entry that the
+  other mode had replaced. So a table for each mode gives no speed. A fast
+  refill does.
+- **The write queue** and the order of the reads after the writes come with
+  step P5.
+- **ECC**: the memory bridge checks and corrects a word when it loads a
+  line ([`memory-word.md`](memory-word.md)). A line with bad data is not
+  valid in the cache; the read of the word gives the page fail.
+
+## Traps, interrupts and page fails
+
+An event takes the place of the next instruction, at the boundary that
+`ks10-core-soft` uses:
+
+1. A page fail in F, A or M goes with the instruction to W.
+2. The trap flags and one-proceed: tested before each instruction.
+3. An interrupt request: tested before each instruction, and at each pass
+   of a long address or a BLT.
+
+The sequences of the events have a small state machine that uses the paths
+of the pipeline: the writes of the PC word and the page fail word, and the
+read of the new PC. It is the only part that knows the addresses of the
+process tables.
+
+## The stop for the PS
+
+The core stops before an instruction when all instructions before it are
+complete. `STATUS` gives the cause:
+
+| Cause | Function of the PS |
+|---|---|
+| I/O | The answer of the devices of `ks10-machine` to an I/O instruction |
+| Instruction | `ks10-core-soft` runs one instruction on the state of the core |
+| Doorbell, deadline, CTY | The console and the devices, as in the run loop of the archived core ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), "Run loop") |
+| Halt, breakpoint, count | The operator console |
+
+- For an I/O instruction, the core gives the address, the word and the
+  width. The PS gives the word back. This needs few registers.
+- For another instruction, the PS reads the 16 ACs, the PC and the flags,
+  and writes back what changed. `ks10-core-soft` reads the guest memory
+  through the mapping of the PS. The page table entries that it needs come
+  from the tables in memory.
+- A register access takes 120 to 150 ns
+  ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), "Stop cost").
+  So such an instruction takes about 10 µs **[estimate]** (basis: 40 reads
+  and 30 writes of 32 bits). [`perf-model.md`](perf-model.md) found no such
+  instruction in its workload.
+- The bus request lines of the devices are a register that the PS writes.
+
+## The register block
+
+`spec/regmap.toml` gets a block `core`. It has these groups:
+
+- the identification, the version, the build and the size of the memory;
+- control: run, step, reset, stop at a count, a breakpoint, a watch address;
+- status and the cause of the stop;
+- the I/O request and its answer;
+- the state of a checkpoint, from `spec/state.toml`
+  ([`checkpoint.md`](checkpoint.md), "What a core in the PL must have");
+- the time;
+- the counters of the instructions, the clocks and the causes of the waits,
+  for the comparison with [`perf-model.md`](perf-model.md);
+- the last records, for a fault on the board.
+
+## The time
+
+[`time.md`](time.md) gives the counters: `time_ns` and the MSEC counter with
+fractional remainders. The core has no microcycle, so the increment is for
+one clock. The core counts wall-clock time: 10 ns for each clock at 100 MHz.
+A stop for the PS does not stop the counters in daily use, and stops them in
+a test.
+
+The time decides at which instruction a tick comes. So two runs with the
+same input differ, if a cache miss differs. A test does not need equal
+times: "The comparison" takes the events from the core.
+
+## The comparison
+
+The core is the authority for the time, and `ks10-core-soft` follows it. The
+core gives a record for each completed instruction:
+
+| Field | Contents |
+|---|---|
+| The instruction | The PC, the mode, the word |
+| The result | Up to two ACs with their values, the flags, the next PC |
+| The memory | The address and the word of each write |
+| The event | An interrupt, a trap or a page fail in place of the instruction, with its page fail word |
+| The inputs | The word of an I/O read, and the time that an instruction read |
+
+- The follower takes the events and the inputs from the record and does the
+  same instruction. Then it compares the result and the memory.
+- `ks10-core-soft` needs a mode for this: the interrupt at a given
+  instruction, the I/O words and the time from outside. If an interrupt
+  divides a BLT, the record has the number of words that are done, and the
+  follower stops at the same word.
+- In simulation, the testbench compares each record. On the board, the core
+  gives a signature of the records, and the PS compares it at each stop, as
+  the archived core did.
+- The records of two instructions in one clock are possible: the interface
+  has a count of 0 to 2.
+
+## The boundary for the DEC systems
+
+These parts have an interface, and one form for ITS now:
+
+| Part | ITS | The DEC systems |
+|---|---|---|
+| The refill of the page table | DBR1 to DBR4, two half words in a word | The tables of TOPS-10 and of TOPS-20 |
+| The page fail word | The form of ITS | The form of the DEC microcode |
+| The events | The places in the process tables that `ks10-core-soft` uses | Other places |
+| The internal I/O instructions 701 and 702 | LDBR, SDBR, LPMR, SPM and others | Other functions of the same opcodes |
+| XCTR and one-proceed | Yes | PXCT, and no one-proceed |
+
+- The column for the DEC systems is a first list. It is not checked against
+  a source yet.
+- The page table has a place for the bits of both forms.
+- No other part uses a name of ITS.
+- `ks10-core-uop` with a DEC microcode is the reference for a DEC form. The
+  comparison is the same, with another follower.
+
+## The implementation-defined cases
+
+[`impldef.md`](impldef.md) has the choice `open` for this core in 15 of its
+cases. The proposal: the core takes the choice of `ks10-core-soft` in each
+case, because it is the reference. Then the comparison needs no mask. Where
+`ks10-core-soft` is open itself (`float-unnormalized`), the case stays open
+until the floating point unit.
+
+## Two instructions in each clock
+
+The long-term goal under consideration ([`perf-model.md`](perf-model.md),
+"Two instructions in each clock"). It has no logic now. These points of the
+design keep it possible:
+
+- the buffer of the fetch with a segment of 4 words;
+- the two copies of the cache, of which the second read port of each block
+  RAM is free;
+- the class of each instruction in `spec/instructions.toml`;
+- the count in the interface of the records.
+
+## The timing experiment
+
+`rtl/core-path/core_path.sv` has the paths that decide the number of stages,
+with the widths that the core needs. It has no complete function, and nothing
+tests its function. `make synth-core-path` builds it for the
+`xc7z020clg400-1` to the routed design.
+
+**[measured]** 2026-12-25, Vivado 2025.2.1, one build for each cell. The
+value is the longest path into the stage, with the setup time:
+
+| Path | 5 stages, 8 ns | 6 stages, 8 ns | 7 stages, 8 ns | 5 stages, 10 ns | 6 stages, 10 ns |
+|---|---|---|---|---|---|
+| X to the address of the next fetch | 9.86 ns | 9.21 ns | 8.78 ns | 10.38 ns | 9.85 ns |
+| The address of the data: AC or bypass, adder, page table | 10.80 ns | 9.05 ns | 7.31 ns | 10.88 ns | 9.61 ns |
+| F: the cache to the instruction register | 8.55 ns | 6.92 ns | 6.84 ns | 8.00 ns | 7.49 ns |
+| D: the ACs to the address adder | — | 7.10 ns | 6.65 ns | — | 7.61 ns |
+| M: the cache to the operand | 8.29 ns | 7.25 ns | 7.13 ns | 7.95 ns | 7.47 ns |
+| X: the function to the result | 8.26 ns | 7.91 ns | 8.00 ns | 8.41 ns | 8.15 ns |
+| Setup slack of the build | −2.80 ns | −1.21 ns | −0.78 ns | −0.88 ns | +0.15 ns |
+
+- With the period of 8 ns, no build meets it. The tools then make the paths
+  as short as they can, so these columns give the shortest period.
+- With 10 ns, 6 stages meet the period and 5 stages do not.
+- 80 % of the worst path of 5 stages is the delay of the wires. The design
+  uses 2000 LUTs, 1000 registers and 36 RAMB36.
+- A first version without the addresses from an indirect word, a byte
+  pointer and a stack pointer gave 9.45 ns for 5 stages. These sources
+  decide against 5 stages.
+
+Limits of the experiment:
+
+- The core has more logic than the experiment. The slack of 0.15 ns is
+  small. The traps, the passes and the second form of the fetch are not in
+  it.
+- One build for each cell. The place and route differs from build to build.
+
+If the core does not meet 100 MHz, the first path to change is the one from
+X to the fetch: a register between them costs one clock for each wrong
+fetch.
+
+## Steps after this one
+
+Step P3 has three parts, each with its comparison:
+
+1. The pipeline of form 1 with the instructions of one pass, on a memory of
+   the testbench. The follower mode of `ks10-core-soft`.
+2. The passes: indirect addresses, bytes, stack, BLT, doubles; the
+   multiplier and the divider.
+3. Form 2. The DEC diagnostics that need no paging, against the same
+   records.
+
+## Open questions
+
+Each one has a proposal:
+
+1. **The number of stages.** Proposal: 6.
+2. **The floating point.** The workload has 0.001 % of it. Proposal: all
+   floating point runs on the PS at first, not only the doubles. A unit in
+   the logic comes with step P7.
+3. **The implementation-defined cases.** Proposal: the choice of
+   `ks10-core-soft` in each case.
+4. **MOVNM with a page fail.** The microcode saves the new flags, and
+   `ks10-core-soft` the old ones ([`emulator.md`](emulator.md), "Open
+   items"). Proposal: the old flags, as level A of
+   [`conformance.md`](conformance.md) tells for a page fail at E. W changes
+   the flags, so this is also the simple form.
+5. **The time.** Proposal: the core counts the wall clock, and a comparison
+   takes the events from the core.
+6. **The first form.** Proposal: form 1 in step P3, although form 2 is
+   30 to 50 % faster. Its faults are easier to find.
+
+## Points decided
+
+None yet.

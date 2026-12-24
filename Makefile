@@ -6,7 +6,7 @@ CARGO     ?= cargo
 VERILATOR ?= verilator
 NICE      ?= nice -n 19
 
-.PHONY: FORCE gen check check-gen check-py check-rust check-rtl check-cachesim check-oracle mem-trace perf cosim formal mutate synth synth-memprobe cross references its-boot its-boot-soft its-boot-neoks10 its-checkpoint mips its-build microcode microcode-test diag diag-soft diag-uop csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
+.PHONY: FORCE gen check check-gen check-py check-rust check-rtl check-cachesim check-oracle mem-trace perf cosim formal mutate synth synth-memprobe synth-core-path cross references its-boot its-boot-soft its-boot-neoks10 its-checkpoint mips its-build microcode microcode-test diag diag-soft diag-uop csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
 
 # The targets that need these give them to cargo themselves. Without this,
 # a variable on the command line reaches every recipe, and `cargo test` of
@@ -78,6 +78,8 @@ check-rtl:
 	$(VERILATOR) --lint-only -Wall rtl/gen/ks10_ecc_pkg.sv
 	$(VERILATOR) --lint-only -Wall --top-module memprobe_top \
 	    tb/memprobe/lint_stubs.sv $(MEMPROBE_RTL) $(MEMPROBE_TOP)
+	for n in 5 6 7; do $(VERILATOR) --lint-only -Wall -Wno-UNUSEDSIGNAL -GSTAGES=$$n \
+	    --top-module core_path rtl/core-path/core_path.sv || exit 1; done
 
 # The cache model of Part A of docs/mem-path-experiment.md and its tests.
 CACHESIM = $(BUILD_DIR)/tb/cachesim/cachesim
@@ -177,6 +179,16 @@ synth-memprobe:
 	    echo "memprobe $$c MHz:"; \
 	    CLK_MHZ=$$c OUT=$(CURDIR)/$(BUILD_DIR)/fpga/memprobe-$$c sh fpga/memprobe/build.sh || exit 1; \
 	done
+
+# The timing experiment of the pipelined core (docs/core.md): one build for
+# each number of stages and each clock period in ns. It is a measurement: a
+# build that misses the period is not an error.
+CORE_STAGES ?= 5 6 7
+CORE_PERIODS ?= 8 10
+synth-core-path:
+	@for p in $(CORE_PERIODS); do for n in $(CORE_STAGES); do \
+	    STAGES=$$n PERIOD=$$p OUT=$(CURDIR)/$(BUILD_DIR)/fpga/core-path-$$n-1-$$p sh fpga/core-path/build.sh || exit 1; \
+	done; done
 
 # The programs of emu/ for the board: a static armv7 musl binary in
 # emu/target/armv7-unknown-linux-musleabihf/release/. The linker is in
