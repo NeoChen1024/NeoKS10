@@ -408,8 +408,8 @@ fn main() -> Result<(), String> {
     let _ = std::fs::remove_file(copy);
     let c = &tracer.checks;
     println!(
-        "\n{} steps, {idle} of them in the idle loop. Decoder against processor: {} compared, {} AC and {} memory differences; {} reads of the processor that the instructions do not need",
-        m.count, c.compared, c.ac, c.mem, c.extra_reads
+        "\n{} steps, {idle} of them in the idle loop. Decoder against processor: {} compared, {} AC and {} memory differences",
+        m.count, c.compared, c.ac, c.mem
     );
     for (op, (text, k)) in &c.cases {
         println!("  {op:03o} {} {k}: {text}", ins::OPS[usize::from(*op)].name);

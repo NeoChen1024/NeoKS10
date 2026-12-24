@@ -81,9 +81,6 @@ Each of these values is an input of the model, not a result:
   `spec/instructions.toml` and the PRM. The processor gives the ACs that
   change and its memory references. The two agree in each of the
   23 237 369 instructions compared. `make perf` fails if they differ.
-- The processor makes 314 739 reads that the instructions do not need, in
-  the memory and self modes of SETZ, SETCA, SETO and the halfwords. The
-  model does not count them.
 - The boot has 0.40 reads and 0.16 writes for each instruction. Part A of
   [`mem-path-experiment.md`](mem-path-experiment.md) has 0.41 and 0.19 on
   the microcode-level model. Its counts also have the reads and writes of

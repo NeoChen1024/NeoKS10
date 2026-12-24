@@ -69,10 +69,6 @@ pub struct Checks {
     pub ac: u64,
     /// The memory references are not those of the decoder.
     pub mem: u64,
-    /// Reads of E by the processor that the instruction does not need: the
-    /// memory and self modes of the halfwords and of SETZ, SETCA and SETO.
-    /// They are not in the trace.
-    pub extra_reads: u64,
     /// The first difference of each opcode, as text, and their number.
     pub cases: BTreeMap<u16, (String, u64)>,
 }
@@ -334,7 +330,6 @@ impl Tracer {
                 i.refs = std::mem::replace(&mut refs, rest);
             } else {
                 i.refs = std::mem::take(&mut refs);
-                self.drop_extra_read(i);
                 i.next = next;
                 i.taken = at != seq(1);
                 i.refills = refills;
@@ -344,22 +339,6 @@ impl Tracer {
             f(i);
         }
         Ok(())
-    }
-
-    /// `ks10-core-soft` reads E one time more than the instruction needs
-    /// in some modes (`half`, `boolean` of `ops.rs`).
-    fn drop_extra_read(&mut self, i: &mut Insn) {
-        let extra = match i.ops.mem {
-            Mem::Write => matches!(i.refs[..], [.., (a, false), (b, true)] if a == b),
-            Mem::Modify => {
-                matches!(i.refs[..], [.., (a, false), (b, false), (c, true)] if a == b && b == c)
-            }
-            _ => false,
-        };
-        if extra && matches!(i.op, 0o400..=0o577) {
-            i.refs.remove(i.refs.len() - 2);
-            self.checks.extra_reads += 1;
-        }
     }
 
     fn check(&mut self, i: &Insn, xct: bool, m: &Machine, ac: &[W36; 16], block: u8) {

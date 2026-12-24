@@ -1147,13 +1147,14 @@ measurements in [`impldef.md`](impldef.md).
   halt (`inout.50`, WRTHSB: "TURN OFF PI SYSTEM"), and the 8080 CO does
   not turn it on (`cmds.m80`, `COCMD`) **[its]**. `emu/ks10-core-soft`
   does not model a continue after a halt.
-- `ks10-core-soft` reads E before it writes it in the memory modes of
-  SETZ, SETCA, SETO and of the halfwords that do not merge. The dispatch
-  ROM has only TEST for these opcodes, a write test, and no read
-  **[microcode]** (`spec/instructions.toml`). The extra read has an effect
-  only if the word at E has bad data (ECC): then `ks10-core-soft` gives a
-  page fail before the write. The result of the microcode-level model in
-  this case is not tested.
+- The flags of MOVNM with a page fail at E. The microcode changes the
+  flags in the word `MOVN` and takes the page fail of the write test later,
+  at `STMEM` **[microcode]** (simple.42, `MOVN`, `STMEM`). So the PC word
+  of the page fail has the new flags. `ks10-core-soft` keeps the old flags,
+  as [`conformance.md`](conformance.md), "Level A", tells for each page
+  fail at E. **[measured]** 2026-12-25, `tests/ecc.rs` of
+  `emu/ks10-core-uop`, MOVNM of 0: 300000 against 0 in the left half. The
+  choice for this case is open.
 - The disk of `make its-build` has no microcode. **[measured]**
   2026-11-29: `KSFEDR` printed "File too small. Nothing was written." for
   `.;RAM RAM`, and the log of the build has no run of MICRO. Thus the

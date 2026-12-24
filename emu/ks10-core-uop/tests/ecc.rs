@@ -189,3 +189,60 @@ fn force_check_bits_apply_to_the_writes_of_the_program() {
         assert_eq!(m.memory.status().force, 0);
     }
 }
+
+/// `ks10-core-soft` after the same program as [`run`]: the halt PC.
+fn run_soft(insn: u64, data: W36, check: u8) -> (ks10_core_soft::Machine, u64) {
+    let mut m = ks10_core_soft::Machine::new();
+    for &(a, w) in &PROGRAM {
+        m.mem.set(a, W36::wrap(w));
+    }
+    m.mem.set(0o1003, W36::wrap(insn));
+    m.mem.set(0o4000, W36::wrap(WORD));
+    assert!(m.mem.inject(0o4000, data, check));
+    m.start_at(0o1000);
+    match m.run(100) {
+        ks10_core_soft::Stop::Halt { pc, .. } => (m, pc.get()),
+        s => panic!("{insn:012o}: {s:?}"),
+    }
+}
+
+/// An instruction that does not read E does not fail on it: SETZM writes
+/// over a word with bad data, and SETZ does not look at E. The model gives
+/// which opcodes read E. `ks10-core-soft` must fail in the same ones, with
+/// the same page fail word: once with bad data at E, and once with E in a
+/// page that the tables do not have (ITS page 4).
+#[test]
+fn the_software_processor_reads_e_in_the_same_opcodes() {
+    let two = W36::wrap(bit(0).get() | bit(1).get());
+    let mut failed = [0, 0];
+    let mut differ = Vec::new();
+    let octal = |x: [u64; 3]| x.map(|w| format!("{w:o}")).join(" ");
+    // Not in the list: BLT writes over the program; 257 is a UUO; POP traps
+    // with the stack pointer 0; the calls and returns go to a word that is
+    // not an instruction of the program.
+    let other = |op: &u64| matches!(op, 0o251 | 0o257 | 0o260 | 0o262..=0o264 | 0o266 | 0o267);
+    for op in (0o200..0o700u64).filter(|op| !other(op)) {
+        for (k, e) in [0o4000, 0o10000].into_iter().enumerate() {
+            let insn = op << 27 | 1 << 23 | e;
+            let (model, a) = run(W40::ZERO, insn, two, 0);
+            let (soft, b) = run_soft(insn, two, 0);
+            failed[k] += u32::from(a == 0o1101);
+            // MOVNM: the microcode changes the flags before it takes the page
+            // fail (simple.42, MOVN), and the software processor does not
+            // (docs/emulator.md, "Open items").
+            let pc = if op == 0o212 { 0o777777 } else { W36::MASK };
+            let model = [a, model.memory[0o440].get(), model.memory[0o441].get() & pc];
+            let soft = [b, soft.mem[0o440].get(), soft.mem[0o441].get() & pc];
+            if model != soft {
+                differ.push(format!(
+                    "{op:o} {e:o}: {}, soft {}",
+                    octal(model),
+                    octal(soft)
+                ));
+            }
+        }
+    }
+    // The two groups are not empty and not all opcodes.
+    assert!(failed.iter().all(|n| (100..300).contains(n)), "{failed:?}");
+    assert!(differ.is_empty(), "{}\n{}", differ.len(), differ.join("\n"));
+}

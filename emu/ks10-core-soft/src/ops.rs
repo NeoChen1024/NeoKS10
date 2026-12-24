@@ -6,6 +6,7 @@
 //! (class `inst`, `luuo`, `uuo`); `Machine::execute` sends only implemented
 //! opcodes here.
 
+use pdp10::instructions::OPS;
 use pdp10::{Half, W36};
 
 use crate::flags::Flags;
@@ -109,11 +110,20 @@ fn store4(m: &mut Machine, i: Inst, e: Half, w: W36) -> R {
     Ok(Next::Step)
 }
 
-/// The operand by the mode: C(E), 0,,E for mode 1, AC for mode 2 (to
-/// memory), C(E) for mode 3.
+/// The instruction reads E: the dispatch ROM entry has READ without I
+/// (spec/instructions.toml). A read that the microcode does not make can
+/// give a page fail that the KS10 does not have.
+fn reads_e(i: Inst) -> bool {
+    let d = &OPS[usize::from(i.op)].dram;
+    d.read && !d.i
+}
+
+/// The operand by the mode: 0,,E for mode 1, else C(E). It is 0 if the
+/// instruction does not read E.
 fn operand4(m: &mut Machine, i: Inst, e: Half) -> Result<W36, Fault> {
     Ok(match i.op & 3 {
         1 => imm(e),
+        _ if !reads_e(i) => W36::ZERO,
         _ => m.read(e)?,
     })
 }
@@ -213,7 +223,9 @@ fn half(m: &mut Machine, i: Inst, e: Half) -> R {
     };
     let dest = match mode {
         0 | 1 => m.ac[i.ac],
-        _ => m.read(e)?,
+        2 if reads_e(i) => m.read(e)?,
+        2 => W36::ZERO, // both halves are new
+        _ => src,
     };
     // The source half: left for HLx and HRx when not swapped is the half
     // of the same side as the destination.
@@ -297,7 +309,12 @@ fn arith_test(m: &mut Machine, i: Inst, e: Half) -> R {
 /// 0 (N); bits 3 and 4: the masked bits are unchanged, zeroed, complemented
 /// or set (N, Z, C, O). The test uses AC before the modification.
 fn logic_test(m: &mut Machine, i: Inst, e: Half) -> R {
-    let mut mask = if i.op & 0o10 != 0 { m.read(e)? } else { imm(e) };
+    let mut mask = match i.op & 0o10 {
+        0 => imm(e),
+        // TDN and TSN do nothing and do not read E.
+        _ if !reads_e(i) => return Ok(Next::Step),
+        _ => m.read(e)?,
+    };
     if i.op & 1 != 0 {
         mask = mask.swap();
     }
@@ -598,6 +615,7 @@ pub fn muuo(m: &mut Machine, i: Inst, e: Half) -> Result<(), Fault> {
 #[cfg(test)]
 mod tests {
     use pdp10::instructions::OPS;
+
     use pdp10::{Half, W36};
 
     use crate::flags::Flags;
