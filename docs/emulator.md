@@ -39,6 +39,7 @@ The crates of `emu/`:
 | `ks10-csl` | For tests only: the CSL board with the DEC 8080 console program, on `ks10-core-uop` ([`csl-model.md`](csl-model.md)) |
 | `neoks10` (the binary `neoks10`) | Command line, configuration, operator console, control socket, scripts, image tools, the host layer (record and replay) |
 | `plio` | Access to the PL: the register map, the register window, the memory region |
+| `ks10-cosim` | The comparison of the pipelined core with `ks10-core-soft` ([`core.md`](core.md), "The comparison") |
 | `ks10-perf` | The performance model of the pipelined core ([`perf-model.md`](perf-model.md)) |
 | `memprobe` | The program of the memory path test ([`mem-path-experiment.md`](mem-path-experiment.md), Part B) |
 

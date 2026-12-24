@@ -1,0 +1,15 @@
+[package]
+name = "ks10-cosim"
+version = "0.1.0"
+description = "The comparison of the pipelined core with ks10-core-soft (docs/core.md)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ks10-core-soft = { path = "../ks10-core-soft" }
+pdp10 = { path = "../pdp10" }
+
+[lints]
+workspace = true

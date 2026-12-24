@@ -43,6 +43,9 @@ This project reads it as a reference only
 - Each instruction: random differential runs against the reference
   emulator; see [Differential runs](#differential-runs).
 - The DEC KS10 diagnostics (`make diag`); see [Diagnostics](#diagnostics).
+- The pipelined core: random programs in Verilator against
+  `ks10-core-soft` (`make cosim-core`; [`core.md`](core.md), "The
+  comparison").
 - The device side of the archived microcode core: `tests/deadline.rs` of
   `emu/ks10-core-uop` runs the protocol of the PS for the device stops
   on the model alone, and must give no miss on the ITS boot (`make

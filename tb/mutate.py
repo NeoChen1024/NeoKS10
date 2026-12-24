@@ -7,9 +7,11 @@ the formal tasks of the module if they exist. A mutant is killed if a test
 fails. A mutant that does not compile is not counted.
 
 Usage: mutate.py --module NAME [--count N] [--seed S] [--jobs J] [--match REGEX]
-  NAME is a file rtl/memprobe/NAME.sv. With --match, only the lines whose
-  code matches REGEX get mutants (for the code of a new behaviour).
-  The tests are the testbenches of tb/memprobe (tb_hist with 4 and 1 banks
+  NAME is a file rtl/memprobe/NAME.sv or rtl/core/NAME.sv. With --match,
+  only the lines whose code matches REGEX get mutants (for the code of a new
+  behaviour).
+  For rtl/core, the test is ks10-cosim with tb/core (seeds 1 to 3); `make
+  mutate` builds it. For rtl/memprobe, the tests are the testbenches of tb/memprobe (tb_hist with 4 and 1 banks
   for the histogram modules, then tb_core; seeds 1 to 3) and the task
   "prove_region" (else "prove") of tb/memprobe/NAME.sby if it exists.
 
@@ -56,6 +58,9 @@ OPERATORS = [
 TB_RTL = ["rtl/gen/regmap_pkg.sv"] + [f"rtl/memprobe/memprobe_{m}.sv"
                                       for m in ("sync", "pattern", "gen", "hist_bank", "hist", "regs", "core")]
 HIST_RTL = ["rtl/memprobe/memprobe_hist_bank.sv", "rtl/memprobe/memprobe_hist.sv"]
+CORE_RTL = ["rtl/core/pdp10_pkg.sv", "rtl/gen/pdp10_ops_pkg.sv", "rtl/core/pdp10_decode.sv",
+            "rtl/core/pdp10_alu.sv", "rtl/core/pdp10_core.sv"]
+COSIM = ROOT / "emu/target/release/ks10-cosim"
 COSIM_SEEDS = (1, 2, 3)
 
 
@@ -98,6 +103,25 @@ def run(cmd, cwd, timeout):
         return p.returncode, p.stdout
     except subprocess.TimeoutExpired:
         return None, "timeout"
+
+
+def test_core_mutant(module, text, workdir):
+    """As test_mutant, for a module of rtl/core."""
+    tree = Path(workdir)
+    for rel in CORE_RTL + ["tb/core/tb_core.cpp"]:
+        (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / rel, tree / rel)
+    (tree / f"rtl/core/{module}.sv").write_text(text)
+    rc, out = run(["nice", "-n", "19", "verilator", "--cc", "--exe", "--build", "-j", "2", "-Wno-fatal", "--assert",
+                   "--top-module", "pdp10_core", "-Mdir", "obj", "-o", "../tb_core", "-CFLAGS", "-O1",
+                   "-CFLAGS", "-std=c++17"] + CORE_RTL + ["tb/core/tb_core.cpp"], tree, 600)
+    if rc != 0:
+        return "invalid: does not compile"
+    for s in COSIM_SEEDS:
+        rc, out = run([str(COSIM), "./tb_core", "--seed", str(s)], tree, 120)
+        if rc != 0:
+            return f"killed: cosim seed {s}: {out.strip()[-160:]}" if rc is not None else "killed: cosim timeout"
+    return "survived"
 
 
 def test_mutant(module, text, sby, workdir):
@@ -156,7 +180,7 @@ def test_mutant(module, text, sby, workdir):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Mutation test of a module of rtl/memprobe.")
+    ap = argparse.ArgumentParser(description="Mutation test of a module of rtl/memprobe or rtl/core.")
     ap.add_argument("--module", required=True)
     ap.add_argument("--count", type=int, default=20)
     ap.add_argument("--seed", type=int, default=1)
@@ -164,7 +188,8 @@ def main(argv=None):
     ap.add_argument("--match", help="mutate only the lines whose code matches this regular expression")
     args = ap.parse_args(argv)
 
-    src = ROOT / f"rtl/memprobe/{args.module}.sv"
+    core = (ROOT / f"rtl/core/{args.module}.sv").exists()
+    src = ROOT / f"rtl/{'core' if core else 'memprobe'}/{args.module}.sv"
     if not src.exists():
         print(f"no file {src}", file=sys.stderr)
         return 2
@@ -184,6 +209,8 @@ def main(argv=None):
     def one(c):
         mtext, line = apply(text, c)
         with tempfile.TemporaryDirectory(prefix="mutant-") as d:
+            if core:
+                return c, line, test_core_mutant(args.module, mtext, d)
             return c, line, test_mutant(args.module, mtext, sby, d)
 
     killed = survived = invalid = 0

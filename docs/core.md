@@ -4,8 +4,8 @@ State (2026-12-25): the design of step P2 of the plan
 ([`architecture.md`](architecture.md), "Steps of the pipelined core").
 Decisions 3 to 6 of [`architecture.md`](architecture.md) and "Points
 decided" are decided. Each other choice in this document is a proposal,
-which the step that builds it can change. No logic of the core exists, only
-the timing experiment.
+which the step that builds it can change. The first part of step P3 is
+built ("What is built").
 
 The core is a PDP-10 of its own design in the PL. It follows levels A and B
 of [`conformance.md`](conformance.md). Its reference is `ks10-core-soft`,
@@ -41,6 +41,35 @@ the I/O cycles and with the misses at the same number of clocks.
 - 7 stages give a period that is 5 % shorter and need 8 to 9 % more clocks.
 - The three shapes have the same limit in X: the condition of a skip or a
   jump gives the address of the next fetch.
+
+## What is built
+
+`rtl/core/` has the pipeline of form 1 ("Waits and bypasses") with these
+instructions:
+
+- 200 to 217, 250 and 270 to 677: the moves, the halfwords, ADD, SUB, the
+  compares, the skips, the counts, the Boolean functions and the tests;
+- ASH, ROT, LSH, JFFO, AOBJP, AOBJN, JRST with the AC field 0 or 1, JFCL,
+  JSR, JSP and JSA.
+
+At another instruction, and at an instruction with an indirect address, the
+core stops before the instruction with an empty pipeline. There is no
+paging, trap, interrupt or cache. An address is a physical address.
+
+| File | Contents |
+|---|---|
+| `pdp10_pkg.sv` | The types: the decoded instruction, the record |
+| `pdp10_decode.sv` | The decoder. The use of E comes from `spec/instructions.toml`, through `rtl/gen/pdp10_ops_pkg.sv` |
+| `pdp10_alu.sv` | Stage X |
+| `pdp10_core.sv` | The stages, the waits, the ACs, the start and the stop |
+
+Two rules that the design did not have before:
+
+- **An operand that is not ready after D.** D does not know an indexed E. If
+  a store before the instruction has the same E, the instruction continues to
+  X as a `replay`: it changes nothing and starts again from the fetch.
+- **An indexed store** can write each AC until its address is known. The next
+  instruction waits one clock in D, if it reads an AC.
 
 ## Work in the stages
 
@@ -230,7 +259,15 @@ core gives a record for each completed instruction:
 
 - The follower takes the events and the inputs from the record and does the
   same instruction. Then it compares the result and the memory.
-- `ks10-core-soft` needs a mode for this: the interrupt at a given
+- `make cosim-core` does this now: `emu/ks10-cosim` runs the testbench
+  `tb/core/` as a child process with random programs. `ks10-core-soft` does
+  the instruction of each record and compares it. If the core stops at an
+  instruction that it does not have, `ks10-core-soft` does it and writes the
+  result into the core. The testbench makes the memory wait at random.
+- A table of short programs has the clocks of each instruction, by hand from
+  the diagram of the stages. It finds a wait that is not necessary, which
+  the comparison of the results cannot see.
+- `ks10-core-soft` needs a mode for the events: the interrupt at a given
   instruction, the I/O words and the time from outside. If an interrupt
   divides a BLT, the record has the number of words that are done, and the
   follower stops at the same word.
@@ -315,6 +352,19 @@ Limits of the experiment:
   it.
 - One build for each cell. The place and route differs from build to build.
 
+**The core of "What is built"**, alone, with block RAM in place of the cache
+(`make synth-core`). **[measured]** 2026-12-25, Vivado 2025.2.1, one build
+for each period:
+
+| Period | Setup slack | Longest path |
+|---|---|---|
+| 10 ns | +0.07 ns | X, the function to the result |
+| 8 ns | −1.02 ns | X to the address of the next fetch: 9.02 ns |
+
+It uses about 1600 LUTs and 900 registers. It has no tags, no page table and
+no traps, so the complete core needs more time in F, A and M. The slack at
+10 ns is small: each step of the core repeats this build.
+
 If the core does not meet 100 MHz, the first path to change is the one from
 X to the fetch: a register between them costs one clock for each wrong
 fetch.
@@ -323,9 +373,10 @@ fetch.
 
 Step P3 has four parts, each with its comparison:
 
-1. The pipeline of form 1 with the instructions of one pass, on a memory of
-   the testbench. The follower mode of `ks10-core-soft`.
-2. The passes: indirect addresses, bytes, stack, BLT, doubles; the
+1. Done ("What is built"): the pipeline of form 1 with the instructions of
+   one pass, on a memory of the testbench. The mode of `ks10-core-soft` for
+   the events of the core comes with step P4, which has the first events.
+2. The passes: XCT, indirect addresses, bytes, stack, BLT, doubles; the
    multiplier and the divider.
 3. The floating point unit, single and double precision. Before its design,
    a workload with more floating point gives the use of each operation.

@@ -11,7 +11,7 @@ plan. Read both first.
 ## Status
 
 The emulator and the microcode-level model exist. The core in the PL is a
-pipelined core, which does not exist yet. An earlier core in the PL is in
+pipelined core, which is in progress (`docs/core.md`). An earlier core in the PL is in
 `archive/ucode-core/`. `docs/architecture.md`, "Plan", gives the state of each step.
 For the parts that do not exist yet, the layout and the commands in this
 file are a plan. When you create a directory or a command, use the name
@@ -98,10 +98,10 @@ Each statement about the machine in `docs/` or in a code comment has a mark.
 | Path | Contents |
 |---|---|
 | `spec/` | Instruction table, register map (`regmap.toml`), the implementation differences (`impldef.toml`), the processor state of a checkpoint (`state.toml`), the check bits of the memory (`ecc.toml`), and their generators. `micro.py` is the microcode assembler |
-| `emu/` | The Rust workspace: emulator, software processor, image tools. `pdp10` has the word type, the instruction tables and the implementation differences from `spec/`. `ks10-machine` is the machine around the processor: the memory size, the Unibus adapters, the devices, the 8080 console and boot commands. `ks10-core-soft` is the software processor. `ks10-core-uop` is the microcode-level model. `ks10-perf` is the performance model of the pipelined core. `ks10-csl` is the CSL board with the DEC 8080 console program, for tests only. `plio` is the access to the PL, with the trait `Regs` for a register window and `plio::sim` for the Verilator model of a design. `memprobe` is the program of the memory path test. `neoks10` is the program `neoks10`: configuration, operator console, control socket, scripts |
-| `rtl/` | SystemVerilog: core, memory bridge, panel. `rtl/memprobe/` is the test design of the memory path. `rtl/core-path/` is the timing experiment of the pipelined core. `rtl/gen/` has generated files |
-| `tb/` | Verilator co-simulation, mutation scripts (`mutate.py`), SymbiYosys proofs. `tb/cachesim/` is the cache model of Part A of the memory path experiment. `tb/memprobe/` tests `rtl/memprobe/`. `tb/gen/` has generated files |
-| `fpga/` | Vivado scripts and constraints for the PYNQ-Z2. `fpga/memprobe/` builds `rtl/memprobe/`, `fpga/core-path/` builds `rtl/core-path/` |
+| `emu/` | The Rust workspace: emulator, software processor, image tools. `pdp10` has the word type, the instruction tables and the implementation differences from `spec/`. `ks10-machine` is the machine around the processor: the memory size, the Unibus adapters, the devices, the 8080 console and boot commands. `ks10-core-soft` is the software processor. `ks10-core-uop` is the microcode-level model. `ks10-perf` is the performance model of the pipelined core. `ks10-cosim` compares that core with `ks10-core-soft`. `ks10-csl` is the CSL board with the DEC 8080 console program, for tests only. `plio` is the access to the PL, with the trait `Regs` for a register window and `plio::sim` for the Verilator model of a design. `memprobe` is the program of the memory path test. `neoks10` is the program `neoks10`: configuration, operator console, control socket, scripts |
+| `rtl/` | SystemVerilog: core, memory bridge, panel. `rtl/core/` is the pipelined core. `rtl/memprobe/` is the test design of the memory path. `rtl/core-path/` is the timing experiment of the pipelined core. `rtl/gen/` has generated files |
+| `tb/` | Verilator co-simulation, mutation scripts (`mutate.py`), SymbiYosys proofs. `tb/cachesim/` is the cache model of Part A of the memory path experiment. `tb/memprobe/` tests `rtl/memprobe/`, `tb/core/` is the testbench of `rtl/core/` for `ks10-cosim`. `tb/gen/` has generated files |
+| `fpga/` | Vivado scripts and constraints for the PYNQ-Z2. `fpga/memprobe/` builds `rtl/memprobe/`, `fpga/core-path/` builds `rtl/core-path/`, `fpga/core/` builds `rtl/core/` alone for its timing |
 | `archive/` | Work that ended. `archive/ucode-core/` is the core with the KS10 data path, its tests, its driver and its documents. Do not maintain it, and do not build on its files in place: copy what a live part needs |
 | `oracle/` | Pinned commits and patch files for the reference emulators |
 | `3rdparty/` | Git submodules: `its` is the PDP-10/its fork with the build changes, `PYNQ-Z2` is the board data, `KS10FPGA` is the FPGA KS10 that is a reference for the data path (shallow) |
@@ -186,15 +186,21 @@ fails.
   the decoder of the model does not agree with the processor.
 - `make cross` builds the programs of `emu/` for the board (armv7, musl,
   static), and runs their lint and unit tests for that target (qemu-arm).
-- `make cosim` runs the testbenches of `tb/memprobe/`.
+- `make cosim` runs `make cosim-core` and `make cosim-memprobe`. `make
+  cosim-core` compares the pipelined core with `ks10-core-soft` on random
+  programs (`CORE_RECORDS` instructions for each seed of `COSIM_SEEDS`).
+  `make cosim-memprobe` runs the testbenches of `tb/memprobe/`.
 - `make formal MODULE=<name>` runs `tb/memprobe/<name>.sby`, for example
   `gen` or `regs`. `make mutate MODULE=<file>` mutates
-  `rtl/memprobe/<file>.sv`, for example `memprobe_gen`.
+  `rtl/memprobe/<file>.sv` or `rtl/core/<file>.sv`, for example
+  `pdp10_core`. `rtl/core/` has no proof yet.
 - `make synth` builds `fpga/memprobe`. Read `timing.rpt` of the build.
 - `make synth-core-path` builds the timing experiment of the pipelined core
   (`docs/core.md`) for each number of stages in `CORE_STAGES` and each
   period in `CORE_PERIODS`, to the routed design. Read `groups.rpt` and
   `timing.rpt` in `build/fpga/core-path-<stages>-1-<period>/`.
+- `make synth-core` builds `rtl/core/` alone, with block RAM in place of the
+  cache, for each period in `CORE_PERIODS`. Read `groups.rpt`.
 - Run heavy jobs (synthesis, formal proofs, the ITS build) with `nice -n 19`.
 - Do not change a file that a test or a synthesis in progress reads.
 - State in the commit message which rows you ran. Do not state a result that

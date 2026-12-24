@@ -6,7 +6,7 @@ CARGO     ?= cargo
 VERILATOR ?= verilator
 NICE      ?= nice -n 19
 
-.PHONY: FORCE gen check check-gen check-py check-rust check-rtl check-cachesim check-oracle mem-trace perf cosim formal mutate synth synth-memprobe synth-core-path cross references its-boot its-boot-soft its-boot-neoks10 its-checkpoint mips its-build microcode microcode-test diag diag-soft diag-uop csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
+.PHONY: FORCE gen check check-gen check-py check-rust check-rtl check-cachesim check-oracle mem-trace perf cosim cosim-core cosim-memprobe ks10-cosim formal mutate synth synth-memprobe synth-core-path synth-core cross references its-boot its-boot-soft its-boot-neoks10 its-checkpoint mips its-build microcode microcode-test diag diag-soft diag-uop csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
 
 # The targets that need these give them to cargo themselves. Without this,
 # a variable on the command line reaches every recipe, and `cargo test` of
@@ -20,6 +20,9 @@ MEMPROBE_RTL = rtl/gen/regmap_pkg.sv rtl/memprobe/memprobe_sync.sv \
                rtl/memprobe/memprobe_regs.sv \
                rtl/memprobe/memprobe_core.sv
 MEMPROBE_TOP = rtl/memprobe/memprobe_top.sv
+# The pipelined core (docs/core.md).
+CORE_RTL = rtl/core/pdp10_pkg.sv rtl/gen/pdp10_ops_pkg.sv rtl/core/pdp10_decode.sv \
+           rtl/core/pdp10_alu.sv rtl/core/pdp10_core.sv
 COSIM_SEEDS ?= 1 2 3 4 5 6
 
 # Write the files that come from spec/.
@@ -80,6 +83,7 @@ check-rtl:
 	    tb/memprobe/lint_stubs.sv $(MEMPROBE_RTL) $(MEMPROBE_TOP)
 	for n in 5 6 7; do $(VERILATOR) --lint-only -Wall -Wno-UNUSEDSIGNAL -GSTAGES=$$n \
 	    --top-module core_path rtl/core-path/core_path.sv || exit 1; done
+	$(VERILATOR) --lint-only -Wall -Wno-UNUSEDSIGNAL --top-module pdp10_core $(CORE_RTL)
 
 # The cache model of Part A of docs/mem-path-experiment.md and its tests.
 CACHESIM = $(BUILD_DIR)/tb/cachesim/cachesim
@@ -136,8 +140,27 @@ $(TB_HIST1): $(HIST_SRC)
 	$(NICE) $(VERILATOR) --cc --exe --build -j 0 -Wall --top-module memprobe_hist -GBANKS_LOG2=0 \
 	    -Mdir $(BUILD_DIR)/tb/memprobe/obj_hist1 -o ../tb_hist1 -CFLAGS -O1 -CFLAGS -std=c++17 $(HIST_SRC)
 
+# The pipelined core with random programs: ks10-cosim runs the testbench and
+# compares each instruction with ks10-core-soft (docs/core.md).
+TB_PDP10 = $(BUILD_DIR)/tb/core/tb_core
+CORE_RECORDS ?= 300000
+$(TB_PDP10): $(CORE_RTL) tb/core/tb_core.cpp
+	mkdir -p $(BUILD_DIR)/tb/core/obj
+	$(NICE) $(VERILATOR) --cc --exe --build -j 0 -Wall -Wno-UNUSEDSIGNAL --assert \
+	    --top-module pdp10_core -Mdir $(BUILD_DIR)/tb/core/obj -o ../tb_core \
+	    -CFLAGS -O2 -CFLAGS -std=c++17 $(CORE_RTL) tb/core/tb_core.cpp
+
+ks10-cosim:
+	cd emu && $(NICE) $(CARGO) build --locked --release -p ks10-cosim
+
+cosim-core: $(TB_PDP10) ks10-cosim
+	for s in $(COSIM_SEEDS); do \
+	    $(NICE) emu/target/release/ks10-cosim $(TB_PDP10) --seed $$s --records $(CORE_RECORDS) || exit 1; \
+	done
+
 # The testbenches of rtl/memprobe with each seed.
-cosim: $(TB_CORE) $(TB_HIST4) $(TB_HIST1)
+cosim: cosim-core cosim-memprobe
+cosim-memprobe: $(TB_CORE) $(TB_HIST4) $(TB_HIST1)
 	for s in $(COSIM_SEEDS); do \
 	    $(NICE) $(TB_HIST4) --banks 4 --seed $$s || exit 1; \
 	    $(NICE) $(TB_HIST1) --banks 1 --seed $$s || exit 1; \
@@ -160,11 +183,11 @@ formal:
 	    if [ $$rc -ne 0 ]; then echo "$$m: sby exit status $$rc, see $$log"; fail=1; fi; \
 	done; exit $$fail
 
-# Mutation test of one module of rtl/memprobe: make mutate
+# Mutation test of one module of rtl/memprobe or rtl/core: make mutate
 # MODULE=memprobe_gen. MATCH=<regex> mutates only the lines that match it
 # (the code of a new behaviour).
 MUTANTS ?= 20
-mutate:
+mutate: ks10-cosim
 	$(PYTHON) tb/mutate.py --module $(MODULE) --count $(MUTANTS) $(if $(MATCH),--match '$(MATCH)')
 
 # Vivado builds of rtl/memprobe. The design is checked at 100 MHz; the other
@@ -189,6 +212,13 @@ synth-core-path:
 	@for p in $(CORE_PERIODS); do for n in $(CORE_STAGES); do \
 	    STAGES=$$n PERIOD=$$p OUT=$(CURDIR)/$(BUILD_DIR)/fpga/core-path-$$n-1-$$p sh fpga/core-path/build.sh || exit 1; \
 	done; done
+
+# The pipelined core alone, with block RAM in place of the cache, for each
+# period of CORE_PERIODS. It is a measurement, as synth-core-path.
+synth-core:
+	@for p in $(CORE_PERIODS); do \
+	    PERIOD=$$p OUT=$(CURDIR)/$(BUILD_DIR)/fpga/core-$$p sh fpga/core/build.sh || exit 1; \
+	done
 
 # The programs of emu/ for the board: a static armv7 musl binary in
 # emu/target/armv7-unknown-linux-musleabihf/release/. The linker is in
