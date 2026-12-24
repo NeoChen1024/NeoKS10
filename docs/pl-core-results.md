@@ -2555,8 +2555,8 @@ microcycles) takes about 5 s on the Verilator model.
 
 ### Results
 
-Step R2f is done on the Verilator model, in `make cosim-long` and in
-`make synth-ks10`. The sessions on the board have not run. The step has
+Step R2f is done: on the Verilator model, in `make cosim-long`, in
+`make synth-ks10` and on the board ("On the board" below). The step has
 a logic part, a PS part and the fixes of a review.
 
 The logic part (commit b64ec21):
@@ -2756,7 +2756,32 @@ with both fills **[measured]** 2026-12-03 (`timing.rpt`,
   `build/fpga/ks10-c3-fa5a5a5a5a5/ks10-c3-fa5a5a5a5a5.bit`, `BUILD`
   b67a0b34.
 
-On the board: pending. The sessions are those of
-[`pl-core.md`](pl-core.md), "Verification", "The time base registers",
-with the bitstreams above.
+**On the board** **[measured]** 2026-12-03: the PYNQ-Z2, the bitstreams
+above (`BUILD` b67a0b34), `ks10-pl` of `make cross` on b67a0b3, and the
+sessions of [`pl-core.md`](pl-core.md), "Verification", "The time base
+registers". The bitstream loaded again through JTAG before each session.
+Each session with an expected text gave the expected exit status, and its
+standard output was equal to the text of `make cosim-sys`:
+
+| Session | Fill 0 | Fill a5a5a5a5a5 |
+|---|---|---|
+| `info` | VERSION 7, FRESH 1, DEV_WAIT 0; TICK_MODE 1, increment 40 ns, the four counters 0 | The same |
+| `cases` | 854 equal, 0 differ, 0 not run | 854 equal |
+| `cases --mem-wait 5` | 854 equal | 854 equal |
+| `cases --load-cram` | 854 equal | 854 equal |
+| `cases --quick --not-run-case` | Exit status 1: 54 equal, 1 not run | The same |
+| `lockstep` DSKAA to DSKAH on ITS | 8 pass, in 88.3 s | — |
+| `lockstep` DSKAA to DSKAH, DSKEC and DSKEA on V117 | 10 pass, in 1310.4 s | — |
+| `lockstep` DSKEC on V117 at 1000/3 ns | 1 pass, in 193.0 s | — |
+
+- The session at 1000/3 ns is the first board session with an increment
+  other than 40 ns. It checks `change_increment` and the store of the
+  four counters on the board.
+- At 1000/3 ns, DSKEC (10 658 000 microcycles) took 192.8 s: about
+  55 300 microcycles in each second. The estimate M9a was 195 s to 200 s.
+- The optional session DSKAI on V117 passed with "END PASS 64." after
+  39 558 000 microcycles, in 704.4 s (exit status 0).
+- The optional session DSKDA on V117, with INHBLT and INHNXM (014000),
+  passed with "END PASS 1." after 160 272 000 microcycles, in 2901.8 s
+  (exit status 0).
 
