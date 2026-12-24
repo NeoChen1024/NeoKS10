@@ -6,7 +6,7 @@ CARGO     ?= cargo
 VERILATOR ?= verilator
 NICE      ?= nice -n 19
 
-.PHONY: FORCE gen check check-gen check-py check-rust check-rtl check-cachesim check-oracle mem-trace cosim formal mutate synth synth-memprobe cross references its-boot its-boot-soft its-boot-neoks10 its-checkpoint mips its-build microcode microcode-test diag diag-soft diag-uop csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
+.PHONY: FORCE gen check check-gen check-py check-rust check-rtl check-cachesim check-oracle mem-trace perf cosim formal mutate synth synth-memprobe cross references its-boot its-boot-soft its-boot-neoks10 its-checkpoint mips its-build microcode microcode-test diag diag-soft diag-uop csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
 
 # The targets that need these give them to cargo themselves. Without this,
 # a variable on the command line reaches every recipe, and `cargo test` of
@@ -97,6 +97,18 @@ mem-trace: $(CACHESIM)
 	mkdir -p $(MEM_TRACE_DIR)
 	$(NICE) emu/target/release/examples/mem_trace "$(KS10_ITS_DISK)" $(MEM_TRACE_DIR)/rp0.dsk $(MEM_TRACE_DIR)/its-boot.trace
 	$(NICE) $(CACHESIM) $(MEM_TRACE_DIR)/its-boot.trace
+
+# The performance model of the pipelined core (docs/perf-model.md): the
+# workload of `make mips` on ks10-core-soft, and the clocks for each
+# instruction of each candidate pipeline. It fails if the decoder of the
+# model does not agree with the processor.
+PERF_DIR = $(abspath $(BUILD_DIR))/perf
+perf:
+	@test -n "$(KS10_ITS_DISK)" || { echo "perf: KS10_ITS_DISK must name rp0.dsk of the ITS build" >&2; exit 2; }
+	cd emu && $(NICE) $(CARGO) build --locked --release -p ks10-perf
+	mkdir -p $(PERF_DIR)
+	$(NICE) emu/target/release/ks10-perf "$(KS10_ITS_DISK)" $(PERF_DIR)/rp0.dsk > $(PERF_DIR)/report.txt; \
+	    rc=$$?; cat $(PERF_DIR)/report.txt; exit $$rc
 
 # Verilator testbenches. Each seed also selects the ratio of the two clocks.
 TB_CORE = $(BUILD_DIR)/tb/memprobe/tb_core

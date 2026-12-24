@@ -138,6 +138,7 @@ PS to the region").
 | CSL board model | `emu/ks10-csl` | For tests only: a model of the CSL board that runs the DEC console program. With `ks10-core-uop`, it boots ITS from the disk to `IN OPERATION` ([`csl-model.md`](csl-model.md)) |
 | PL access | `emu/plio` | The access of the PS to the PL on Linux: the register window, the reserved memory region and the width of the HP ports |
 | Memory path test | `emu/memprobe`, `rtl/memprobe/` | The program and the logic of the memory path test ([`mem-path-experiment.md`](mem-path-experiment.md)) |
+| Performance model | `emu/ks10-perf` | The clocks for each instruction of candidate pipelines, on a workload of `ks10-core-soft` ([`perf-model.md`](perf-model.md)) |
 | Emulator program | `emu/neoks10` | Configuration, operator console, control socket, scripts, the host side of the devices and the creation of new images ([`emulator.md`](emulator.md)) |
 | Memory bridge | Not built | In SystemVerilog: the cache, the write queue and the AXI master to the PS memory |
 | Panel | Not built | In SystemVerilog: the lamp brightness and the HDMI signal |
@@ -197,7 +198,7 @@ test runs.
 | 3 | Measurements of the PS/PL memory path | Part B is measured, and Part A for the ITS boot. The PL cache is decided. Part C is open ([`mem-path-experiment.md`](mem-path-experiment.md)) |
 | 4a | The microcode-level model | Done. It boots ITS to a login. With the DEC microcode, it boots TOPS-10 7.04 to "Why reload:" ([`microcode-model.md`](microcode-model.md)) |
 | 4b | The core with the KS10 data path, which agrees with the model in co-simulation | Ended at step R2f and archived ("Design decisions", decision 3). It passes its co-simulation, and the DEC diagnostics of its board sessions |
-| 5 | The pipelined core runs ITS on the board, with the devices on the PS ("Steps of the pipelined core") | Not started |
+| 5 | The pipelined core runs ITS on the board, with the devices on the PS ("Steps of the pipelined core") | Step P1 is done ([`perf-model.md`](perf-model.md)) |
 | 6 | Front panel on HDMI, Chaosnet, IMP interface | The CH11 and IMP registers are modelled with no network. The rest is not started |
 
 Goals for the speed (not measurements):
@@ -214,7 +215,7 @@ Goals for the speed (not measurements):
 
 | Step | Result | Check |
 |---|---|---|
-| P1 | A performance model in software. It reads traces of `ks10-core-soft`: the instruction mix, the dependencies and the memory references. It gives the clocks for each instruction of each candidate pipeline | The mix agrees with the counts of the emulator. The memory references agree with Part A of [`mem-path-experiment.md`](mem-path-experiment.md) |
+| P1 | Done ([`perf-model.md`](perf-model.md)). A performance model in software. It reads traces of `ks10-core-soft`: the instruction mix, the dependencies and the memory references. It gives the clocks for each instruction of each candidate pipeline | The mix agrees with the counts of the emulator. The memory references agree with Part A of [`mem-path-experiment.md`](mem-path-experiment.md) |
 | P2 | The design document: the pipeline, the instruction record, the stop for the PS (decision 5), the register block, the boundary of the DEC form (decision 4), and the time | The open cases of [`impldef.md`](impldef.md) have a choice for this core |
 | P3 | The integer instructions on a memory of the testbench, without paging | The record of each instruction against `ks10-core-soft`; the first DEC diagnostics |
 | P4 | Paging, traps, interrupts and the I/O instructions with the devices on the PS | The same comparison in the ITS boot; the DEC diagnostics |
@@ -225,6 +226,7 @@ Goals for the speed (not measurements):
 Proposed for step P2, not decided: the pipeline is in order and starts one
 instruction in each clock at most. Its first form waits at each
 dependency. Bypasses come after the comparisons pass.
+[`perf-model.md`](perf-model.md), "Proposals for step P2", has more points.
 
 An interrupt and a device event come at an instruction that depends on the
 clocks of the core. So in a comparison the core gives the instruction of
@@ -242,6 +244,7 @@ decisions.
 | [`emulator.md`](emulator.md) | The program `neoks10` and the Rust workspace: time, the operator console, the control RAM, debug stops, checkpoints, scripts, the DZ11 lines |
 | [`machine.md`](machine.md) | The machine around the processor (`emu/ks10-machine`): the configuration, the Unibus devices, the 8080 console, the device model, the image formats |
 | [`microcode-model.md`](microcode-model.md) | The microcode-level model `ks10-core-uop`: the microcode of the ITS build, the DEC microcodes, the model and its tests |
+| [`perf-model.md`](perf-model.md) | The performance model of the pipelined core: the method, the instruction mix and the candidates |
 | [`memory-word.md`](memory-word.md) | The storage word in the PS memory, the ECC of the KS10 and the watch registers |
 | [`checkpoint.md`](checkpoint.md) | Checkpoints: contents, loading, test items |
 | [`console-interface.md`](console-interface.md) | The effects of the high-level console, against the DEC 8080 program, and the plan of their comparison |

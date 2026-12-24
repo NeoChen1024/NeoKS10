@@ -87,7 +87,11 @@ pub struct Debug {
     pub stop_at: Option<u64>,
     /// The last stop, until the processor runs again.
     pub hit: Option<Hit>,
-    /// A stop condition is set.
+    /// The data references of the program since the last take, if the log
+    /// is on ([`Debug::log_refs`]): the physical address, and true for a
+    /// write.
+    pub refs: Option<Vec<(u32, bool)>>,
+    /// A stop condition is set, or the log is on.
     pub on: bool,
     /// The count of the last breakpoint stop: the instruction at that
     /// count runs when the processor continues.
@@ -102,7 +106,10 @@ pub struct Debug {
 
 impl Debug {
     fn update(&mut self) {
-        self.on = self.brk.is_some() || self.watch.is_some() || self.stop_at.is_some();
+        self.on = self.brk.is_some()
+            || self.watch.is_some()
+            || self.stop_at.is_some()
+            || self.refs.is_some();
     }
 
     pub fn set_break(&mut self, b: Option<Break>) {
@@ -118,6 +125,13 @@ impl Debug {
 
     pub fn set_stop_at(&mut self, n: Option<u64>) {
         self.stop_at = n;
+        self.update();
+    }
+
+    /// Log the data references of the program into [`Debug::refs`]. The
+    /// caller takes them out after each instruction.
+    pub fn log_refs(&mut self, on: bool) {
+        self.refs = on.then(Vec::new);
         self.update();
     }
 
@@ -168,6 +182,9 @@ impl Debug {
     /// A memory reference of the program (not the fetch, not a reference
     /// of the processor to the page tables or the interrupt vectors).
     pub fn data_ref(&mut self, addr: u32, write: bool) {
+        if let Some(r) = &mut self.refs {
+            r.push((addr, write));
+        }
         let Some(w) = self.watch else { return };
         if addr != w.addr || addr < FIRST_MEMORY {
             return;
@@ -296,6 +313,21 @@ mod tests {
         d.boundary(3, 0o1003, false, None, W36::ZERO);
         d.data_ref(0o17, true);
         assert_eq!(d.end(W36::ZERO), None, "an AC");
+    }
+
+    #[test]
+    fn the_log_has_each_reference_in_order() {
+        let mut d = Debug::default();
+        d.data_ref(0o200, false);
+        d.log_refs(true);
+        assert!(d.on);
+        assert_eq!(d.boundary(0, 0o1000, false, None, W36::ZERO), None);
+        d.data_ref(0o200, false);
+        d.data_ref(0o17, true);
+        assert_eq!(d.end(W36::ZERO), None);
+        assert_eq!(d.refs, Some(vec![(0o200, false), (0o17, true)]));
+        d.log_refs(false);
+        assert!(!d.on);
     }
 
     #[test]

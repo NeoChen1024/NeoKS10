@@ -1,0 +1,185 @@
+# Performance model of the pipelined core
+
+State (2026-12-25): step P1 of the plan ([`architecture.md`](architecture.md),
+"Steps of the pipelined core") is done. This document gives the method, the
+assumptions and the results. The section "Proposals for step P2" is not
+decided.
+
+`emu/ks10-perf` runs a workload of ITS on `ks10-core-soft`. It gives each
+executed instruction to a model of each candidate pipeline. A candidate is
+a set of functions, for example a bypass, on a shape of 5 to 8 stages. The
+result is the number of clocks for each instruction (CPI), divided into its
+causes. `make perf KS10_ITS_DISK=<rp0.dsk>` prints the report in about 20 s.
+
+## Method
+
+**The workload** is that of `make mips`: ITS boots from the disk, a user
+logs in, and MIDAS assembles STINK. The report has two parts: the boot to
+the login, and the assembly with the login before it. The passes of the idle
+loop are not in the counts.
+
+**The trace** (`trace.rs`) has these data for each instruction:
+
+- the address of the fetch;
+- the ACs that the address calculation and the execution read, and the ACs
+  that the instruction writes;
+- each reference to main memory;
+- the next PC.
+
+An XCT and the instruction that it executes are two instructions. An
+interrupt, a trap or a page fail is one instruction of the class Exception.
+
+**The pipeline** (`pipe.rs`) is in order and starts at most one instruction
+in each clock. An instruction that must wait does so in D. The stages are:
+
+| Stage | Work |
+|---|---|
+| F | The fetch from the cache |
+| D | The decode, and the read of the ACs |
+| A | The address: Y plus the index register |
+| T | The page table |
+| M | The read of the operand from the cache |
+| X | The execution. A skip or a conditional jump is known at its end |
+| W | The write of the AC |
+
+The shape of 6 stages does T in A. The shape of 5 stages does A and T in D.
+The shape of 8 stages has two stages F.
+
+## Assumptions
+
+Each of these values is an input of the model, not a result:
+
+| Value | Clocks | Basis |
+|---|---|---|
+| A miss of the cache | 22 | The median read latency with random addresses at 100 MHz ([`mem-path-experiment.md`](mem-path-experiment.md), B4). The pipeline stops until the word is there |
+| A write from the queue to the memory | 2 | One port accepts about 57 million writes in each second (M2b). The queue has 16 words |
+| A refill of the page table | 10 | None: no design exists |
+| IMUL, MUL | 4 | None. A multiplier of DSP slices with 4 registers |
+| IDIV, DIV | 38 | None. A divider with 1 bit in each clock |
+| FAD, FMP, FDV | 5, 6, 31 | None. The workload has almost no floating point |
+| An I/O cycle that the PS answers | 160 | 1.1 to 1.6 µs of register time for a stop of the archived core ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), "Stop cost") |
+
+- The cache has 16 Ki words, lines of 8 words and 2 ways, for the fetch and
+  the data together. A fetch and a data reference can use it in one clock.
+- The clock is 100 MHz for each shape. No synthesis shows that a shape can
+  reach it. A shape with fewer stages has more logic in each stage.
+- The page table is the table of `ks10-core-soft`: 512 entries, which user
+  and executive mode share.
+
+## Checks
+
+**[measured]** 2026-12-25, `make perf`:
+
+- The run has 141 760 364 instructions, with 118 516 885 in the idle loop.
+  The sum is the sum of the record of `make mips` for `ks10-core-soft`:
+  23 384 751 and 118 375 613
+  ([`pl-core-results.md`](../archive/ucode-core/docs/pl-core-results.md),
+  "Step R2b"). `make mips` counts some passes of the idle loop as
+  instructions.
+- The decoder of the model (`operands.rs`) takes the operands from
+  `spec/instructions.toml` and the PRM. The processor gives the ACs that
+  change and its memory references. The two agree in each of the
+  23 237 369 instructions compared. `make perf` fails if they differ.
+- The processor makes 314 739 reads that the instructions do not need, in
+  the memory and self modes of SETZ, SETCA, SETO and the halfwords. The
+  model does not count them.
+- The boot has 0.40 reads and 0.16 writes for each instruction. Part A of
+  [`mem-path-experiment.md`](mem-path-experiment.md) has 0.41 and 0.19 on
+  the microcode-level model. Its counts also have the reads and writes of
+  the refills of the page table, 0.02 of each.
+- The unit tests of `pipe.rs` compare the clock of each instruction of short
+  programs with values made by hand from the diagram of the stages.
+
+## The instruction mix
+
+**[measured]** 2026-12-25, `make perf`:
+
+| Quantity | Boot | MIDAS |
+|---|---|---|
+| Instructions | 19 343 685 | 4 503 305 |
+| Skips that skip, and do not skip | 17.5 %, 20.7 % | 17.2 %, 9.3 % |
+| A jump after the skip, in these two cases | 9.2 %, 7.5 % | 9.9 %, 4.5 % |
+| Conditional jumps that jump, and do not jump | 8.0 %, 3.8 % | 3.4 %, 0.7 % |
+| Jumps with the target in the word | 12.6 % | 11.5 % |
+| POPJ | 0.8 % | 4.3 % |
+| Instructions with an index register | 23.4 % | 17.6 % |
+| The instruction before writes an AC of the address | 6.5 % | 7.7 % |
+| Misses of the cache for each instruction | 0.0100 | 0.0072 |
+| Refills of the page table for each instruction | 0.0194 | 0.0156 |
+| I/O cycles | 0.287 % | 0.039 % |
+| Instructions in the ACs, outside the idle loop | 0.0 % | 0.0 % |
+
+- Skips and jumps are 64 % of the instructions of the boot, and 48 % of
+  those of MIDAS.
+- EXTEND, the double-precision floating point, DMUL and DDIV do not occur.
+  So on this workload, their execution on the PS costs no time
+  ([`architecture.md`](architecture.md), "Design decisions", decision 5).
+
+## Results
+
+**[estimate]** 2026-12-25, `make perf`: the CPI of the model with the
+assumptions above. MIPS is at 100 MHz, with the time of the I/O cycles.
+
+| Candidate | Stages | CPI, boot | CPI, MIDAS | MIPS, boot | MIPS, MIDAS |
+|---|---|---|---|---|---|
+| a: no bypass, wait at each branch | 7 | 4.88 | 4.31 | 18.7 | 22.9 |
+| b: a with the bypass | 7 | 4.73 | 4.06 | 19.3 | 24.3 |
+| c: b, the fetch continues with PC+1 | 7 | 3.18 | 3.28 | 27.5 | 29.9 |
+| d: c, the fetch goes past a jump after a skip | 7 | 3.04 | 3.02 | 28.6 | 32.5 |
+| e: d, backward jumps and a return stack | 7 | 2.91 | 2.86 | 29.7 | 34.3 |
+| f: e with a table of 1024 targets | 7 | 2.39 | 2.48 | 35.1 | 39.4 |
+| g: e with early results for the address | 7 | 2.88 | 2.74 | 30.0 | 35.6 |
+| h: f with early results for the address | 7 | 2.33 | 2.32 | 35.8 | 41.9 |
+| i: h, a write does not stop a read | 7 | 2.23 | 2.23 | 37.3 | 43.6 |
+| g | 6 | 2.63 | 2.52 | 32.4 | 38.7 |
+| g | 5 | 2.48 | 2.40 | 34.0 | 40.7 |
+| h | 8 | 2.37 | 2.37 | 35.3 | 41.1 |
+| h | 6 | 2.16 | 2.13 | 38.2 | 45.6 |
+| h | 5 | 2.09 | 2.05 | 39.2 | 47.3 |
+
+The clocks of three candidates for each cause, MIDAS:
+
+| Cause | a, 7 stages | g, 6 stages | h, 6 stages |
+|---|---|---|---|
+| One clock for each instruction | 1.00 | 1.00 | 1.00 |
+| The change of the PC | 1.98 | 0.64 | 0.25 |
+| The wait for an address AC | 0.30 | 0.08 | 0.08 |
+| The wait for another AC or a store | 0.17 | 0.00 | 0.00 |
+| More references or execution clocks than 1 | 0.52 | 0.46 | 0.46 |
+| Misses | 0.16 | 0.16 | 0.16 |
+| Refills of the page table | 0.16 | 0.16 | 0.16 |
+| The write queue is full | 0.03 | 0.03 | 0.03 |
+
+- Each candidate is above the goal of 4.5 MIPS
+  ([`architecture.md`](architecture.md), "Plan"), also the simplest one.
+- The change of the PC is the largest cause. The bypass alone gives only 3
+  to 6 %. The fetch of PC+1 gives 19 to 33 %.
+- Each stage before X costs clocks at each wrong fetch. With the table, 7
+  stages need 12 to 13 % more clocks than 5 stages. So the shape of 7 stages
+  is faster only if its clock is more than 13 % faster.
+- The refills cost as much as the misses, with the assumption of 10 clocks.
+
+## Limits
+
+- One workload, on one machine configuration.
+- `ks10-core-soft` has one tick of the 1 ms clock in 1000 instructions. A
+  core of 40 MIPS has one in 40 000. So the counts have too many clock
+  interrupts.
+- The writes of the devices to the memory remove lines of the cache, but do
+  not use its port.
+- The model stops the pipeline for each miss, multiplication and division.
+
+## Proposals for step P2
+
+These points are not decided:
+
+1. The first form is simple: candidate a, or b with the bypass. The
+   estimate is 19 to 24 MIPS. The other functions come later, each one with
+   its comparison.
+2. The interface of the fetch permits a prediction from the start. This is
+   the function with the largest gain.
+3. A timing experiment decides the number of stages, before the other
+   logic: the path of the address, the page table and the cache, and the
+   path of X with the bypass.
+4. The design of the page table gets a study: a table for each mode, or
+   more ways.

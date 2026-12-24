@@ -59,12 +59,16 @@ pub struct Entry {
 #[derive(Clone, Debug)]
 pub struct Pager {
     pub table: [Entry; 512],
+    /// The refills of the table since the start, for statistics. It is not
+    /// a part of the processor state.
+    pub refills: u64,
 }
 
 impl Default for Pager {
     fn default() -> Self {
         Pager {
             table: [Entry::default(); 512],
+            refills: 0,
         }
     }
 }
@@ -166,6 +170,7 @@ fn refill(m: &mut Machine, a: Half, user: bool, write: bool) -> Result<(), Fault
     // Write the word back with the age bit (2.5) of this entry cleared.
     let age = if odd { 1u64 << 13 } else { 1u64 << 31 };
     m.phys_write(ptw_addr, W36::wrap(ptw.get() & !age))?;
+    m.pager.refills += 1;
     let its_page = (h & 0o1777) as u32;
     let even = (v >> 9) as usize & !1;
     for k in 0..2 {

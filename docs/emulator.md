@@ -39,6 +39,7 @@ The crates of `emu/`:
 | `ks10-csl` | For tests only: the CSL board with the DEC 8080 console program, on `ks10-core-uop` ([`csl-model.md`](csl-model.md)) |
 | `neoks10` (the binary `neoks10`) | Command line, configuration, operator console, control socket, scripts, image tools, the host layer (record and replay) |
 | `plio` | Access to the PL: the register map, the register window, the memory region |
+| `ks10-perf` | The performance model of the pipelined core ([`perf-model.md`](perf-model.md)) |
 | `memprobe` | The program of the memory path test ([`mem-path-experiment.md`](mem-path-experiment.md), Part B) |
 
 The work rules for the Rust code are in [`AGENTS.md`](../AGENTS.md). The
@@ -1146,6 +1147,13 @@ measurements in [`impldef.md`](impldef.md).
   halt (`inout.50`, WRTHSB: "TURN OFF PI SYSTEM"), and the 8080 CO does
   not turn it on (`cmds.m80`, `COCMD`) **[its]**. `emu/ks10-core-soft`
   does not model a continue after a halt.
+- `ks10-core-soft` reads E before it writes it in the memory modes of
+  SETZ, SETCA, SETO and of the halfwords that do not merge. The dispatch
+  ROM has only TEST for these opcodes, a write test, and no read
+  **[microcode]** (`spec/instructions.toml`). The extra read has an effect
+  only if the word at E has bad data (ECC): then `ks10-core-soft` gives a
+  page fail before the write. The result of the microcode-level model in
+  this case is not tested.
 - The disk of `make its-build` has no microcode. **[measured]**
   2026-11-29: `KSFEDR` printed "File too small. Nothing was written." for
   `.;RAM RAM`, and the log of the build has no run of MICRO. Thus the
