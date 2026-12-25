@@ -82,6 +82,9 @@ proc start_neoks10 {} {
     uplevel #0 [list spawn $neoks10 run build/neoks10/neoks10.toml \
                     --control $control --cpu $neoks10_cpu --pace $pace {*}$time]
     setup_timeout
+    # H3MAKE gives DDT the command $$^K, and build/basics.tcl waits for this text.
+    # DDT can type a new line before the ^K.
+    expect_before -re {\*\$\$\r\n\^K} {}
     for {set k 0} {$k < 100} {incr k} {
         if {![catch {ctl show devices}]} {
             return
