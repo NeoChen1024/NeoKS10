@@ -691,6 +691,95 @@ Each part has its comparison, its mutants and a build for the timing.
   is a register between X and the fetch, which costs one clock for each wrong
   fetch.
 
+## Step P5
+
+This section is a proposal of 2026-12-25. Step P5 adds the memory bridge: the
+cache, the write queue and the AXI master to the PS memory. "Memory" and
+[`mem-path-experiment.md`](mem-path-experiment.md), "Decisions", give what is
+decided already.
+
+### What the numbers say
+
+**[estimate]** 2026-12-25: `ks10-perf` with a temporary change for each row.
+The values are clocks for each instruction, added to 2.8 to 3.0.
+
+| Change | Boot | MIDAS | MacLisp |
+|---|---|---|---|
+| The write queue has 4 words, not 16 | +0.006 | +0.017 | +0.011 |
+| 8 words | +0.003 | +0.005 | +0.007 |
+| 32 words | −0.002 | −0.001 | 0.000 |
+| A miss waits for the answers of all writes (12 clocks **[measured]**, M2b) | +0.014 | +0.023 | +0.021 |
+| A miss waits for the complete line, not for its first word | +0.070 | +0.050 | +0.040 |
+| The cache has 8 Ki words, not 16 Ki | +0.186 | +0.173 | +0.171 |
+| 32 Ki words | −0.055 | −0.072 | −0.055 |
+
+### The design
+
+- **One content in two copies.** The fetch and the data read their own copy.
+  A store and a refill write both, so one lookup of a store is enough. The
+  tags are in block RAM too. The two copies use 36 RAMB36 of the 140.
+- **A store** looks for its line in M, as a read does. In W, it writes the
+  word to the cache if the line is there, and always to the write queue.
+- **The write queue** has 16 words. If it is full, W waits.
+- **A miss** waits until the queue is empty and each write has its answer.
+  Then a read cannot pass a write to the same address, and no compare of
+  addresses is necessary.
+- **The refill** is one burst of 8 words that starts with the word of the
+  core. The core goes on at the first word. Until the end of the burst, a
+  store, a second miss and a read of the same line wait. The line is valid
+  after its last word.
+- **ECC.** The queue adds the check bits, and the refill checks them
+  ([`memory-word.md`](memory-word.md)). If a word has an error, the line does
+  not become valid. The instruction gives up, and the PS does it with
+  `ks10-core-soft`, which has the memory controller with its status register.
+- **The PS** reads and writes the memory only while the core is stopped and
+  the queue is empty. After its writes, it clears these lines through a
+  register. A second register clears the complete cache, in 1024 clocks.
+- **The board** gives the address of the guest memory and its size in two
+  registers.
+
+### The parts
+
+| Part | Contents | Check |
+|---|---|---|
+| 1 | The cache, the queue and the AXI master in simulation | `make cosim-core`, `make diag-core` and `make its-boot-core` with an AXI model of random latency. At each stop, the memory of the model must be that of `ks10-core-soft` |
+| 2 | ECC, and the clear of lines by the PS | Random errors in the memory. Random writes of the PS |
+| 3 | A proof of the order, and the timing | SymbiYosys: a read gives the last word written; each write goes out one time. `make synth-core` with the bridge and the port HP0 |
+
+- **The risk is the timing again.** The slack is 0.09 ns without the tags.
+  The compare of the tags comes into F and M. The experiment met 100 MHz with
+  them, with 9.85 ns at the fetch, but its pipeline had less logic.
+
+### The speed of the core now
+
+**[measured]** 2026-12-25, `make its-boot-core`: 2.9 to 3.3 clocks for each
+instruction in 6 of the 8 parts, without misses. **[estimate]** The model
+gives 3.04 with misses for the core as it is, in the boot and in MIDAS:
+
+| Form, 6 stages | Boot | MIDAS |
+|---|---|---|
+| The core now: each skip that skips starts the fetch again | 3.04 | 3.04 |
+| Candidate c: the skip only removes the next instruction, and PC+2 is already in the pipeline | 2.79 | 2.82 |
+| With the table of targets (form 4) | 2.09 | 2.14 |
+
+The design of form 2 is candidate c, so the first row is an error of the
+implementation: it has the right results, but it is 8 % slower than the
+design.
+
+### Points to decide
+
+1. A miss waits for all writes ("The design"). The other choice is a compare
+   with the 16 addresses in the queue. It saves 0.5 to 0.8 % of the clocks,
+   but needs a proof of the compare.
+2. The queue has 16 words.
+3. The core goes on at the first word of a line.
+4. The cache stays at 16 Ki words. With 32 Ki words, the core is 2 to 3 %
+   faster. But the cache then uses about half of the block RAM of the chip, and the
+   wires of the longest path are longer.
+5. A word with an ECC error is for the PS.
+6. The order of the work: first the skip of candidate c, then step P5, then
+   step P6, and forms 3 and 4 after ITS runs on the board.
+
 ## Points decided
 
 Design decisions of 2026-12-25:
