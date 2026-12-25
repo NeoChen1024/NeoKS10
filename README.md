@@ -47,7 +47,7 @@ console are software on the ARM cores of the same chip.
   emulator does the rare instructions and the devices.
   `neoks10 run --cpu pl` boots ITS on the board at 100 MHz, and the emulator gives
   the same state from the record of the run. A loop with floating point runs at
-  35.3 million instructions in each second.
+  35.4 million instructions in each second.
 
 The parts, the plan and the state of each step are in
 [`docs/architecture.md`](docs/architecture.md).

@@ -1050,9 +1050,10 @@ board" in step P6:
 | 5ce91b4: the return addresses | 2.67 | 37.5 MIPS | 33.8 MIPS |
 | 92ef7bb: the words for D | 2.64 | 37.9 MIPS | 34.2 MIPS |
 | c248a5b: the counts for an address | 2.54 | 39.5 MIPS | 35.3 MIPS |
+| 5382766: the clears of the page table | 2.53 | 39.5 MIPS | 35.4 MIPS |
 
 - The loop has much floating point and few jumps, so it gets less than the work of
-  "What the numbers say".
+  "What the numbers say". It also has few clears of the page table.
 - An instruction in the ACs has no entry. A jump there costs 6 clocks, 5 before. The
   idle loop of ITS is such a jump. So the boot, the login and MIDAS take 5.9 s with
   `--pace fast`, 5.7 s before: most of the time of this work is the idle loop.
