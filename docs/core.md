@@ -753,7 +753,8 @@ The values are clocks for each instruction, added to 2.8 to 3.0.
 ### The speed of the core now
 
 **[measured]** 2026-12-25, `make its-boot-core`: 2.9 to 3.3 clocks for each
-instruction in 6 of the 8 parts, without misses. **[estimate]** The model
+instruction in 5 of the 8 parts, and 3.5 to 4.5 in the others, without
+misses. **[estimate]** The model
 gives 3.04 with misses for the core as it is, in the boot and in MIDAS:
 
 | Form, 6 stages | Boot | MIDAS |
