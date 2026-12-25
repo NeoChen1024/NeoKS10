@@ -24,7 +24,8 @@ use pdp10::instructions as ins;
 use cache::Cache;
 use operands::{Class, Kind};
 use pipe::{
-    ALONE, Branch, CAUSES, COSTS, Config, EIGHT, FIVE, Misses, Pairs, Pipe, SEVEN, SIX, on_the_ps,
+    ALONE, Branch, CAUSES, COSTS, Config, EIGHT, FIVE, Lane, Misses, Pairs, Pipe, SEVEN, SIX,
+    on_the_ps,
 };
 use trace::{Fetch, Insn, Tracer};
 
@@ -62,6 +63,7 @@ const fn two(ports: usize, aligned: bool, c: Config) -> Config {
             ports,
             aligned,
             over_skip: false,
+            lane: Lane::Full,
         },
         ..c
     }
@@ -74,14 +76,34 @@ const fn over_skip(c: Config) -> Config {
             ports: 2,
             aligned: false,
             over_skip: true,
+            lane: Lane::Full,
         },
         ..c
     }
 }
 
+/// The core of step P7 ([docs/core.md]): the table, no early results, and a
+/// write that does not stop a read. `pairs` gives its second lane.
+const fn core(name: &'static str, pairs: Pairs) -> Config {
+    Config {
+        shared_port: false,
+        pairs,
+        ..config(name, SIX, Branch::Table)
+    }
+}
+
+const fn lane(ports: usize, over_skip: bool, lane: Lane) -> Pairs {
+    Pairs::Two {
+        ports,
+        aligned: false,
+        over_skip,
+        lane,
+    }
+}
+
 /// The candidates: first one function after the other on the shape of 7
 /// stages, then the shapes.
-const CONFIGS: [Config; 27] = [
+const CONFIGS: [Config; 34] = [
     Config {
         bypass: false,
         ..config("a no bypass, wait at a branch", SEVEN, Branch::Wait)
@@ -138,6 +160,16 @@ const CONFIGS: [Config; 27] = [
         false,
         config("h, pairs over a skip", SIX, Branch::Table),
     )),
+    core("core", Pairs::None),
+    Config {
+        early: true,
+        ..core("core, early results", Pairs::None)
+    },
+    core("core, test second", lane(1, false, Lane::TestsSecond)),
+    core("core, one test", lane(1, false, Lane::Tests)),
+    core("core, one test, over a skip", lane(1, true, Lane::Tests)),
+    core("core, any, 1 reference", lane(1, true, Lane::Full)),
+    core("core, any, 2 references", lane(2, true, Lane::Full)),
 ];
 
 #[derive(Default)]

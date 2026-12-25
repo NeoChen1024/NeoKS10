@@ -97,7 +97,29 @@ pub enum Pairs {
         ports: usize,
         aligned: bool,
         over_skip: bool,
+        lane: Lane,
     },
+}
+
+/// What the second lane can do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lane {
+    /// Each instruction with one clock of work.
+    Full,
+    /// Only a jump, a skip or a compare without an index register, a
+    /// reference and a result ([`is_test`]). It is one of the two.
+    Tests,
+    /// The same, and it is the second one.
+    TestsSecond,
+}
+
+/// An instruction for the lane of the tests (docs/dual-issue.md, "Terms").
+fn is_test(i: &Insn) -> bool {
+    matches!(i.ops.class, Class::Test | Class::Compare | Class::Jump)
+        && i.refs.is_empty()
+        && i.passes == 0
+        && i.index == 0
+        && i.ops.write == 0
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -283,7 +305,7 @@ pub struct Pipe {
     /// The instruction in the clock before `next`, if a second one can go
     /// with it: its PC and its memory references. Else the reason, or no
     /// reason if the clock is full.
-    first: Result<(u32, usize), Option<Alone>>,
+    first: Result<(u32, usize, bool), Option<Alone>>,
     /// The next instruction has only the second place of its clock: a
     /// skipped word has the first one.
     half: bool,
@@ -476,7 +498,7 @@ impl Pipe {
         } else if !simple {
             Err(Some(Alone::FirstWork))
         } else {
-            Ok((i.pc, i.refs.len()))
+            Ok((i.pc, i.refs.len(), is_test(i)))
         };
         self.control(i, start, t, second || half);
         start
@@ -504,10 +526,16 @@ impl Pipe {
     /// The instruction can be in D in the same clock as the one before it,
     /// or the reason why it cannot.
     fn goes_with_first(&self, i: &Insn) -> Result<(), Option<Alone>> {
-        let Pairs::Two { ports, aligned, .. } = self.config.pairs else {
+        let Pairs::Two {
+            ports,
+            aligned,
+            lane,
+            ..
+        } = self.config.pairs
+        else {
             return Err(None);
         };
-        let (pc, refs) = self.first?;
+        let (pc, refs, test) = self.first?;
         let s = self.config.shape;
         let t = self.next - 1;
         let late = |ready: &[u64; 16], mask: u16, stage: u64| {
@@ -527,7 +555,9 @@ impl Pipe {
             || (i.refs.iter()).any(|r| !r.1 && self.stored(r.0) > t + s.execute)
         {
             Err(Some(Alone::Operand))
-        } else if refs + i.refs.len() > ports {
+        } else if refs + i.refs.len() > ports
+            || lane != Lane::Full && !is_test(i) && !(lane == Lane::Tests && test)
+        {
             Err(Some(Alone::Ports))
         } else {
             Ok(())
@@ -816,6 +846,7 @@ mod tests {
                 ports,
                 aligned,
                 over_skip: false,
+                lane: Lane::Full,
             },
             ..FULL
         };
@@ -875,6 +906,7 @@ mod tests {
                 ports: 1,
                 aligned: false,
                 over_skip: true,
+                lane: Lane::Full,
             },
             ..FULL
         };
