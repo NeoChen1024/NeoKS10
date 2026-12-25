@@ -1,0 +1,59 @@
+C     FOURIER TRANSFORM OF 512 POINTS, AND BACK
+      DIMENSION X(512),Y(512)
+      TYPE 1
+1     FORMAT(1X,9HBEGIN FFT)
+      N=512
+      DO 10 I=1,N
+      X(I)=FLOAT(MOD(I*37,101))/101.0
+10    Y(I)=0.0
+      CALL FT(X,Y,N,9,-1.0)
+      CALL FT(X,Y,N,9,1.0)
+      E=0.0
+      DO 20 I=1,N
+      D=X(I)/FLOAT(N)-FLOAT(MOD(I*37,101))/101.0
+20    E=E+D*D
+      E=SQRT(E/FLOAT(N))
+      I=0
+      IF (E.LT.1.0E-6) I=1
+      TYPE 30,I
+30    FORMAT(1X,8HDONE FFT,I3)
+      END
+      SUBROUTINE FT(X,Y,N,M,S)
+      DIMENSION X(1),Y(1)
+C     THE ORDER OF THE BITS OF THE INDEX
+      J=1
+      DO 30 I=1,N
+      IF (I.GE.J) GO TO 10
+      T=X(J)
+      X(J)=X(I)
+      X(I)=T
+      T=Y(J)
+      Y(J)=Y(I)
+      Y(I)=T
+10    K=N/2
+20    IF (K.LT.1.OR.J.LE.K) GO TO 30
+      J=J-K
+      K=K/2
+      GO TO 20
+30    J=J+K
+C     THE STAGES
+      L=1
+      DO 60 II=1,M
+      LL=2*L
+      A=S*3.1415927/FLOAT(L)
+      DO 50 K=1,L
+      B=A*FLOAT(K-1)
+      C=COS(B)
+      D=SIN(B)
+      DO 40 I=K,N,LL
+      J=I+L
+      P=C*X(J)-D*Y(J)
+      Q=C*Y(J)+D*X(J)
+      X(J)=X(I)-P
+      Y(J)=Y(I)-Q
+      X(I)=X(I)+P
+40    Y(I)=Y(I)+Q
+50    CONTINUE
+60    L=LL
+      RETURN
+      END

@@ -1,0 +1,32 @@
+C     ONE TURN OF AN ORBIT, RUNGE-KUTTA WITH 1500 STEPS
+      DIMENSION Y(4),Z(4),F(4,4),W(4)
+      TYPE 1
+1     FORMAT(1X,11HBEGIN ORBIT)
+      W(1)=0.0
+      W(2)=0.5
+      W(3)=0.5
+      W(4)=1.0
+      Y(1)=1.0
+      Y(2)=0.0
+      Y(3)=0.0
+      Y(4)=1.0
+      N=1500
+      H=6.2831853/FLOAT(N)
+      DO 40 L=1,N
+      DO 20 K=1,4
+      DO 10 I=1,4
+      Z(I)=Y(I)
+10    IF (K.GT.1) Z(I)=Y(I)+H*W(K)*F(I,K-1)
+      R=SQRT(Z(1)**2+Z(2)**2)
+      F(1,K)=Z(3)
+      F(2,K)=Z(4)
+      F(3,K)=-Z(1)/(R*R*R)
+20    F(4,K)=-Z(2)/(R*R*R)
+      DO 30 I=1,4
+30    Y(I)=Y(I)+H*(F(I,1)+2.0*(F(I,2)+F(I,3))+F(I,4))/6.0
+40    CONTINUE
+      I=0
+      IF (ABS(Y(1)-1.0)+ABS(Y(2)).LT.1.0E-3) I=1
+      TYPE 50,I
+50    FORMAT(1X,10HDONE ORBIT,I3)
+      END

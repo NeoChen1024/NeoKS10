@@ -19,6 +19,7 @@ case gives both statements and the source that the project uses.
 | Instructions | Shift count -256 | microcode; SIMH | microcode | `shift-count-minus-256` |
 | Instructions | CIRC | microcode; SIMH | microcode | `circ` |
 | Instructions | FDV: the quotient | DSKCB; microcode; SIMH | DSKCB for P7700, microcode for the rest | `fdv-quotient` |
+| Instructions | FAD, FSB, FMP: a negative result without rounding | microcode; `ks10-core-soft` | open | — |
 | Instructions | IMUL: a negative product that does not fit | microcode; SIMH | microcode | `imul-negative-overflow` |
 | Instructions | IDIV of -2^35 by 1 or -1 | microcode and PRM; SIMH | microcode and PRM | `idiv-min-by-unit` |
 | Instructions | DIV of -2^70 by 0 | microcode; SIMH | microcode | `div-min-by-zero` |
@@ -175,6 +176,32 @@ The project uses the microcode (case [`circ`](impldef.md#circ)).
 The project uses the diagnostic for P7700, and the microcode for the
 quotient of normalized operands and for the store (case
 [`fdv-quotient`](impldef.md#fdv-quotient)).
+
+## FAD, FSB, FMP: a negative result without rounding
+
+A negative result is the ones complement of the positive word if bits were
+dropped, and the twos complement if the result is exact. The two sources
+differ in the test for the dropped bits:
+
+- **[microcode]** `src/kshack/flt.5`, SNORM to SNNOT: the test is `READ Q,
+  SKIP AD.EQ.0`. It looks at the 40 bits of Q, not at the dropped bits:
+  - `[AR]_[AR]*.5` shifts the sum of FAD to the right without Q. Bit 37 of AR
+    is lost, and the test does not see it. If it was the only dropped bit,
+    the result is the twos complement.
+  - `[AR]_[AR]*2 LONG` shifts the product of FMP to the left. The bits that
+    leave Q 02 stay in the 4 bits to its left for up to 4 steps. The test sees
+    them, so an exact product can give the ones complement.
+- `ks10-core-soft` uses the ones complement if and only if bits were dropped.
+
+The results differ by 1 in bit 35. **[measured]** 2026-12-25, against
+`ks10-core-uop`: 18 of 24000 random FAD and FSB with normalized operands, and
+none of FADR, FSBR, FMPR, FDV, FDVR and the double precision (12000 of each).
+Of the 258624 different operations of MacLisp and the numeric programs of
+`make perf`, 8 differ. All 8 are FMP with an exact product, for example
+577265,,215455 by 165400,,000000.
+
+The case is open: the microcode has the higher rank, and `ks10-core-soft` is
+the reference of the pipelined core.
 
 ## IMUL: a negative product that does not fit
 

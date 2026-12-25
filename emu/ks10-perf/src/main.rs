@@ -4,9 +4,10 @@
 //! Usage: `ks10-perf DISK COPY`. The program copies the disk image DISK of
 //! the ITS build to COPY and does the workload of `make mips` on
 //! `ks10-core-soft`: it boots ITS, logs in and assembles STINK with MIDAS.
-//! Then MacLisp adds sines of square roots. It prints one report for each
-//! part. The passes
-//! of the idle loop are not in the counts.
+//! Then MacLisp adds sines of square roots, and the FORTRAN programs of
+//! `tests/perf/` run, which the compiler F40 of the image compiles. It
+//! prints one report for each part. The passes of the idle loop are not in
+//! the counts.
 
 mod cache;
 mod operands;
@@ -334,6 +335,67 @@ impl Model {
     }
 }
 
+/// The numeric programs: the name of the file and of the program, and the
+/// source.
+const FORTRAN: [(&str, &str); 4] = [
+    ("lin", include_str!("../../../tests/perf/lin.f4")),
+    ("dlin", include_str!("../../../tests/perf/dlin.f4")),
+    ("fft", include_str!("../../../tests/perf/fft.f4")),
+    ("orbit", include_str!("../../../tests/perf/orbit.f4")),
+];
+
+/// Type a file with TECO, in pieces of at most 16 characters. Each piece
+/// waits for the echo of the piece before it: ITS drops the characters that
+/// come too early. The text has no tabs: their echo is spaces.
+fn file(script: &mut Script, name: &str, text: &str) {
+    script.answer("*", ":teco\r");
+    script.answer("&", "i");
+    let mut prompt = "i";
+    for line in text.split_inclusive('\n') {
+        let mut rest = line;
+        while !rest.is_empty() {
+            let (piece, r) = rest.split_at(rest.len().min(16));
+            script.answer(prompt, &piece.replace('\n', "\r"));
+            prompt = piece.trim_end_matches('\n');
+            if prompt.len() < piece.len() {
+                prompt = "\n";
+            }
+            rest = r;
+        }
+    }
+    script.answer(prompt, "\x1b\x1b");
+    script.answer(
+        "&",
+        &format!("etdsk:decsys;{name}\x1beihpefdsk:decsys;{name}\x1b\x1b"),
+    );
+    script.answer("&", "\x1a");
+    script.answer(")   ", ":kill\r");
+}
+
+/// Compile, load and run each program of [`FORTRAN`].
+fn fortran(script: &mut Script) {
+    file(
+        script,
+        "funct mac",
+        include_str!("../../../tests/perf/funct.mac"),
+    );
+    script.answer("*", ":cwd decsys\r");
+    script.answer("*", ":macro\r");
+    script.answer("*", "funct=funct\r");
+    script.answer("CORE USED", "\x03");
+    script.answer("*", ":kill\r");
+    for (name, text) in FORTRAN {
+        file(script, &format!("{name} f4"), text);
+        script.answer("*", ":dec sys:f40\r");
+        script.answer("s:f40\r\n*", &format!("{name}={name}\r"));
+        script.answer("CORE USED", "\x1a");
+        script.answer(")   ", ":kill\r");
+        script.answer("*", ":dec sys:loader\r");
+        script.answer("s:loader\r\n*", &format!("{name},funct,sys:forlib/l/e/g\r"));
+        script.answer("EXIT", ":kill\r");
+    }
+}
+
 fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().collect();
     let [_, disk, copy] = args.as_slice() else {
@@ -367,6 +429,8 @@ fn main() -> Result<(), String> {
         "(do ((i 1 (1+ i)) (s 0.0 (+$ s (sin (sqrt (float i)))))) \
          ((> i 2000) (print s) (princ (* 111 1001))))\r",
     );
+    script.answer("111111", "(quit)\r");
+    fortran(&mut script);
     let mut tracer = Tracer::default();
     let mut model = Model {
         cache: Cache::default(),
@@ -375,15 +439,23 @@ fn main() -> Result<(), String> {
         writer: [0; 16],
     };
     let (mut seen, mut idle) = (0, 0u64);
-    // Each part of the workload with the text that ends it.
+    // Each part of the workload with the text that ends it. A part without a
+    // title has no report: the compiler and the loader.
     let mut phases = vec![
-        ("Boot to the login", "LOGIN  NEOKS"),
-        ("MIDAS assembles STINK", ":KILL"),
-        ("MacLisp, sines and square roots", "111111"),
+        ("Boot to the login".to_string(), "LOGIN  NEOKS".to_string()),
+        ("MIDAS assembles STINK".into(), ":KILL".into()),
+        ("MacLisp, sines and square roots".into(), "111111".into()),
     ];
+    for (name, _) in FORTRAN {
+        let name = name.to_uppercase();
+        phases.push((String::new(), format!("\nBEGIN {name}")));
+        phases.push((format!("FORTRAN, {name}"), format!("\nDONE {name}")));
+    }
     loop {
         if m.count >= LIMIT {
-            return Err(format!("no end after {LIMIT} instructions"));
+            let out = &m.console.output;
+            let tail = String::from_utf8_lossy(&out[out.len().saturating_sub(300)..]);
+            return Err(format!("no end after {LIMIT} instructions: {tail:?}"));
         }
         script.tick(m.count, &mut m.console);
         if m.console.output.len() > seen {
@@ -394,10 +466,12 @@ fn main() -> Result<(), String> {
                 .iter()
                 .map(|c| char::from(c & 0o177))
                 .collect();
-            while let Some(&(title, end)) = phases.first()
-                && text.contains(end)
+            while let Some((title, end)) = phases.first()
+                && text.contains(end.as_str())
             {
-                model.report(title);
+                if !title.is_empty() {
+                    model.report(title);
+                }
                 model.clear();
                 phases.remove(0);
             }

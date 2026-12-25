@@ -180,7 +180,8 @@ fails.
   model of `tb/cachesim/` on them (Part A of
   `docs/mem-path-experiment.md`). `make check` runs the tests of the
   cache model.
-- `make perf KS10_ITS_DISK=<rp0.dsk>` runs the workload of `make mips` on
+- `make perf KS10_ITS_DISK=<rp0.dsk>` runs the workload of `make mips`, a
+  MacLisp loop and the FORTRAN programs of `tests/perf/` on
   the performance model of the pipelined core (`docs/perf-model.md`) and
   prints the clocks for each instruction of each candidate. It fails if
   the decoder of the model does not agree with the processor.

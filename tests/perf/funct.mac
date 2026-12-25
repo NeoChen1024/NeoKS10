@@ -1,0 +1,5 @@
+        TITLE FUNCT
+;The memory function that FORLIB asks for. No program here calls it.
+        ENTRY FUNCT%
+FUNCT%: POPJ 17,
+        END

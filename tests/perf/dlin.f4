@@ -1,0 +1,39 @@
+C     LINEAR EQUATIONS, DOUBLE PRECISION: GAUSS ELIMINATION WITH PIVOTS
+      DOUBLE PRECISION A(40,41),X(40),S,T,F
+      TYPE 1
+1     FORMAT(1X,10HBEGIN DLIN)
+      N=40
+      NN=N+1
+      DO 10 I=1,N
+      S=0.0D0
+      DO 5 J=1,N
+      A(I,J)=1.0D0/DBLE(FLOAT(I+J-1))
+      IF (I.EQ.J) A(I,J)=A(I,J)+2.0D0
+5     S=S+A(I,J)
+10    A(I,NN)=S
+      DO 50 K=1,N
+      M=K
+      DO 20 I=K,N
+20    IF (DABS(A(I,K)).GT.DABS(A(M,K))) M=I
+      DO 30 J=K,NN
+      T=A(K,J)
+      A(K,J)=A(M,J)
+30    A(M,J)=T
+      IF (K.EQ.N) GO TO 50
+      KK=K+1
+      DO 40 I=KK,N
+      F=A(I,K)/A(K,K)
+      DO 40 J=K,NN
+40    A(I,J)=A(I,J)-F*A(K,J)
+50    CONTINUE
+      DO 70 L=1,N
+      I=N+1-L
+      S=A(I,NN)
+      IF (I.EQ.N) GO TO 70
+      II=I+1
+      DO 60 J=II,N
+60    S=S-A(I,J)*X(J)
+70    X(I)=S/A(I,I)
+      TYPE 80,X(1),X(20),X(40)
+80    FORMAT(1X,9HDONE DLIN,3F10.4)
+      END

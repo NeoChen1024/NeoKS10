@@ -9,15 +9,26 @@ decided.
 executed instruction to a model of each candidate pipeline. A candidate is
 a set of functions, for example a bypass, on a shape of 5 to 8 stages. The
 result is the number of clocks for each instruction (CPI), divided into its
-causes. `make perf KS10_ITS_DISK=<rp0.dsk>` prints the report in about 40 s.
+causes. `make perf KS10_ITS_DISK=<rp0.dsk>` prints the report in about 65 s.
 
 ## Method
 
 **The workload** is that of `make mips`: ITS boots from the disk, a user
 logs in, and MIDAS assembles STINK. Then MacLisp adds the sines of the
-square roots of 1 to 1024. The report has three parts: the boot to the
-login, the assembly, and MacLisp with its start. The passes of the idle loop
-are not in the counts.
+square roots of 1 to 1024. At the end, the FORTRAN compiler F40 of the
+image compiles four numeric programs of `tests/perf/`, and they run:
+
+| Program | Function |
+|---|---|
+| `lin.f4` | 40 linear equations, Gauss elimination, single precision |
+| `dlin.f4` | The same in double precision |
+| `fft.f4` | The Fourier transform of 512 points, and back |
+| `orbit.f4` | An orbit with 1500 steps of the Runge-Kutta method |
+
+The programs come through TECO on the CTY, so they need no tape. Each one
+tests its result. The report has seven parts: the boot to the login, the
+assembly, MacLisp with its start, and each numeric program without its
+compilation. The passes of the idle loop are not in the counts.
 
 **The trace** (`trace.rs`) has these data for each instruction:
 
@@ -116,9 +127,43 @@ Each of these values is an input of the model, not a result:
 - The programs differ much. MacLisp has 1000 times more floating point than
   the boot, more code in the ACs, and twice the dependencies of the address.
   So one program does not show that an instruction is rare. MacLisp also
-  interprets this loop: a compiled numeric program has more floating point.
+  interprets this loop: a compiled numeric program has more floating point
+  ("The numeric programs").
 - EXTEND, the double-precision floating point, DMUL and DDIV occur 2 times
-  in the three parts. No program here is known to use them.
+  in the three parts.
+
+### The numeric programs
+
+**[measured]** 2026-12-25, `make perf`; the last rows are **[estimate]**,
+candidate h with 6 stages of "Results":
+
+| Quantity | LIN | DLIN | FFT | ORBIT |
+|---|---|---|---|---|
+| Instructions | 412 484 | 521 943 | 462 574 | 809 193 |
+| Floating point, single precision, with FSC | 13.2 % | 0.9 % | 17.9 % | 25.0 % |
+| Floating point, double precision | 0 | 9.5 % | 0 | 0 |
+| Multiplications | 5.6 % | 4.4 % | 6.9 % | 10.3 % |
+| Divisions | 0.6 % | 0.5 % | 0.4 % | 3.7 % |
+| FSC | 0.8 % | 0.6 % | 1.1 % | 3.0 % |
+| IMUL, for the subscripts | 7.4 % | 5.8 % | 0.4 % | 0.0 % |
+| DMOVE, DMOVEM, DMOVNM | 0 | 11.8 % | 0 | 0 |
+| CPI | 2.56 | 1.88 | 2.63 | 3.42 |
+| Of it, execution clocks and references after the first | 1.14 | 0.50 | 1.18 | 2.10 |
+| MIPS | 39.1 | 53.3 | 38.1 | 29.2 |
+| MIPS, if the PS runs the double precision in 160 clocks for each instruction | 38.9 | 5.8 | 37.9 | 29.1 |
+
+- The CPI of DLIN has no time for the double-precision instructions, so its
+  MIPS value is an upper limit.
+- F40 uses DFAD, DFSB, DFMP, DFDV, DMOVE and DMOVNM. So the double precision
+  in the logic can make such a program up to 9 times faster.
+- In LIN, FFT and ORBIT, the execution clocks are the largest part of the
+  CPI. In ORBIT, the divisions are 3.7 % of the instructions. With 31 clocks
+  each, they cost 1.1 clocks for each instruction. IMUL costs 0.2 clocks in
+  LIN.
+- F40 and its library also use the instructions without rounding: FAD, FSB,
+  FMP and FDV are 12 % of the single-precision operations without FSC.
+- The output routine of the library uses DFN for a negative number. The KS10
+  does not have DFN, so the programs print no negative number.
 
 ## Results
 

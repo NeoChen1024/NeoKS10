@@ -419,8 +419,12 @@ Step P3 has four parts, each with its comparison:
    the core comes with step P4, which has the first events.
 2. Done ("The passes"): XCT, indirect addresses, bytes, stack, BLT, doubles;
    the multiplier and the divider.
-3. The floating point unit, single and double precision. Before its design,
-   a workload with more floating point gives the use of each operation.
+3. The floating point unit, single and double precision. The use of each
+   operation is known ([`perf-model.md`](perf-model.md), "The numeric
+   programs"). Two choices for the last bits are open: the negative result
+   without rounding ([`discrepancies.md`](discrepancies.md), "FAD, FSB, FMP:
+   a negative result without rounding") and the unnormalized operands
+   ([`unknowns.md`](unknowns.md)).
 4. Form 2. The DEC diagnostics that need no paging, against the same
    records.
 
