@@ -1689,7 +1689,10 @@ impl Engine {
                 (Some((_, until, _)), _) => end = end.min(*until),
                 (None, Some((_, Command::CtySend(_)))) => {
                     let limit = r.at.saturating_add(EXPECT_STEPS);
-                    end = end.min(self.m.console().quiet_bound().max(r.at).min(limit));
+                    let bound = self.m.console().quiet_bound().max(r.at).min(limit);
+                    // While a service of the 8080 is due, the bound can be
+                    // in the past: the guest must go on to the service.
+                    end = end.min(bound.max(self.m.count() + 1));
                 }
                 _ => {}
             }
@@ -2773,6 +2776,28 @@ mod tests {
                 .collect::<Vec<u8>>(),
             b"d"
         );
+    }
+
+    // The guest rings the doorbell when the CTY output was quiet for long. A
+    // script `send` then waits for the service of the 8080, and the guest
+    // must go on in this time.
+    #[test]
+    fn a_script_send_waits_for_a_late_service() {
+        use ks10_machine::console::QUIET;
+        let mut e = Engine::new(options(None, None)).unwrap();
+        e.script = Some(ScriptRun {
+            s: Script::parse("test", "send \"a\"\n").unwrap(),
+            from: 0,
+            at: 0,
+            wait: None,
+            startup: false,
+        });
+        e.m.soft().count = 2 * QUIET;
+        let now = e.m.virtual_ns();
+        e.m.soft().console.doorbell(now);
+        e.script_tick();
+        assert!(e.m.soft().console.input.is_empty());
+        assert_eq!(e.batch_end(), 2 * QUIET + 1);
     }
 
     // `--create` makes the image before the attach. The record keeps the
