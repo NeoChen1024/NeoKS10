@@ -22,6 +22,7 @@ module pdp10_alu
     output word_t      later,    // the word for `t` of a later pass
     output word_t      other,    // the value for E, if it is not the result
     output word_t      ptr,      // the byte pointer
+    output logic   ptr_next,  // it is in the next word
     output logic       cry1,
     output logic       take,     // the condition of a skip or a jump
     output flags_t     fl_set,
@@ -136,11 +137,13 @@ module pdp10_alu
   assign {pos, size} = b[35:24];
   always_comb begin
     ptr = b;
+    ptr_next = 1'b0;
     if (c.sub[0] && !flags[FL_FPD]) begin
       if (pos >= size) ptr[35:30] = pos - size;
       else begin
         ptr[35:30] = 6'd36 - size;
         ptr[17:0] = b[17:0] + 18'd1;
+        ptr_next = 1'b1;
       end
     end
   end

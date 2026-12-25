@@ -181,7 +181,8 @@ module pdp10_core
   half_t ir_pc;
   logic  d_stack, f_go, unit_ready, near;
   logic  x_gives, w_done, w_quit;
-  word_t x_b, x_ptr;
+  word_t x_b, x_ptr, m_b_now;
+  logic  m_loads, m_gives, x_next_y, x_ptr_next;
   guess_t f_guess, ir_guess;
   logic  w_again, w_there_ok;
   logic  d_return;
@@ -588,6 +589,14 @@ module pdp10_core
       if (x_u.c.ld == LD_XCT) pointer <= 1'b0;
       kept <= 1'b1;
     end
+    // The word is there at the end of M. If the cache did not have it, D still
+    // waits, and X gives it again.
+    if (m_loads) begin
+      ir[22:0] <= m_b_now[22:0];
+      if (m_u.c.ld == LD_XCT) ir[35:23] <= m_b_now[35:23];
+      pointer <= m_u.c.ld == LD_PTR || m_u.c.ld == LD_EA && pointer;
+      kept <= 1'b1;
+    end
     if (f_go) begin
       ir <= f_word;
       ir_word <= f_word;
@@ -604,7 +613,7 @@ module pdp10_core
       if (d_c.last || d_c.ld == LD_XCT) step <= '0;
       else if (d_c.adr == AD_DST) step <= fill ? 2'd3 : 2'd2;
       else if (d_c.ld != LD_EA) step <= step + 2'd1;
-    end else if (x_gives && x_u.c.ld != LD_LONG || unit_ready) hold <= 1'b0;
+    end else if (x_gives && x_u.c.ld != LD_LONG || unit_ready || m_gives) hold <= 1'b0;
     if (d_take) begin
       {ev, ev_trap, ev_n} <= {EV_READ, !d_irq, irq_n};
       ir <= {9'o256, 27'd0};
@@ -700,7 +709,8 @@ module pdp10_core
       a_u.a_n <= d_an;
       a_u.a <= newest(d_c.rd_x && d_xp, d_an, ac_a[{d_c.rd_x && d_xp ? prev_block : block, d_an}]);
       a_used <= d_index || d_stack;
-      a_plus <= {d_c.adr == AD_E2, d_c.adr == AD_E1 || d_c.adr == AD_SP1};
+      // `ir` has the byte pointer of M, and X finds now that it goes to the next word.
+      a_plus <= {d_c.adr == AD_E2, d_c.adr == AD_E1 || d_c.adr == AD_SP1 || x_next_y};
       a_pa <= d_pa;
       a_xv <= !d_c.free && x_u.valid && by_result(x_u, d_xn) ? x_res[17:0]
           : 18'(newest(d_np, d_xn, ac_x[{d_np ? prev_block : block, d_xn}]));
@@ -743,7 +753,7 @@ module pdp10_core
   logic m_from_a, m_from_b;
   logic m_single;  // the pass in M is the last one and is not a jump
   logic a_after, m_store;
-  word_t m_b, m_a_now, m_b_now;
+  word_t m_b, m_a_now;
   logic m_have;  // `m_b` has the word of a store, which the read did not see
   assign a_after = m_u.valid && a_u.valid;
   assign m_a_now = m_u.c.free ? m_u.a : newest(1'b0, m_u.a_n, m_u.a);
@@ -885,6 +895,12 @@ module pdp10_core
   logic  x_carry, x_common;
   logic  m_missed;
   assign m_missed = m_u.c.rd_e && !m_ad.e_ac && m_u.c.b == B_E && !(dm_hit || m_store || m_have || m_last);
+  // X would only pass the word on: D can have it now. An older result for the
+  // AC at E, XCTR, and the words of a process table go through X.
+  assign m_loads = m_u.valid && (m_u.c.ld == LD_EA || m_u.c.ld == LD_XCT || m_u.c.ld == LD_PTR)
+      && !m_u.c.phys && !m_u.c.xctr && !m_from_b;
+  assign m_gives = m_loads && !m_hold && x_go && !m_missed;
+  assign x_next_y = x_u.valid && x_u.c.ld == LD_PTR && x_ptr_next;
   always_ff @(posedge clk) begin
     if (x_go) begin
       x_u <= m_u;
@@ -973,6 +989,7 @@ module pdp10_core
       .later(x_later),
       .other(x_other),
       .ptr(x_ptr),
+      .ptr_next(x_ptr_next),
       .cry1(x_cry1),
       .take(x_take),
       .fl_set(x_set),

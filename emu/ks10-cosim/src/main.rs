@@ -889,6 +889,9 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
     const AFTER_SERIAL: u64 = 6 + LOOK;
     /// D after X of a pass that gives D something.
     const PASS: u64 = 4;
+    /// D after M of a pass that gives D a word: of an indirect address, an XCT or
+    /// a byte pointer.
+    const WORD: u64 = 3;
     /// The older instructions in X and W, when M finds that the page table does
     /// not have the page.
     const TO_REFILL: u64 = 2;
@@ -899,7 +902,8 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
     // 200000,,0, AC 10 is 24, and the other ACs are 0.
     // EBR and UBR are 5000: the words 41, 5056 and 5430 are for the UUOs and
     // the interrupt.
-    let data: [(u32, u64); 14] = [
+    let data: [(u32, u64); 15] = [
+        (0o2012, 0o000600_002000), // the last byte of a word
         (0o2105, 0o1001),
         (0o2011, 0o1002),
         (0o5056, 0o264000_001002),
@@ -982,7 +986,7 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
         (
             "JRSTF @2011",
             &[NOP, 0o254120_002011, NOP],
-            &[NEXT + PASS, AFTER_SERIAL],
+            &[NEXT + WORD, AFTER_SERIAL],
         ),
         (
             "an index register that SPM 15 writes in its last pass",
@@ -1002,7 +1006,7 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
         (
             "LUUO: the store of E at 40, then the CAI at 41",
             &[NOP, 0o001040_002000, NOP],
-            &[NEXT + 2 + PASS, NEXT],
+            &[NEXT + 2 + WORD, NEXT],
         ),
         (
             "MUUO: it waits for the instructions before it, and goes to 1002",
@@ -1061,8 +1065,8 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
             &[0o271040_000001, 0o255740_001000],
             &[NEXT],
         ),
-        ("MOVE 1,@2000", &[NOP, 0o200060_002000], &[NEXT + PASS]),
-        ("XCT 2001", &[NOP, 0o256000_002001], &[NEXT + PASS]),
+        ("MOVE 1,@2000", &[NOP, 0o200060_002000], &[NEXT + WORD]),
+        ("XCT 2001", &[NOP, 0o256000_002001], &[NEXT + WORD]),
         ("PUSH 17,2000", &[NOP, 0o261740_002000], &[NEXT + 1]),
         ("POP 17,2003", &[NOP, 0o262740_002003], &[NEXT + 1]),
         (
@@ -1085,8 +1089,13 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
             &[NOP, 0o267040_001002, NOP],
             &[NEXT + PASS, WRONG],
         ),
-        ("LDB 1,2002", &[NOP, 0o135040_002002], &[NEXT + PASS]),
-        ("IDPB 1,2002", &[NOP, 0o136040_002002], &[NEXT + PASS]),
+        ("LDB 1,2002", &[NOP, 0o135040_002002], &[NEXT + WORD]),
+        (
+            "ILDB 1,2012, whose pointer goes to the next word",
+            &[NOP, 0o134040_002012],
+            &[NEXT + WORD],
+        ),
+        ("IDPB 1,2002", &[NOP, 0o136040_002002], &[NEXT + WORD]),
         ("IBP 2002", &[NOP, 0o133000_002002], &[NEXT]),
         (
             // The addresses, the AC, and a read and a write for each word.
