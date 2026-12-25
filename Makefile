@@ -6,7 +6,7 @@ CARGO     ?= cargo
 VERILATOR ?= verilator
 NICE      ?= nice -n 19
 
-.PHONY: FORCE gen check check-gen check-py check-rust check-rtl check-cachesim check-oracle mem-trace perf cosim cosim-core cosim-memprobe ks10-cosim formal mutate synth synth-memprobe synth-core-path synth-core cross references its-boot its-boot-soft its-boot-neoks10 its-checkpoint its-boot-core mips its-build microcode microcode-test diag diag-soft diag-uop diag-core csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
+.PHONY: FORCE gen check check-gen check-py check-rust check-rtl check-cachesim check-oracle mem-trace perf cosim cosim-core cosim-pl cosim-memprobe ks10-cosim formal mutate synth synth-memprobe synth-core-path synth-core cross references its-boot its-boot-soft its-boot-neoks10 its-checkpoint its-boot-core mips its-build microcode microcode-test diag diag-soft diag-uop diag-core csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
 
 # The targets that need these give them to cargo themselves. Without this,
 # a variable on the command line reaches every recipe, and `cargo test` of
@@ -26,6 +26,7 @@ CORE_RTL = rtl/core/pdp10_pkg.sv rtl/gen/pdp10_ops_pkg.sv rtl/core/pdp10_decode.
            rtl/core/pdp10_float.sv rtl/core/pdp10_sys.sv \
            rtl/core/pdp10_page.sv rtl/core/pdp10_core.sv rtl/gen/ks10_ecc_pkg.sv \
            rtl/core/pdp10_ram.sv rtl/core/pdp10_mem.sv rtl/core/pdp10_cpu.sv
+CORE_PL_RTL = rtl/gen/regmap_pkg.sv rtl/core/pdp10_regs.sv rtl/core/pdp10_pl.sv
 COSIM_SEEDS ?= 1 2 3 4
 
 # Write the files that come from spec/.
@@ -86,7 +87,8 @@ check-rtl:
 	    tb/memprobe/lint_stubs.sv $(MEMPROBE_RTL) $(MEMPROBE_TOP)
 	for n in 5 6 7; do $(VERILATOR) --lint-only -Wall -Wno-UNUSEDSIGNAL -GSTAGES=$$n \
 	    --top-module core_path rtl/core-path/core_path.sv || exit 1; done
-	$(VERILATOR) --lint-only -Wall -Wno-UNUSEDSIGNAL --top-module pdp10_cpu $(CORE_RTL)
+	$(VERILATOR) --lint-only -Wall -Wno-UNUSEDSIGNAL -Wno-PINMISSING --top-module pdp10_top \
+	    tb/memprobe/lint_stubs.sv $(CORE_RTL) $(CORE_PL_RTL) rtl/core/pdp10_top.sv
 
 # The cache model of Part A of docs/mem-path-experiment.md and its tests.
 CACHESIM = $(BUILD_DIR)/tb/cachesim/cachesim
@@ -147,30 +149,39 @@ $(TB_HIST1): $(HIST_SRC)
 # compares each instruction with ks10-core-soft (docs/core.md).
 TB_PDP10 = $(BUILD_DIR)/tb/core/tb_core
 CORE_RECORDS ?= 300000
-$(TB_PDP10): $(CORE_RTL) tb/core/tb_core.cpp
+$(TB_PDP10): $(CORE_RTL) tb/core/tb_core.cpp tb/core/axi_memory.h
 	mkdir -p $(BUILD_DIR)/tb/core/obj
 	$(NICE) $(VERILATOR) --cc --exe --build -j 0 -Wall -Wno-UNUSEDSIGNAL --assert \
 	    --top-module pdp10_cpu -Mdir $(BUILD_DIR)/tb/core/obj -o ../tb_core \
-	    -CFLAGS -O2 -CFLAGS -std=c++17 $(CORE_RTL) tb/core/tb_core.cpp
+	    -CFLAGS -O2 -CFLAGS -std=c++17 -CFLAGS -I$(CURDIR)/tb/core $(CORE_RTL) tb/core/tb_core.cpp
 
 # The same core with a cache of 64 words, so that lines go and come often.
 TB_PDP10_SMALL = $(BUILD_DIR)/tb/core/tb_small
-$(TB_PDP10_SMALL): $(CORE_RTL) tb/core/tb_core.cpp
+$(TB_PDP10_SMALL): $(CORE_RTL) tb/core/tb_core.cpp tb/core/axi_memory.h
 	mkdir -p $(BUILD_DIR)/tb/core/obj2
 	$(NICE) $(VERILATOR) --cc --exe --build -j 0 -Wall -Wno-UNUSEDSIGNAL --assert \
 	    -GSET_BITS=2 --top-module pdp10_cpu -Mdir $(BUILD_DIR)/tb/core/obj2 -o ../tb_small \
-	    -CFLAGS -O2 -CFLAGS -std=c++17 $(CORE_RTL) tb/core/tb_core.cpp
+	    -CFLAGS -O2 -CFLAGS -std=c++17 -CFLAGS -I$(CURDIR)/tb/core $(CORE_RTL) tb/core/tb_core.cpp
 
 # The same core with form 1 of the waits (docs/core.md, "Waits and bypasses").
 TB_PDP10_FORM1 = $(BUILD_DIR)/tb/core/tb_form1
-$(TB_PDP10_FORM1): $(CORE_RTL) tb/core/tb_core.cpp
+$(TB_PDP10_FORM1): $(CORE_RTL) tb/core/tb_core.cpp tb/core/axi_memory.h
 	mkdir -p $(BUILD_DIR)/tb/core/obj1
 	$(NICE) $(VERILATOR) --cc --exe --build -j 0 -Wall -Wno-UNUSEDSIGNAL --assert \
 	    -GBYPASS=0 -GAHEAD=0 -GSET_BITS=2 --top-module pdp10_cpu -Mdir $(BUILD_DIR)/tb/core/obj1 -o ../tb_form1 \
-	    -CFLAGS -O2 -CFLAGS -std=c++17 $(CORE_RTL) tb/core/tb_core.cpp
+	    -CFLAGS -O2 -CFLAGS -std=c++17 -CFLAGS -I$(CURDIR)/tb/core $(CORE_RTL) tb/core/tb_core.cpp
 
 ks10-cosim:
 	cd emu && $(NICE) $(CARGO) build --locked --release -p ks10-cosim
+
+# The core with its registers, for the program of the PS.
+TB_PDP10_PL = $(BUILD_DIR)/tb/core/tb_pl
+$(TB_PDP10_PL): $(CORE_RTL) $(CORE_PL_RTL) tb/core/tb_pl.cpp tb/core/axi_memory.h tb/gen/regmap.h
+	mkdir -p $(BUILD_DIR)/tb/core/objp
+	$(NICE) $(VERILATOR) --cc --exe --build -j 0 -O3 -Wall -Wno-UNUSEDSIGNAL --assert \
+	    --top-module pdp10_pl -Mdir $(BUILD_DIR)/tb/core/objp -o ../tb_pl \
+	    -CFLAGS -O2 -CFLAGS -std=c++17 -CFLAGS -I$(CURDIR)/tb/gen -CFLAGS -I$(CURDIR)/tb/core \
+	    $(CORE_RTL) $(CORE_PL_RTL) tb/core/tb_pl.cpp
 
 cosim-core: $(TB_PDP10) $(TB_PDP10_SMALL) $(TB_PDP10_FORM1) ks10-cosim
 	@pids=; for s in $(COSIM_SEEDS); do \
@@ -181,7 +192,12 @@ cosim-core: $(TB_PDP10) $(TB_PDP10_SMALL) $(TB_PDP10_FORM1) ks10-cosim
 	fail=0; for p in $$pids; do wait $$p || fail=1; done; exit $$fail
 
 # The testbenches of rtl/memprobe with each seed.
-cosim: cosim-core cosim-memprobe
+cosim: cosim-core cosim-pl cosim-memprobe
+
+# Short programs through the registers, with the driver of the PS.
+cosim-pl: $(TB_PDP10_PL)
+	cd emu && KS10_PL_MODEL=$(abspath $(TB_PDP10_PL)) $(NICE) $(CARGO) test -q --locked --release -p ks10-core-pl --test small
+
 cosim-memprobe: $(TB_CORE) $(TB_HIST4) $(TB_HIST1)
 	for s in $(COSIM_SEEDS); do \
 	    $(NICE) $(TB_HIST4) --banks 4 --seed $$s || exit 1; \
@@ -194,7 +210,7 @@ cosim-memprobe: $(TB_CORE) $(TB_HIST4) $(TB_HIST1)
 # run; the exit status is 1 if a task of any module did not pass.
 # MODULE selects one of: gen regs. Without MODULE, all run. The file is
 # tb/memprobe/<MODULE>.sby.
-FORMAL_MODULES = gen regs pdp10_mem
+FORMAL_MODULES = gen regs pdp10_mem pdp10_regs
 formal:
 	@mkdir -p $(CURDIR)/$(BUILD_DIR)/formal
 	@fail=0; for m in $(or $(MODULE),$(FORMAL_MODULES)); do \
@@ -264,7 +280,7 @@ cross:
 #    the record on a fresh copy must give the same CTY output.
 ITS_BOOT_DIR = $(abspath $(BUILD_DIR))/its-boot
 NEOKS10 = $(CURDIR)/emu/target/release/neoks10
-its-boot: its-boot-soft its-boot-neoks10 its-checkpoint its-boot-core
+its-boot: its-boot-soft its-boot-neoks10 its-checkpoint its-boot-core its-boot-pl
 
 its-boot-soft:
 	@test -n "$(KS10_ITS_DISK)" || { echo "its-boot: KS10_ITS_DISK must name rp0.dsk of the ITS build" >&2; exit 2; }
@@ -431,6 +447,29 @@ $(DIAG_STAMP): $(wildcard $(DIAG_TAPE))
 diag-soft: $(DIAG_STAMP)
 	cd emu && KS10_DIAG_DIR=$(DIAG_DIR)/files $(NICE) $(CARGO) test --locked --release -p ks10-core-soft \
 	    --test diag -- --nocapture
+
+# The same work on the core with its registers, with the driver of the PS
+# (emu/ks10-core-pl/tests/its_boot.rs). Then neoks10 runs the start of the boot on
+# it with a record, and the replay on the software processor must give the same
+# state.
+ITS_PL_DIR = $(abspath $(BUILD_DIR))/its-pl
+ITS_PL_PARTS ?= 8
+its-boot-pl: $(TB_PDP10_PL)
+	@test -n "$(KS10_ITS_DISK)" || { echo "its-boot-pl: KS10_ITS_DISK must name rp0.dsk of the ITS build" >&2; exit 2; }
+	cd emu && KS10_PL_MODEL=$(abspath $(TB_PDP10_PL)) KS10_ITS_DISK="$(abspath $(KS10_ITS_DISK))" \
+	    KS10_PL_PARTS=$(ITS_PL_PARTS) $(NICE) $(CARGO) test --locked --release -p ks10-core-pl --test its_boot -- --nocapture
+	cd emu && $(NICE) $(CARGO) build --locked --release -p neoks10
+	rm -rf $(ITS_PL_DIR) && mkdir -p $(ITS_PL_DIR)
+	cp tests/its-boot/its.toml tests/its-boot/pl.script $(ITS_PL_DIR)/
+	cd $(ITS_PL_DIR) && cp "$(abspath $(KS10_ITS_DISK))" rp0.dsk && \
+	    $(NICE) $(NEOKS10) run its.toml --cpu pl --pl-model $(abspath $(TB_PDP10_PL)) --no-control --stats \
+	        --script pl.script --record pl.rec < /dev/null > pl.out 2> pl.err && \
+	    cp "$(abspath $(KS10_ITS_DISK))" rp0.dsk && \
+	    $(NICE) $(NEOKS10) run --no-control --replay pl.rec --cpu soft --stats < /dev/null > soft.out 2> soft.err && \
+	    cmp pl.out soft.out && grep '^neoks10: state' pl.err > pl.state && grep '^neoks10: state' soft.err > soft.state && \
+	    cmp pl.state soft.state
+	rm -f $(ITS_PL_DIR)/rp0.dsk
+	@echo "its-boot-pl: the replay on soft gave the same output and the same state"
 
 # The DEC diagnostics without paging on the pipelined core, up to
 # DIAG_PASSES passes of each program (docs/core.md, "The comparison").

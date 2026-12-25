@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
-# Builds the pipelined core alone (fpga/core/core_top.sv) with Vivado, to the
-# routed design and its timing report.
+# Builds the pipelined core for the PYNQ-Z2 (rtl/core/pdp10_top.sv) with Vivado:
+# the timing report, and for a period of 10 ns the bitstream.
 #
 #   [VIVADO=/path/to/vivado] [PERIOD=10] [OUT=dir] sh fpga/core/build.sh
 #
@@ -17,8 +17,12 @@ out="${OUT:-$root/build/fpga/core-$period}"
 rm -rf "$out"
 mkdir -p "$out"
 cd "$out"
+build="$(git -C "$root" rev-parse --short=8 HEAD)"
+if [ -n "$(git -C "$root" status --porcelain -- rtl fpga)" ]; then
+    echo "warning: rtl/ or fpga/ has changes that are not committed; BUILD $build does not identify the design" >&2
+fi
 "$vivado" -mode batch -nojournal -log build.log -source "$here/build.tcl" \
-    -tclargs xc7z020clg400-1 "$period" "$here/core.xdc" \
+    -tclargs xc7z020clg400-1 "$period" "$build" "$here/core.xdc" \
     "$root/rtl/core/pdp10_pkg.sv" "$root/rtl/gen/pdp10_ops_pkg.sv" \
     "$root/rtl/core/pdp10_decode.sv" "$root/rtl/core/pdp10_alu.sv" \
     "$root/rtl/core/pdp10_divide.sv" "$root/rtl/core/pdp10_long.sv" \
@@ -26,7 +30,8 @@ cd "$out"
     "$root/rtl/core/pdp10_page.sv" \
     "$root/rtl/core/pdp10_core.sv" "$root/rtl/gen/ks10_ecc_pkg.sv" \
     "$root/rtl/core/pdp10_ram.sv" "$root/rtl/core/pdp10_mem.sv" \
-    "$root/rtl/core/pdp10_cpu.sv" "$here/core_top.sv" \
+    "$root/rtl/core/pdp10_cpu.sv" "$root/rtl/gen/regmap_pkg.sv" \
+    "$root/rtl/core/pdp10_regs.sv" "$root/rtl/core/pdp10_pl.sv" "$root/rtl/core/pdp10_top.sv" \
     >build.out 2>&1 </dev/null || true
 if grep -q '^ERROR' build.log; then
     echo "Vivado failed; see $out/build.log" >&2
@@ -35,3 +40,14 @@ if grep -q '^ERROR' build.log; then
 fi
 awk -v p="$period" '/WNS\(ns\) +TNS\(ns\)/ { getline; getline; printf "%s ns: setup slack %s ns, hold slack %s ns\n", p, $1, $5; exit }' timing.rpt
 cat groups.rpt
+if [ "$period" != 10 ]; then exit 0; fi
+if [ ! -f core.bit ]; then
+    echo "no bitstream; see $out/build.log" >&2
+    exit 1
+fi
+if grep -q 'Timing constraints are not met' timing.rpt; then
+    echo "timing is not met; see $out/timing.rpt" >&2
+    rm -f core.bit
+    exit 3
+fi
+echo "$out/core.bit"

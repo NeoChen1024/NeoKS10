@@ -11,6 +11,8 @@
 //! keeps the stored check bits of such words in a table, so a read of a
 //! correct word costs one test while the table is empty.
 
+use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ops::Index;
 
@@ -211,11 +213,61 @@ pub struct ControllerState {
     pub wrong: Vec<(u32, u8)>,
 }
 
+/// Words outside the process: the reserved region of the board, which a core in
+/// the PL uses too, or the file that takes its place in a simulation. A word has
+/// the 64 bits of docs/memory-word.md, "The word in the PS memory".
+pub trait Region: Send {
+    fn read(&self, a: usize) -> u64;
+    fn write(&mut self, a: usize, w: u64);
+}
+
+/// The place of the check bits in a 64-bit word, and the bits that are always 0.
+const CHECK_LSB: u32 = 36;
+const RESERVED: u64 = !0 << 43;
+
+/// The second store of the memory: words in a [`Region`].
+struct Outside {
+    region: Box<dyn Region>,
+    /// The lines of 8 words that the PS wrote since the last
+    /// [`Memory::take_lines`]: the cache of the core can have old words.
+    lines: Vec<u32>,
+    /// The reads of a word with a reserved bit (docs/memory-word.md, "format
+    /// error").
+    format_errors: Cell<u64>,
+}
+
+impl Outside {
+    fn stored(&self, a: usize) -> Stored {
+        let w = self.region.read(a);
+        if w & RESERVED != 0 {
+            self.format_errors.set(self.format_errors.get() + 1);
+        }
+        Stored {
+            data: W36::wrap(w & W36::MASK),
+            check: (w >> CHECK_LSB) as u8 & 0o177,
+        }
+    }
+
+    fn store(&mut self, a: usize, w: Stored) {
+        let line = (a >> 3) as u32;
+        if self.lines.last() != Some(&line) {
+            self.lines.push(line);
+        }
+        let check = u64::from(w.check) << CHECK_LSB;
+        self.region.write(a, check | w.data.get());
+    }
+}
+
 /// The main memory of the KS10 with its controller: the words from
 /// address 0, and the memory status register.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// The words are in the process, or in a [`Region`] after [`Memory::move_to`].
+/// The index operator is only for words in the process.
 pub struct Memory {
     words: Vec<W36>,
+    outside: Option<Outside>,
+    /// The number of words, in the process or outside.
+    len: usize,
     /// The stored check bits of each word whose check bits are not those
     /// of its data.
     wrong: BTreeMap<usize, u8>,
@@ -224,7 +276,8 @@ pub struct Memory {
     /// turned the log on: for a trace of the memory references
     /// (docs/mem-path-experiment.md, Part A).
     device_log: Option<Vec<u32>>,
-    /// No word has wrong check bits and no force check bit is set: a read
+    /// The words are in the process, no word has wrong check bits and no force
+    /// check bit is set: a read
     /// is [`Read::Good`] and a write stores correct check bits. The test
     /// of the fast paths ([`Memory::read_fast`], [`Memory::write`]).
     plain: bool,
@@ -252,36 +305,92 @@ impl Memory {
         Memory::from(vec![W36::ZERO; n])
     }
 
+    /// Move the words with their check bits to `region`, which has at least the
+    /// same number of words.
+    pub fn move_to(&mut self, region: Box<dyn Region>) {
+        let mut out = Outside {
+            region,
+            lines: Vec::new(),
+            format_errors: Cell::new(0),
+        };
+        for a in 0..self.len {
+            out.store(a, self.stored(a));
+        }
+        self.outside = Some(out);
+        self.words = Vec::new();
+        self.wrong.clear();
+        self.update_plain();
+    }
+
+    /// The lines of 8 words that changed in the [`Region`] since the last call,
+    /// in order and each one once.
+    pub fn take_lines(&mut self) -> Vec<u32> {
+        let mut l = match &mut self.outside {
+            Some(o) => std::mem::take(&mut o.lines),
+            None => Vec::new(),
+        };
+        l.sort_unstable();
+        l.dedup();
+        l
+    }
+
+    /// True if [`Memory::take_lines`] has a line.
+    pub fn has_lines(&self) -> bool {
+        self.outside.as_ref().is_some_and(|o| !o.lines.is_empty())
+    }
+
+    /// The reads of a word that is not a word of the memory format.
+    pub fn format_errors(&self) -> u64 {
+        self.outside.as_ref().map_or(0, |o| o.format_errors.get())
+    }
+
     /// The number of words.
+    #[inline(always)]
     pub fn len(&self) -> usize {
-        self.words.len()
+        self.len
     }
 
     pub fn is_empty(&self) -> bool {
-        self.words.is_empty()
+        self.len() == 0
     }
 
     /// Keep only the words below `n`: the words at `n` and above are
     /// nonexistent memory. A larger `n` changes nothing.
     pub fn truncate(&mut self, n: usize) {
         self.words.truncate(n);
+        self.len = self.len.min(n);
         self.wrong.retain(|&a, _| a < n);
         self.update_plain();
     }
 
     /// The data of each word, as stored.
-    pub fn data(&self) -> &[W36] {
-        &self.words
+    pub fn data(&self) -> Cow<'_, [W36]> {
+        match &self.outside {
+            None => Cow::Borrowed(&self.words),
+            Some(o) => Cow::Owned((0..self.len).map(|a| o.stored(a).data).collect()),
+        }
     }
 
     /// The data of word `a` as stored, or `None` past the end of the
     /// memory. No correction, and no change of the status register.
     pub fn get(&self, a: usize) -> Option<W36> {
-        self.words.get(a).copied()
+        match &self.outside {
+            None => self.words.get(a).copied(),
+            Some(o) => (a < self.len).then(|| o.stored(a).data),
+        }
+    }
+
+    /// The data of word `a` as stored. Panics past the end of the memory.
+    pub fn word(&self, a: usize) -> W36 {
+        self.stored(a).data
     }
 
     /// Word `a` as stored. Panics past the end of the memory.
     pub fn stored(&self, a: usize) -> Stored {
+        if let Some(o) = &self.outside {
+            assert!(a < self.len, "word {a:o} of the memory");
+            return o.stored(a);
+        }
         let data = self.words[a];
         let check = match self.wrong.get(&a) {
             Some(&c) => c,
@@ -327,7 +436,7 @@ impl Memory {
     /// the adapter and the processor ([`Memory::take_device_bad`],
     /// [`Memory::take_device_corrected`]).
     pub fn device_read(&mut self, a: usize) -> Option<Read> {
-        if a >= self.words.len() {
+        if a >= self.len() {
             return None;
         }
         let r = self.read(a);
@@ -365,8 +474,9 @@ impl Memory {
     /// A write by a device (a Unibus adapter, the 8080): as
     /// [`Memory::write`], and an entry of the device log.
     pub fn device_write(&mut self, a: usize, w: W36) -> bool {
+        let len = self.len();
         if let Some(log) = &mut self.device_log
-            && a < self.words.len()
+            && a < len
         {
             log.push(a as u32);
         }
@@ -391,7 +501,7 @@ impl Memory {
     /// the end of the memory.
     #[inline]
     pub fn set(&mut self, a: usize, w: W36) -> bool {
-        if self.wrong.is_empty() {
+        if self.wrong.is_empty() && self.outside.is_none() {
             return self.set_plain(a, w);
         }
         self.store_slow(a, w, 0)
@@ -409,12 +519,20 @@ impl Memory {
     }
 
     fn update_plain(&mut self) {
-        self.plain = self.wrong.is_empty() && self.status.force == 0;
+        self.plain = self.outside.is_none() && self.wrong.is_empty() && self.status.force == 0;
     }
 
     #[cold]
     #[inline(never)]
     fn store_slow(&mut self, a: usize, w: W36, force: u8) -> bool {
+        if let Some(o) = &mut self.outside {
+            let check = ecc::check_bits(w) ^ force;
+            let ok = a < self.len;
+            if ok {
+                o.store(a, Stored { data: w, check });
+            }
+            return ok;
+        }
         let Some(m) = self.words.get_mut(a) else {
             return false;
         };
@@ -440,7 +558,7 @@ impl Memory {
     /// (the check bits of [`crate::ecc`]) give the bits to complement.
     /// Returns false past the end of the memory.
     pub fn inject(&mut self, a: usize, data: W36, check: u8) -> bool {
-        if a >= self.words.len() {
+        if a >= self.len() {
             return false;
         }
         let s = self.stored(a);
@@ -448,6 +566,10 @@ impl Memory {
             data: W36::wrap(s.data.get() ^ data.get()),
             check: (s.check ^ check) & 0o177,
         };
+        if let Some(o) = &mut self.outside {
+            o.store(a, new);
+            return true;
+        }
         self.words[a] = new.data;
         if new.code() == 0 {
             self.wrong.remove(&a);
@@ -459,9 +581,15 @@ impl Memory {
     }
 
     /// The words whose check bits are not those of their data: the
-    /// address and the correction code.
+    /// address and the correction code. In a [`Region`], this reads each word.
     pub fn wrong_words(&self) -> impl Iterator<Item = (usize, u8)> + '_ {
-        self.wrong.keys().map(|&a| (a, self.stored(a).code()))
+        let outside = 0..if self.outside.is_some() { self.len } else { 0 };
+        self.wrong
+            .keys()
+            .copied()
+            .chain(outside)
+            .map(|a| (a, self.stored(a).code()))
+            .filter(|w| w.1 != 0)
     }
 
     /// The memory status register.
@@ -485,7 +613,10 @@ impl Memory {
     pub fn controller_state(&self) -> ControllerState {
         ControllerState {
             status: self.status,
-            wrong: self.wrong.iter().map(|(&a, &c)| (a as u32, c)).collect(),
+            wrong: self
+                .wrong_words()
+                .map(|(a, _)| (a as u32, self.stored(a).check))
+                .collect(),
         }
     }
 
@@ -495,10 +626,15 @@ impl Memory {
         self.wrong.clear();
         for &(a, c) in &s.wrong {
             let a = a as usize;
-            if a >= self.words.len() || c > 0o177 {
+            if a >= self.len() || c > 0o177 {
                 return Err(format!("memory controller: word {a:o}, check bits {c:o}"));
             }
-            self.wrong.insert(a, c);
+            if let Some(o) = &mut self.outside {
+                let data = o.stored(a).data;
+                o.store(a, Stored { data, check: c });
+            } else {
+                self.wrong.insert(a, c);
+            }
         }
         self.update_plain();
         Ok(())
@@ -508,13 +644,58 @@ impl Memory {
 impl From<Vec<W36>> for Memory {
     fn from(words: Vec<W36>) -> Self {
         Memory {
+            len: words.len(),
             words,
+            outside: None,
             wrong: BTreeMap::new(),
             status: MemStatus::default(),
             device_log: None,
             plain: true,
             device_reads: DeviceReads::default(),
         }
+    }
+}
+
+/// The words of a clone are in the process.
+impl Clone for Memory {
+    fn clone(&self) -> Self {
+        let mut m = Memory {
+            words: self.data().into_owned(),
+            outside: None,
+            len: self.len,
+            wrong: self
+                .wrong_words()
+                .map(|(a, _)| (a, self.stored(a).check))
+                .collect(),
+            status: self.status,
+            device_log: self.device_log.clone(),
+            plain: false,
+            device_reads: self.device_reads,
+        };
+        m.update_plain();
+        m
+    }
+}
+
+/// The same words with the same check bits, and the same controller.
+impl PartialEq for Memory {
+    fn eq(&self, o: &Self) -> bool {
+        let same = self.status == o.status && self.device_reads == o.device_reads;
+        if self.outside.is_none() && o.outside.is_none() {
+            return same && self.words == o.words && self.wrong == o.wrong;
+        }
+        same && self.len() == o.len() && (0..self.len()).all(|a| self.stored(a) == o.stored(a))
+    }
+}
+
+impl Eq for Memory {}
+
+impl std::fmt::Debug for Memory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Memory")
+            .field("len", &self.len())
+            .field("status", &self.status)
+            .finish_non_exhaustive()
     }
 }
 
@@ -678,7 +859,7 @@ mod tests {
         m.read(6);
         let s = m.controller_state();
         let mut n = Memory::new(8);
-        n.set_from(0, m.data());
+        n.set_from(0, &m.data());
         n.set_controller_state(&s).unwrap();
         assert_eq!(n, m);
         assert!(
@@ -705,5 +886,89 @@ mod tests {
         assert!(!m.set(5, bit(0)));
         m.truncate(8);
         assert_eq!(m.len(), 5);
+    }
+
+    struct Words(Vec<u64>);
+
+    impl Region for Words {
+        fn read(&self, a: usize) -> u64 {
+            self.0[a]
+        }
+        fn write(&mut self, a: usize, w: u64) {
+            self.0[a] = w;
+        }
+    }
+
+    // The same accesses to words in the process and in a region give the same
+    // results, also with force check bits, injected errors and ECC OFF.
+    #[test]
+    fn a_region_is_as_the_words_in_the_process() {
+        const N: usize = 64;
+        let mut x = 1u64;
+        let mut next = move |n: u64| {
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (x >> 33) % n
+        };
+        let mut a = Memory::new(N);
+        for k in 0..N {
+            a.set(k, W36::wrap(next(1 << 31) << 5 | k as u64));
+        }
+        a.inject(3, W36::wrap(1 << 20), 0);
+        let mut b = a.clone();
+        b.move_to(Box::new(Words(vec![!0; N + 8])));
+        assert!(a == b && b == a);
+        assert_eq!(b.take_lines(), (0..8).collect::<Vec<_>>());
+        for _ in 0..20_000 {
+            let k = next(N as u64 + 2) as usize;
+            let w = W36::wrap(next(1 << 31) << 5);
+            match next(16) {
+                0..=4 if k < N => assert_eq!(a.read(k), b.read(k)),
+                5 => assert_eq!(a.device_read(k), b.device_read(k)),
+                6..=8 => assert_eq!(a.write(k, w), b.write(k, w)),
+                9 => assert_eq!(a.device_write(k, w), b.device_write(k, w)),
+                10 => assert_eq!(a.set(k, w), b.set(k, w)),
+                11 => {
+                    let (d, c) = (W36::wrap(1 << next(36)), 1 << next(7));
+                    assert_eq!(a.inject(k, d, c), b.inject(k, d, c));
+                }
+                12 => {
+                    let v = next(1 << 9) | next(2) << 35;
+                    a.write_status(v);
+                    b.write_status(v);
+                }
+                13 => {
+                    a.reset();
+                    b.reset();
+                    assert_eq!(a.take_device_bad(), b.take_device_bad());
+                    assert_eq!(a.take_device_corrected(), b.take_device_corrected());
+                }
+                14 => assert_eq!(a.get(k), b.get(k)),
+                _ => assert_eq!(a.status().read(), b.status().read()),
+            }
+        }
+        assert!(a == b && b.clone() == a);
+        assert_eq!(a.controller_state(), b.controller_state());
+        let state = a.controller_state();
+        assert!(!state.wrong.is_empty());
+        let mut c = Memory::new(N);
+        c.move_to(Box::new(Words(vec![0; N])));
+        c.set_from(0, &a.data());
+        c.set_controller_state(&state).unwrap();
+        assert_eq!(a.data(), c.data());
+        assert_eq!(c.controller_state(), state);
+        assert_eq!(b.format_errors(), 0);
+    }
+
+    #[test]
+    fn a_reserved_bit_is_a_format_error() {
+        let mut m = Memory::new(2);
+        m.move_to(Box::new(Words(vec![0; 2])));
+        if let Some(o) = &mut m.outside {
+            o.region.write(1, 1 << 50 | 5);
+        }
+        assert_eq!(m.get(1), Some(W36::wrap(5)));
+        assert_eq!(m.format_errors(), 1);
     }
 }

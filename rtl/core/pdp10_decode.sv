@@ -509,6 +509,19 @@ module pdp10_decode
             default: c.known = 1'b0;
           endcase
       end
+      // The I/O instructions of ITS (inout.50): read and write, for adapter 3,
+      // for adapter 1, and for the address in C(E).
+      9'o710, 9'o711, 9'o712, 9'o713, 9'o714, 9'o715, 9'o720, 9'o721, 9'o722, 9'o723, 9'o724, 9'o725: begin
+        c.known = io_legal;
+        c.rd_e = op[1];
+        c.wr_e = 1'b0;
+        c.rd_ac = op[2:0] > 3'd2;
+        c.wr_ac = op[2:0] <= 3'd2;
+        c.io = 1'b1;
+        c.io_byte = op[4];
+        c.alone = 1'b1;
+        c.serial = 1'b1;
+      end
       9'o255: begin  // JFCL
         c.fn = FN_JFCL;
         c.cond = 1'b1;

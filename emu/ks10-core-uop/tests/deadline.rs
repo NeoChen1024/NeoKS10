@@ -349,10 +349,12 @@ fn its_boot_to_in_operation() {
     end.expect("IN OPERATION");
     assert_eq!(r.misses(PS), 0, "misses of the protocol of the PS");
     assert_eq!(r.io_deadline_differs(), 0);
-    assert_ne!(
+    // `Console::deadline` does not depend on word 32 (`INPUT_LOOK`), so the
+    // protocol needs no watch of it.
+    assert_eq!(
         r.misses(NO_WATCH),
         0,
-        "the run without the watch has misses"
+        "misses of the run without the watch of word 32"
     );
     assert_ne!(
         r.misses(NO_IO_DEADLINE),

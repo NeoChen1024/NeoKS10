@@ -1,0 +1,17 @@
+[package]
+name = "ks10-core-pl"
+version = "0.1.0"
+description = "The driver of the pipelined core in the PL (docs/core.md)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ks10-core-soft = { path = "../ks10-core-soft" }
+ks10-machine = { path = "../ks10-machine" }
+pdp10 = { path = "../pdp10" }
+plio = { path = "../plio" }
+
+[lints]
+workspace = true

@@ -1075,9 +1075,7 @@ impl Machine {
     /// PS writes it as `DEADLINE` of the core (archive/ucode-core/docs/pl-core.md, decision
     /// 42).
     pub fn device_deadline(&self) -> u64 {
-        let cty = self
-            .cty
-            .deadline(self.memory[ks10_machine::console::CTYIN as usize]);
+        let cty = self.cty.deadline();
         cty.min(self.io.deadline())
     }
 

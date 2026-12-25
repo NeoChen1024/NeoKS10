@@ -184,7 +184,7 @@ fn read_page(m: &mut impl Processor, unit: u16, cyl: u16, da: u16) -> Result<(),
 
 /// Read the page that the pointer word at `loc` gives.
 fn read_pointer(m: &mut impl Processor, unit: u16, loc: u32) -> Result<(), BootError> {
-    let p = m.bus().0[loc as usize].get();
+    let p = m.bus().0.word(loc as usize).get();
     if p == 0 {
         return Err(BootError::NoFile(loc));
     }
@@ -221,9 +221,9 @@ fn read_next_page(m: &mut impl Processor) -> Result<(), BootError> {
 pub fn read_microcode(m: &mut impl Processor, unit: u16) -> Result<Vec<W36>, BootError> {
     m.master_reset();
     read_page(m, unit, 0, 1)?;
-    if m.bus().0[0o1000].get() != HOM {
+    if m.bus().0.word(0o1000).get() != HOM {
         read_page(m, unit, 0, 0o10)?;
-        if m.bus().0[0o1000].get() != HOM {
+        if m.bus().0.word(0o1000).get() != HOM {
             return Err(BootError::NoHomeBlock);
         }
     }
@@ -231,7 +231,8 @@ pub fn read_microcode(m: &mut impl Processor, unit: u16) -> Result<Vec<W36>, Boo
     read_pointer(m, unit, 0o1002)?;
     let mut words = Vec::with_capacity(RAM_FILE_WORDS);
     loop {
-        words.extend_from_slice(&m.bus().0[0o1000..0o2000]);
+        let page = m.bus().0;
+        words.extend((0o1000..0o2000).map(|a| page.word(a)));
         if words.len() >= RAM_FILE_WORDS {
             words.truncate(RAM_FILE_WORDS);
             return Ok(words);
@@ -284,9 +285,9 @@ pub fn boot_disk_with(
 /// "Verification", "The device side").
 pub fn boot_disk_load(m: &mut impl Processor, unit: u16, pre: PreBoot) -> Result<(), BootError> {
     read_page(m, unit, 0, 1)?;
-    if m.bus().0[0o1000].get() != HOM {
+    if m.bus().0.word(0o1000).get() != HOM {
         read_page(m, unit, 0, 0o10)?;
-        if m.bus().0[0o1000].get() != HOM {
+        if m.bus().0.word(0o1000).get() != HOM {
             return Err(BootError::NoHomeBlock);
         }
     }
@@ -387,7 +388,8 @@ pub fn read_microcode_tape(m: &mut impl Processor, slave: u16) -> Result<Vec<W36
             tape_reset(m);
             twr(m, t::TC, den_slv(slave));
         }
-        words.extend_from_slice(&m.bus().0[0o1000..0o2000]);
+        let page = m.bus().0;
+        words.extend((0o1000..0o2000).map(|a| page.word(a)));
         if words.len() >= RAM_FILE_WORDS {
             words.truncate(RAM_FILE_WORDS);
             return Ok(words);

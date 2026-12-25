@@ -22,8 +22,9 @@ use ks10_machine::time::Increment;
 const USAGE: &str = "\
 usage: neoks10 run [CONFIG] [--control PATH | --no-control] [--record FILE]
                    [--replay FILE] [--script FILE] [--pace normal|fast|realtime]
-                   [--no-idle] [--cpu soft|uop] [--mips N] [--ucycle-ns T]
+                   [--no-idle] [--cpu soft|uop|pl] [--mips N] [--ucycle-ns T]
                    [--stats] [--checkpoint FILE] [--microcode FILE]
+                   [--pl-model PROGRAM]
        neoks10 console [--control PATH]
        neoks10 ctl [--control PATH] [--json] COMMAND...
        neoks10 help [--markdown]
@@ -40,14 +41,17 @@ uses `normal`; with --record it needs --pace fast or realtime. A run with
 (or the current directory). `console` and `ctl` use NEOKS10_CONTROL, or
 neoks10.sock in the current directory, if --control is not given.
 `--cpu` selects the processor: `soft`, the software processor (default),
-or `uop`, the microcode-level model. `--mips N` is the rate of `soft`: N
-instructions for each µs of virtual time (default 1, at most 3 decimals,
-up to 1000). It sets the rate of the clock in `fast` and `realtime`, and
+`uop`, the microcode-level model, or `pl`, the pipelined core in the PL of the
+board. `--pl-model PROGRAM` takes the Verilator model of its logic (tb_pl)
+in place of the board. `--mips N` is the rate of `soft` and `pl`: N
+instructions for each µs of virtual time (default 1 for `soft` and 25 for `pl`,
+at most 3 decimals, up to 1000). It sets the rate of the clock in `fast` and `realtime`, and
 of the idle passes in `normal`. `--ucycle-ns T` is the time of `uop`: each
 microcycle is T ns of virtual time, a whole number or a fraction N/D
 (default 40; for example 250 or 10/3). In `normal`, `uop` takes the clock
 from the wall clock. These options override `[machine]` of CONFIG. A
-replay takes them from its record.
+replay takes them from its record; `--cpu soft` or `--cpu pl` with --replay
+runs the record of one of these two processors on the other one.
 `--microcode FILE` loads the control RAM of `--cpu uop` from a RAM file, a
 MICRO listing or a MICRO load file (.ULD) before the first instruction, as `microcode load` does;
 it overrides `[machine] microcode` of CONFIG. Without it, the control RAM
@@ -109,7 +113,14 @@ struct RunArgs {
     stats: bool,
     checkpoint: Option<PathBuf>,
     microcode: Option<PathBuf>,
+    /// `--pl-model`.
+    pl_model: Option<PathBuf>,
 }
+
+/// The rate of the core in the PL if none is given, near its speed at 100 MHz
+/// (docs/core.md, "The speed of the core now"). It gives the ticks of the 1 ms
+/// clock with `--pace fast`, and the length of a batch with `--pace normal`.
+const PL_PER_MS: u64 = 25_000;
 
 fn run_args(args: &[String]) -> Result<RunArgs, String> {
     let mut r = RunArgs {
@@ -127,6 +138,7 @@ fn run_args(args: &[String]) -> Result<RunArgs, String> {
         stats: false,
         checkpoint: None,
         microcode: None,
+        pl_model: None,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -159,6 +171,7 @@ fn run_args(args: &[String]) -> Result<RunArgs, String> {
             "--script" => r.script = Some(value("--script")?),
             "--checkpoint" => r.checkpoint = Some(value("--checkpoint")?),
             "--microcode" => r.microcode = Some(value("--microcode")?),
+            "--pl-model" => r.pl_model = Some(value("--pl-model")?),
             "--trace" => {
                 return Err(format!("{a} is not in this version yet"));
             }
@@ -179,9 +192,6 @@ fn run_args(args: &[String]) -> Result<RunArgs, String> {
     }
     if r.ucycle.is_some() && r.replay.is_some() {
         return Err("--ucycle-ns with --replay is not possible: the record has it".into());
-    }
-    if r.cpu.is_some() && r.replay.is_some() {
-        return Err("--cpu with --replay is not possible: the record has the processor".into());
     }
     if r.microcode.is_some() && r.replay.is_some() {
         return Err(
@@ -229,12 +239,14 @@ fn time_input(
     cfg: &MachineCfg,
 ) -> Result<Option<Input>, String> {
     match kind {
-        cpu::Kind::Soft => {
+        cpu::Kind::Soft | cpu::Kind::Pl => {
             if ucycle.is_some() || cfg.ucycle_ns.is_some() {
                 return Err("--ucycle-ns and [machine] ucycle_ns are for --cpu uop; the software processor takes --mips or [machine] instructions_per_ms".into());
             }
+            let default = (kind == cpu::Kind::Pl).then_some(PL_PER_MS);
             Ok(per_ms
                 .or(cfg.instructions_per_ms)
+                .or(default)
                 .map(|per_ms| Input::Rate { per_ms }))
         }
         cpu::Kind::Uop => {
@@ -279,7 +291,9 @@ fn run(args: &[String]) -> Result<i32, String> {
         pace,
         idle: a.idle && cfg.machine.idle.unwrap_or(true),
         record: a.record,
+        replay_on: a.cpu.filter(|_| a.replay.is_some()),
         replay: a.replay,
+        pl_model: a.pl_model,
     })?;
     // The processor, its time setting and the configuration are inputs
     // too: a replay has them in its record.
@@ -371,7 +385,8 @@ fn run(args: &[String]) -> Result<i32, String> {
         e.serve(&rx);
         let time = start.elapsed();
         flag.store(true, std::sync::atomic::Ordering::SeqCst);
-        (e.exit, e.counts(), time)
+        let report = if a.stats { e.report() } else { vec![] };
+        (e.exit, e.counts(), time, report)
     });
     // The control socket. While it listens, `run` ends only with `quit`.
     let socket = if a.no_control {
@@ -425,10 +440,13 @@ fn run(args: &[String]) -> Result<i32, String> {
     if let Some(p) = &socket {
         control::remove(p);
     }
-    let (exit, (count, skipped), time) =
+    let (exit, (count, skipped), time, report) =
         joined.map_err(|_| "the machine thread failed".to_string())?;
     if a.stats {
         eprintln!("neoks10: {}", stats(count, skipped, time));
+        for t in report {
+            eprintln!("neoks10: {t}");
+        }
     }
     Ok(exit)
 }

@@ -39,6 +39,11 @@ pub const OUTPUT_DELAY: u64 = 1_000_000;
 /// estimate.
 pub const INPUT_GAP: u64 = 1_000_000;
 
+/// The time between two looks at `CTYIN` while the KS10 has not taken the last
+/// character, in ns. So the time of the next look does not depend on the
+/// memory: a core in the PL writes the memory without the PS.
+pub const INPUT_LOOK: u64 = 100_000;
+
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Console {
     /// Characters from the host that the 8080 has not yet given to the
@@ -107,11 +112,10 @@ impl Console {
     }
 
     /// The first device time (ns) at which [`Console::poll`] can do
-    /// something, if the KS10 does not change `ctyin` (the word
-    /// `CTYIN`) or ring the doorbell.
-    pub fn deadline(&self, ctyin: W36) -> u64 {
+    /// something, if the KS10 does not ring the doorbell.
+    pub fn deadline(&self) -> u64 {
         let mut t = self.service_at.unwrap_or(u64::MAX);
-        if !self.input.is_empty() && ctyin == W36::ZERO {
+        if !self.input.is_empty() {
             t = t.min(self.next_input_at);
         }
         t
@@ -122,7 +126,8 @@ impl Console {
     /// [`Console::poll`] and its writes. True if the 8080 interrupts the
     /// KS (APR flag "8080 interrupting the KS").
     pub fn run(&mut self, now: u64, count: u64, mem: &mut Memory) -> bool {
-        let Some(e) = self.poll(now, count, |a| mem[a as usize]) else {
+        let word = |a| mem.get(a as usize).unwrap_or(W36::ZERO);
+        let Some(e) = self.poll(now, count, word) else {
             return false;
         };
         if let Some(a) = e.clear {
@@ -149,7 +154,11 @@ impl Console {
         // A host policy, not a rule of the 8080 (TENCHR does not test
         // word 32): give the next character when the KS10 has taken the
         // last one, so that no character is lost.
-        if !self.input.is_empty() && now >= self.next_input_at && word(CTYIN) == W36::ZERO {
+        if !self.input.is_empty() && now >= self.next_input_at {
+            if word(CTYIN) != W36::ZERO {
+                self.next_input_at = now.wrapping_add(INPUT_LOOK);
+                return None;
+            }
             let c = self.input.pop_front()?;
             self.next_input_at = now.wrapping_add(INPUT_GAP);
             return Some(Effect {
@@ -347,13 +356,14 @@ mod tests {
         c.input.extend(b"0\r");
         let e = c.poll(0, 0, words(0, 0)).unwrap();
         assert_eq!(e.input.unwrap().get(), 0o400 | 0o60);
+        assert_eq!(c.deadline(), INPUT_GAP);
         assert!(c.poll(INPUT_GAP, 1, |_| W36::wrap(0o460)).is_none());
+        // The word is empty now, but the 8080 looks again only later.
+        let look = INPUT_GAP + INPUT_LOOK;
+        assert_eq!(c.deadline(), look);
+        assert!(c.poll(look - 1, 1, words(0, 0)).is_none());
         assert_eq!(
-            c.poll(INPUT_GAP, 1, words(0, 0))
-                .unwrap()
-                .input
-                .unwrap()
-                .get(),
+            c.poll(look, 1, words(0, 0)).unwrap().input.unwrap().get(),
             0o415
         );
     }

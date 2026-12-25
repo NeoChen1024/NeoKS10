@@ -45,9 +45,9 @@ console are software on the ARM cores of the same chip.
   each instruction.
   It runs the DEC diagnostics that need no paging without an error; the
   emulator does the rare instructions and the devices.
-  It has its cache and its port to the memory of the PS, but it does not run on
-  the board yet. In the simulation of the ITS boot, it needs 3.66 clocks for each
-  instruction ([`docs/core.md`](docs/core.md), "Step P5").
+  `neoks10 run --cpu pl` runs ITS on the simulation of the complete logic, and the
+  bitstream meets the timing at 100 MHz. It has not run on the board yet. In the
+  simulation of the ITS boot, it needs 3.6 clocks for each instruction.
 
 The parts, the plan and the state of each step are in
 [`docs/architecture.md`](docs/architecture.md).

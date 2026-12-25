@@ -103,8 +103,9 @@ Processor back ends (`run --cpu`, `[machine] cpu`):
 - `soft` is the interpreter, and the default.
 - `uop` is the microcode-level model (`emu/ks10-core-uop`), with the
   same devices (`emu/neoks10/src/cpu.rs`).
-- `pl` (planned, step 5) runs the core in the PL through the register
-  map, with the same devices.
+- `pl` is the pipelined core in the PL (`emu/ks10-core-pl`; [`core.md`](core.md)),
+  with the same devices. `--pl-model PROGRAM` takes the Verilator model of the logic
+  in place of the board. At each instruction count, it does the same as `soft`.
 
 With `uop`, the operator commands of the processor are 8080 commands
 **[its]** (`cmds.m80`). `cpu halt` is HA (HACMD), `cpu continue` is CO
@@ -260,8 +261,10 @@ the processor or the host changes their state:
 - each input and command of `neoks10` (`Engine::apply`, `Engine::command`).
 
 Each of them calls `Machine::wake`, and the next step runs the devices.
-While the CTY input has characters, the step runs the 8080 each time: its
-next character depends on word 32, which the processor writes.
+While the CTY input has characters, the 8080 looks at word 32 at times that do not
+depend on the memory (`INPUT_LOOK`), because a core in the PL writes the memory
+without the PS. A caller can add input without `Machine::wake`, so `step` also
+tests the input.
 `devices_each_step` runs them before each step, for a comparison:
 `emu/ks10-core-soft/tests/next_event.rs` boots ITS, logs in and assembles
 STINK both ways and compares the state every 1000000 steps. In the dev
@@ -316,15 +319,16 @@ The program `neoks10` has subcommands.
 neoks10 run [CONFIG] [--control PATH | --no-control] [--record FILE]
             [--replay FILE] [--script FILE]
             [--pace normal|fast|realtime]
-            [--no-idle] [--cpu soft|uop] [--mips N] [--ucycle-ns T]
+            [--no-idle] [--cpu soft|uop|pl] [--mips N] [--ucycle-ns T]
             [--stats] [--checkpoint FILE] [--microcode FILE]
+            [--pl-model PROGRAM]
 neoks10 console [--control PATH]
 neoks10 ctl [--control PATH] [--json] COMMAND...
 neoks10 help [--markdown]
 neoks10 image create rp06|tape FILE
 ```
 
-Planned, not built: `run --cpu pl` (step 5), `run --trace FILE`,
+Planned, not built: `run --trace FILE`,
 `image info FILE`, `image convert --from klh10 IN OUT`, `tape list FILE`
 and `trace diff A B`. `docs/console.md` lists the operator commands that
 exist.
@@ -339,7 +343,8 @@ exist.
   `ks10-core-soft`, and `--ucycle-ns` the time of a microcycle of the
   model (see [Time](#time)). They override `[machine]` of the
   configuration file. With `--replay`, they are errors: the record has
-  them.
+  them. Only `--cpu soft` and `--cpu pl` are possible with `--replay`: they run
+  the record of one of these two on the other one.
 - `--microcode` loads the control RAM of `--cpu uop` before the first
   instruction, as `microcode load` does. It overrides `[machine]
   microcode`. With `--replay` it is an error: the record has the file
@@ -746,7 +751,9 @@ Decision 21 gives the design of this section.
   character goes to the guest only when the guest took the previous one.
   The queue exists: `console.rs`, `poll`, with a gap of `INPUT_GAP`
   instructions.
-- **The rule for "taken".** The guest writes 0 into word 32 (`8CTYIN`).
+- **The rule for "taken".** The guest writes 0 into word 32 (`8CTYIN`). If the word
+  is not 0 when the next character is due, the 8080 looks again 0.1 ms later
+  (`INPUT_LOOK`).
   All readers do this **[its]**: ITS (`its.1652`, `CLKBKS`), DSKDMP
   (`dskdmp.217`), NSALV (`nsalv.261`) and MTBOOT (`mtboot.177`). So does
   the DEC diagnostic monitor (KLAD sources, `SUBSMM.MAC`, `$CYTYI`)

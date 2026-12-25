@@ -700,11 +700,52 @@ impl Machine {
         } else {
             self.timer.last_tick + self.timer.per_ms
         };
-        tick.min(count_at(
-            self.console
-                .deadline(self.mem[ks10_machine::console::CTYIN as usize]),
-        ))
-        .min(count_at(self.io.deadline()))
+        tick.min(count_at(self.console.deadline()))
+            .min(count_at(self.io.deadline()))
+    }
+
+    /// The work between two instructions, if it is due: [`Machine::step`]
+    /// starts with it. Then the requests of the devices are those of this
+    /// count.
+    #[inline(always)]
+    pub fn service(&mut self) {
+        // A caller (a script) adds input for the CTY without [`Machine::wake`].
+        if self.count >= self.next_event || !self.console.input.is_empty() {
+            self.service_now();
+        } else {
+            debug_assert!(
+                self.device_deadline() > self.count,
+                "a device is due at {}, next_event is {}",
+                self.device_deadline(),
+                self.next_event
+            );
+            debug_assert_eq!(self.io_requests, self.io.requests());
+        }
+    }
+
+    fn service_now(&mut self) {
+        self.run_devices();
+        self.io_requests = self.io.requests();
+        self.next_event = if self.devices_each_step {
+            0
+        } else {
+            self.device_deadline()
+        };
+    }
+
+    /// After an I/O instruction: do [`Machine::service`] if it only changes the
+    /// requests and the time of the next event. Else return false.
+    pub fn service_requests(&mut self) -> bool {
+        if self.device_deadline() <= self.count {
+            return false;
+        }
+        self.io.poll(self.now_ns());
+        if self.device_deadline() <= self.count {
+            return false;
+        }
+        self.io_requests = self.io.requests();
+        self.next_event = self.device_deadline();
+        true
     }
 
     /// The state of the timer, the 8080 or a device changed from outside
@@ -714,19 +755,17 @@ impl Machine {
         self.next_event = 0;
     }
 
-    /// The level of the interrupt that the next step takes, if any.
     /// The instruction count before which each step does only the instruction
     /// at the PC, an interrupt or a trap, if no step has an I/O instruction:
     /// no one-proceed and no work of a device. `None` if the next step can
     /// have one of these. The comparison with a core that does not have these
     /// events uses it (docs/core.md, "The comparison").
     pub fn plain_until(&self) -> Option<u64> {
-        let plain = self.oneproc == OneProc::Off
-            && self.console.input.is_empty()
-            && self.count < self.next_event;
-        plain.then_some(self.next_event)
+        let next = self.next_event.min(self.device_deadline());
+        (self.oneproc == OneProc::Off && self.count < next).then_some(next)
     }
 
+    /// The level of the interrupt that the next step takes, if any.
     fn pending_interrupt(&self) -> Option<u8> {
         self.pi.accept(self.requests())
     }
@@ -1012,26 +1051,7 @@ impl Machine {
     }
 
     fn step_inner(&mut self) -> Result<(), Stop> {
-        // Input for the CTY: `Console::deadline` depends on word 32, which
-        // the processor writes; and a caller (a script) adds input. While
-        // there is input, the 8080 runs at each step.
-        if self.count >= self.next_event || !self.console.input.is_empty() {
-            self.run_devices();
-            self.io_requests = self.io.requests();
-            self.next_event = if self.devices_each_step {
-                0
-            } else {
-                self.device_deadline()
-            };
-        } else {
-            debug_assert!(
-                self.device_deadline() > self.count,
-                "a device is due at {}, next_event is {}",
-                self.device_deadline(),
-                self.next_event
-            );
-            debug_assert_eq!(self.io_requests, self.io.requests());
-        }
+        self.service();
         if let Some(n) = self.pending_interrupt() {
             // An interrupt at the fetch after a one-proceeded instruction
             // takes the one-proceed trap first (itspag.98, CLTRP1, CLTRP2).
@@ -1366,7 +1386,7 @@ mod tests {
         for _ in 0..10 {
             b.step().unwrap();
         }
-        b.mem.set_from(0, a.mem.data());
+        b.mem.set_from(0, &a.mem.data());
         b.set_processor_state(&a.processor_state()).unwrap();
         for _ in 0..7000 {
             a.step().unwrap();
@@ -1374,7 +1394,7 @@ mod tests {
         }
         let (sa, sb) = (a.processor_state(), b.processor_state());
         assert_eq!(sa, sb);
-        assert_eq!(sa.hash(a.mem.data()), sb.hash(b.mem.data()));
+        assert_eq!(sa.hash(&a.mem.data()), sb.hash(&b.mem.data()));
         assert_eq!(sa.count, 12000);
         assert_eq!(a.mem[0o1500], W36::wrap(4000), "AOS ran 4000 times");
         assert_eq!(sa.ac[16 + 1], W36::wrap(3 * 4000), "AC 1 of block 1");

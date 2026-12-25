@@ -9,7 +9,8 @@ use ks10_core_soft::pager;
 use ks10_core_soft::{Machine, Stop};
 use pdp10::{Half, W36};
 
-use crate::bench::{Bench, Record, Run, State};
+use crate::bench::{Bench, Cause, Record, Run};
+use ks10_core_pl::state::State;
 
 /// The writes of memory of the last step, also if it did not end.
 fn writes(m: &Machine) -> Vec<u32> {
@@ -47,12 +48,96 @@ fn step(m: &mut Machine) -> Result<Vec<u32>, Stop> {
 }
 
 /// The most instructions that the core can do before `ks10-core-soft` must do
-/// the work of a device. After the request to stop, the instructions in A to W
-/// still end.
+/// the work of a device.
 pub fn most(m: &Machine) -> u64 {
-    const IN_FLIGHT: u64 = 4;
-    m.plain_until()
-        .map_or(0, |t| t.saturating_sub(m.count + IN_FLIGHT))
+    m.plain_until().map_or(0, |t| t - m.count)
+}
+
+/// How to run the core.
+pub struct Way {
+    /// The limit.
+    pub n: u64,
+    /// As [`Bench::go`].
+    pub wait: (u32, u32),
+    pub clocks: u64,
+    /// The end of the program, if the core must not follow past it.
+    pub stop: Option<u64>,
+}
+
+/// Run the core from the state that it has, follow each record, and do the I/O
+/// instructions here for the core. `bus` has the requests that the core has.
+/// `None`: `m` is at `stop`. After an error, `out` has the records that `m` did
+/// not do.
+pub fn run(
+    m: &mut Machine,
+    b: &mut Bench,
+    way: &Way,
+    bus: &mut u8,
+    out: &mut Run,
+    mut seen: impl FnMut(&Record),
+) -> Result<Option<Cause>, Failure> {
+    let start = m.count;
+    let mut cause = b.go(way.n, way.wait, way.clocks, out)?;
+    let mut io: Option<(u8, [W36; 16], Half, Vec<u32>)> = None;
+    loop {
+        for (k, r) in out.records.iter().enumerate() {
+            let done = match io.take() {
+                Some((block, ac, pc, writes)) if pc == r.pc => {
+                    compare(m, (block, ac), &writes, r).map_err(Failure::from)
+                }
+                Some(_) => Err(format!("{}: no I/O instruction", r.pc).into()),
+                None if way.stop == Some(m.pc.get()) => return Ok(None),
+                None => follow(m, r, *bus),
+            };
+            if let Err(e) = done {
+                let mut left = out.records.split_off(k);
+                left.extend(out.divided.take());
+                while let Cause::Io(_) = cause {
+                    cause = b.answer_io(None, 0, way.n, out)?;
+                    left.append(&mut out.records);
+                    left.extend(out.divided.take());
+                }
+                out.records = left;
+                return Err(e);
+            }
+            seen(r);
+        }
+        let Cause::Io(c) = cause else {
+            return Ok(Some(cause));
+        };
+        let old = (m.cur_block, m.ac, m.pc);
+        let writes = match step(m) {
+            Ok(w) => w,
+            Err(e) => {
+                // The page fail for no device halted.
+                while let Cause::Io(_) = cause {
+                    cause = b.answer_io(None, 0, way.n, out)?;
+                }
+                return Err(e.into());
+            }
+        };
+        if m.debug.io != Some(c) {
+            return Err(format!("{c:?} in the core, {:?} here", m.debug.io).into());
+        }
+        if had_page_fail(m) {
+            // The core gives up, and the PS does the instruction again. Here it
+            // is done.
+            out.failed = Some(changed(m, writes));
+            return Ok(Some(b.answer_io(None, *bus, way.n, out)?));
+        }
+        // With a force check bit or ECC OFF, the core does not go on
+        // (docs/core.md, "Step P6"). A random program must not set them.
+        let status = m.mem.status();
+        if status.ecc_off || status.force != 0 {
+            m.mem.write_status(0);
+        }
+        // The number of the AC does not matter: a write gives the same word.
+        let answer = m.debug.io_answer.unwrap_or(c.word);
+        let more = if m.service_requests() { most(m) } else { 0 };
+        *bus = m.io.requests();
+        io = Some((old.0, old.1, old.2, writes));
+        cause = b.answer_io(Some(answer), *bus, way.n.min(m.count - start + more), out)?;
+    }
 }
 
 fn stops(s: Stop) -> String {
@@ -100,8 +185,11 @@ pub fn follow(m: &mut Machine, r: &Record, bus: u8) -> Result<(), Failure> {
     if event == Some(true) || event.is_some() != r.event {
         return Err(format!("{}: event {} in the core, {event:?} here", r.pc, r.event).into());
     }
-    // An event can come before the core has the word.
-    if m.pc != r.pc || word != r.word && !r.event {
+    // An event can come before the core has the word. A program can run into the
+    // page tables: the refill for the fetch of a word can clear its age bits, and
+    // `word` is from before it.
+    let differs = (word.get() ^ r.word.get()) & !AGE != 0 || !m.paging && word != r.word;
+    if m.pc != r.pc || differs && !r.event {
         return Err(format!(
             "{} {} in the core, {} {} here",
             r.pc,

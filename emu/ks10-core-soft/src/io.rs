@@ -18,6 +18,7 @@ use pdp10::{Half, W36};
 
 use crate::machine::{Fault, Inst, Machine, Next};
 use crate::pager::pfw;
+use ks10_machine::debug::IoCycle;
 use ks10_machine::unibus::Reply;
 
 type R = Result<Next, Fault>;
@@ -58,6 +59,25 @@ pub fn io_write(m: &mut Machine, a: u32, value: u64, byte: bool) -> Result<(), F
     }
 }
 
+/// The bus cycle of an I/O instruction. Returns the new C(AC) of a read, or
+/// the word of a write.
+pub fn cycle(m: &mut Machine, c: IoCycle) -> Result<W36, Fault> {
+    m.debug.io = Some(c);
+    let IoCycle { address, byte, .. } = c;
+    let v = c.word.get();
+    let high = byte && address & 1 != 0;
+    if c.write {
+        io_write(m, address, if high { v << 8 } else { v }, byte)?;
+        return Ok(c.word);
+    }
+    let v = io_read(m, address, byte)?;
+    Ok(W36::wrap(match (byte, high) {
+        (false, _) => v,
+        (true, true) => v >> 8 & 0o377,
+        (true, false) => v & 0o377,
+    }))
+}
+
 pub fn execute(m: &mut Machine, i: Inst, e: Half) -> R {
     if !m.flags.io_legal() {
         return Err(Fault::Uuo);
@@ -72,19 +92,14 @@ pub fn execute(m: &mut Machine, i: Inst, e: Half) -> R {
         // The 22-bit I/O address in C(E): adapter in bits 14 to 17.
         _ => (m.read(e)?.get() & 0o17777777) as u32,
     };
-    let odd = a & 1 != 0;
-    if read {
-        let v = io_read(m, a, byte)?;
-        let v = if byte {
-            if odd { (v >> 8) & 0o377 } else { v & 0o377 }
-        } else {
-            v
-        };
-        m.ac[i.ac] = W36::wrap(v);
-    } else {
-        let v = m.ac[i.ac].get();
-        let v = if byte && odd { v << 8 } else { v };
-        io_write(m, a, v, byte)?;
-    }
+    let word = m.ac[i.ac];
+    let c = IoCycle {
+        address: a,
+        write: !read,
+        byte,
+        word,
+    };
+    m.ac[i.ac] = cycle(m, c)?;
+    m.debug.io_answer = Some(m.ac[i.ac]);
     Ok(Next::Step)
 }

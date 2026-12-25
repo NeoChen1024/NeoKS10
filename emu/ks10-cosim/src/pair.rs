@@ -10,8 +10,9 @@ use ks10_core_soft::Machine;
 use ks10_machine::memory::Stored;
 use pdp10::W36;
 
-use crate::bench::{Bench, Cause, Run, State};
+use crate::bench::{Bench, Cause, Run};
 use crate::follow;
+use ks10_core_pl::state::State;
 
 /// The most instructions of one run of the core.
 const MOST: u64 = 1000;
@@ -71,29 +72,38 @@ impl Pair {
             *out = Run::default();
         } else {
             b.load(&core)?;
-            let cause = b.go(n, (0, 0), 1_000_000, out)?;
-            let bus = m.io.requests();
-            for r in &out.records {
-                if stop == Some(m.pc.get()) {
-                    return Ok(false);
-                }
-                follow::follow(m, r, bus).map_err(|e| format!("{e:?}"))?;
+            let way = follow::Way {
+                n,
+                wait: (0, 0),
+                clocks: 1_000_000,
+                stop,
+            };
+            let mut bus = m.io.requests();
+            let cause = follow::run(m, b, &way, &mut bus, out, |r| {
+                self.logic += 1;
                 self.events += u64::from(r.event);
-            }
-            self.logic += out.records.len() as u64;
+            });
+            let Some(cause) = cause.map_err(|e| format!("{e:?}"))? else {
+                return Ok(false);
+            };
             self.clocks += out.clocks;
             core = b.state()?;
+            if let Some(changed) = out.failed.take() {
+                self.on_the_ps += 1;
+                self.give(|_| Ok(changed))?;
+                return Ok(true);
+            }
             let here = State::of(m);
-            if cause == Cause::Request {
+            if cause == Cause::Limit {
                 follow::inside(m, out)?;
             }
             if cause != Cause::Time && out.divided.is_none() && core != here {
                 return Err(format!("the core, here: {}", core.differences(&here)));
             }
             match cause {
-                Cause::Request => return Ok(true),
+                Cause::Limit => return Ok(true),
                 Cause::Instruction => {}
-                Cause::Time => return Err(format!("no stop at {}", m.pc)),
+                _ => return Err(format!("no stop at {}: {cause:?}", m.pc)),
             }
             let event = follow::event(m, bus).is_some();
             let op = follow::instruction(m).field(0, 8);

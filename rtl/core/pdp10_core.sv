@@ -10,9 +10,10 @@
 //   It stays in D until the last pass leaves.
 // - Only W changes the state. If a store changed an instruction after it,
 //   that instruction starts again from the fetch.
-// - At an instruction that the logic does not have, and at `run` 0, the core
-//   stops before the instruction with an empty pipeline. The PS then reads
-//   and writes the state through `st_*`.
+// - At an instruction that the logic does not have, at `run` 0, and after
+//   `limit` instructions, the core stops before the instruction with an empty
+//   pipeline. The PS then reads and writes the state through `st_*`.
+// - An I/O instruction waits in X until the PS gives its word.
 //
 // The memory ports: `*_en` starts an access at the clock edge. `*_ok` is 1
 // when the word of the last access is on `*_d`; both stay until the next
@@ -35,6 +36,13 @@ module pdp10_core
     input  logic run,
     output logic stopped,
     output logic stop_instr,  // the stop is for the instruction at the PC
+    // The core stops when `done` is `limit`. `limit` changes only while the core
+    // is stopped or waits for the PS, and is not below `done`.
+    input  logic [31:0] limit,
+    output logic [31:0] done,   // the instructions since the start
+    // What the core wrote since the start: each AC block, the executive state.
+    output logic [ 8:0] dirty,
+    output logic [30:0] pc_word,  // the flags and the PC
 
     // The state, while `stopped`: ST_* of pdp10_pkg.
     input  logic       st_we,
@@ -73,6 +81,18 @@ module pdp10_core
     output logic  wm_way,
     input  logic  wm_ok,
     input  logic [11:0] mem_pages,  // the size of the memory, in pages of 512 words
+
+    // An I/O instruction. The request stays until `io_done`. The PS can write
+    // ST_BUS and `limit` before it. `io_bad`: no device answers.
+    input  logic        idle,      // the bridge has no work
+    output logic        io_req,
+    output logic        io_write,
+    output logic        io_byte,
+    output logic [21:0] io_a,
+    output word_t       io_d,
+    input  logic        io_done,
+    input  logic        io_bad,
+    input  word_t       io_word,
 
     output logic    rec_valid,
     output record_t rec
@@ -135,6 +155,7 @@ module pdp10_core
   // The cache did not have the operand. The hit comes at the end of M, too late
   // to hold the stages, so the instruction waits in X.
   logic x_wait, x_hit, x_way;
+  logic x_io;  // it waits for the PS
   assign x_go = !w_hold && !x_wait;
   assign a_go = x_go && !m_hold;
 
@@ -165,7 +186,7 @@ module pdp10_core
       .word_1(x_t),
       .word_0(x_t_1),
       .level(ev_n),
-      .st_we(stopped && st_we && st_a[7]),
+      .st_we((stopped || io_req) && st_we && st_a[7]),
       .st_a(st_a[3:0]),
       .st_d(st_d),
       .st_q(st_sys),
@@ -392,6 +413,26 @@ module pdp10_core
     else if (d_c.second || d_stack) d_other = pxct[0];
     else d_other = pxct[2] || d_c.umove;
   end
+  // Near the limit, an instruction or an event starts only if all instructions
+  // before it are complete and `done` has them.
+  logic near_end, at_end, begun, still, d_slow, d_run;
+  logic [1:0] empty;
+  always_ff @(posedge clk) begin
+    if (start || rst) done <= '0;
+    else if (w_done && w.last) done <= done + 32'd1;
+    near_end <= limit - done < 32'd8;
+    at_end <= limit == done;
+    empty <= start || behind ? '0 : {empty[0], 1'b1};
+    // A pass of the instruction in D, or of its event, has left D.
+    if (kill || start || f_go) begun <= 1'b0;
+    else if (d_go) begun <= 1'b1;
+  end
+  assign still = empty == '1 && !behind;
+  assign d_slow = near_end && !begun && !still;
+  // A refill or a miss for D goes on to its end: the request to stop waits.
+  logic run_q;
+  always_ff @(posedge clk) run_q <= run || run_q && (d_want || i_req);
+  assign d_run = run_q && !(at_end && !begun);
   logic d_irq;  // an interrupt takes the place of the instruction
   logic d_trap; // a trap does
   logic turned;  // the fetch is at the target of the jump in D
@@ -405,10 +446,10 @@ module pdp10_core
   assign d_an = d_c.rd_x ? d_xr : d_c.rd_next ? d_next : d_ac;
   assign d_irq = irq && ev == EV_NONE && step == 0;
   assign d_trap = paging && (flags & TRAPS) != 0 && ev == EV_NONE && step == 0;
-  assign d_can = d_c.known && (run || step != 0) && !d_irq && !d_trap && !ir_bad && !ir_miss && !ps_next;
+  assign d_can = d_c.known && (d_run || step != 0) && !d_irq && !d_trap && !ir_bad && !ir_miss && !ps_next;
   // The refill for the fetch. Then the fetch starts again.
   logic d_need;
-  assign d_need = ir_valid && run && !d_irq && !d_trap && !ps_next;
+  assign d_need = ir_valid && d_run && !d_slow && !d_irq && !d_trap && !ps_next;
   assign d_want = d_need && ir_bad && !behind;
   // The word of the instruction after a miss.
   assign i_req = d_need && ir_miss;
@@ -424,7 +465,7 @@ module pdp10_core
   assign busy_x = busy(d_xr);
   assign busy_ac = busy(d_ac);
   assign busy_next = busy(d_next);
-  assign d_wait = d_c.alone && behind || !d_c.free
+  assign d_wait = d_slow || d_c.alone && behind || !d_c.free
       && (d_index && (soon_x || d_strict && busy_x) || d_stack && (soon_ac || d_strict && busy_ac)
           || d_strict && (d_c.rd_ac && (d_c.rd_x ? busy_x : d_c.rd_next ? busy_next : busy_ac)
                           || d_c.both && (busy_ac || busy_next)));
@@ -470,7 +511,7 @@ module pdp10_core
   // The interrupt or the trap starts, or the core stops before the
   // instruction.
   assign d_take = ir_valid && !hold && (d_irq ? !irq_ps : d_trap);
-  assign d_stop = ir_valid && !d_can && !behind && !d_take && !d_want && !i_req;
+  assign d_stop = ir_valid && !d_can && !behind && !d_slow && !d_take && !d_want && !i_req;
 
   // The next address of the fetch, with its physical address if it is known:
   // the next word of the page, a target that A or D found in the page table.
@@ -569,7 +610,7 @@ module pdp10_core
     if (d_stop) ps_next <= 1'b0;
     if (start) running <= 1'b1;
     else if (d_stop) running <= 1'b0;
-    if (d_stop) stop_instr <= run || ps_next;
+    if (d_stop) stop_instr <= d_run || ps_next;
     if (rst) begin
       f_valid <= 1'b0;
       ir_valid <= 1'b0;
@@ -582,6 +623,7 @@ module pdp10_core
     end
   end
   assign stopped = !running;
+  assign pc_word = {flags, pc};
   always_comb begin
     if (!st_a[7]) st_q = f_acv;
     else if (st_a[3:0] == ST_PC) st_q = {18'd0, pc};
@@ -792,6 +834,8 @@ module pdp10_core
   assign m_past = m_ad.e + 18'd1;
   word_t unit_hi, unit_lo;
   logic  x_carry, x_common;
+  logic  m_missed;
+  assign m_missed = m_u.c.rd_e && !m_ad.e_ac && m_u.c.b == B_E && !(dm_hit || m_store || m_have || m_last);
   always_ff @(posedge clk) begin
     if (x_go) begin
       x_u <= m_u;
@@ -801,8 +845,8 @@ module pdp10_core
       x_ad <= m_ad;
       x_hit <= dm_hit;
       x_way <= dm_way;
-      x_wait <= m_u.valid && !m_hold && !x_void && m_u.c.rd_e && !m_ad.e_ac && m_u.c.b == B_E
-          && !(dm_hit || m_store || m_have || m_last);
+      x_wait <= m_u.valid && !m_hold && !x_void && (m_missed || m_u.c.io);
+      x_io <= m_u.c.io && !m_missed;
       // An interrupt saves the PC of the instruction that waits, and this
       // instruction is the next one after a trap.
       x_pc1 <= m_u.pc + 18'(!m_u.ev);
@@ -825,8 +869,17 @@ module pdp10_core
         endcase
       end
     end
-    if (x_wait && d_done) begin
+    if (io_req && io_done) begin
       x_wait <= 1'b0;
+      x_b <= io_word;
+      if (io_bad) begin
+        x_u.c <= '0;
+        x_u.c.quit <= 1'b1;
+      end
+    end
+    if (x_wait && !x_io && d_done) begin
+      if (x_u.c.io && !d_bad) x_io <= 1'b1;
+      else x_wait <= 1'b0;
       x_b <= d_word;
       if (x_u.c.wr_e) {x_hit, x_way} <= {1'b1, d_way};
       if (d_bad) begin
@@ -904,9 +957,17 @@ module pdp10_core
   assign x_gives = x_ends && x_u.c.ld != LD_NONE && !x_rare;
 
   // One of them waits for the memory.
-  assign d_req   = x_wait || r_miss;
+  assign d_req   = x_wait && !x_io || r_miss;
   assign d_store = x_wait && x_u.c.wr_e;
   assign d_a     = x_wait ? x_ad.pa : r_rd_a;
+
+  // The I/O instruction is alone. The bridge has no work, so the PS can read the
+  // memory.
+  assign io_req   = x_wait && x_io && idle;
+  assign io_write = !x_u.c.wr_ac;
+  assign io_byte  = x_u.c.io_byte;
+  assign io_a     = x_u.c.rd_e ? x_b[21:0] : {2'd0, !x_u.c.when_[0], 1'b1, x_b[17:0]};
+  assign io_d     = x_u.a;
 
   // What a later pass of the instruction uses.
   always_ff @(posedge clk) begin
@@ -1077,6 +1138,14 @@ module pdp10_core
     if (stopped && st_we && st_a[7]) begin
       if (st_a[3:0] == ST_FLAGS) flags <= st_d[35:23];
       if (st_a[3:0] == ST_PC) pc <= st_d[17:0];
+    end
+  end
+
+  always_ff @(posedge clk) begin
+    if (start || rst) dirty <= '0;
+    else if (!stopped) begin
+      if (ac_we) dirty[{1'b0, ac_wb}] <= 1'b1;
+      if (w_done && w_sys_wr && !w_quit) dirty[8] <= 1'b1;
     end
   end
 

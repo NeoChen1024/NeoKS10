@@ -217,6 +217,8 @@ package pdp10_pkg;
     logic       xctr;      // the AC field has the bits of XCTR
     logic       umove;     // the reference is in the previous context
     logic       quit;      // the instruction gives up
+    logic       io;        // an I/O instruction: X waits for the PS
+    logic       io_byte;
     logic [2:0] when_;     // the condition: the low bits of the opcode
   } ctl_t;
 

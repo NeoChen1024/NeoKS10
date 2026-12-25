@@ -63,6 +63,7 @@ CORE_RTL = ["rtl/core/pdp10_pkg.sv", "rtl/gen/pdp10_ops_pkg.sv", "rtl/core/pdp10
             "rtl/core/pdp10_float.sv", "rtl/core/pdp10_sys.sv", "rtl/core/pdp10_page.sv",
             "rtl/core/pdp10_core.sv", "rtl/gen/ks10_ecc_pkg.sv", "rtl/core/pdp10_ram.sv", "rtl/core/pdp10_mem.sv",
             "rtl/core/pdp10_cpu.sv"]
+PL_RTL = CORE_RTL + ["rtl/gen/regmap_pkg.sv", "rtl/core/pdp10_regs.sv", "rtl/core/pdp10_pl.sv"]
 COSIM = ROOT / "emu/target/release/ks10-cosim"
 COSIM_SEEDS = (1, 2, 3)
 
@@ -108,10 +109,36 @@ def run(cmd, cwd, timeout):
         return None, "timeout"
 
 
+def test_regs_mutant(text, workdir):
+    """As test_mutant, for the registers of the core: the proof, then the driver of the PS with short programs."""
+    tree = Path(workdir)
+    for rel in PL_RTL + ["tb/core/tb_pl.cpp", "tb/core/axi_memory.h", "tb/gen/regmap.h", "tb/core/pdp10_regs.sby",
+                         "tb/core/pdp10_regs_formal.sv"]:
+        (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / rel, tree / rel)
+    (tree / "rtl/core/pdp10_regs.sv").write_text(text)
+    rc, out = run(["nice", "-n", "19", "verilator", "--cc", "--exe", "--build", "-j", "2", "-Wno-fatal", "--assert",
+                   "--top-module", "pdp10_pl", "-Mdir", "obj", "-o", "../tb_pl", "-CFLAGS", "-O1", "-CFLAGS", "-std=c++17",
+                   "-CFLAGS", f"-I{tree}/tb/gen", "-CFLAGS", f"-I{tree}/tb/core"] + PL_RTL + ["tb/core/tb_pl.cpp"], tree, 600)
+    if rc != 0:
+        return "invalid: does not compile"
+    rc, out = run(["nice", "-n", "19", "sby", "-f", "-d", "formal", "pdp10_regs.sby", "prove"], tree / "tb/core", 600)
+    if rc is not None and rc != 0:
+        return "killed: formal" if "failed assertion" in out else "invalid: formal tools fail"
+    rc, out = run(["env", f"KS10_PL_MODEL={tree}/tb_pl", "nice", "-n", "19", "cargo", "test", "-q", "--locked", "--release",
+                   "-p", "ks10-core-pl", "--test", "small"], ROOT / "emu", 120)
+    if rc != 0:
+        first = next((l for l in out.splitlines() if "panicked" in l), out[-160:])
+        return f"killed: small.rs: {first.strip()}" if rc is not None else "killed: small.rs timeout"
+    return "survived"
+
+
 def test_core_mutant(module, text, workdir):
     """As test_mutant, for a module of rtl/core."""
+    if module == "pdp10_regs":
+        return test_regs_mutant(text, workdir)
     tree = Path(workdir)
-    for rel in CORE_RTL + ["tb/core/tb_core.cpp"]:
+    for rel in CORE_RTL + ["tb/core/tb_core.cpp", "tb/core/axi_memory.h"]:
         (tree / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / rel, tree / rel)
     (tree / f"rtl/core/{module}.sv").write_text(text)
@@ -119,7 +146,7 @@ def test_core_mutant(module, text, workdir):
     small = module == "pdp10_mem"
     rc, out = run(["nice", "-n", "19", "verilator", "--cc", "--exe", "--build", "-j", "2", "-Wno-fatal", "--assert"]
                   + ["-GSET_BITS=2"] * small + ["--top-module", "pdp10_cpu", "-Mdir", "obj", "-o", "../tb_core", "-CFLAGS", "-O1",
-                   "-CFLAGS", "-std=c++17"] + CORE_RTL + ["tb/core/tb_core.cpp"], tree, 600)
+                   "-CFLAGS", "-std=c++17", "-CFLAGS", f"-I{tree}/tb/core"] + CORE_RTL + ["tb/core/tb_core.cpp"], tree, 600)
     if rc != 0:
         return "invalid: does not compile"
     for s in COSIM_SEEDS:
@@ -207,7 +234,10 @@ def main(argv=None):
     rng = random.Random(args.seed)
     chosen = rng.sample(cands, min(args.count, len(cands)))
     where = f" in lines that match {args.match!r}" if args.match else ""
-    tests = f"cosim seeds {COSIM_SEEDS}; formal {'yes' if sby else 'no'}"
+    if args.module == "pdp10_regs":
+        tests = "emu/ks10-core-pl/tests/small.rs; formal yes"
+    else:
+        tests = f"cosim seeds {COSIM_SEEDS}; formal {'yes' if sby else 'no'}"
     print(f"{args.module}: {len(cands)} possible mutants{where}, testing {len(chosen)} "
           f"(seed {args.seed}; {tests})")
 

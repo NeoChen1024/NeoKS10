@@ -1,5 +1,4 @@
-## Constraints of the timing build of the pipelined core
-## (fpga/core/core_top.sv). The design has no I/O pin. build.tcl makes the
+## Constraints of the pipelined core (rtl/core/pdp10_top.sv). The design has no I/O pin. build.tcl makes the
 ## clock.
 
 ## Configuration bank voltage of the board: the lines of pynq_z2_master.xdc in

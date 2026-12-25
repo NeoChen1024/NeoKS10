@@ -80,6 +80,9 @@ the core stops before the XCT.
 | `pdp10_mem.sv` | The memory bridge: the cache, the write queue, the fill, the AXI port |
 | `pdp10_ram.sv` | One block RAM of the cache |
 | `pdp10_cpu.sv` | The core with the bridge |
+| `pdp10_regs.sv` | The registers of the PS |
+| `pdp10_pl.sv` | The core with its registers, for the testbench and the top |
+| `pdp10_top.sv` | The top for the PYNQ-Z2, with the PS7 cell |
 
 ## Work in the stages
 
@@ -302,70 +305,66 @@ the addresses of the process tables.
 ## The stop for the PS
 
 The core stops before an instruction when all instructions before it are
-complete. `STATUS` gives the cause:
+complete and each store is in the memory. `STATUS` gives the state:
 
-| Cause | Function of the PS |
-|---|---|
-| I/O | The answer of the devices of `ks10-machine` to an I/O instruction |
-| Instruction | `ks10-core-soft` runs one instruction on the state of the core |
-| Doorbell, deadline, CTY | The console and the devices, as in the run loop of the archived core ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), "Run loop") |
-| Halt, breakpoint, count | The operator console |
+| STATE | Cause | Function of the PS |
+|---|---|---|
+| `PS` | The logic does not have the instruction, or the interrupt before it, or it has a page fail | `ks10-core-soft` does it on the state of the core |
+| `BOUNDARY` | The limit, which is the next event of a device, or a request | The work of the 8080, the timer and the devices |
+| `IO` | An I/O instruction waits in X | The bus cycle, with the code of `ks10-machine` |
 
-- For an I/O instruction, the core gives the address, the word and the
-  width. The PS gives the word back. This needs few registers.
-- For another instruction, the PS reads the 16 ACs, the PC and the flags,
-  and writes back what changed. `ks10-core-soft` reads the guest memory
-  through the mapping of the PS. The page table entries that it needs come
-  from the tables in memory.
-- A register access takes 120 to 150 ns
-  ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), "Stop cost").
-  So such an instruction takes about 10 µs **[estimate]** (basis: 40 reads
-  and 30 writes of 32 bits). An instruction can stay on the PS only if it is
-  rare in each workload that matters.
-- The bus request lines of the devices are a register that the PS writes.
+- `emu/ks10-core-pl` is the driver. It has a `ks10-core-soft` machine, which has
+  the devices, the memory and the instruction count.
+- After a stop, the driver reads only the parts of the state that it needs and
+  that changed in the core. Before a start, it writes only the words that changed on
+  the PS, and clears the lines of the cache that the PS wrote.
+- For the idle loop of ITS, the driver does the passes up to the next event at once,
+  as `ks10-core-soft` does.
+- An instruction without an end, for example an XCT of itself, does not stop. After
+  200 ms without an instruction, the driver requests a stop.
+- A register read takes 150 ns and a write 120 ns **[measured]**
+  ([`data/gp0-latency.csv`](data/gp0-latency.csv)).
 
 ## The register block
 
-`spec/regmap.toml` gets a block `core`. It has these groups:
+`spec/regmap.toml`, block `core`, gives the registers ([`regmap.md`](regmap.md)):
 
-- the identification, the version, the build and the size of the memory;
-- control: run, step, reset, stop at a count, a breakpoint, a watch address;
-- status and the cause of the stop;
-- the I/O request and its answer;
-- the state of a checkpoint, from `spec/state.toml`
-  ([`checkpoint.md`](checkpoint.md), "What a core in the PL must have");
-- the time;
-- the counters of the instructions, the clocks and the causes of the waits,
-  for the comparison with [`perf-model.md`](perf-model.md);
-- the last records, for a fault on the board.
+- the identification, the version, the build and the sizes;
+- the start, the request to stop, the limit and the count of the instructions;
+- the I/O instruction and its answer, each in few accesses: `STATUS` has the state
+  and the address in one word;
+- the state of the processor;
+- the clear of lines of the cache, the place and the size of the memory;
+- the PC words after the last 512 instructions, for a fault on the board;
+- the clocks of the core, and those in which an I/O instruction waited.
 
 ## The time
 
-[`time.md`](time.md) gives the counters: `time_ns` and the MSEC counter with
-fractional remainders. The core has no microcycle, so the increment is for
-one clock. The core counts wall-clock time: 10 ns for each clock at 100 MHz.
-A stop for the PS does not stop the counters in daily use, and stops them in
-a test.
+The timer is on the PS. The core needs no time: the limit is an instruction count.
+With `--pace fast`, a tick of the 1 ms clock comes after a number of instructions
+(`--mips`, 25 by default). With `--pace normal`, it comes from the clock of the host
+([`time.md`](time.md)).
 
-The time decides at which instruction a tick comes. So two runs with the
-same input differ, if a cache miss differs. A test does not need equal
-times: "The comparison" takes the events from the core.
+So the same input gives the same run on the core and on `ks10-core-soft`, with each
+event at the same instruction. A cache miss changes only the clocks.
 
 ## The comparison
 
-The core is the authority for the time, and `ks10-core-soft` follows it. The
-core gives a record for each completed instruction:
+In simulation, the core gives a record for each completed instruction, and
+`ks10-core-soft` follows it:
 
 | Field | Contents |
 |---|---|
 | The instruction | The PC, the mode, the word |
 | The result | Up to two ACs with their values, the flags, the next PC |
 | The memory | The address and the word of each write |
-| The event | An interrupt, a trap or a page fail in place of the instruction, with its page fail word |
-| The inputs | The word of an I/O read, and the time that an instruction read |
+| The event | An interrupt or a trap in place of the instruction |
 
-- The follower takes the events and the inputs from the record and does the
-  same instruction. Then it compares the result and the memory.
+- The follower does the same instruction. Then it compares the result and the
+  memory.
+- At an I/O instruction, the core waits. The follower does the instruction with the
+  devices of `ks10-core-soft`, compares the address and the word of the bus cycle,
+  and gives the core the answer.
 - `make diag-core` runs the DEC diagnostics that need no paging, with the
   same comparison. `ks10-core-soft` has the devices and the 8080. It tells
   how many instructions the core can do before the next event. The step with
@@ -393,13 +392,15 @@ core gives a record for each completed instruction:
 - A table of short programs has the clocks of each instruction, by hand from
   the diagram of the stages. It finds a wait that is not necessary, which
   the comparison of the results cannot see.
-- `ks10-core-soft` needs a mode for the events: the interrupt at a given
-  instruction, the I/O words and the time from outside. If an interrupt
-  divides a BLT, the record has the number of words that are done, and the
-  follower stops at the same word.
-- In simulation, the testbench compares each record. On the board, the core
-  gives a signature of the records, and the PS compares it at each stop, as
-  the archived core did.
+- `make cosim-pl` and `make its-boot-pl` use the driver of the PS and the
+  registers, without records. The machine with the core and a `ks10-core-soft`
+  machine must have the same state at the same instruction count, and at the end
+  the same memory. `its-boot-pl` does the work of `its-boot-core`. It also runs
+  `neoks10 --cpu pl` with a record, and the replay on `--cpu soft` must give the
+  same state.
+- On the board, `neoks10 run --cpu pl --pace fast --record FILE --stats` gives the
+  hash of the state and of the memory at the end. The replay on another computer
+  with `--cpu soft` must give the same hash at the same count.
 - The records of two instructions in one clock are possible: the interface
   has a count of 0 to 2.
 
@@ -477,30 +478,31 @@ Limits of the experiment:
   it.
 - One build for each cell. The place and route differs from build to build.
 
-**The core of "What is built"** with its memory bridge on the port HP0
-(`make synth-core`). **[measured]** 2026-12-25, Vivado 2025.2.1, one build
-for each period:
+**The design of step P6** (`make synth-core`): the core with its memory bridge on
+the port HP0 and its registers on GP0. **[measured]** 2026-12-25, Vivado
+2025.2.1, one build for each period:
 
 | Period | Setup slack | Longest path |
 |---|---|---|
-| 10 ns | +0.01 ns | X to the address of the next fetch, 9.20 ns to the block RAM |
-| 8 ns | −1.14 ns | The same, 8.44 ns |
+| 10 ns | +0.30 ns | The address adder in A to the page table and M, 9.37 ns |
+| 8 ns | −1.35 ns | X to the address of the next fetch, 8.65 ns to the block RAM |
 
-It uses about 10400 LUTs, 3900 registers, 18 DSP blocks and 38 RAMB36:
+It uses about 10700 LUTs, 4300 registers, 18 DSP blocks and 38.5 RAMB36:
 
 | Part | LUTs | Registers | DSP blocks |
 |---|---|---|---|
-| The pipeline, with the 8 AC blocks | 3200 | 1600 | 0 |
+| The pipeline, with the 8 AC blocks | 3000 | 1500 | 0 |
 | The page table | 900 | 100 | 0 |
-| The executive state | 1300 | 300 | 0 |
-| The floating point unit | 3300 | 1200 | 12 |
+| The executive state | 1100 | 300 | 0 |
+| The floating point unit | 3300 | 1100 | 12 |
 | The unit of the long functions | 1200 | 400 | 6 |
 | The memory bridge | 500 | 300 | 0 |
+| The registers of the PS | 700 | 500 | 0 |
 
-The tools stop when the period is met. With 8 ns to reach, they got to 9.14 ns,
-so the slack at 10 ns does not show the limit.
+The tools stop when the period is met. With 8 ns to reach, they got to 9.35 ns.
 
-One build is not exact. With the same logic, before the bridge, the default
+One build is not exact. The same bridge in a design without the registers had a
+slack of 0.01 ns. With the same logic, before the bridge, the default
 options of the tools gave −0.11 ns, and those of `fpga/core/build.tcl` gave
 +0.09 ns. 70 to 85 % of the delay of the longest paths is in the wires. Each
 step of the core repeats the build.
@@ -581,7 +583,7 @@ column gives a reason that does not depend on the workload.
 | Page fail | PS | The handler of ITS and, for a page on the disk, the disk take much longer than the stop |
 | One-proceed | PS | A debugger uses it, for one instruction at a time |
 | APRID, RDAPR; the time, the interval, the halt status block | PS | The time and the interval are on the PS in this step. The others give constants or a state that seldom changes |
-| I/O instructions | PS | The devices are there |
+| I/O instructions | Logic, with the bus cycle on the PS ("Step P6") | The devices are there |
 | EXTEND, ADJBP, DMUL, DDIV, BLTBU, BLTUB | PS | No change. Step P7 looks at them again |
 
 With this division, the stops without the I/O instructions add 0.10, 0.03 and
@@ -693,9 +695,8 @@ Each part has its comparison, its mutants and a build for the timing.
   `make diag-core`. So a request changes only at a stop, and both take the
   interrupt at the same instruction. The mode for events from outside comes
   with step P6.
-- **The risk is the timing.** The slack at 100 MHz is 0.01 ns with the memory
-  bridge, and a build for 8 ns gets to 9.14 ns ("The timing experiment"). If a
-  later step does not meet 10 ns, the
+- **The risk is the timing.** The slack at 100 MHz is 0.30 ns
+  ("The timing experiment"). If a later step does not meet 10 ns, the
   first change is a register between X and the fetch, which costs one clock for
   each wrong fetch.
 
@@ -760,8 +761,8 @@ core with the bridge.
 - **The board** gives the address of the guest memory and its size.
 
 The bridge does not know the force check bits and ECC OFF of the memory status
-register. While the guest has set one of them, the core cannot run. Step P6
-must do this.
+register. While the guest has set one of them, `ks10-core-soft` does all
+instructions.
 
 ### The checks
 
@@ -783,7 +784,8 @@ must do this.
 ### The speed of the core now
 
 **[measured]** 2026-12-25, `make its-boot-core`, with the times of the memory of
-the board: 3.66 clocks for each instruction in the logic. A memory without a
+the board: 3.66 clocks for each instruction in the logic after step P5, and 3.65 with
+the I/O instructions of step P6. `make its-boot-pl` gives 3.60. A memory without a
 wait gave 3.39 before the bridge. The difference agrees with the estimate of
 the model, 0.25 to 0.31 clocks for the misses and the queue. At 100 MHz, this is
 27 million instructions in each second, without the time of the PS.
@@ -798,6 +800,88 @@ the model, 0.25 to 0.31 clocks for the misses and the queue. At 100 MHz, this is
   skip is a jump in more than half of them. Form 3 is for this case.
 - **[estimate]** The model gives 2.09 clocks for the boot and 2.14 for MIDAS
   with the table of targets (form 4), with the misses.
+
+## Step P6
+
+Decided on 2026-12-25 ("Points decided", 19 to 22). Step P6 runs the core on the
+board, with `neoks10` on the PS.
+
+### What the numbers say
+
+Before this step, `make its-boot-core` had 27.4 million instructions in the logic at
+3.66 clocks, and 50 891 stops for the PS. 48 314 of them are I/O instructions. The access times
+are those of the board: 150 ns for a register read, 120 ns for a write
+**[measured]** ([`data/gp0-latency.csv`](data/gp0-latency.csv)).
+
+| An I/O instruction | Its time | Speed |
+|---|---|---|
+| Stops the core, and `ks10-core-soft` does it | 10 µs | 18 MIPS |
+| Waits in X for a word from the PS | 1.6 µs | 25 MIPS |
+| Takes no time | 0 | 27 MIPS |
+
+**[estimate]** The speeds have no time for the programs of the devices.
+
+- 38 % of the I/O instructions are reads of the disk controller, 16 % reads of the
+  DZ11, and 16 % writes of the map registers of the Unibus adapter **[measured]**
+  (2026-12-25, `ks10-core-soft`, the same work).
+- The disk moves 890 000 words. At 27 ns for a write and 133 ns for a read of the
+  uncached memory, this is about 3 % of the time **[estimate]**.
+- ITS writes the memory status register one time, without a force check bit and
+  without ECC OFF.
+
+### The design
+
+- **`ks10-core-soft` keeps the machine.** Its `Machine` has the devices, the 8080,
+  the timer and the instruction count. The logic does the instructions between two
+  events in its place. The PS takes the state from the core at a stop, and can go
+  on with `ks10-core-soft` at each instruction boundary.
+- **The core stops at an instruction count.** The PS gives a limit, and the core
+  stops exactly there. Near the limit, D starts an instruction only when the
+  pipeline is empty. So a device event comes at the same instruction as in
+  `ks10-core-soft`, and the same input gives the same run on both.
+- **An I/O instruction** waits until all instructions before it are complete and the
+  bridge has no work. Then it waits in X. The PS reads its address and its word, and
+  gives the answer. If no device answers, the instruction gives up, and
+  `ks10-core-soft` does the page fail.
+- **The requests of the devices** change only while the core is stopped or waits for
+  the PS. So an interrupt does not divide an instruction, also not a BLT.
+- **The PS does the work of a device** while the core is stopped.
+- **The PS reads only what changed.** The core has one bit for each AC block and one
+  for the executive state.
+- **`ks10-core-soft` does all instructions** while a breakpoint, a watch address,
+  one-proceed, a force check bit or ECC OFF is active.
+- **The guest memory** is a mapping of the reserved region. In simulation it is a
+  mapping of a file that the testbench has too, so the PS code is the same.
+
+### What the PS does
+
+**[measured]** 2026-12-25, `make its-boot-pl`, the boot, the login and MIDAS on the
+Verilator model, 1000 instructions for each ms:
+
+| | Number |
+|---|---|
+| Instructions, interrupts and traps in the logic | 28 721 981 |
+| I/O instructions that wait in X | 57 197 |
+| Instructions that `ks10-core-soft` does | 3429 |
+| Starts of the core | 46 538 |
+
+About 28 000 of the starts are for the ticks of the 1 ms clock. With `--mips 25`,
+the ticks are 25 times fewer. The time of the PS for them is not measured yet.
+
+### The check on the board
+
+`neoks10` records each input with its instruction count. The same record on
+`ks10-core-soft` must give the same state at the same count. The logic also keeps
+the PC words of the last 512 instructions, for a fault.
+
+### The parts
+
+| Part | Contents | Check |
+|---|---|---|
+| 1, done | The limit and the I/O instructions in the core | `make cosim-core`, `make its-boot-core` |
+| 2, done | The register block, the driver, `neoks10 --cpu pl` | `make cosim-pl`, `make its-boot-pl`, a proof of the registers (`make formal MODULE=pdp10_regs`) |
+| 3, done | The top with the PS7 cell | `make synth-core`, the timing report |
+| 4 | The board | The ITS boot, and a replay |
 
 ## Points decided
 
@@ -838,3 +922,14 @@ Design decisions of 2026-12-25:
 17. The PS does an instruction that reads a word with an ECC error.
 18. Forms 3 and 4 of "Waits and bypasses" come after ITS runs on the board
     (step P6). Reason: they change only the time.
+19. An I/O instruction waits in X for the word of the PS. The registers of the
+    devices stay on the PS. Reason: registers in the logic make the core at most
+    7 % faster.
+20. The requests of the devices change only at an instruction boundary where the
+    core is stopped or waits. Reason: the logic needs no event at any time, and
+    each event has an instruction count. The longest BLT, 256 Ki words, delays an
+    interrupt by about 5 ms. This ends the question of point 10.
+21. The core is stopped while the PS does the work of a device. Reason: it costs
+    about 3 %. A measurement can change this.
+22. The check of a run on the board is a record and its replay on
+    `ks10-core-soft`.

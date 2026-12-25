@@ -1,6 +1,9 @@
-//! The processor of a run: the software processor (`ks10-core-soft`) or
-//! the microcode-level model (`ks10-core-uop`), with the same devices of
+//! The processor of a run: the software processor (`ks10-core-soft`), the
+//! microcode-level model (`ks10-core-uop`) or the core in the PL
+//! (`ks10-core-pl`), with the same devices of
 //! `ks10-machine` (docs/emulator.md, "Program structure").
+
+use std::path::Path;
 
 use ks10_machine::boot::{self, BootError};
 use ks10_machine::console::Console;
@@ -19,6 +22,8 @@ pub enum Kind {
     #[default]
     Soft,
     Uop,
+    /// The pipelined core in the PL.
+    Pl,
 }
 
 impl Kind {
@@ -26,7 +31,8 @@ impl Kind {
         match s {
             "soft" => Ok(Kind::Soft),
             "uop" => Ok(Kind::Uop),
-            _ => Err(format!("cpu \"{s}\": soft or uop expected")),
+            "pl" => Ok(Kind::Pl),
+            _ => Err(format!("cpu \"{s}\": soft, uop or pl expected")),
         }
     }
 
@@ -34,6 +40,7 @@ impl Kind {
         match self {
             Kind::Soft => "soft",
             Kind::Uop => "uop",
+            Kind::Pl => "pl",
         }
     }
 }
@@ -46,12 +53,30 @@ const STALL_CYCLES: u64 = 10_000_000;
 pub enum Cpu {
     Soft(Box<ks10_core_soft::Machine>),
     Uop(Box<ks10_core_uop::machine::Machine>),
+    Pl(Box<ks10_core_pl::Machine>),
+}
+
+/// A processor for the functions that are the same on `Cpu::Soft` and `Cpu::Pl`:
+/// the machine of the core in the PL is one of `ks10-core-soft`.
+enum View<'a> {
+    Soft(&'a ks10_core_soft::Machine),
+    Uop(&'a ks10_core_uop::machine::Machine),
+}
+
+enum ViewMut<'a> {
+    Soft(&'a mut ks10_core_soft::Machine),
+    Uop(&'a mut ks10_core_uop::machine::Machine),
 }
 
 impl Cpu {
-    pub fn new(kind: Kind) -> Cpu {
-        match kind {
+    /// `model` is the Verilator model for [`Kind::Pl`]; `None` takes the board.
+    pub fn new(kind: Kind, model: Option<&Path>) -> Result<Cpu, String> {
+        Ok(match kind {
             Kind::Soft => Cpu::Soft(Box::new(ks10_core_soft::Machine::new())),
+            Kind::Pl => Cpu::Pl(Box::new(match model {
+                Some(p) => ks10_core_pl::Machine::on_model(p)?,
+                None => ks10_core_pl::Machine::on_board()?,
+            })),
             // The control RAM has the ITS microcode from the start. The
             // 8080 resets the machine at power up (hcore.m80, PWRUP: MRINT,
             // "DOES RESET AND SETS DEFAULT PARITY & TRAPS") **[its]**: the
@@ -65,13 +90,48 @@ impl Cpu {
                 boot::Processor::master_reset(&mut *m);
                 Cpu::Uop(m)
             }
+        })
+    }
+
+    fn view(&self) -> View<'_> {
+        match self {
+            Cpu::Soft(m) => View::Soft(m),
+            Cpu::Pl(m) => View::Soft(m),
+            Cpu::Uop(m) => View::Uop(m),
         }
+    }
+
+    fn view_mut(&mut self) -> ViewMut<'_> {
+        match self {
+            Cpu::Soft(m) => ViewMut::Soft(m),
+            Cpu::Pl(m) => ViewMut::Soft(m),
+            Cpu::Uop(m) => ViewMut::Uop(m),
+        }
+    }
+
+    /// The core in the PL: what it did, for `--stats`.
+    pub fn pl_stats(&mut self) -> Option<String> {
+        let Cpu::Pl(m) = self else {
+            return None;
+        };
+        let (clocks, io) = m.clocks();
+        let c = m.counts;
+        Some(format!(
+            "{} instructions in the logic, {:.3} clocks for each one with the waits for the PS, {:.3} without; {} I/O instructions, {} steps on the PS, {} starts",
+            c.logic,
+            clocks as f64 / c.logic.max(1) as f64,
+            (clocks - io) as f64 / c.logic.max(1) as f64,
+            c.io,
+            c.on_the_ps,
+            c.starts,
+        ))
     }
 
     pub fn kind(&self) -> Kind {
         match self {
             Cpu::Soft(_) => Kind::Soft,
             Cpu::Uop(_) => Kind::Uop,
+            Cpu::Pl(_) => Kind::Pl,
         }
     }
 
@@ -79,52 +139,52 @@ impl Cpu {
     /// waits of a script count it (docs/time.md, "Records and
     /// checkpoints").
     pub fn count(&self) -> u64 {
-        match self {
-            Cpu::Soft(m) => m.count,
-            Cpu::Uop(m) => m.instructions,
+        match self.view() {
+            View::Soft(m) => m.count,
+            View::Uop(m) => m.instructions,
         }
     }
 
     pub fn console(&self) -> &Console {
-        match self {
-            Cpu::Soft(m) => &m.console,
-            Cpu::Uop(m) => &m.cty,
+        match self.view() {
+            View::Soft(m) => &m.console,
+            View::Uop(m) => &m.cty,
         }
     }
 
     pub fn console_mut(&mut self) -> &mut Console {
-        match self {
-            Cpu::Soft(m) => &mut m.console,
-            Cpu::Uop(m) => &mut m.cty,
+        match self.view_mut() {
+            ViewMut::Soft(m) => &mut m.console,
+            ViewMut::Uop(m) => &mut m.cty,
         }
     }
 
     /// The memory with its controller.
     pub fn memory(&self) -> &Memory {
-        match self {
-            Cpu::Soft(m) => &m.mem,
-            Cpu::Uop(m) => &m.memory,
+        match self.view() {
+            View::Soft(m) => &m.mem,
+            View::Uop(m) => &m.memory,
         }
     }
 
     pub fn memory_mut(&mut self) -> &mut Memory {
-        match self {
-            Cpu::Soft(m) => &mut m.mem,
-            Cpu::Uop(m) => &mut m.memory,
+        match self.view_mut() {
+            ViewMut::Soft(m) => &mut m.mem,
+            ViewMut::Uop(m) => &mut m.memory,
         }
     }
 
     pub fn io(&mut self) -> &mut Io {
-        match self {
-            Cpu::Soft(m) => &mut m.io,
-            Cpu::Uop(m) => &mut m.io,
+        match self.view_mut() {
+            ViewMut::Soft(m) => &mut m.io,
+            ViewMut::Uop(m) => &mut m.io,
         }
     }
 
     pub fn io_ref(&self) -> &Io {
-        match self {
-            Cpu::Soft(m) => &m.io,
-            Cpu::Uop(m) => &m.io,
+        match self.view() {
+            View::Soft(m) => &m.io,
+            View::Uop(m) => &m.io,
         }
     }
 
@@ -132,9 +192,9 @@ impl Cpu {
     /// memory, the console and the devices. The model must be at an
     /// instruction boundary or in the halt loop.
     pub fn machine_state(&self) -> Result<(ProcState, &Memory, &Console, &Io), String> {
-        match self {
-            Cpu::Soft(m) => Ok((m.processor_state(), &m.mem, &m.console, &m.io)),
-            Cpu::Uop(m) => Ok((m.processor_state()?, &m.memory, &m.cty, &m.io)),
+        match self.view() {
+            View::Soft(m) => Ok((m.processor_state(), &m.mem, &m.console, &m.io)),
+            View::Uop(m) => Ok((m.processor_state()?, &m.memory, &m.cty, &m.io)),
         }
     }
 
@@ -157,8 +217,8 @@ impl Cpu {
         io: Io,
         running: bool,
     ) -> Result<(), String> {
-        match self {
-            Cpu::Soft(m) => {
+        match self.view_mut() {
+            ViewMut::Soft(m) => {
                 let mut s = s.clone();
                 if s.per_ms == 0 {
                     s.per_ms = m.timer.per_ms;
@@ -170,7 +230,7 @@ impl Cpu {
                 m.set_machine_state(&s, mem, console, io)?;
                 m.mem.set_controller_state(controller)
             }
-            Cpu::Uop(m) => {
+            ViewMut::Uop(m) => {
                 if mem.len() != m.memory.len() {
                     return Err(format!(
                         "{} words of memory; this machine has {}",
@@ -190,16 +250,22 @@ impl Cpu {
     /// The state of the devices changed from outside a step. The model
     /// runs the devices at each instruction, so it needs no call.
     pub fn wake(&mut self) {
-        if let Cpu::Soft(m) = self {
-            m.wake();
+        match self {
+            Cpu::Soft(m) => m.wake(),
+            // The caller can also change the processor.
+            Cpu::Pl(m) => {
+                m.sync();
+                m.wake();
+            }
+            Cpu::Uop(_) => {}
         }
     }
 
     /// The 1 ms ticks come from the host (`--pace normal`).
     pub fn set_wall_clock(&mut self, on: bool) {
-        match self {
-            Cpu::Soft(m) => m.wall_clock = on,
-            Cpu::Uop(m) => m.wall_clock = on,
+        match self.view_mut() {
+            ViewMut::Soft(m) => m.wall_clock = on,
+            ViewMut::Uop(m) => m.wall_clock = on,
         }
     }
 
@@ -208,6 +274,7 @@ impl Cpu {
     pub fn tick(&mut self) -> bool {
         match self {
             Cpu::Soft(m) => m.tick(),
+            Cpu::Pl(m) => m.tick(),
             Cpu::Uop(m) => m.tick(),
         }
     }
@@ -215,20 +282,20 @@ impl Cpu {
     /// The rate of the software processor: instructions in one
     /// millisecond (`--mips`). The model has none.
     pub fn rate(&self) -> Option<u64> {
-        match self {
-            Cpu::Soft(m) => Some(m.timer.per_ms),
-            Cpu::Uop(_) => None,
+        match self.view() {
+            View::Soft(m) => Some(m.timer.per_ms),
+            View::Uop(_) => None,
         }
     }
 
     /// Set the rate of the software processor.
     pub fn set_rate(&mut self, n: u64) -> Result<(), String> {
-        match self {
-            Cpu::Soft(m) => {
+        match self.view_mut() {
+            ViewMut::Soft(m) => {
                 m.timer.per_ms = n;
                 Ok(())
             }
-            Cpu::Uop(_) => Err(
+            ViewMut::Uop(_) => Err(
                 "the rate (--mips) is for --cpu soft; the model takes ucycle_ns (--ucycle-ns)"
                     .into(),
             ),
@@ -239,7 +306,7 @@ impl Cpu {
     /// (docs/time.md). The software processor has none.
     pub fn ucycle_ns(&self) -> Option<Increment> {
         match self {
-            Cpu::Soft(_) => None,
+            Cpu::Soft(_) | Cpu::Pl(_) => None,
             Cpu::Uop(m) => Some(m.time.inc),
         }
     }
@@ -247,7 +314,7 @@ impl Cpu {
     /// Set `ucycle_ns` of the model.
     pub fn set_ucycle_ns(&mut self, inc: Increment) -> Result<(), String> {
         match self {
-            Cpu::Soft(_) => Err(
+            Cpu::Soft(_) | Cpu::Pl(_) => Err(
                 "ucycle_ns (--ucycle-ns) is for --cpu uop; the software processor takes a rate (--mips)"
                     .into(),
             ),
@@ -261,12 +328,12 @@ impl Cpu {
     /// The virtual time in ns, for `--pace realtime`: for the software
     /// processor its instructions at its rate; for the model `time_ns`.
     pub fn virtual_ns(&self) -> u64 {
-        match self {
-            Cpu::Soft(m) => {
+        match self.view() {
+            View::Soft(m) => {
                 let ns = u128::from(m.count) * 1_000_000 / u128::from(m.timer.per_ms.max(1));
                 u64::try_from(ns).unwrap_or(u64::MAX)
             }
-            Cpu::Uop(m) => m.time.ns(),
+            View::Uop(m) => m.time.ns(),
         }
     }
 
@@ -274,6 +341,7 @@ impl Cpu {
     pub fn step(&mut self) -> Result<(), String> {
         match self {
             Cpu::Soft(m) => m.step().map_err(soft_stop),
+            Cpu::Pl(m) => m.step().map_err(pl_stop),
             Cpu::Uop(m) if halted(m) => m.console_single().map_err(|s| s.to_string()),
             Cpu::Uop(m) => {
                 if m.debug.on {
@@ -313,16 +381,16 @@ impl Cpu {
 
     /// The stop conditions of the operator.
     pub fn debug(&mut self) -> &mut Debug {
-        match self {
-            Cpu::Soft(m) => &mut m.debug,
-            Cpu::Uop(m) => &mut m.debug,
+        match self.view_mut() {
+            ViewMut::Soft(m) => &mut m.debug,
+            ViewMut::Uop(m) => &mut m.debug,
         }
     }
 
     pub fn debug_ref(&self) -> &Debug {
-        match self {
-            Cpu::Soft(m) => &m.debug,
-            Cpu::Uop(m) => &m.debug,
+        match self.view() {
+            View::Soft(m) => &m.debug,
+            View::Uop(m) => &m.debug,
         }
     }
 
@@ -331,6 +399,7 @@ impl Cpu {
     pub fn step_idle(&mut self, limit: u64) -> Result<u64, String> {
         match self {
             Cpu::Soft(m) => m.step_idle(limit).map_err(soft_stop),
+            Cpu::Pl(m) => m.step_idle(limit).map_err(pl_stop),
             // The passes at once must not pass a stop of the operator, as
             // in `ks10-core-soft`.
             Cpu::Uop(m) if m.debug.brk.is_some() || m.debug.watch.is_some() => {
@@ -351,41 +420,41 @@ impl Cpu {
     /// a short loop that leaves the state as it is
     /// (`Machine::in_idle_loop`).
     pub fn idle(&self) -> bool {
-        match self {
-            Cpu::Soft(m) => m.idle(),
-            Cpu::Uop(m) => m.in_idle_loop(),
+        match self.view() {
+            View::Soft(m) => m.idle(),
+            View::Uop(m) => m.in_idle_loop(),
         }
     }
 
     pub fn pc(&self) -> Half {
-        match self {
-            Cpu::Soft(m) => m.pc,
-            Cpu::Uop(m) => m.pc().rh(),
+        match self.view() {
+            View::Soft(m) => m.pc,
+            View::Uop(m) => m.pc().rh(),
         }
     }
 
     /// Paging is on, if the processor shows it: the model keeps it in
     /// the microcode state, so it gives `None`.
     pub fn paging(&self) -> Option<bool> {
-        match self {
-            Cpu::Soft(m) => Some(m.paging),
-            Cpu::Uop(_) => None,
+        match self.view() {
+            View::Soft(m) => Some(m.paging),
+            View::Uop(_) => None,
         }
     }
 
     /// Start the program at `addr`: the software processor sets the PC;
     /// the model does the 8080 commands HA (if it runs) and ST.
     pub fn start_at(&mut self, addr: u32) -> Result<(), String> {
-        match self {
-            Cpu::Soft(m) => {
+        match self.view_mut() {
+            ViewMut::Soft(m) => {
                 m.pc = Half::wrap(u64::from(addr));
                 Ok(())
             }
-            Cpu::Uop(m) => {
+            ViewMut::Uop(m) => {
                 if !halted(m) {
                     m.console_halt().map_err(|s| s.to_string())?;
                 }
-                boot::Processor::start_at(m.as_mut(), addr);
+                boot::Processor::start_at(m, addr);
                 m.pending_stop.take().map_or(Ok(()), |s| Err(s.to_string()))
             }
         }
@@ -429,6 +498,8 @@ impl Cpu {
         match (self, disk) {
             (Cpu::Soft(m), true) => boot::boot_disk_with(m.as_mut(), unit, microcode, pre),
             (Cpu::Soft(m), false) => boot::boot_tape_with(m.as_mut(), unit, microcode),
+            (Cpu::Pl(m), true) => boot::boot_disk_with(&mut ***m, unit, microcode, pre),
+            (Cpu::Pl(m), false) => boot::boot_tape_with(&mut ***m, unit, microcode),
             (Cpu::Uop(m), true) => boot::boot_disk_with(m.as_mut(), unit, microcode, pre),
             (Cpu::Uop(m), false) => boot::boot_tape_with(m.as_mut(), unit, microcode),
         }
@@ -437,7 +508,7 @@ impl Cpu {
     /// The control RAM, if the processor has one.
     pub fn control_ram(&self) -> Option<&[ks10_core_uop::cram::Microword]> {
         match self {
-            Cpu::Soft(_) => None,
+            Cpu::Soft(_) | Cpu::Pl(_) => None,
             Cpu::Uop(m) => Some(m.cram()),
         }
     }
@@ -445,7 +516,7 @@ impl Cpu {
     /// The control RAM has the ITS microcode; `None` without a control RAM.
     pub fn its_microcode(&self) -> Option<bool> {
         match self {
-            Cpu::Soft(_) => None,
+            Cpu::Soft(_) | Cpu::Pl(_) => None,
             Cpu::Uop(m) => Some(m.its_microcode()),
         }
     }
@@ -457,7 +528,9 @@ impl Cpu {
         cram: &[ks10_core_uop::cram::Microword],
     ) -> Result<(), String> {
         match self {
-            Cpu::Soft(_) => Err("the software processor has no control RAM: use --cpu uop".into()),
+            Cpu::Soft(_) | Cpu::Pl(_) => {
+                Err("this processor has no control RAM: use --cpu uop".into())
+            }
             Cpu::Uop(m) => {
                 m.load_cram(cram);
                 boot::Processor::master_reset(m.as_mut());
@@ -467,38 +540,38 @@ impl Cpu {
     }
 
     pub fn phys_read(&self, a: u32) -> Option<W36> {
-        match self {
-            Cpu::Soft(m) => m.mem.get(a as usize),
-            Cpu::Uop(m) => m.memory.get(a as usize),
+        match self.view() {
+            View::Soft(m) => m.mem.get(a as usize),
+            View::Uop(m) => m.memory.get(a as usize),
         }
     }
 
     pub fn phys_write(&mut self, a: u32, w: W36) -> Result<(), String> {
-        let ok = match self {
-            Cpu::Soft(m) => m.mem.set(a as usize, w),
-            Cpu::Uop(m) => m.memory.set(a as usize, w),
+        let ok = match self.view_mut() {
+            ViewMut::Soft(m) => m.mem.set(a as usize, w),
+            ViewMut::Uop(m) => m.memory.set(a as usize, w),
         };
         ok.then_some(()).ok_or_else(|| format!("{a:o}: no memory"))
     }
 
     /// AC `k` of the current block.
     pub fn ac(&self, k: usize) -> W36 {
-        match self {
-            Cpu::Soft(m) => m.ac_get(k, false),
-            Cpu::Uop(m) => m.ac(k),
+        match self.view() {
+            View::Soft(m) => m.ac_get(k, false),
+            View::Uop(m) => m.ac(k),
         }
     }
 
     /// The physical address of a virtual address. The model has no
     /// lookup of the page table for the operator.
     pub fn peek(&self, a: u32, user: bool) -> Result<Option<u32>, String> {
-        match self {
-            Cpu::Soft(m) => Ok(ks10_core_soft::pager::peek(
+        match self.view() {
+            View::Soft(m) => Ok(ks10_core_soft::pager::peek(
                 m,
                 Half::wrap(u64::from(a)),
                 user,
             )),
-            Cpu::Uop(_) => Err("a virtual address needs --cpu soft; give a physical one".into()),
+            View::Uop(_) => Err("a virtual address needs --cpu soft; give a physical one".into()),
         }
     }
 
@@ -512,8 +585,8 @@ impl Cpu {
             .enumerate()
             .map(|(k, c)| format!("\nAC {:02o}: {}", 4 * k, c.join("  ")))
             .collect();
-        match self {
-            Cpu::Soft(m) => {
+        match self.view() {
+            View::Soft(m) => {
                 // The time base in milliseconds (2^12 units for each).
                 let (hi, lo) = m.timer.read(m.count);
                 let clock = ((hi.get() << 35) | lo.get()) >> 12;
@@ -533,7 +606,7 @@ impl Cpu {
                 ];
                 (text, fields)
             }
-            Cpu::Uop(m) => {
+            View::Uop(m) => {
                 let ucycle = self.ucycle_ns().unwrap_or_default();
                 let text = format!(
                     "microcycles {}  micro PC {:04o}  halt loop {}\ntime {} ns  ucycle_ns {ucycle}{ac_text}",
@@ -562,22 +635,29 @@ impl Cpu {
     pub fn soft(&mut self) -> &mut ks10_core_soft::Machine {
         match self {
             Cpu::Soft(m) => m,
-            Cpu::Uop(_) => panic!("the test needs the software processor"),
+            _ => panic!("the test needs the software processor"),
         }
     }
 
     pub fn uop_ref(&self) -> &ks10_core_uop::machine::Machine {
         match self {
             Cpu::Uop(m) => m,
-            Cpu::Soft(_) => panic!("the test needs the microcode-level model"),
+            _ => panic!("the test needs the microcode-level model"),
         }
     }
 
     pub fn soft_ref(&self) -> &ks10_core_soft::Machine {
         match self {
             Cpu::Soft(m) => m,
-            Cpu::Uop(_) => panic!("the test needs the software processor"),
+            _ => panic!("the test needs the software processor"),
         }
+    }
+}
+
+fn pl_stop(e: ks10_core_pl::Error) -> String {
+    match e {
+        ks10_core_pl::Error::Stop(s) => soft_stop(s),
+        ks10_core_pl::Error::Fault(t) => format!("the core in the PL: {t}"),
     }
 }
 

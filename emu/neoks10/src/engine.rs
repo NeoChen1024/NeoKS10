@@ -328,6 +328,11 @@ pub struct Options {
     pub idle: bool,
     pub record: Option<PathBuf>,
     pub replay: Option<PathBuf>,
+    /// The processor of a replay, if it is not that of the record. The software
+    /// processor and the core in the PL do the same at each instruction count.
+    pub replay_on: Option<cpu::Kind>,
+    /// The Verilator model in place of the board, for the core in the PL.
+    pub pl_model: Option<PathBuf>,
 }
 
 pub struct Engine {
@@ -392,7 +397,7 @@ impl Engine {
                     .into(),
             );
         }
-        let mut m = Cpu::new(cpu::Kind::Soft);
+        let mut m = Cpu::new(cpu::Kind::Soft, None)?;
         m.set_wall_clock(opts.pace == Pace::Normal);
         let record = match &opts.record {
             Some(p) => Some(BufWriter::new(
@@ -413,6 +418,17 @@ impl Engine {
                     && path.is_relative()
                 {
                     *path = p.parent().unwrap_or(Path::new("")).join(&*path);
+                }
+                if let (Input::Cpu(kind), Some(on)) = (&mut s.input, opts.replay_on) {
+                    let same = |k| matches!(k, cpu::Kind::Soft | cpu::Kind::Pl);
+                    if on != *kind && !(same(on) && same(*kind)) {
+                        return Err(format!(
+                            "--cpu {}: the record is of --cpu {}",
+                            on.name(),
+                            kind.name()
+                        ));
+                    }
+                    *kind = on;
                 }
                 replay.push_back(s);
             }
@@ -703,7 +719,7 @@ impl Engine {
                 if self.configured {
                     return Err("the processor is set before the other inputs".into());
                 }
-                self.m = Cpu::new(kind);
+                self.m = Cpu::new(kind, self.opts.pl_model.as_deref())?;
                 self.m.set_wall_clock(self.opts.pace == Pace::Normal);
                 self.microcode = BUILT_IN.into();
                 Ok(format!("processor {}", kind.name()))
@@ -1747,6 +1763,19 @@ impl Engine {
     /// The instructions that the processor did, and the idle passes of
     /// them that the engine did at once (`Machine::step_idle`).
     /// The instructions of this run and the idle passes done at once.
+    /// The end of a run, for `--stats`: the hash of the state and of the memory,
+    /// which a replay must give too, and what the core in the PL did.
+    pub fn report(&mut self) -> Vec<String> {
+        self.m.wake();
+        let mut v = Vec::new();
+        if let Ok((p, mem, _, _)) = self.m.machine_state() {
+            let h = checkpoint::hash_text(p.hash(&mem.data()));
+            v.push(format!("state {h} at {}", self.m.count()));
+        }
+        v.extend(self.m.pl_stats());
+        v
+    }
+
     pub fn counts(&self) -> (u64, u64) {
         (self.m.count() - self.first_count, self.skipped)
     }
@@ -2106,6 +2135,8 @@ mod tests {
             idle: true,
             record,
             replay,
+            replay_on: None,
+            pl_model: None,
         }
     }
 
@@ -2214,7 +2245,7 @@ mod tests {
 
     fn state_hash(e: &Engine) -> u64 {
         let (p, mem, _, _) = e.m.machine_state().unwrap();
-        p.hash(mem.data())
+        p.hash(&mem.data())
     }
 
     /// A run of the program of `record_and_replay` with a read-only tape
@@ -2470,8 +2501,8 @@ mod tests {
             let dir = test_dir(&format!("ckpt-{}-{}", from.name(), to.name()));
             let fast = |k: cpu::Kind| {
                 (from != to).then(|| match k {
-                    Soft => Input::Rate { per_ms: MAX_PER_MS },
                     Uop => Input::UcycleNs(Increment::parse("1/25").unwrap()),
+                    _ => Input::Rate { per_ms: MAX_PER_MS },
                 })
             };
             // The state, without the time base and the state of the model
@@ -2485,7 +2516,7 @@ mod tests {
                     (p.last_tick, p.per_ms) = (0, 0);
                     (p.ucycle_q, p.ucycle_r, p.ucycle_d) = (0, 0, 0);
                 }
-                let h = p.hash(mem.data());
+                let h = p.hash(&mem.data());
                 (p, h)
             };
             let mut a = saved_run_on(&dir, from, fast(from));
@@ -3148,10 +3179,15 @@ mod tests {
         assert_ne!(shown.result["sha256"], built_in.result["sha256"]);
         assert!(cmd(&mut a, &format!("microcode verify {}", file.display())).ok);
         let other = dir.join("its.ram");
-        let its: Vec<u8> = cram::ram_file_of(Cpu::new(cpu::Kind::Uop).control_ram().unwrap())
-            .iter()
-            .flat_map(|w| w.get().to_le_bytes())
-            .collect();
+        let its: Vec<u8> = cram::ram_file_of(
+            Cpu::new(cpu::Kind::Uop, None)
+                .unwrap()
+                .control_ram()
+                .unwrap(),
+        )
+        .iter()
+        .flat_map(|w| w.get().to_le_bytes())
+        .collect();
         std::fs::write(&other, its).unwrap();
         let v = cmd(&mut a, &format!("microcode verify {}", other.display()));
         assert!(!v.ok);

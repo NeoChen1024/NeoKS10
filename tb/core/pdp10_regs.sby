@@ -1,0 +1,30 @@
+# Proof of the registers of the core (tb/core/pdp10_regs_formal.sv):
+#   prove: the answers on the port, the reads of the state, and the order of
+#     CLEAR and the start (unbounded)
+#   cover: the properties are not empty
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 6
+cover: mode cover
+cover: depth 30
+
+[engines]
+prove: smtbmc
+cover: smtbmc
+
+[script]
+read_verilog -sv -formal pdp10_pkg.sv
+read_verilog -sv -formal regmap_pkg.sv
+read_verilog -sv -formal pdp10_regs.sv
+read_verilog -sv -formal pdp10_regs_formal.sv
+prep -top pdp10_regs_formal
+
+[files]
+../../rtl/core/pdp10_pkg.sv
+../../rtl/gen/regmap_pkg.sv
+../../rtl/core/pdp10_regs.sv
+pdp10_regs_formal.sv

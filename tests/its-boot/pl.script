@@ -1,0 +1,9 @@
+# `make its-boot-pl`: the start of the boot of boot.script, up to the salvager,
+# on the Verilator model of the core in the PL.
+boot disk
+expect DSKDMP
+send "its\r"
+expect its
+send "\eg"
+expect Salvager --steps 400000000
+quit

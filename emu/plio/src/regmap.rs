@@ -592,3 +592,348 @@ pub mod memprobe {
         depth: 1024,
     };
 }
+
+/// The pipelined core with its memory bridge (docs/core.md, "Step P6"). The PS gives it the state and a limit, does the I/O instructions, and does the instructions that the logic does not have.
+pub mod core {
+    use crate::{Field, Mem, Reg};
+
+    /// Size of the register window in bytes.
+    pub const WINDOW_BYTES: usize = 0x0010_0000;
+    /// Value of the ID register.
+    pub const ID_VALUE: u32 = 0x5044_5058;
+    /// Version of the register map.
+    pub const VERSION_VALUE: u32 = 1;
+    /// Bus address of the HP memory. The reserved region of the board interface: docs/pl-interface.md of https://github.com/NeoChen1024/PYNQ-Z2, tag pl-interface-v1. A word of the guest memory has 8 bytes (docs/memory-word.md).
+    pub const HP_BASE: u32 = 0x1f00_0000;
+    /// Size of the HP memory in bytes.
+    pub const HP_SIZE: u32 = 0x0100_0000;
+
+    /// Constant. Identifies the design. Read it before any other register. Access: ro.
+    pub const ID: Reg = Reg {
+        offset: 0x000,
+        reset: 0x5044_5058,
+    };
+
+    /// Version of this register map. Access: ro.
+    pub const VERSION: Reg = Reg {
+        offset: 0x004,
+        reset: 0x0000_0001,
+    };
+
+    /// The first 32 bits of the git commit of the build. The Vivado script sets it. Access: ro.
+    pub const BUILD: Reg = Reg {
+        offset: 0x008,
+        reset: 0x0000_0000,
+    };
+
+    /// The sizes of this bitstream. Access: ro.
+    pub const CAPS: Reg = Reg {
+        offset: 0x00c,
+        reset: 0x0000_0000,
+    };
+
+    /// Commands. A write with more than one bit is not permitted. Access: wo.
+    pub const CTRL: Reg = Reg {
+        offset: 0x010,
+        reset: 0x0000_0000,
+    };
+
+    /// The state of the core, with the I/O instruction that waits. The other fields have a meaning only if STATE is IO. Access: ro.
+    pub const STATUS: Reg = Reg {
+        offset: 0x014,
+        reset: 0x0000_0000,
+    };
+
+    /// The number of instructions, interrupts and traps since RUN. Access: ro.
+    pub const DONE: Reg = Reg {
+        offset: 0x018,
+        reset: 0x0000_0000,
+    };
+
+    /// The core stops when DONE has this value. Write it only while STATE is not RUNS, and not below DONE. Access: rw.
+    pub const LIMIT: Reg = Reg {
+        offset: 0x01c,
+        reset: 0x0000_0000,
+    };
+
+    /// Bits 31:0 of C(AC) of the I/O instruction. Access: ro.
+    pub const IO_DATA: Reg = Reg {
+        offset: 0x020,
+        reset: 0x0000_0000,
+    };
+
+    /// Bits 35:32 of the next write of IO_REPLY or of a word of STATE. That write clears it. Access: wo.
+    pub const WORD_HI: Reg = Reg {
+        offset: 0x024,
+        reset: 0x0000_0000,
+    };
+
+    /// Bits 31:0 of the new C(AC) of an I/O read. A write of any word ends an I/O write. Access: wo.
+    pub const IO_REPLY: Reg = Reg {
+        offset: 0x028,
+        reset: 0x0000_0000,
+    };
+
+    /// The PC and the flags, while the core is stopped. Access: ro.
+    pub const PC_FLAGS: Reg = Reg {
+        offset: 0x02c,
+        reset: 0x0000_0000,
+    };
+
+    /// What the core wrote since RUN. Access: ro.
+    pub const DIRTY: Reg = Reg {
+        offset: 0x030,
+        reset: 0x0000_0000,
+    };
+
+    /// Clear lines of the cache, after the PS wrote the memory. Only while STATE is PS or BOUNDARY. The answer to the write waits for the CLEAR before it. Access: wo.
+    pub const CLEAR: Reg = Reg {
+        offset: 0x034,
+        reset: 0x0000_0000,
+    };
+
+    /// The byte address of word 0 of the guest memory, a multiple of 8 MiB. Only while STATE is PS or BOUNDARY. Access: rw.
+    pub const GUEST_BASE: Reg = Reg {
+        offset: 0x038,
+        reset: 0x0000_0000,
+    };
+
+    /// The size of the guest memory, in pages of 512 words. Only while STATE is PS or BOUNDARY. Access: rw.
+    pub const GUEST_PAGES: Reg = Reg {
+        offset: 0x03c,
+        reset: 0x0000_0000,
+    };
+
+    /// The interrupt to the PS. Access: rw.
+    pub const IRQ_EN: Reg = Reg {
+        offset: 0x040,
+        reset: 0x0000_0000,
+    };
+
+    /// The place in TRACE of the next word. Access: ro.
+    pub const TRACE_POS: Reg = Reg {
+        offset: 0x044,
+        reset: 0x0000_0000,
+    };
+
+    /// The clocks in which the core ran, bits 31:0. A read keeps CLOCKS_HI for the next read of it. Access: ro.
+    pub const CLOCKS_LO: Reg = Reg {
+        offset: 0x048,
+        reset: 0x0000_0000,
+    };
+
+    /// Bits 63:32 of the same number. Access: ro.
+    pub const CLOCKS_HI: Reg = Reg {
+        offset: 0x04c,
+        reset: 0x0000_0000,
+    };
+
+    /// The part of CLOCKS in which an I/O instruction waited for the PS, bits 31:0. A read keeps IO_CLOCKS_HI. Access: ro.
+    pub const IO_CLOCKS_LO: Reg = Reg {
+        offset: 0x050,
+        reset: 0x0000_0000,
+    };
+
+    /// Bits 63:32 of the same number. Access: ro.
+    pub const IO_CLOCKS_HI: Reg = Reg {
+        offset: 0x054,
+        reset: 0x0000_0000,
+    };
+
+    /// Fields of [`CAPS`].
+    pub mod caps {
+        use super::Field;
+
+        /// The frequency of the core, in MHz. Access: ro.
+        pub const CLK_MHZ: Field = Field {
+            lsb: 0,
+            width: 8,
+        };
+
+        /// The base-2 logarithm of the words of the cache. Access: ro.
+        pub const CACHE_LOG2: Field = Field {
+            lsb: 8,
+            width: 5,
+        };
+
+        /// The base-2 logarithm of the words of TRACE. Access: ro.
+        pub const TRACE_LOG2: Field = Field {
+            lsb: 16,
+            width: 5,
+        };
+    }
+
+    /// Fields of [`CTRL`].
+    pub mod ctrl {
+        use super::Field;
+
+        /// Start at the PC. The start waits for the end of a CLEAR. Only while STATUS.STATE is PS or BOUNDARY. Access: wo.
+        pub const RUN: Field = Field {
+            lsb: 0,
+            width: 1,
+        };
+
+        /// Stop before the next instruction. Access: wo.
+        pub const STOP: Field = Field {
+            lsb: 1,
+            width: 1,
+        };
+
+        /// Stop at once, for a core that does not stop. The instruction in progress can be incomplete. The page table is empty after it. Access: wo.
+        pub const RESET: Field = Field {
+            lsb: 2,
+            width: 1,
+        };
+
+        /// The answer to an I/O instruction whose address has no device. The core stops before the instruction. Access: wo.
+        pub const NO_DEVICE: Field = Field {
+            lsb: 3,
+            width: 1,
+        };
+    }
+
+    /// Fields of [`STATUS`].
+    pub mod status {
+        use super::Field;
+
+        /// The I/O address. Access: ro.
+        pub const ADDRESS: Field = Field {
+            lsb: 0,
+            width: 22,
+        };
+
+        /// 1: a write. Access: ro.
+        pub const WRITE: Field = Field {
+            lsb: 22,
+            width: 1,
+        };
+
+        /// 1: a byte instruction (720 to 725). Access: ro.
+        pub const BYTE: Field = Field {
+            lsb: 23,
+            width: 1,
+        };
+
+        /// Bits 35:32 of C(AC). Access: ro.
+        pub const DATA_HI: Field = Field {
+            lsb: 24,
+            width: 4,
+        };
+
+        /// The core has stopped only when all its stores are in the memory. Access: ro.
+        pub const STATE: Field = Field {
+            lsb: 28,
+            width: 2,
+        };
+
+        /// 1: the memory port gave an error for a store. It stays until the reset of the PL. Access: ro.
+        pub const BUS_ERROR: Field = Field {
+            lsb: 30,
+            width: 1,
+        };
+
+        /// Values of [`STATE`].
+        pub mod state {
+            pub const RUNS: u32 = 0;
+            pub const IO: u32 = 1;
+            pub const PS: u32 = 2;
+            pub const BOUNDARY: u32 = 3;
+        }
+    }
+
+    /// Fields of [`WORD_HI`].
+    pub mod word_hi {
+        use super::Field;
+
+        /// The bits. Access: wo.
+        pub const BITS: Field = Field {
+            lsb: 0,
+            width: 4,
+        };
+    }
+
+    /// Fields of [`PC_FLAGS`].
+    pub mod pc_flags {
+        use super::Field;
+
+        /// The PC. Access: ro.
+        pub const PC: Field = Field {
+            lsb: 0,
+            width: 18,
+        };
+
+        /// Bits 0 to 12 of the PC word. Access: ro.
+        pub const FLAGS: Field = Field {
+            lsb: 18,
+            width: 13,
+        };
+    }
+
+    /// Fields of [`DIRTY`].
+    pub mod dirty {
+        use super::Field;
+
+        /// Bit n: an AC of block n. Access: ro.
+        pub const BLOCKS: Field = Field {
+            lsb: 0,
+            width: 8,
+        };
+
+        /// The executive state, STATE from ST_UBR to ST_QUANTUM. Access: ro.
+        pub const SYS: Field = Field {
+            lsb: 8,
+            width: 1,
+        };
+    }
+
+    /// Fields of [`CLEAR`].
+    pub mod clear {
+        use super::Field;
+
+        /// The first line: the word address without its 3 low bits. Access: wo.
+        pub const LINE: Field = Field {
+            lsb: 0,
+            width: 17,
+        };
+
+        /// The number of lines. 1024 clears the complete cache. Access: wo.
+        pub const LINES: Field = Field {
+            lsb: 17,
+            width: 11,
+        };
+    }
+
+    /// Fields of [`GUEST_PAGES`].
+    pub mod guest_pages {
+        use super::Field;
+
+        /// The number of pages. Access: rw.
+        pub const PAGES: Field = Field {
+            lsb: 0,
+            width: 12,
+        };
+    }
+
+    /// Fields of [`IRQ_EN`].
+    pub mod irq_en {
+        use super::Field;
+
+        /// 1: the interrupt is 1 while STATE is not RUNS. Access: rw.
+        pub const STOPPED: Field = Field {
+            lsb: 0,
+            width: 1,
+        };
+    }
+
+    /// The state of the core, while it is stopped. Word k has its bits 31:0 at 2k and its bits 35:32 at 2k+1. The words 0 to 177 (octal) are the 8 AC blocks. Word 200 plus n is ST_n of rtl/core/pdp10_pkg.sv. A write at 2k writes the word, with WORD_HI. ST_BUS, the requests of the devices, can also change while STATE is IO. Access: rw.
+    pub const STATE: Mem = Mem {
+        offset: 0x0800,
+        depth: 512,
+    };
+
+    /// The last instructions, in a ring: the PC word after each one. Bits 17:0 are the PC, bits 30:18 the flags, and bit 31 is 1 for an interrupt or a trap. Access: ro.
+    pub const TRACE: Mem = Mem {
+        offset: 0x1000,
+        depth: 512,
+    };
+}

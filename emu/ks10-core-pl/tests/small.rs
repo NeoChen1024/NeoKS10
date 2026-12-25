@@ -1,0 +1,219 @@
+//! Short programs on the Verilator model of the logic (`KS10_PL_MODEL`), with
+//! `ks10-core-soft` as the reference: the parts of the driver that the ITS boot
+//! seldom or never uses.
+
+use std::path::Path;
+
+use ks10_core_pl::{Error, Machine};
+use ks10_core_soft::Machine as Soft;
+use ks10_core_soft::flags::Flags;
+use ks10_machine::debug::{Break, Mode};
+use pdp10::{Half, W36};
+
+const NOP: u64 = 0o300000_000000; // CAI
+
+/// The same machine two times: a program at 1000, words in memory, and the ACs
+/// from 1 on.
+fn both(program: &[u64], words: &[(usize, u64)], acs: &[u64]) -> Option<(Soft, Machine)> {
+    let Ok(model) = std::env::var("KS10_PL_MODEL") else {
+        println!("SKIPPED: KS10_PL_MODEL is not set");
+        return None;
+    };
+    let mut a = Soft::new();
+    let mut b = Machine::on_model(Path::new(&model)).unwrap();
+    b.sync();
+    let set = |m: &mut Soft| {
+        for k in 0..64 {
+            m.mem.set(0o1000 + k, W36::wrap(NOP));
+        }
+        for (k, &w) in program.iter().enumerate() {
+            m.mem.set(0o1000 + k, W36::wrap(w));
+        }
+        for &(at, w) in words {
+            m.mem.set(at, W36::wrap(w));
+        }
+        for (k, &w) in acs.iter().enumerate() {
+            m.ac[k + 1] = W36::wrap(w);
+        }
+        // The page fail of an I/O instruction takes its new PC from here.
+        for k in 0..8 {
+            m.mem.set(0o442 + 3 * k, W36::wrap(0o2000));
+        }
+        for k in 0..64 {
+            m.mem.set(0o2000 + k, W36::wrap(NOP));
+        }
+        m.pc = Half::wrap(0o1000);
+    };
+    set(&mut a);
+    set(&mut b);
+    Some((a, b))
+}
+
+fn same(a: &mut Soft, b: &mut Machine, count: u64) {
+    while b.count < count {
+        b.step_idle(count).unwrap();
+    }
+    while a.count < count {
+        a.step_idle(count).unwrap();
+    }
+    b.sync();
+    assert_eq!((a.count, a.pc), (b.count, b.pc));
+    assert_eq!(a.processor_state(), b.processor_state());
+    assert!(a.mem == b.mem, "the memory");
+}
+
+#[test]
+fn io_instructions() {
+    let program = [
+        0o714040_763001, // IOWRI 1,763001: the page RAM of adapter 3
+        0o710100_763001, // IORDI 2,763001
+        0o201140_000005, // MOVEI 3,5
+        0o202140_003000, // MOVEM 3,3000
+        0o710200_760012, // IORDI 4,760012: the DZ11
+        0o713040_003001, // IOWR 1,@3001
+        0o712240_003001, // IORD 5,@3001
+        0o713340_003002, // IOWR 7,@3002: PAR ERR (bit 3) of the memory status register
+        0o712300_003002, // IORD 6,@3002
+        0o725040_760014, // IOWRBQ 1,760014, no device there
+    ];
+    let words = [(0o3001, 1 << 18 | 0o763002), (0o3002, 0o100000)];
+    let Some((mut a, mut b)) = both(&program, &words, &[0o40123, 0, 0, 0, 0, 0, 1 << 32]) else {
+        return;
+    };
+    same(&mut a, &mut b, 9);
+    assert_eq!(b.counts.io, 7);
+    assert_eq!(b.counts.on_the_ps, 0);
+    assert_ne!(b.ac[2], W36::ZERO);
+    assert_ne!(b.ac[6].get() >> 32, 0);
+    // A word with bits 0 to 3 clear, after the answer with them.
+    for m in [&mut a, &mut *b] {
+        m.blocks[4][4] = W36::wrap(3);
+    }
+    same(&mut a, &mut b, 14);
+    assert_eq!((b.counts.io, b.counts.on_the_ps), (8, 1), "the page fail");
+}
+
+// The trace has the PC words after the last instructions.
+#[test]
+fn the_trace() {
+    let program = [
+        0o120100_003000, // DMOVE 2,3000: more than one pass
+        0o254000_001010, // JRST 1010
+    ];
+    let Some((mut a, mut b)) = both(&program, &[], &[]) else {
+        return;
+    };
+    same(&mut a, &mut b, 4);
+    let t: Vec<_> = b.trace().iter().map(|x| x.1).collect();
+    assert_eq!(t[t.len() - 4..], [0o1001, 0o1010, 0o1011, 0o1012]);
+}
+
+// An address without an end, and an XCT of itself: the core stops for the
+// request, and `ks10-core-soft` decides.
+#[test]
+fn an_instruction_without_an_end() {
+    for w in [0o200060_001000, 0o256000_001000] {
+        let Some((mut a, mut b)) = both(&[w], &[], &[]) else {
+            return;
+        };
+        b.patience = 20_000;
+        same(&mut a, &mut b, 2);
+        assert_eq!(b.counts.on_the_ps, 2);
+    }
+}
+
+// `ks10-core-soft` does the instructions while a breakpoint, a force check bit
+// or ECC OFF is active, and the core goes on after it.
+#[test]
+fn the_ps_takes_over() {
+    let program = [
+        0o201040_000001, // MOVEI 1,1
+        0o350000_003000, // AOS 3000
+        0o254000_001000, // JRST 1000
+    ];
+    let Some((mut a, mut b)) = both(&program, &[], &[]) else {
+        return;
+    };
+    same(&mut a, &mut b, 30);
+    let logic = b.counts.logic;
+    assert_eq!(logic, 30);
+    b.debug.brk = Some(Break::Pc {
+        pc: 0o1001,
+        mode: Mode::Exec,
+    });
+    b.debug.on = true;
+    let stop = loop {
+        if let Err(e) = b.step_idle(1000) {
+            break e;
+        }
+    };
+    assert!(matches!(stop, Error::Stop(_)), "{stop:?}");
+    b.sync();
+    assert_eq!(b.pc, Half::wrap(0o1001));
+    b.debug.brk = None;
+    b.debug.on = false;
+    same(&mut a, &mut b, 60);
+    assert!(b.counts.logic > logic);
+    let logic = b.counts.logic;
+    for m in [&mut a, &mut *b] {
+        m.mem.write_status(0o2); // one force check bit
+    }
+    same(&mut a, &mut b, 90);
+    assert_eq!(b.counts.logic, logic);
+    assert_eq!(a.mem.wrong_words().count(), 1);
+    for m in [&mut a, &mut *b] {
+        m.mem.write_status(0);
+    }
+    // The core reads the word with the wrong check bit: the PS does this
+    // instruction, which corrects the word and stores it.
+    same(&mut a, &mut b, 120);
+    assert!(b.counts.logic > logic);
+    assert_eq!(b.mem.wrong_words().count(), 0);
+}
+
+// The stop at an instruction count is exact, for each distance.
+#[test]
+fn each_limit() {
+    let program = [
+        0o271040_000001, // ADDI 1,1
+        0o302040_000003, // CAIE 1,3
+        0o254000_001000, // JRST 1000
+        0o251100_003010, // BLT 2,3010
+        0o400040_000000, // SETZ 1,
+        0o201100_003000, // MOVEI 2,3000
+        0o254000_001000, // JRST 1000
+    ];
+    let Some((mut a, mut b)) = both(&program, &[], &[0, 0o1000 << 18 | 0o3000]) else {
+        return;
+    };
+    let mut count = 0;
+    for n in (1..24).chain([1, 1, 2, 9, 40]) {
+        count += n;
+        same(&mut a, &mut b, count);
+    }
+}
+
+// The operator changes a word that the cache of the core has, the PC, the flags
+// and an AC of another block.
+#[test]
+fn changes_at_a_stop() {
+    let program = [
+        0o200040_003000, // MOVE 1,3000
+        0o254000_001000, // JRST 1000
+    ];
+    let Some((mut a, mut b)) = both(&program, &[(0o3000, 5)], &[]) else {
+        return;
+    };
+    same(&mut a, &mut b, 20);
+    for m in [&mut a, &mut *b] {
+        m.mem.set(0o3000, W36::wrap(0o123456_654321));
+        m.mem.set(0o1002, W36::wrap(0o202040_003001)); // MOVEM 1,3001
+        m.mem.set(0o1001, W36::wrap(NOP));
+        m.blocks[3][7] = W36::wrap(0o777777_000001);
+        m.ac[0] = W36::wrap(0o707070_123123);
+        m.flags.set(Flags::AROV);
+        m.pc = Half::wrap(0o1000);
+    }
+    same(&mut a, &mut b, 25);
+    assert_eq!(b.mem.get(0o3001), Some(W36::wrap(0o123456_654321)));
+}

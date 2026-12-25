@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+ks10-core-pl = { path = "../ks10-core-pl" }
 ks10-core-soft = { path = "../ks10-core-soft" }
 ks10-core-uop = { path = "../ks10-core-uop" }
 ks10-machine = { path = "../ks10-machine" }

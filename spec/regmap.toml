@@ -677,3 +677,323 @@ description = "Histogram of WR_RESP."
 
 # ==========================================================================
 
+[[block]]
+name = "core"
+description = """
+The pipelined core with its memory bridge (docs/core.md, "Step P6"). The PS \
+gives it the state and a limit, does the I/O instructions, and does the \
+instructions that the logic does not have."""
+id = 0x5044_5058       # "PDPX"
+version = 1
+window_bytes = 0x10_0000
+
+[block.hp]
+base = 0x1F00_0000
+size = 0x0100_0000
+source = """
+The reserved region of the board interface: docs/pl-interface.md of \
+https://github.com/NeoChen1024/PYNQ-Z2, tag pl-interface-v1. A word of the \
+guest memory has 8 bytes (docs/memory-word.md)."""
+
+[[block.register]]
+name = "ID"
+offset = 0x000
+access = "ro"
+reset = 0x5044_5058
+description = "Constant. Identifies the design. Read it before any other register."
+
+[[block.register]]
+name = "VERSION"
+offset = 0x004
+access = "ro"
+reset = 1
+description = "Version of this register map."
+
+[[block.register]]
+name = "BUILD"
+offset = 0x008
+access = "ro"
+reset = 0
+description = "The first 32 bits of the git commit of the build. The Vivado script sets it."
+
+[[block.register]]
+name = "CAPS"
+offset = 0x00C
+access = "ro"
+reset = 0
+description = "The sizes of this bitstream."
+
+[[block.register.field]]
+name = "CLK_MHZ"
+lsb = 0
+width = 8
+description = "The frequency of the core, in MHz."
+
+[[block.register.field]]
+name = "CACHE_LOG2"
+lsb = 8
+width = 5
+description = "The base-2 logarithm of the words of the cache."
+
+[[block.register.field]]
+name = "TRACE_LOG2"
+lsb = 16
+width = 5
+description = "The base-2 logarithm of the words of TRACE."
+
+[[block.register]]
+name = "CTRL"
+offset = 0x010
+access = "wo"
+reset = 0
+description = "Commands. A write with more than one bit is not permitted."
+
+[[block.register.field]]
+name = "RUN"
+lsb = 0
+width = 1
+description = "Start at the PC. The start waits for the end of a CLEAR. Only while STATUS.STATE is PS or BOUNDARY."
+
+[[block.register.field]]
+name = "STOP"
+lsb = 1
+width = 1
+description = "Stop before the next instruction."
+
+[[block.register.field]]
+name = "RESET"
+lsb = 2
+width = 1
+description = "Stop at once, for a core that does not stop. The instruction in progress can be incomplete. The page table is empty after it."
+
+[[block.register.field]]
+name = "NO_DEVICE"
+lsb = 3
+width = 1
+description = "The answer to an I/O instruction whose address has no device. The core stops before the instruction."
+
+[[block.register]]
+name = "STATUS"
+offset = 0x014
+access = "ro"
+reset = 0
+description = "The state of the core, with the I/O instruction that waits. The other fields have a meaning only if STATE is IO."
+
+[[block.register.field]]
+name = "ADDRESS"
+lsb = 0
+width = 22
+description = "The I/O address."
+
+[[block.register.field]]
+name = "WRITE"
+lsb = 22
+width = 1
+description = "1: a write."
+
+[[block.register.field]]
+name = "BYTE"
+lsb = 23
+width = 1
+description = "1: a byte instruction (720 to 725)."
+
+[[block.register.field]]
+name = "DATA_HI"
+lsb = 24
+width = 4
+description = "Bits 35:32 of C(AC)."
+
+[[block.register.field]]
+name = "STATE"
+lsb = 28
+width = 2
+description = "The core has stopped only when all its stores are in the memory."
+values = { RUNS = 0, IO = 1, PS = 2, BOUNDARY = 3 }
+
+[[block.register.field]]
+name = "BUS_ERROR"
+lsb = 30
+width = 1
+description = "1: the memory port gave an error for a store. It stays until the reset of the PL."
+
+[[block.register]]
+name = "DONE"
+offset = 0x018
+access = "ro"
+reset = 0
+description = "The number of instructions, interrupts and traps since RUN."
+
+[[block.register]]
+name = "LIMIT"
+offset = 0x01C
+access = "rw"
+reset = 0
+description = "The core stops when DONE has this value. Write it only while STATE is not RUNS, and not below DONE."
+
+[[block.register]]
+name = "IO_DATA"
+offset = 0x020
+access = "ro"
+reset = 0
+description = "Bits 31:0 of C(AC) of the I/O instruction."
+
+[[block.register]]
+name = "WORD_HI"
+offset = 0x024
+access = "wo"
+reset = 0
+description = "Bits 35:32 of the next write of IO_REPLY or of a word of STATE. That write clears it."
+
+[[block.register.field]]
+name = "BITS"
+lsb = 0
+width = 4
+description = "The bits."
+
+[[block.register]]
+name = "IO_REPLY"
+offset = 0x028
+access = "wo"
+reset = 0
+description = "Bits 31:0 of the new C(AC) of an I/O read. A write of any word ends an I/O write."
+
+[[block.register]]
+name = "PC_FLAGS"
+offset = 0x02C
+access = "ro"
+reset = 0
+description = "The PC and the flags, while the core is stopped."
+
+[[block.register.field]]
+name = "PC"
+lsb = 0
+width = 18
+description = "The PC."
+
+[[block.register.field]]
+name = "FLAGS"
+lsb = 18
+width = 13
+description = "Bits 0 to 12 of the PC word."
+
+[[block.register]]
+name = "DIRTY"
+offset = 0x030
+access = "ro"
+reset = 0
+description = "What the core wrote since RUN."
+
+[[block.register.field]]
+name = "BLOCKS"
+lsb = 0
+width = 8
+description = "Bit n: an AC of block n."
+
+[[block.register.field]]
+name = "SYS"
+lsb = 8
+width = 1
+description = "The executive state, STATE from ST_UBR to ST_QUANTUM."
+
+[[block.register]]
+name = "CLEAR"
+offset = 0x034
+access = "wo"
+reset = 0
+description = "Clear lines of the cache, after the PS wrote the memory. Only while STATE is PS or BOUNDARY. The answer to the write waits for the CLEAR before it."
+
+[[block.register.field]]
+name = "LINE"
+lsb = 0
+width = 17
+description = "The first line: the word address without its 3 low bits."
+
+[[block.register.field]]
+name = "LINES"
+lsb = 17
+width = 11
+description = "The number of lines. 1024 clears the complete cache."
+
+[[block.register]]
+name = "GUEST_BASE"
+offset = 0x038
+access = "rw"
+reset = 0
+description = "The byte address of word 0 of the guest memory, a multiple of 8 MiB. Only while STATE is PS or BOUNDARY."
+
+[[block.register]]
+name = "GUEST_PAGES"
+offset = 0x03C
+access = "rw"
+reset = 0
+description = "The size of the guest memory, in pages of 512 words. Only while STATE is PS or BOUNDARY."
+
+[[block.register.field]]
+name = "PAGES"
+lsb = 0
+width = 12
+description = "The number of pages."
+
+[[block.register]]
+name = "IRQ_EN"
+offset = 0x040
+access = "rw"
+reset = 0
+description = "The interrupt to the PS."
+
+[[block.register.field]]
+name = "STOPPED"
+lsb = 0
+width = 1
+description = "1: the interrupt is 1 while STATE is not RUNS."
+
+[[block.register]]
+name = "TRACE_POS"
+offset = 0x044
+access = "ro"
+reset = 0
+description = "The place in TRACE of the next word."
+
+[[block.register]]
+name = "CLOCKS_LO"
+offset = 0x048
+access = "ro"
+reset = 0
+description = "The clocks in which the core ran, bits 31:0. A read keeps CLOCKS_HI for the next read of it."
+
+[[block.register]]
+name = "CLOCKS_HI"
+offset = 0x04C
+access = "ro"
+reset = 0
+description = "Bits 63:32 of the same number."
+
+[[block.register]]
+name = "IO_CLOCKS_LO"
+offset = 0x050
+access = "ro"
+reset = 0
+description = "The part of CLOCKS in which an I/O instruction waited for the PS, bits 31:0. A read keeps IO_CLOCKS_HI."
+
+[[block.register]]
+name = "IO_CLOCKS_HI"
+offset = 0x054
+access = "ro"
+reset = 0
+description = "Bits 63:32 of the same number."
+
+[[block.memory]]
+name = "STATE"
+offset = 0x0800
+depth = 512
+width = 32
+access = "rw"
+description = "The state of the core, while it is stopped. Word k has its bits 31:0 at 2k and its bits 35:32 at 2k+1. The words 0 to 177 (octal) are the 8 AC blocks. Word 200 plus n is ST_n of rtl/core/pdp10_pkg.sv. A write at 2k writes the word, with WORD_HI. ST_BUS, the requests of the devices, can also change while STATE is IO."
+
+[[block.memory]]
+name = "TRACE"
+offset = 0x1000
+depth = 512
+width = 32
+access = "ro"
+description = "The last instructions, in a ring: the PC word after each one. Bits 17:0 are the PC, bits 30:18 the flags, and bit 31 is 1 for an interrupt or a trap."

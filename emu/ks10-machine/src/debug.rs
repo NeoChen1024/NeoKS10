@@ -78,6 +78,16 @@ impl std::fmt::Display for Hit {
 /// does not match (docs/emulator.md, "Debug stops").
 const FIRST_MEMORY: u32 = 0o20;
 
+/// The bus cycle of an I/O instruction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IoCycle {
+    pub address: u32,
+    pub write: bool,
+    pub byte: bool,
+    /// C(AC), also for a read.
+    pub word: W36,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Debug {
     pub brk: Option<Break>,
@@ -95,6 +105,10 @@ pub struct Debug {
     /// process tables, the ITS page table), if [`Debug::log_phys`] turned
     /// the log on.
     pub phys: Option<Vec<u32>>,
+    /// The last bus cycle of an I/O instruction, for a comparison.
+    pub io: Option<IoCycle>,
+    /// The word that it gave: the new C(AC).
+    pub io_answer: Option<W36>,
     /// A stop condition is set, or the log is on.
     pub on: bool,
     /// The count of the last breakpoint stop: the instruction at that

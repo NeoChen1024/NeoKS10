@@ -133,7 +133,7 @@ pub fn save(file: &Path, s: &Save) -> Result<u64, String> {
             sha256: sha256_file(&copy)?,
         });
     }
-    let hash = s.processor.hash(s.mem.data());
+    let hash = s.processor.hash(&s.mem.data());
     let devices = serde_json::json!({
         "console": serde_json::to_value(s.console).map_err(|e| e.to_string())?,
         "io": serde_json::to_value(s.io).map_err(|e| e.to_string())?,
@@ -159,7 +159,7 @@ pub fn save(file: &Path, s: &Save) -> Result<u64, String> {
     let line = serde_json::to_string(&header).map_err(|e| e.to_string())?;
     writeln!(w, "{MAGIC}").map_err(io_err(file))?;
     writeln!(w, "{line}").map_err(io_err(file))?;
-    for x in s.mem.data() {
+    for x in s.mem.data().iter() {
         w.write_all(&x.get().to_le_bytes()).map_err(io_err(file))?;
     }
     w.flush().map_err(io_err(file))?;

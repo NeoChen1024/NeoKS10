@@ -1,12 +1,11 @@
-# Synthesis, place and route of the pipelined core alone,
-# without a project and without a bitstream. build.sh runs it in the output
-# directory:
+# Synthesis, place, route and bitstream of the pipelined core, without a project.
+# build.sh runs it in the output directory:
 #
-#   vivado -mode batch -source build.tcl -tclargs <part> <period> <xdc> <source>...
-set sources [lassign $argv part period xdc]
+#   vivado -mode batch -source build.tcl -tclargs <part> <period> <build> <xdc> <source>...
+set sources [lassign $argv part period build xdc]
 
 read_verilog -sv $sources
-synth_design -top core_top -part $part
+synth_design -top pdp10_top -part $part -generic "BUILD=32'h$build"
 read_xdc $xdc
 create_clock -name fclk0 -period $period [get_pins ps7_i/FCLKCLK[0]]
 opt_design
@@ -45,3 +44,8 @@ foreach g $groups {
 }
 close $f
 report_timing -max_paths 5 -nworst 1 -unique_pins -path_type full -file paths.rpt
+# FCLK0 has 100 MHz. Another period is only for the timing.
+if {$period == 10} {
+    report_drc -file drc.rpt
+    write_bitstream -force core.bit
+}

@@ -26,11 +26,13 @@ use ks10_core_soft::apr::{Apr, Pi, flag};
 use ks10_core_soft::flags::Flags;
 use ks10_core_soft::machine::OneProc;
 use ks10_core_soft::{Machine, Stop};
+use ks10_machine::unibus::Io;
 use pdp10::instructions as ins;
 use pdp10::{Half, W36};
 
-use bench::{Bench, Cause, Run, State};
+use bench::{Bench, Cause, Run};
 use follow::Failure;
+use ks10_core_pl::state::State;
 
 /// splitmix64, so that a seed gives the same case on each host.
 struct Rng(u64);
@@ -91,6 +93,7 @@ impl Rng {
             }
             38 | 39 => 0o256,
             43 | 44 => 0o700 + self.below(3),
+            41 | 42 => 0o710 + self.below(6) + 0o10 * self.below(2),
             48 | 49 => 0o102 + self.below(2),
             50 | 51 => 0o704 + self.below(2),
             45 => 0o254,
@@ -115,6 +118,12 @@ impl Rng {
             // The functions of WRPI and WRAPR, seldom with the bits that WRPI
             // does not have.
             self.next() & 0o37777
+        } else if matches!(op, 0o710..=0o715 | 0o720..=0o725) {
+            match op & 7 {
+                // The address of the register is in C(E).
+                2 | 3 => WINDOW + self.below(4),
+                _ => self.register(at),
+            }
         } else if op == 0o701 && ac == 4 {
             // WREBR: the page table on or off, and a table in low memory.
             self.below(2) << 13 | self.below(0o20)
@@ -122,6 +131,17 @@ impl Rng {
             self.address(at)
         };
         W36::wrap(op << 27 | ac << 23 | indirect << 22 | index << 18 | y & 0o777777)
+    }
+
+    /// The address of a device register, seldom another one.
+    fn register(&mut self, at: u32) -> u64 {
+        const REGISTERS: [u64; 8] = [
+            0o763000, 0o763077, 0o763100, 0o776700, 0o776712, 0o760010, 0o760016, 0o776734,
+        ];
+        match self.below(8) {
+            0 => self.address(at),
+            k => REGISTERS[k as usize] + self.below(4),
+        }
     }
 
     /// An AC, often one of the first ones: then the instructions depend on
@@ -159,7 +179,7 @@ const ALL_OPCODES: u64 = 300_000;
 /// The instructions of the logic (docs/core.md, "What is built").
 fn in_logic(op: u64) -> bool {
     FLOAT.contains(&op)
-        || matches!(op, 0..=0o77 | 0o102 | 0o103 | 0o700..=0o702 | 0o704 | 0o705 | 0o105 | 0o114 | 0o115 | 0o120 | 0o121 | 0o124 | 0o125 | 0o133..=0o137 | 0o200..=0o256 | 0o260..=0o677)
+        || matches!(op, 0..=0o77 | 0o102 | 0o103 | 0o700..=0o702 | 0o704 | 0o705 | 0o710..=0o715 | 0o720..=0o725 | 0o105 | 0o114 | 0o115 | 0o120 | 0o121 | 0o124 | 0o125 | 0o133..=0o137 | 0o200..=0o256 | 0o260..=0o677)
 }
 
 #[derive(Default)]
@@ -318,6 +338,15 @@ fn new_case(rng: &mut Rng, m: &mut Machine, b: &mut Bench) -> Result<(), String>
             _ => {}
         }
     }
+    for k in 0..4 {
+        if rng.below(2) == 0 {
+            let w = (1 + 2 * rng.below(2)) << 18 | rng.register(pc as u32) & 0o777777;
+            m.mem.set((WINDOW + k) as usize, W36::wrap(w));
+            b.memory((WINDOW + k) as u32, W36::wrap(w))?;
+        }
+    }
+    m.io = Io::default();
+    m.wake();
     m.pc = Half::wrap(pc);
     m.oneproc = OneProc::Off;
     m.hsb = W36::wrap(0o500);
@@ -449,7 +478,10 @@ fn remap(rng: &mut Rng, m: &mut Machine, b: &mut Bench, pc: u32) -> Result<(), S
         TABLES + 0o4000 + if page & 128 != 0 { 0o200 } else { 0o300 } + ((page & 127) >> 1)
     };
     let both = |x: u64| (3 << 16 | x) << 18 | 3 << 16 | x;
-    let x = 0o100000 + rng.below(0o4000);
+    // Not a page of the program: it would go on in the old page or the new one,
+    // because an entry has two pages and the clear is for one of them.
+    let near = [pc, pc + 64].iter().any(|a| a >> 11 == 0o100000 >> 11);
+    let x = 0o100000 + rng.below(0o4000) + if near { 0o10000 } else { 0 };
     for page in [
         u64::from(pc) >> 10,
         TABLES >> 10,
@@ -704,28 +736,34 @@ fn case(
             state.sys[10] = W36::wrap(u64::from(bus));
             b.load(&state)?;
             let max = if reset { 1 + rng.below(300) } else { 1_000_000 };
-            let cause = b.go(1 + rng.below(most), wait, max, out)?;
-            for (k, r) in out.records.iter().enumerate() {
-                match follow::follow(m, r, bus) {
-                    Ok(()) => {}
-                    Err(Failure::Text(e)) => return Err(e),
-                    // The MUUO of the KL10 after a random WREBR: the core has
-                    // that of the KS10.
-                    Err(Failure::Stop(Stop::Unimplemented { .. })) if m.ebr.bit(0) => {
-                        follow::abandon(m, b, &Run::default())?;
-                        let rest = out.records[k..].iter().chain(&out.divided);
-                        for (a, w) in rest.flat_map(|r| &r.mem) {
-                            m.mem.set(*a as usize, *w);
-                        }
-                        return Ok(());
-                    }
-                    Err(e) => return Err(format!("{e:?}")),
-                }
+            let way = follow::Way {
+                n: 1 + rng.below(most),
+                wait,
+                clocks: max,
+                stop: None,
+            };
+            let mut done = 0;
+            let end = follow::run(m, b, &way, &mut bus, out, |r| {
+                done += 1;
                 n.records += 1;
                 n.events += u64::from(r.event);
                 *n.opcodes.entry(r.word.field(0, 8)).or_default() += 1;
-            }
-            let done = out.records.len() as u64;
+            });
+            let cause = match end {
+                Ok(c) => c.ok_or("a stop")?,
+                Err(Failure::Text(e)) => return Err(e),
+                // The MUUO of the KL10 after a random WREBR: the core has
+                // that of the KS10.
+                Err(Failure::Stop(Stop::Unimplemented { .. })) if m.ebr.bit(0) => {
+                    follow::abandon(m, b, &Run::default())?;
+                    for (a, w) in out.records.iter().flat_map(|r| &r.mem) {
+                        m.mem.set(*a as usize, *w);
+                    }
+                    return Ok(());
+                }
+                Err(Failure::Stop(Stop::Halt { .. })) => return halted(m, b, out),
+                Err(e) => return Err(format!("{e:?}")),
+            };
             if cause != Cause::Time {
                 n.all.0 += done;
                 n.all.1 += out.clocks;
@@ -735,6 +773,15 @@ fn case(
                 }
             }
             left = left.saturating_sub(done + 1);
+            if let Some(mem) = out.failed.take() {
+                bus = m.io.requests();
+                n.fails += 1;
+                for (a, _) in mem {
+                    b.copy(m, a)?;
+                }
+                b.sweep()?;
+                continue;
+            }
             if let Some(r) = &out.divided
                 && cause == Cause::Time
                 && reset
@@ -743,7 +790,7 @@ fn case(
             }
             core = b.state()?;
             let mut here = State::of(m);
-            here.sys[10] = state.sys[10];
+            here.sys[10] = W36::wrap(u64::from(bus));
             match cause {
                 Cause::Time if reset => {
                     n.resets += 1;
@@ -770,8 +817,8 @@ fn case(
                     }
                     return Ok(());
                 }
-                Cause::Request => follow::inside(m, out)?,
-                Cause::Instruction => {}
+                Cause::Request | Cause::Limit => follow::inside(m, out)?,
+                Cause::Instruction | Cause::Io(_) => {}
             }
             if core != here && (cause != Cause::Instruction || out.divided.is_none()) {
                 return Err(format!("the core, here: {}", core.differences(&here)));
@@ -782,7 +829,6 @@ fn case(
         }
         // The logic does not have the instruction or the event. A device drops
         // its request.
-        bus = 0;
         n.on_the_ps += 1;
         left = left.saturating_sub(1);
         match follow::hand_over(m, b, &core, out) {
@@ -795,20 +841,25 @@ fn case(
                 // check bits. The core has no memory controller yet.
                 m.mem.write_status(0);
                 n.fails += u64::from(follow::had_page_fail(m));
+                bus = m.io.requests();
             }
             Err(Failure::Text(e)) => return Err(e),
-            Err(Failure::Stop(Stop::Halt { .. })) => {
-                follow::abandon(m, b, out)?;
-                let block = m.hsb.get() as u32;
-                for a in (0..2).chain((0..17).map(|k| block.wrapping_add(k))) {
-                    if (a as usize) < m.mem.len() {
-                        b.copy(m, a)?;
-                    }
-                }
-                return Ok(());
-            }
+            Err(Failure::Stop(Stop::Halt { .. })) => return halted(m, b, out),
             // ADJBP and others are not complete in `ks10-core-soft` either.
             Err(Failure::Stop(_)) => return follow::abandon(m, b, out),
+        }
+    }
+    Ok(())
+}
+
+/// The processor halted: the case ends, and the core gets the memory with the
+/// halt status block.
+fn halted(m: &mut Machine, b: &mut Bench, out: &Run) -> Result<(), String> {
+    follow::abandon(m, b, out)?;
+    let block = m.hsb.get() as u32;
+    for a in (0..2).chain((0..17).map(|k| block.wrapping_add(k))) {
+        if (a as usize) < m.mem.len() {
+            b.copy(m, a)?;
         }
     }
     Ok(())
@@ -1154,7 +1205,7 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
             b.memory(0o1000 + k as u32, W36::wrap(w))?;
         }
         // The words after the program do not change its clocks.
-        for k in program.len()..program.len() + 8 {
+        for k in program.len()..program.len() + 40 {
             b.memory(0o1000 + k as u32, W36::wrap(NOP))?;
         }
         let mut state = State::of(&Machine::new());
@@ -1172,7 +1223,8 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
         b.go(lines.len() as u64, (0, 0), 10_000, &mut out)?;
         b.sweep()?;
         b.load(&state)?;
-        b.go(program.len() as u64, (0, 0), 1000, &mut out)?;
+        // Near the limit, the core does one instruction at a time.
+        b.go(program.len() as u64 + 16, (0, 0), 1000, &mut out)?;
         let list = &out.records;
         let words = list.iter().take(program.len()).map(|r| r.word.get());
         if !words.eq(program.iter().copied()) {
@@ -1188,7 +1240,7 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
     b.memory(0o1000, W36::wrap(0o700600_200000))?;
     b.memory(0o1001, W36::wrap(NOP))?;
     let mut state = State::of(&Machine::new());
-    for (pc, cause) in [(0o1000, Cause::Instruction), (0o1001, Cause::Request)] {
+    for (pc, cause) in [(0o1000, Cause::Instruction), (0o1001, Cause::Limit)] {
         state.pc = Half::wrap(pc);
         b.load(&state)?;
         if b.go(1, (0, 0), 1000, &mut out)? != cause {
