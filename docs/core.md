@@ -1,11 +1,11 @@
 # The pipelined core
 
-State (2026-12-25): the design of step P2 of the plan
-([`architecture.md`](architecture.md), "Steps of the pipelined core").
-Decisions 3 to 6 of [`architecture.md`](architecture.md) and "Points
-decided" are decided. Each other choice in this document is a proposal,
-which the step that builds it can change. The first three parts of step
-P3 are built ("What is built").
+State (2026-12-25): steps P1 to P4 of the plan
+([`architecture.md`](architecture.md), "Steps of the pipelined core") are
+built ("What is built"). Decisions 3 to 6 of
+[`architecture.md`](architecture.md) and "Points decided" are decided. Each
+other choice in this document for the steps after P4 is a proposal, which the
+step that builds it can change.
 
 The core is a PDP-10 of its own design in the PL. It follows levels A and B
 of [`conformance.md`](conformance.md). Its reference is `ks10-core-soft`,
@@ -59,11 +59,12 @@ instructions, with indirect addresses:
 - BLT, XCT, JSR, JSP, JSA, JRA, JFCL, and JRST except HALT and XPCW;
 - LUUO, MUUO, and the functions of 700 to 702 in "Step P4", "Logic or PS";
 - the page table with its refill, the interrupts without a vector, and the
-  overflow traps.
+  overflow traps;
+- XCTR, XCTRI, UMOVE, UMOVEM.
 
 At another instruction, an interrupt with a vector, or a page fail, the core
-stops before it with an empty pipeline. If XCT gives the instruction, the core
-stops before the XCT. There is no cache.
+stops before it with an empty pipeline. If XCT or XCTR gives the instruction,
+the core stops before the XCT. There is no cache.
 
 | File | Contents |
 |---|---|
@@ -110,7 +111,7 @@ one address for the memory, one result for E and one for an AC.
 | Group | Passes |
 |---|---|
 | Moves, halfwords, Boolean, tests, compares, skips, ADD, SUB, jumps, POPJ | 1 |
-| Each level of an indirect address; XCT | 1 more. D waits for the word |
+| Each level of an indirect address; XCT, XCTR | 1 more. D waits for the word |
 | PUSHJ | 1, or 2 with an index register |
 | PUSH, POP | 2: the read, then the write with the change of the AC |
 | IBP | 1 |
@@ -366,8 +367,12 @@ core gives a record for each completed instruction:
   how many instructions the core can do before the next event. The step with
   the event, and each instruction that the logic does not have, run on
   `ks10-core-soft` alone. The core gets their result.
-- `make cosim-core` does this now: `emu/ks10-cosim` runs the testbench
-  `tb/core/` as a child process with random programs. `ks10-core-soft` does
+- `make its-boot-core` boots ITS from the disk, logs in and assembles STINK
+  with MIDAS, with the same comparison and the same devices. The work has 8
+  parts, which run in parallel. `ks10-core-soft` alone goes to the start of
+  each part. The idle loop runs on `ks10-core-soft` alone too.
+- `make cosim-core` uses random programs: `emu/ks10-cosim` runs the testbench
+  `tb/core/` as a child process. `ks10-core-soft` does
   the instruction of each record and compares it. If the core stops at an
   instruction that it does not have, `ks10-core-soft` does it and writes the
   result into the core. The testbench makes the memory wait at random.
@@ -474,21 +479,24 @@ for each period:
 
 | Period | Setup slack | Longest path |
 |---|---|---|
-| 10 ns | +0.13 ns | X to the address of the next fetch, 9.10 ns to the block RAM |
-| 8 ns | −1.52 ns | The same, 8.97 ns |
+| 10 ns | +0.09 ns | The PC of the fetch to the address of the next fetch, 9.13 ns to the block RAM |
+| 8 ns | −1.59 ns | X to the address of the next fetch, 8.88 ns |
 
-It uses about 9700 LUTs, 3400 registers and 18 DSP blocks:
+It uses about 9800 LUTs, 3600 registers and 18 DSP blocks:
 
 | Part | LUTs | Registers | DSP blocks |
 |---|---|---|---|
-| The pipeline, with the 8 AC blocks | 2700 | 1600 | 0 |
-| The page table | 1300 | 100 | 0 |
-| The executive state | 1200 | 300 | 0 |
-| The floating point unit | 3300 | 1000 | 12 |
+| The pipeline, with the 8 AC blocks | 3100 | 1600 | 0 |
+| The page table | 900 | 100 | 0 |
+| The executive state | 1300 | 300 | 0 |
+| The floating point unit | 3300 | 1200 | 12 |
 | The unit of the long functions | 1200 | 400 | 6 |
 
-The build has no tags, so the complete core needs more time in F and M. One build is not exact: two builds with nearly
-the same logic gave 0.30 ns and 0.12 ns. Each step of the core repeats it.
+The build has no tags, so the complete core needs more time in F and M. One
+build is not exact: with the same logic, the placement options of the tools
+gave −0.11 ns (default) and +0.09 ns (those of `fpga/core/build.tcl`). About
+85 % of the delay of the longest paths is in the wires. Each step of the core
+repeats the build.
 
 If the core does not meet 100 MHz, the first path to change is the one from
 X to the fetch: a register between them costs one clock for each wrong
@@ -509,8 +517,7 @@ Step P3 has four parts, each with its comparison:
 
 ## Step P4
 
-Decided on 2026-12-25 ("Points decided", 7 to 12). Parts 1 and 2 are done,
-parts 3 and 4 are not.
+Decided on 2026-12-25 ("Points decided", 7 to 12). Its four parts are done.
 
 Step P4 adds paging, the executive functions, traps and interrupts, up to the
 ITS boot in simulation.
@@ -621,9 +628,15 @@ the state. An instruction that only reads this state is not serial.
   instruction.
 - **MUUO** waits until all older instructions are complete. D then knows the
   flags.
-- **XCTR and UMOVE** are serial too. Each pass has the kind of its reference
-  (the bits of XCTR). The kind selects the user bit and the AC block. So the
-  bypass does not compare blocks.
+- **XCTR and UMOVE** are not serial. Each pass has the context of its
+  reference: that of the program, or the previous one. The bits of XCTR and
+  the kind of the reference select it. The context gives the user bit and the
+  AC block for E. D waits for the word that XCTR reads, so all older
+  instructions are complete before the instruction of XCTR starts. After that,
+  only a write of an AC of the previous block must not go to a reader of the
+  current block. One bit of the write in W and one compare do this.
+- **A jump under XCTR** does not use the physical address that A made, if E
+  was in the previous context. The fetch looks in the page table.
 
 ### Events
 
@@ -665,20 +678,16 @@ Each part has its comparison, its mutants and a build for the timing.
 |---|---|---|
 | 1, done | The state, the 8 AC blocks, serial instructions, 700 to 702, JRST, LUUO, MUUO, interrupts | Random programs with these instructions in both modes. `make diag-core` has fewer stops |
 | 2, done | The page table, the refill, page fails, traps | Random programs with random page tables |
-| 3 | XCTR, UMOVE | Random programs with each value of the bits |
-| 4 | The ITS boot and MIDAS on the core in simulation | Each instruction against `ks10-core-soft` |
+| 3, done | XCTR, UMOVE | Random programs with each value of the bits |
+| 4, done | The ITS boot and MIDAS on the core in simulation (`make its-boot-core`) | Each instruction against `ks10-core-soft` |
 
 - `ks10-core-soft` needs no new mode in this step. Its devices work at an
   instruction count, and the core stops at that count, as in
   `make diag-core`. So a request changes only at a stop, and both take the
   interrupt at the same instruction. The mode for events from outside comes
   with step P6.
-- **[estimate]** Part 4 takes about 90 s for the boot in one process: 19
-  million instructions, at the 0.2 million in each second of
-  `make diag-core`. The idle loop runs on `ks10-core-soft` alone. If this is
-  too slow, segments from checkpoints run in parallel.
-- **The risk is the timing.** The slack at 100 MHz is 0.13 ns after part 2,
-  with the page table. If a later part does not meet 10 ns, the first change
+- **The risk is the timing.** The slack at 100 MHz is 0.09 ns at the end of the
+  step. If a later step does not meet 10 ns, the first change
   is a register between X and the fetch, which costs one clock for each wrong
   fetch.
 

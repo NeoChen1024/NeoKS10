@@ -65,6 +65,8 @@ This project reads it as a reference only
      output.
   4. `make its-checkpoint` saves and loads checkpoints on both
      processors ([`emulator.md`](emulator.md), "Checkpoints").
+  5. `make its-boot-core` boots ITS on the pipelined core in simulation and
+     compares each instruction ([`core.md`](core.md), "The comparison").
   Steps 2 and 3 run with `--cpu soft` and again with `--cpu uop`.
   The record is not in git: it belongs to the image of one ITS build
   (the record has its SHA-256). A script with an `expect` that fails

@@ -6,7 +6,7 @@ CARGO     ?= cargo
 VERILATOR ?= verilator
 NICE      ?= nice -n 19
 
-.PHONY: FORCE gen check check-gen check-py check-rust check-rtl check-cachesim check-oracle mem-trace perf cosim cosim-core cosim-memprobe ks10-cosim formal mutate synth synth-memprobe synth-core-path synth-core cross references its-boot its-boot-soft its-boot-neoks10 its-checkpoint mips its-build microcode microcode-test diag diag-soft diag-uop diag-core csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
+.PHONY: FORCE gen check check-gen check-py check-rust check-rtl check-cachesim check-oracle mem-trace perf cosim cosim-core cosim-memprobe ks10-cosim formal mutate synth synth-memprobe synth-core-path synth-core cross references its-boot its-boot-soft its-boot-neoks10 its-checkpoint its-boot-core mips its-build microcode microcode-test diag diag-soft diag-uop diag-core csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
 
 # The targets that need these give them to cargo themselves. Without this,
 # a variable on the command line reaches every recipe, and `cargo test` of
@@ -254,7 +254,7 @@ cross:
 #    the record on a fresh copy must give the same CTY output.
 ITS_BOOT_DIR = $(abspath $(BUILD_DIR))/its-boot
 NEOKS10 = $(CURDIR)/emu/target/release/neoks10
-its-boot: its-boot-soft its-boot-neoks10 its-checkpoint
+its-boot: its-boot-soft its-boot-neoks10 its-checkpoint its-boot-core
 
 its-boot-soft:
 	@test -n "$(KS10_ITS_DISK)" || { echo "its-boot: KS10_ITS_DISK must name rp0.dsk of the ITS build" >&2; exit 2; }
@@ -287,6 +287,15 @@ its-checkpoint:
 	@test -n "$(KS10_ITS_DISK)" || { echo "its-checkpoint: KS10_ITS_DISK must name rp0.dsk of the ITS build" >&2; exit 2; }
 	cd emu && $(NICE) $(CARGO) build --locked --release -p neoks10
 	$(NICE) sh tests/its-boot/checkpoint.sh $(NEOKS10) "$(abspath $(KS10_ITS_DISK))" $(ITS_CKPT_DIR)
+
+# The boot, a login and MIDAS on the pipelined core in simulation, against
+# ks10-core-soft (docs/core.md, "The comparison"). The parts run in parallel.
+ITS_CORE_DIR = $(abspath $(BUILD_DIR))/its-core
+ITS_CORE_PARTS ?= 8
+its-boot-core: $(TB_PDP10) ks10-cosim
+	@test -n "$(KS10_ITS_DISK)" || { echo "its-boot-core: KS10_ITS_DISK must name rp0.dsk of the ITS build" >&2; exit 2; }
+	rm -rf $(ITS_CORE_DIR) && mkdir -p $(ITS_CORE_DIR)
+	$(NICE) emu/target/release/ks10-cosim $(TB_PDP10) --its "$(abspath $(KS10_ITS_DISK))" $(ITS_CORE_DIR) $(ITS_CORE_PARTS)
 
 # The speed of a processor: neoks10 runs the fixed workload of
 # tests/mips/mips.script three times on fresh copies of the disk image of

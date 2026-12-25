@@ -41,7 +41,8 @@ console are software on the ARM cores of the same chip.
   [`archive/ucode-core`](archive/ucode-core/README.md).
 - The pipelined core ([`docs/core.md`](docs/core.md)) runs the integer, the
   floating point and most executive instructions in simulation, with paging
-  and interrupts, and agrees with the emulator.
+  and interrupts. It boots ITS in simulation and agrees with the emulator at
+  each instruction.
   It runs the DEC diagnostics that need no paging without an error; the
   emulator does the rare instructions and the devices.
   It has no cache yet. A performance model estimates 19 to

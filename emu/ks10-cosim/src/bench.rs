@@ -24,6 +24,8 @@ pub struct Record {
     pub mem: Vec<(u32, W36)>,
     /// The writes of ACs, in order.
     pub acs: Vec<(usize, W36)>,
+    /// The writes of ACs of the previous block.
+    pub previous: Vec<(usize, W36)>,
     /// The clock of W of the last pass, from the start of the run.
     pub clock: u64,
 }
@@ -248,7 +250,12 @@ impl Bench {
                     r.mem.push((e as u32, W36::wrap(e_val)));
                 }
                 if kinds & 2 != 0 {
-                    r.acs.push((e as usize & 15, W36::wrap(e_val)));
+                    let list = if kinds & 32 != 0 {
+                        &mut r.previous
+                    } else {
+                        &mut r.acs
+                    };
+                    list.push((e as usize & 15, W36::wrap(e_val)));
                 }
                 if kinds & 4 != 0 {
                     r.acs.push((ac_n as usize, W36::wrap(ac_val)));

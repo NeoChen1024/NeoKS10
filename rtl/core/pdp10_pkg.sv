@@ -213,6 +213,9 @@ package pdp10_pkg;
     logic       alone;     // D waits until all instructions before it are done
     logic       clr_all;   // the flags are 0 after it
     logic       block;     // a word of a BLT
+    logic       second;    // the reference is one of the second kind of XCTR: byte data, the source of a BLT
+    logic       xctr;      // the AC field has the bits of XCTR
+    logic       umove;     // the reference is in the previous context
     logic       quit;      // the instruction gives up
     logic [2:0] when_;     // the condition: the low bits of the opcode
   } ctl_t;
@@ -228,6 +231,7 @@ package pdp10_pkg;
     flags_t     flags;
     logic       mem;       // a write of main memory at E
     logic       e_ac;      // a write of the AC at E
+    logic       prev;      // this AC is one of the previous block
     phys_t      e;         // the physical address
     word_t      e_val;
     logic       ac;        // a write of an AC, after the one at E

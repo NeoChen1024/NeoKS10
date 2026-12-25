@@ -72,7 +72,7 @@ module core_top
   record_t rec_q;
   always_ff @(posedge clk) begin
     rec_q <= rec;
-    out <= {stopped, stop_instr, rec_valid, 25'd0, st_q} ^ {rec_q[181:118]} ^ {rec_q[117:54]} ^ {6'd0, rec_q[185:182], rec_q[53:0]};
+    out <= {stopped, stop_instr, rec_valid, 25'd0, st_q} ^ {rec_q[181:118]} ^ {rec_q[117:54]} ^ {5'd0, rec_q[186:182], rec_q[53:0]};
   end
 endmodule
 

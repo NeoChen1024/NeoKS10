@@ -25,7 +25,8 @@
 // ACN ACVAL CLOCK. CLOCK is the clock of W, from the start of the run. KINDS
 // has bit 0 for a write of the memory at E, bit 1 for a write of the AC at E,
 // bit 2 for a write of an AC, bit 3 for the last pass, bit 4 for an interrupt
-// or a trap in place of the instruction. E is a physical address. A pass before the last
+// or a trap in place of the instruction, bit 5 if the AC at E is one of the
+// previous block. E is a physical address. A pass before the last
 // one has a record only if it changes something.
 #include <cstdint>
 #include <cstdio>
@@ -135,21 +136,21 @@ private:
 
     // The fields of record_t (rtl/core/pdp10_pkg.sv), from the first one.
     void record() {
-        int at = 186;
+        int at = 187;
         auto take = [&](int bits) {
             uint64_t v = 0;
             for (at -= bits; bits--;) v = v << 1 | (top_.rec[(at + bits) / 32] >> ((at + bits) % 32) & 1);
             return static_cast<unsigned long>(v);
         };
         unsigned long last = take(1), ev = take(1), pc = take(18), word = take(36), next = take(18), flags = take(13), mem = take(1),
-                      e_ac = take(1), e = take(20), e_val = take(36), ac = take(1), ac_n = take(4), ac_val = take(36);
+                      e_ac = take(1), prev = take(1), e = take(20), e_val = take(36), ac = take(1), ac_n = take(4), ac_val = take(36);
         records_ += last;
         bool same = flags == flags_;
         flags_ = flags;
         if (!last && !mem && !e_ac && !ac && same) return;
         // An LUUO whose instruction is an LUUO writes at 40 again and again.
         if (last || e != 040) last_ = clocks_;
-        std::printf("r %lx %lx %lx %lx %lx %lx %lx %lx %lx %lx\n", pc, word, next, flags, mem | e_ac << 1 | ac << 2 | last << 3 | ev << 4, e, e_val,
+        std::printf("r %lx %lx %lx %lx %lx %lx %lx %lx %lx %lx\n", pc, word, next, flags, mem | e_ac << 1 | ac << 2 | last << 3 | ev << 4 | prev << 5, e, e_val,
                     ac_n, ac_val, clocks_);
     }
 

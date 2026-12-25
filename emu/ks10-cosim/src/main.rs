@@ -4,8 +4,10 @@
 //! Usage: `ks10-cosim TB_CORE [--seed S] [--records N] [--form-1]`. With
 //! --form-1, TB_CORE has the core without the bypass and without the fetch of
 //! PC+1 at a jump, and the test of the clocks does not run. `ks10-cosim
-//! TB_CORE --diag PASSES` runs the DEC diagnostics (diag.rs). Each word of the
-//! memory is a random instruction, and a case starts at a random PC with a
+//! TB_CORE --diag PASSES` runs the DEC diagnostics (diag.rs), and `ks10-cosim
+//! TB_CORE --its DISK DIRECTORY PARTS` the boot of ITS (its.rs).
+//!
+//! Each word of the memory is a random instruction, and a case starts at a random PC with a
 //! random state. `ks10-core-soft` compares each record. If the core stops at
 //! an instruction that the logic does not have, `ks10-core-soft` does it
 //! and gives the core the result, as the PS does on the board. Some cases end
@@ -15,6 +17,8 @@
 mod bench;
 mod diag;
 mod follow;
+mod its;
+mod pair;
 
 use std::collections::BTreeMap;
 
@@ -69,7 +73,7 @@ impl Rng {
 
     /// An instruction for the address `at`.
     fn instruction(&mut self, at: u32) -> W36 {
-        let op = match self.below(48) {
+        let op = match self.below(52) {
             0..=3 => 0o200 + self.below(16),
             4 | 5 => 0o240 + self.below(8),
             6 => [0o250, 0o252, 0o253, 0o254, 0o255, 0o264, 0o265, 0o266][self.below(8) as usize],
@@ -87,6 +91,8 @@ impl Rng {
             }
             38 | 39 => 0o256,
             43 | 44 => 0o700 + self.below(3),
+            48 | 49 => 0o102 + self.below(2),
+            50 | 51 => 0o704 + self.below(2),
             45 => 0o254,
             46 => self.below(0o40),
             47 => [0, 0o40 + self.below(0o40)][self.below(2) as usize],
@@ -153,7 +159,7 @@ const ALL_OPCODES: u64 = 300_000;
 /// The instructions of the logic (docs/core.md, "What is built").
 fn in_logic(op: u64) -> bool {
     FLOAT.contains(&op)
-        || matches!(op, 0..=0o77 | 0o700..=0o702 | 0o105 | 0o114 | 0o115 | 0o120 | 0o121 | 0o124 | 0o125 | 0o133..=0o137 | 0o200..=0o256 | 0o260..=0o677)
+        || matches!(op, 0..=0o77 | 0o102 | 0o103 | 0o700..=0o702 | 0o704 | 0o705 | 0o105 | 0o114 | 0o115 | 0o120 | 0o121 | 0o124 | 0o125 | 0o133..=0o137 | 0o200..=0o256 | 0o260..=0o677)
 }
 
 #[derive(Default)]
@@ -298,12 +304,17 @@ fn new_case(rng: &mut Rng, m: &mut Machine, b: &mut Bench) -> Result<(), String>
             rng.word(pc as u32)
         };
     }
+    m.flags = Flags(rng.next() as u32 & Flags::ALL);
+    if rng.below(2) == 0 {
+        m.flags.clear(Flags::USER);
+    }
     if pc >= 16 {
         match rng.below(8) {
             0 => block(rng, m, b, pc as u32)?,
             1 => numbers(rng, m, b, pc as u32)?,
             2 | 3 => floats(rng, m, b, pc as u32)?,
             4 if m.paging => remap(rng, m, b, pc as u32)?,
+            5 => contexts(rng, m, b, pc as u32)?,
             _ => {}
         }
     }
@@ -312,11 +323,92 @@ fn new_case(rng: &mut Rng, m: &mut Machine, b: &mut Bench) -> Result<(), String>
     m.hsb = W36::wrap(0o500);
     m.pager.clear_all();
     b.sweep()?;
-    m.flags = Flags(rng.next() as u32 & Flags::ALL);
-    if rng.below(2) == 0 {
-        m.flags.clear(Flags::USER);
-    }
     b.load(&State::of(m))
+}
+
+/// The words of the page tables that give the ITS page `page` and its neighbour
+/// their own physical address, with each access.
+fn plain_pair(page: u64) -> u64 {
+    (3 << 16 | (page & !1)) << 18 | 3 << 16 | page | 1
+}
+
+/// The first instructions are XCTRs of the instructions that have each kind of
+/// reference, UMOVEs, and instructions that use the same ACs.
+fn contexts(rng: &mut Rng, m: &mut Machine, b: &mut Bench, pc: u32) -> Result<(), String> {
+    const OPS: [u64; 24] = [
+        0o134, 0o135, 0o136, 0o137, 0o200, 0o202, 0o250, 0o251, 0o254, 0o260, 0o261, 0o262, 0o263,
+        0o264, 0o350, 0o124, 0o201, 0o334, 0o254, 0o264, 0o265, 0o324, 0o344, 0o251,
+    ];
+    let mut put = |a: u64, w: u64| {
+        m.mem.set(a as usize, W36::wrap(w));
+        b.memory(a as u32, W36::wrap(w))
+    };
+    let to = 0o3000 + rng.below(0o100);
+    for k in 0..12 {
+        let op = OPS[rng.below(24) as usize];
+        let e = match rng.below(4) {
+            0 => WINDOW + rng.below(16),
+            1 => rng.below(16),
+            _ => rng.below(4),
+        };
+        let (index, indirect) = match rng.below(4) {
+            0 => (rng.below(4), 0),
+            1 => (0, 1),
+            _ => (0, 0),
+        };
+        let inner = op << 27 | rng.below(4) << 23 | indirect << 22 | index << 18 | e;
+        put(to + k, inner)?;
+        let outer = match rng.below(8) {
+            0..=4 => 0o103 << 27 | rng.below(16) << 23 | (to + k),
+            5 => (0o704 + rng.below(2)) << 27 | rng.below(4) << 23 | e,
+            _ => inner,
+        };
+        put(u64::from(pc) + k, outer)?;
+    }
+    if m.paging {
+        // The window has other words in the user mode.
+        for page in [
+            u64::from(pc) >> 10,
+            to >> 10,
+            TABLES >> 10,
+            (TABLES + 0o4000) >> 10,
+            WINDOW >> 10,
+        ] {
+            let half = if page & 128 != 0 { 0o200 } else { 0o300 };
+            put(
+                TABLES + 0o4000 + half + ((page & 127) >> 1),
+                plain_pair(page),
+            )?;
+        }
+        put(
+            TABLES + 0o4000 + (WINDOW >> 11),
+            plain_pair(64 + rng.below(64)),
+        )?;
+    }
+    // Small addresses and byte pointers in both blocks of ACs.
+    let mut words = || match rng.below(4) {
+        3 => {
+            let to = rng.below(16);
+            W36::wrap(to << 18 | (to + 1))
+        }
+        0 => W36::wrap(rng.below(16)),
+        1 => W36::wrap(0o440700 << 18 | rng.below(16)),
+        _ => W36::wrap(rng.below(16) << 18 | rng.below(16)),
+    };
+    for k in 0..8 {
+        m.ac[k] = words();
+        m.blocks[m.ubr.field(9, 11) as usize][k] = words();
+    }
+    m.pi.on = false;
+    // XCTR is an instruction of the executive. The previous context is the
+    // user if PCU is 1.
+    if rng.below(8) != 0 {
+        m.flags.clear(Flags::USER | Flags::TRAP1 | Flags::TRAP2);
+        if rng.below(4) != 0 {
+            m.flags.set(Flags::USERIO);
+        }
+    }
+    Ok(())
 }
 
 /// Use a page, change its entry in the page table, clear the entry in one of
@@ -332,7 +424,6 @@ fn remap(rng: &mut Rng, m: &mut Machine, b: &mut Bench, pc: u32) -> Result<(), S
         TABLES + 0o4000 + if page & 128 != 0 { 0o200 } else { 0o300 } + ((page & 127) >> 1)
     };
     let both = |x: u64| (3 << 16 | x) << 18 | 3 << 16 | x;
-    let pair = |page: u64| (3 << 16 | page & !1) << 18 | 3 << 16 | page | 1;
     let x = 0o100000 + rng.below(0o4000);
     for page in [
         u64::from(pc) >> 10,
@@ -340,7 +431,7 @@ fn remap(rng: &mut Rng, m: &mut Machine, b: &mut Bench, pc: u32) -> Result<(), S
         (TABLES + 0o4000) >> 10,
         x >> 10,
     ] {
-        put(entry(page), pair(page))?;
+        put(entry(page), plain_pair(page))?;
     }
     // The new page of the memory has other words; the old one can have the
     // word 0, with which a division has no result.
@@ -726,12 +817,17 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
     const AFTER_SERIAL: u64 = 6 + LOOK;
     /// D after X of a pass that gives D something.
     const PASS: u64 = 4;
+    /// The older instructions in X and W, when M finds that the page table does
+    /// not have the page.
+    const TO_REFILL: u64 = 2;
+    /// The address, the read, the check, the second page, and M reads again.
+    const REFILL: u64 = 5;
     const NOP: u64 = 0o300000_000000; // CAI
     // The memory for the operands. AC 17 is 2100, AC 16 is
     // 200000,,0, and the other ACs are 0.
     // EBR and UBR are 5000: the words 41, 5056 and 5430 are for the UUOs and
     // the interrupt.
-    let data: [(u32, u64); 11] = [
+    let data: [(u32, u64); 13] = [
         (0o2011, 0o1002),
         (0o5056, 0o264000_001002),
         (0o41, NOP),
@@ -743,6 +839,8 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
         (0o2003, 0),
         (0o2006, 0o202600_000000), // 3.0
         (0o2007, 0),
+        (0o5421, NOP),
+        (0o7000, plain_pair(0)), // the page table of the pages 0 and 1
     ];
     for (a, w) in data {
         b.memory(a, W36::wrap(w))?;
@@ -995,9 +1093,30 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
             &[NEXT + PASS + 2],
         ),
         ("ASHC 1,7", &[NOP, 0o244040_000007], &[NEXT + 1 + PASS + 7]),
+        ("XCTR 4,2001", &[NOP, 0o103200_002001], &[NEXT + PASS]),
+        (
+            "UMOVEM and UMOVE do not wait: MOVEI 1,5 / UMOVEM 1,2003 / UMOVE 2,2004",
+            &[0o201040_000005, 0o705040_002003, 0o704100_002004],
+            &[NEXT, NEXT],
+        ),
+    ];
+    // With the page table. Each program starts with an empty table.
+    let paged: &[(&str, &[u64], &[u64])] = &[
+        (
+            "MOVE 1,2003 with a refill, and MOVE 1,3000 in the same ITS page",
+            &[NOP, NOP, 0o200040_002003, 0o200040_003000],
+            &[NEXT, NEXT + TO_REFILL + REFILL, NEXT],
+        ),
+        (
+            "ADD 16,16 has an overflow, and the trap does the CAI at 5421",
+            &[0o270700_000016, NOP, NOP],
+            // As an interrupt: D finds the event in one clock.
+            &[AFTER_SERIAL + 1 + PASS, AFTER_SERIAL],
+        ),
     ];
     let mut out = Run::default();
-    for &(name, program, want) in programs {
+    let all = programs.iter().map(|p| (p, false));
+    for (&(name, program, want), paging) in all.chain(paged.iter().map(|p| (p, true))) {
         for (k, &w) in program.iter().enumerate() {
             b.memory(0o1000 + k as u32, W36::wrap(w))?;
         }
@@ -1010,6 +1129,11 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
         state.acs[0][15] = W36::wrap(0o2100);
         state.pc = Half::wrap(0o1000);
         state.sys[..2].fill(W36::wrap(0o5000));
+        if paging {
+            state.sys[1] = W36::wrap(1 << 22 | 0o5000);
+            state.sys[5] = W36::wrap(0o7000);
+        }
+        b.sweep()?;
         b.load(&state)?;
         b.go(program.len() as u64, (0, 0), 1000, &mut out)?;
         let list = &out.records;
@@ -1039,13 +1163,18 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
 
 fn main() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
-    let usage = "usage: ks10-cosim TB_CORE [--seed S] [--records N] [--form-1], or ks10-cosim TB_CORE --diag PASSES";
+    let usage = "usage: ks10-cosim TB_CORE [--seed S] [--records N] [--form-1], ks10-cosim TB_CORE --diag PASSES, or ks10-cosim TB_CORE --its DISK DIRECTORY PARTS";
     let tb = args.next().ok_or(usage)?;
     let (mut seed, mut records, mut form_1) = (1, 200_000, false);
     while let Some(a) = args.next() {
         if a == "--diag" {
             let passes = args.next().and_then(|v| v.parse().ok()).ok_or(usage)?;
             return diag::all(&tb, passes);
+        }
+        if a == "--its" {
+            let (disk, dir) = args.next().zip(args.next()).ok_or(usage)?;
+            let parts = args.next().and_then(|v| v.parse().ok()).ok_or(usage)?;
+            return its::all(&tb, disk.as_ref(), dir.as_ref(), parts);
         }
         if a == "--form-1" {
             form_1 = true;

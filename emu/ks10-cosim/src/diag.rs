@@ -1,16 +1,13 @@
 //! The DEC diagnostics on the core, with `ks10-core-soft` as the reference
 //! (docs/core.md, "The comparison"). `ks10-core-soft` has the devices and the
-//! 8080. The core runs up to the next event of `ks10-core-soft`, which then
-//! follows each record. An event, and an instruction that the logic does not
-//! have, are steps of `ks10-core-soft` alone. The core gets their result.
+//! 8080.
 
 use ks10_core_soft::Machine;
 use ks10_machine::console::Script;
 use ks10_machine::diag::{self, DSKCG_END_PC, DSKCG_FIXTURE, DSKCG_LH, How};
 use pdp10::{Half, W36};
 
-use crate::bench::{Bench, Cause, Run, State};
-use crate::follow;
+use crate::pair::{Pair, same_memory};
 
 /// A program that does not end sooner stops here, without an error.
 const LIMIT: u64 = 3_000_000;
@@ -53,28 +50,19 @@ fn one(tb: &str, name: &str, how: &How, rh: &str, passes: u64) -> Result<String,
         m.mem.set(DSKCG_FIXTURE.0, W36::wrap(DSKCG_FIXTURE.1));
     }
     m.pc = Half::wrap(0o30000);
-    m.debug.log_refs(true);
-    m.debug.log_phys(true);
-    m.mem.log_device_writes(true);
-
-    let mut b = Bench::new(tb, 1)?;
-    for a in 0..m.mem.len() {
-        if m.mem[a] != W36::ZERO {
-            b.memory(a as u32, m.mem[a])?;
-        }
-    }
-    let (mut logic, mut on_the_ps, mut clocks, mut seen) = (0u64, 0u64, 0, 0);
+    let mut p = Pair::new(tb, m)?;
+    let mut seen = 0;
     let mut past_end = false;
-    let mut out = Run::default();
     let text = |m: &Machine| String::from_utf8_lossy(&m.console.output).replace('\r', "");
     let fail = |m: &Machine, e: String| format!("{name}: {e}\n{}", text(m));
     let done = loop {
+        let m = &mut p.m;
         match &end {
             End::Count(n) if m.mem[PASCNT].get() >= *n && !m.mem[PASCNT].bit(0) => break true,
             End::Pc(pc) if m.pc.get() == *pc => break true,
             End::Text(t) if m.console.output.len() != seen => {
                 seen = m.console.output.len();
-                if text(&m).contains(t) {
+                if text(m).contains(t) {
                     break true;
                 }
             }
@@ -85,62 +73,32 @@ fn one(tb: &str, name: &str, how: &How, rh: &str, passes: u64) -> Result<String,
         }
         script.tick(m.count, &mut m.console);
         let limit = script.due(&m.console).unwrap_or(u64::MAX);
-        let n = follow::most(&m).min(limit.saturating_sub(m.count)).min(200);
-        let mut core = State::of(&m);
-        if n == 0 {
-            out = Run::default();
-        } else {
-            b.load(&State::of(&m))?;
-            let cause = b.go(n, (0, 0), 1_000_000, &mut out)?;
-            let bus = m.io.requests();
-            for r in &out.records {
-                if matches!(end, End::Pc(pc) if m.pc.get() == pc) {
-                    // The core did the next instructions too.
-                    past_end = true;
-                    break;
-                }
-                follow::follow(&mut m, r, bus).map_err(|e| fail(&m, format!("{e:?}")))?;
-            }
-            if past_end {
-                break true;
-            }
-            logic += out.records.len() as u64;
-            clocks += out.clocks;
-            core = b.state()?;
-            let here = State::of(&m);
-            if cause == Cause::Request {
-                follow::inside(&mut m, &out)?;
-            }
-            if cause != Cause::Time && out.divided.is_none() && core != here {
-                let e = format!("the core, here: {}", core.differences(&here));
-                return Err(fail(&m, e));
-            }
-            match cause {
-                Cause::Request => continue,
-                Cause::Instruction => on_the_ps += 1,
-                Cause::Time => return Err(fail(&m, format!("no stop at {}", m.pc))),
-            }
-            // The next event can be at this instruction.
+        let stop = match end {
+            End::Pc(pc) => Some(pc),
+            _ => None,
+        };
+        if !p.advance(limit, stop).map_err(|e| fail(&p.m, e))? {
+            // The core did the next instructions too.
+            past_end = true;
+            break true;
         }
-        let step = follow::hand_over(&mut m, &mut b, &core, &out);
-        for (a, w) in step.map_err(|e| fail(&m, format!("{e:?}")))? {
-            b.memory(a, w)?;
-        }
-        b.sweep()?;
     };
-    if text(&m).contains("ERROR") {
-        return Err(fail(&m, "an error message".into()));
+    let (m, logic) = (&p.m, p.logic);
+    if text(m).contains("ERROR") {
+        return Err(fail(m, "an error message".into()));
     }
-    for (a, w) in b.dump(m.mem.len())?.into_iter().enumerate() {
-        if w != m.mem[a] && !past_end {
-            return Err(fail(&m, format!("the word at {a:o} differs at the end")));
-        }
+    let m = &p.m;
+    if !past_end {
+        p.b.dump(m.mem.len())
+            .and_then(|d| same_memory(m, &d))
+            .map_err(|e| fail(m, e))?;
     }
     Ok(format!(
-        "{name}: {} {} instructions, {logic} in the logic, {on_the_ps} on the PS; {:.3} clocks for each one in the logic",
+        "{name}: {} {} instructions, {logic} in the logic, {} on the PS; {:.3} clocks for each one in the logic",
         if done { "passes," } else { "no error in" },
         m.count,
-        clocks as f64 / logic as f64
+        p.on_the_ps,
+        p.clocks as f64 / logic as f64
     ))
 }
 

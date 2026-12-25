@@ -179,6 +179,7 @@ module pdp10_decode
           c.fpd_set = op[2];
           c.ld = op[2] ? LD_PTR : LD_NONE;
         end else begin
+          c.second = 1'b1;
           c.fn = FN_SHIFT;
           c.sub = op[1] ? SH_DPB : SH_LDB;
           c.src_ac = op[1];
@@ -270,6 +271,7 @@ module pdp10_decode
             c.adr = AD_SRC;
             c.rd_e = 1'b1;
             c.block = 1'b1;
+            c.second = 1'b1;
           end
           2'd3: begin
             c.adr = AD_DST;
@@ -279,6 +281,22 @@ module pdp10_decode
             c.wr_e = 1'b1;
           end
         endcase
+      end
+      9'o102, 9'o103: begin  // XCTRI, XCTR
+        c.known = !user;
+        c.last = 1'b0;
+        c.rd_e = 1'b1;
+        c.ld = LD_XCT;
+        c.xctr = 1'b1;
+      end
+      9'o704, 9'o705: begin  // UMOVE, UMOVEM
+        c.known = io_legal;
+        c.umove = 1'b1;
+        c.rd_e = !op[0];
+        c.wr_e = op[0];
+        c.src_ac = op[0];
+        c.rd_ac = op[0];
+        c.wr_ac = !op[0];
       end
       9'o256: begin  // XCT
         c.last = 1'b0;

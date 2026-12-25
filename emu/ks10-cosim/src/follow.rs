@@ -29,14 +29,19 @@ pub fn abandon(m: &mut Machine, b: &mut Bench, out: &Run) -> Result<(), String> 
     Ok(())
 }
 
-/// The writes of memory of one step.
-fn step(m: &mut Machine) -> Result<Vec<u32>, Stop> {
+/// Forget the references of the last step.
+fn clear(m: &mut Machine) {
     if let Some(r) = &mut m.debug.refs {
         r.clear();
     }
     if let Some(r) = &mut m.debug.phys {
         r.clear();
     }
+}
+
+/// The writes of memory of one step.
+fn step(m: &mut Machine) -> Result<Vec<u32>, Stop> {
+    clear(m);
     m.step()?;
     Ok(writes(m))
 }
@@ -115,7 +120,9 @@ pub fn follow(m: &mut Machine, r: &Record, bus: u8) -> Result<(), Failure> {
 /// instruction again, with the same result.
 pub fn inside(m: &mut Machine, out: &Run) -> Result<(), String> {
     match &out.divided {
-        Some(r) if !r.acs.is_empty() => Err(format!("a stop inside an instruction: {r:?}")),
+        Some(r) if !r.acs.is_empty() || !r.previous.is_empty() => {
+            Err(format!("a stop inside an instruction: {r:?}"))
+        }
         Some(r) => {
             divided(m, r);
             Ok(())
@@ -136,11 +143,13 @@ const AGE: u64 = 1 << 31 | 1 << 13;
 ///
 /// - A refill clears an age bit also if the instruction then has a page fail at
 ///   another address, which the PS finds first.
-/// - DMOVNM writes E+1 before the page fail at E.
+/// - DMOVNM writes E+1 before the page fail at E. If E is 777777, E+1 is AC 0,
+///   which can be an operand of the instruction that the PS does.
 /// - An LUUO stores at 40 again. This matters only if the instruction at 41
 ///   changed the word at 40 before its page fail.
-/// - A BLT can change its own word before a page fail. Then the PS does the new
-///   instruction, as each processor does when the program continues.
+/// - A BLT can change its own word, or the AC of its address, before a page
+///   fail. Then the PS does the new instruction, as each processor does when
+///   the program continues.
 pub fn hand_over(
     m: &mut Machine,
     b: &mut Bench,
@@ -163,7 +172,10 @@ pub fn hand_over(
     }
     core.put(m);
     (m.count, m.oneproc) = before;
-    let other = instruction(m) != word;
+    // The BLT writes its own AC two times: at the start and at the page fail.
+    let blt = word.field(0, 8) == 0o251 && (r.acs.len() > 2 || !r.previous.is_empty());
+    let dmovnm = word.field(0, 8) == 0o125 && !(r.acs.is_empty() && r.previous.is_empty());
+    let other = blt || dmovnm || instruction(m) != word;
     let again = alone(m)?;
     if other {
         changed.extend(left);
@@ -257,6 +269,17 @@ fn compare(
             ));
         }
     }
+    let previous: BTreeMap<_, _> = r.previous.iter().copied().collect();
+    for (k, core) in previous {
+        let here = m.blocks[m.ubr.field(9, 11) as usize][k];
+        if core != here {
+            bad.push(format!(
+                "AC {k:o} of the previous block: {} in the core, {} here",
+                core.halves_text(),
+                here.halves_text()
+            ));
+        }
+    }
     // The last word of each address. The refills and the process tables are in
     // another order here.
     let here: BTreeMap<u32, W36> = writes.iter().map(|&a| (a, m.mem[a as usize])).collect();
@@ -322,12 +345,15 @@ pub fn divided(m: &mut Machine, r: &Record) {
     for &(k, w) in &r.acs {
         m.ac[k] = w;
     }
+    for &(k, w) in &r.previous {
+        m.blocks[m.ubr.field(9, 11) as usize][k] = w;
+    }
     m.flags = Flags(r.flags);
 }
 
-/// The instruction at the PC, or the one that XCT gives. This changes nothing:
-/// `Machine::ea` can do a refill.
-fn instruction(m: &Machine) -> W36 {
+/// The instruction at the PC, or the one that XCT or XCTR gives. This changes
+/// nothing: `Machine::ea` can do a refill.
+pub fn instruction(m: &Machine) -> W36 {
     let mut w = word_at(m, m.pc);
     for _ in 0..100 {
         let index = w.field(14, 17) as usize;
@@ -341,7 +367,7 @@ fn instruction(m: &Machine) -> W36 {
             // An indirect word: the operation stays.
             let next = word_at(m, e).get() & 0o37_777777;
             w = W36::wrap(w.get() & !0o37_777777 | next);
-        } else if w.field(0, 8) == 0o256 {
+        } else if matches!(w.field(0, 8), 0o102 | 0o103 | 0o256) {
             w = word_at(m, e);
         } else {
             break;
@@ -353,13 +379,26 @@ fn instruction(m: &Machine) -> W36 {
 /// Do a step with the devices, for the core. Returns the words of memory that
 /// changed.
 pub fn alone(m: &mut Machine) -> Result<Vec<(u32, W36)>, Stop> {
-    let mut writes = step(m)?;
+    let writes = step(m)?;
+    Ok(changed(m, writes))
+}
+
+/// Do the passes of the idle loop up to the next event, at most to the
+/// instruction count `limit`, as [`alone`].
+pub fn idle(m: &mut Machine, limit: u64) -> Result<Vec<(u32, W36)>, String> {
+    clear(m);
+    m.step_idle(limit).map_err(stops)?;
+    let writes = writes(m);
+    Ok(changed(m, writes))
+}
+
+fn changed(m: &mut Machine, mut writes: Vec<u32>) -> Vec<(u32, W36)> {
     writes.extend(m.mem.take_device_log());
     // The PS clears the page table of the core after its step.
     m.pager.clear_all();
-    Ok(writes
+    writes
         .iter()
         .filter(|a| (**a as usize) < m.mem.len())
         .map(|&a| (a, m.mem[a as usize]))
-        .collect())
+        .collect()
 }

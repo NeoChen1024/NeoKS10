@@ -137,7 +137,7 @@ fn sample(m: &mut Machine) {
     let w = m.flags.pc_word(m.pc);
     // A store above the memory is lost; the microcode would take a page
     // fail on the physical write, which comes with the pager.
-    let _ = m.deposit(p.rh().get() as u32, w);
+    let _ = m.phys_write(p.rh().get() as u32, w);
 }
 
 #[cfg(test)]

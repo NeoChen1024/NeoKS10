@@ -165,7 +165,8 @@ fails.
   build of the test programs. It continues after a failure and prints the
   output of each job together. A commit message can name it in place of
   these four rows. `make diag` and `make its-boot` are also `diag-soft`,
-  `diag-uop`, `diag-core`, `its-boot-soft`, `its-boot-neoks10` and `its-checkpoint`.
+  `diag-uop`, `diag-core`, `its-boot-soft`, `its-boot-neoks10`, `its-checkpoint` and
+  `its-boot-core`.
 - `make mips KS10_ITS_DISK=<rp0.dsk>` runs the fixed workload of
   `tests/mips/` three times and prints the rate of the soft core in
   MIPS. `MIPS_CPU=uop` measures the microcode-level model. Give its

@@ -10,9 +10,11 @@ synth_design -top core_top -part $part
 read_xdc $xdc
 create_clock -name fclk0 -period $period [get_pins ps7_i/FCLKCLK[0]]
 opt_design
-place_design
-phys_opt_design
-route_design
+# Most of the delay of the longest paths is in the wires, so the placement
+# decides the slack.
+place_design -directive ExtraTimingOpt
+phys_opt_design -directive AggressiveExplore
+route_design -directive AggressiveExplore
 report_timing_summary -max_paths 20 -file timing.rpt
 report_utilization -hierarchical -file utilization.rpt
 

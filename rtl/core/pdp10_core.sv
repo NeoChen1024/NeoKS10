@@ -70,13 +70,16 @@ module pdp10_core
     word_t      a;       // C(AC), C(AC+1) or C(X)
     logic       ev;      // of an interrupt or a trap: the next PC is `pc`, not `pc`+1
     logic       trap;    // of a trap
-    logic       user;    // the mode of its references
+    logic       user;    // the mode of its reference
+    logic       prev;    // an AC at E is one of the previous block
+    logic       other;   // the reference is not in the context of the program
     logic [10:0] page;   // the physical page of the PC, if it is not in the ACs
   } uop_t;
   typedef struct packed {
     half_t e;
     phys_t pa;           // the address in the memory
     logic  e_ac;         // the operand at E is an AC
+    logic  prev;         // of the previous block
     logic  ok;           // the page table has the page
   } addr_t;
 
@@ -89,6 +92,7 @@ module pdp10_core
   logic        w_valid;
   record_t     w;         // without the values and the flags
   half_t       w_e;
+  word_t       w_ac_val, w_e_val;  // what it writes to the AC and to E
   sys_e        w_sys;
   logic        w_sys_wr, w_serial;
   logic [1:0]  w_sys_n;
@@ -110,7 +114,9 @@ module pdp10_core
   assign kill = w_restart || x_restart;
 
   // ------------------------------------------------- the executive state
-  logic [2:0] block, irq_n, ev_n;
+  logic [2:0] block, prev_block, irq_n, ev_n;
+  logic split;  // the previous AC block is not the current one
+  assign split = prev_block != block;
   logic irq, irq_ps, paging, sweep;
   word_t dbr[4];
   phys_t ept, upt;
@@ -133,6 +139,7 @@ module pdp10_core
       .st_d(st_d),
       .st_q(st_sys),
       .block(block),
+      .prev_block(prev_block),
       .paging(paging),
       .dbr(dbr),
       .sweep(sweep),
@@ -191,7 +198,7 @@ module pdp10_core
   (* ram_style = "distributed" *) word_t ac_a[128];
   (* ram_style = "distributed" *) word_t ac_e[128];
   (* ram_style = "distributed" *) word_t ac_f[128];
-  logic       ac_we;
+  logic       ac_we, ac_wp;
   logic [2:0] ac_wb;
   logic [3:0] ac_wa;
   word_t      ac_wd;
@@ -199,12 +206,13 @@ module pdp10_core
     ac_we = 1'b0;
     {ac_wb, ac_wa} = st_a[6:0];
     ac_wd = st_d;
+    ac_wp = w.e_ac && !w_second && w.prev;
     if (stopped) ac_we = st_we && !st_a[7];
     else if (w_valid && !rst) begin
       ac_we = w.ac || w.e_ac;
-      ac_wb = block;
-      if (w.e_ac && !w_second) {ac_wa, ac_wd} = {rec.e[3:0], rec.e_val};
-      else {ac_wa, ac_wd} = {rec.ac_n, rec.ac_val};
+      ac_wb = ac_wp ? prev_block : block;
+      if (w.e_ac && !w_second) {ac_wa, ac_wd} = {w.e[3:0], w_e_val};
+      else {ac_wa, ac_wd} = {w.ac_n, w_ac_val};
     end
   end
   always_ff @(posedge clk)
@@ -256,7 +264,7 @@ module pdp10_core
   half_t distance;          // BLT: the destination minus the source
   half_t src, dst, words;  // BLT: the addresses, and E minus the destination
   logic  above;            // the destination was above E at the start
-  logic  fill;             // the source is the word before the destination
+  logic  fill;             // the source is the word before the destination, in the same context
   logic  nodiv;            // a unit has no result
   always_comb begin
     d_c = d_op;
@@ -289,6 +297,8 @@ module pdp10_core
   logic [1:0] a_plus;
   half_t a_y, a_xv;
   phys_t a_pa;    // the address in a process table
+  // An AC of the previous block with the same number only makes the reader wait
+  // too long.
   function automatic logic by_e(input uop_t u, input addr_t ad, input logic [3:0] k);
     return u.c.wr_e && ad.e_ac && ad.e[3:0] == k;
   endfunction
@@ -323,14 +333,33 @@ module pdp10_core
   // After the first pass, the instruction ends in the logic: a stop would
   // divide it.
   logic d_can, d_wait, d_strict, d_go, d_done, d_stops, d_turn;
+  // The context of each reference: that of the program, or for an instruction
+  // of XCTR the previous one if its bit is 1 (the AC field of XCTR: 10 the
+  // address, 4 its operand, 2 the address of a byte pointer, 1 the byte, the
+  // stack and the source of a BLT). An AC of an operand is always one of the
+  // current block. All older instructions are complete when XCTR gives its
+  // instruction. So a word from the previous block can only come from the AC
+  // file, or from W.
+  logic [3:0] pxct;
+  logic pointer;  // the address is that of a byte pointer, if `pxct` is not 0
+  logic d_ap, d_xp, d_other;
+  assign d_ap = pointer ? pxct[1] : pxct[3];
+  assign d_xp = d_ap && split;
+  always_comb begin
+    if (d_c.ld == LD_EA) d_other = d_ap;
+    else if (d_c.second || d_stack) d_other = pxct[0];
+    else d_other = pxct[2] || d_c.umove;
+  end
   logic d_irq;  // an interrupt takes the place of the instruction
   logic d_trap; // a trap does
   logic turned;  // the fetch is at the target of the jump in D
   logic d_index, d_stack;
   logic [3:0] d_xn, d_an;  // the ACs of the address and of the operand
+  logic d_np;              // the first is one of the previous block
   assign d_index = (d_c.adr == AD_E || d_c.adr == AD_E1 || d_c.adr == AD_E2) && d_xr != 0;
   assign d_stack = d_c.adr == AD_SP || d_c.adr == AD_SP1;
   assign d_xn = d_stack ? d_ac : d_xr;
+  assign d_np = !d_stack && d_xp;
   assign d_an = d_c.rd_x ? d_xr : d_c.rd_next ? d_next : d_ac;
   assign d_irq = irq && ev == EV_NONE && step == 0;
   assign d_trap = paging && (flags & TRAPS) != 0 && ev == EV_NONE && step == 0;
@@ -368,7 +397,7 @@ module pdp10_core
   logic  f_look;   // the page table gives the address now
   logic  f_bad;    // it did not have the page
   word_t f_word;
-  logic  x_take;
+  logic  x_take, x_changes, x_may_jump;
   half_t x_next, x_goto, x_pc1;
   assign f_ac = f_pc[17:4] == 0;
   assign f_look = f_valid && !f_known && !f_ac && !f_bad;
@@ -410,8 +439,11 @@ module pdp10_core
     end
   end
   // The memory can also read at an address that is not the right one; nothing
-  // uses the word.
-  assign im_en = f_new || f_look;
+  // uses the word. `x_restart` is the last signal of the clock, so the memory
+  // has its own copy of it.
+  (* keep = "true" *) logic x_restart_im;
+  assign x_restart_im = x_may_jump && x_go && !w_restart && (!AHEAD || x_take);
+  assign im_en = x_restart_im || f_again || w_restart || f_go || d_turn || f_look;
   assign im_a  = f_next_pa;
 
   always_ff @(posedge clk) begin
@@ -425,9 +457,11 @@ module pdp10_core
       unique case (x_u.c.ld)
         LD_EA: ir[22:0] <= x_b[22:0];
         LD_XCT: ir <= x_b;
-        LD_PTR: ir[22:0] <= x_ptr[22:0];
+        LD_PTR: {pointer, ir[22:0]} <= {1'b1, x_ptr[22:0]};
         default: ;
       endcase
+      if (x_u.c.xctr) pxct <= x_u.ac;
+      if (x_u.c.ld == LD_XCT) pointer <= 1'b0;
       kept <= 1'b1;
     end
     if (f_go) begin
@@ -437,7 +471,7 @@ module pdp10_core
       ir_page <= f_pa[19:9];
       ir_bad <= f_bad;
       ir_valid <= 1'b1;
-      kept <= 1'b0;
+      {kept, pxct} <= '0;
     end else if (d_done || d_stop) ir_valid <= 1'b0;
     if (d_go) begin
       hold <= d_c.ld != LD_NONE;
@@ -448,7 +482,7 @@ module pdp10_core
     if (d_take) begin
       {ev, ev_trap, ev_n} <= {EV_READ, !d_irq, irq_n};
       ir <= {9'o256, 27'd0};
-      ir_bad <= 1'b0;
+      {ir_bad, pxct} <= '0;
     end else if (x_gives && x_u.ev && x_u.c.ld == LD_XCT && ev == EV_READ) begin
       // An interrupt with another instruction than JSR is for the PS.
       ev <= EV_RUN;
@@ -490,14 +524,14 @@ module pdp10_core
   // ------------------------------------------------------------ the bypass
   // The AC file gets a word at this clock: an instruction in A or M that read
   // the AC before takes it too.
-  function automatic word_t newest(input logic [3:0] k, input word_t old);
-    return ac_we && ac_wa == k ? ac_wd : old;
+  function automatic word_t newest(input logic p, input logic [3:0] k, input word_t old);
+    return ac_we && ac_wp == p && ac_wa == k ? ac_wd : old;
   endfunction
   word_t x_res;
 
   // ------------------------------------------------------------------- A
   word_t a_now;
-  assign a_now = a_u.c.free ? a_u.a : newest(a_u.a_n, a_u.a);
+  assign a_now = a_u.c.free ? a_u.a : newest(1'b0, a_u.a_n, a_u.a);
   always_ff @(posedge clk) begin
     a_u.a <= a_now;
     if (a_go) begin
@@ -510,14 +544,17 @@ module pdp10_core
       a_u.ev <= ev != EV_NONE;
       a_u.trap <= ev != EV_NONE && ev_trap;
       // The instruction of an interrupt runs in executive mode.
-      a_u.user <= flags[FL_USER] && (ev == EV_NONE || ev_trap);
+      a_u.user <= d_other ? flags[FL_USERIO] : flags[FL_USER] && (ev == EV_NONE || ev_trap);
+      a_u.prev <= d_other && split;
+      a_u.other <= d_other;
       a_u.page <= ir_page;
       a_u.a_n <= d_an;
-      a_u.a <= newest(d_an, ac_a[{block, d_an}]);
+      a_u.a <= newest(d_c.rd_x && d_xp, d_an, ac_a[{d_c.rd_x && d_xp ? prev_block : block, d_an}]);
       a_used <= d_index || d_stack;
       a_plus <= {d_c.adr == AD_E2, d_c.adr == AD_E1 || d_c.adr == AD_SP1};
       a_pa <= d_pa;
-      a_xv <= !d_c.free && x_u.valid && by_result(x_u, d_xn) ? x_res[17:0] : 18'(newest(d_xn, ac_x[{block, d_xn}]));
+      a_xv <= !d_c.free && x_u.valid && by_result(x_u, d_xn) ? x_res[17:0]
+          : 18'(newest(d_np, d_xn, ac_x[{d_np ? prev_block : block, d_xn}]));
       unique case (d_c.adr)
         AD_SP, AD_SP1: a_y <= '0;
         AD_SRC: a_y <= src;
@@ -541,7 +578,9 @@ module pdp10_core
     a_ad.e = a_y + (a_used ? a_xv : 18'd0) + 18'(a_plus);
     a_ad.e_ac = a_ad.e[17:4] == 0 && !a_u.c.phys;
     a_ad.pa = a_u.c.phys ? a_pa : a_page_pa;
-    a_ad.ok = a_page_ok;
+    a_ad.prev = a_u.prev;
+    // The fetch at E is in the context of the program.
+    a_ad.ok = a_page_ok && !a_u.other;
   end
   // The refill reads while A waits for M. At its end, M reads its operand.
   assign dm_en = a_go && a_u.valid && a_u.c.rd_e && !a_ad.e_ac || r_rd_en || r_done;
@@ -555,13 +594,14 @@ module pdp10_core
   word_t m_b, x_b, x_ptr, m_a_now, m_b_now;
   logic m_have;  // `m_b` has the word of a store, which the read did not see
   assign a_after = m_u.valid && a_u.valid;
-  assign m_a_now = m_u.c.free ? m_u.a : newest(m_u.a_n, m_u.a);
-  // A store in W to the word that M read.
-  assign m_store = w_valid && w.mem && m_u.c.rd_e && w.e == m_ad.pa;
+  assign m_a_now = m_u.c.free ? m_u.a : newest(1'b0, m_u.a_n, m_u.a);
+  // A store in W to the word that M read. Before a refill, `m_ad.pa` is not the
+  // address, and M reads after all stores.
+  assign m_store = w_valid && w.mem && m_u.c.rd_e && !m_miss && w.e == m_ad.pa;
   always_comb begin
     if (!m_u.c.rd_e) m_b_now = m_b;
-    else if (m_ad.e_ac) m_b_now = newest(m_ad.e[3:0], m_b);
-    else m_b_now = m_store ? rec.e_val : m_have ? m_b : dm_d;
+    else if (m_ad.e_ac) m_b_now = newest(m_ad.prev, m_ad.e[3:0], m_b);
+    else m_b_now = m_store ? w_e_val : m_have ? m_b : dm_d;
   end
   always_ff @(posedge clk) begin
     m_u.a <= m_a_now;
@@ -573,11 +613,11 @@ module pdp10_core
       m_u.a <= a_now;
       m_ad <= a_ad;
       m_miss <= (a_u.c.rd_e || a_u.c.wr_e || a_u.c.may_wr) && !a_ad.e_ac && !a_u.c.phys && !a_page_ok;
-      m_b <= a_u.c.rd_e ? newest(a_ad.e[3:0], ac_e[{block, a_ad.e[3:0]}])
+      m_b <= a_u.c.rd_e ? newest(a_ad.prev, a_ad.e[3:0], ac_e[{a_ad.prev ? prev_block : block, a_ad.e[3:0]}])
           : a_u.c.sys != SYS_NONE ? a_sys : {18'd0, a_ad.e};
       m_have <= 1'b0;
       m_from_a <= a_after && !a_u.c.free && by_result(m_u, a_u.a_n);
-      m_from_b <= a_after && a_u.c.rd_e && a_ad.e_ac && by_result(m_u, a_ad.e[3:0]);
+      m_from_b <= a_after && a_u.c.rd_e && a_ad.e_ac && !a_ad.prev && by_result(m_u, a_ad.e[3:0]);
       m_late <= a_after && (a_u.c.rd_e && m_u.c.wr_e && near
                             || a_u.c.rd_e && a_ad.e_ac && by_result(m_u, a_ad.e[3:0]) && late(m_u)
                             || a_u.c.rd_ac && !a_u.c.free && (by_e(m_u, m_ad, a_u.a_n) || by_result(m_u, a_u.a_n) && late(m_u)));
@@ -585,7 +625,7 @@ module pdp10_core
     if (r_done && m_want) begin
       m_miss <= 1'b0;
       m_ad.pa <= r_pa;
-      m_ad.ok <= 1'b1;
+      m_ad.ok <= !m_u.other;
     end
     // A page fail: the pass only gives up. A BLT continues at the word that
     // failed: its AC gets the two addresses.
@@ -739,14 +779,14 @@ module pdp10_core
       .fl_set(x_set),
       .fl_clr(x_clr)
   );
-  logic x_changes, x_ends, x_gives;
+  logic x_ends, x_gives;
   half_t x_target;
   assign x_changes = x_u.c.skip || x_u.c.cond || x_u.c.jump;
   assign x_target = x_u.c.to_b ? x_b[17:0] : x_there;
   assign x_next = x_changes && x_take ? x_target : x_pc1;
   // The fetch went another way.
-  assign x_restart = x_u.valid && x_go && !w_restart
-      && (AHEAD ? x_changes && !x_u.c.direct && x_take : x_changes);
+  assign x_may_jump = x_u.valid && x_changes && !(AHEAD && x_u.c.direct);
+  assign x_restart = x_may_jump && x_go && !w_restart && (!AHEAD || x_take);
   assign x_goto = AHEAD ? x_target : x_next;
   assign x_ends = x_u.valid && x_go && !w_restart;
 
@@ -782,7 +822,7 @@ module pdp10_core
       words <= x_ad.e - x_u.a[17:0];
       above <= x_u.a[17:0] > x_ad.e;
       distance <= x_u.a[17:0] - x_u.a[35:18];
-      fill <= x_u.a[35:18] + 18'd1 == x_u.a[17:0];
+      fill <= x_u.a[35:18] + 18'd1 == x_u.a[17:0] && pxct[2] == pxct[0];
     end else if (d_go && d_c.adr == AD_DST) begin
       src <= src + 18'd1;
       dst <= dst + 18'd1;
@@ -855,6 +895,7 @@ module pdp10_core
       // With First Part Done, there is no write of the pointer.
       w.mem <= x_u.c.wr_e && !x_rare && !x_ad.e_ac && !(x_u.c.fn == FN_IBP && flags_now[FL_FPD]);
       w.e_ac <= x_u.c.wr_e && !x_rare && x_ad.e_ac;
+      w.prev <= x_ad.prev;
       w.e <= x_ad.pa;
       w_e <= x_ad.e;
       w_sys <= x_u.c.sys;
@@ -885,12 +926,16 @@ module pdp10_core
   logic w_traps;
   assign w_traps = paging && (w_flags & TRAPS) != 0;
   always_comb begin
+    w_ac_val = w_res;
+    if (w_sign_0) w_ac_val[35] = 1'b0;
+    if (w_sign_hi) w_ac_val[35] = hi_sign;
+    w_e_val = w_v_other ? w_other : w_ac_val;
+  end
+  always_comb begin
     rec = w;
     rec.flags = w_flags;
-    rec.ac_val = w_res;
-    if (w_sign_0) rec.ac_val[35] = 1'b0;
-    if (w_sign_hi) rec.ac_val[35] = hi_sign;
-    rec.e_val = w_v_other ? w_other : rec.ac_val;
+    rec.ac_val = w_ac_val;
+    rec.e_val = w_e_val;
     if (r_wr_en) begin  // W is empty
       rec = '0;
       rec.flags = flags;
@@ -903,7 +948,7 @@ module pdp10_core
   assign rec_valid = w_done && (!w_quit || w.ac) || r_wr_en;
   assign wm_en = w_done && w.mem || r_wr_en;
   assign wm_a = r_wr_en ? r_rd_a : w.e;
-  assign wm_d = r_wr_en ? r_wr_d : rec.e_val;
+  assign wm_d = r_wr_en ? r_wr_d : w_e_val;
 
   // A write to a word, or to an AC, that the fetch has read already. If a
   // pass before the last one does it, the instruction continues, and the

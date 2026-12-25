@@ -33,6 +33,7 @@ module pdp10_sys
     output word_t      st_q,
 
     output logic [2:0] block,  // the current AC block
+    output logic [2:0] prev_block,
     output logic       paging, // the page table and the traps are on
     output word_t      dbr[4],
     output logic       sweep,  // W changes the page tables
@@ -52,6 +53,7 @@ module pdp10_sys
   logic [6:0] pi_active, pi_requested, pi_progress, bus;
 
   assign block = ubr[29:27];
+  assign prev_block = ubr[26:24];
   assign paging = ebr[22];
   assign sweep = we && wr inside {SYS_UBR, SYS_EBR, SYS_DBR, SYS_LPMR};
   assign ept = ebr[19:0];
