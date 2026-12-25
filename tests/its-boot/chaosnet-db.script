@@ -1,0 +1,17 @@
+# `make its-chaosnet`: a terminal connection to the other machine. The host table of the
+# ITS build has its name.
+send "\x1a"
+expect Fair
+send ":login neod\r"
+expect "LOGIN  NEOD"
+send ":chtn bridge\r"
+expect "net-hop?"
+send "y"
+# The welcome text of the other machine.
+expect "Happy hacking!" --steps 100000000000
+send ":login neoc\r"
+# DDT drops what comes before the end of this message.
+expect "NON-EXISTENT DIRECTORY" --steps 100000000000
+send ":listf sys;\r"
+expect "FREE BLOCKS" --steps 100000000000
+quit

@@ -24,6 +24,7 @@ pub struct Config {
     #[serde(default)]
     pub control: ControlCfg,
     pub dz11: Option<DzCfg>,
+    pub chaosnet: Option<ChaosCfg>,
     /// The directory of the file, for the relative paths.
     #[serde(skip)]
     pub dir: PathBuf,
@@ -47,6 +48,31 @@ impl DzCfg {
             return Err(format!("[dz11] listen: port {port} + 7 is above 65535"));
         }
         Ok((0..8).map(|k| format!("{host}:{}", port + k)).collect())
+    }
+}
+
+/// `[chaosnet]`: the cable of the CH11, as UDP datagrams (`chaos.rs`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChaosCfg {
+    /// The address of the interface. Without it, it is that of ITS `DB`.
+    pub address: Option<u16>,
+    /// HOST:PORT of the UDP socket.
+    pub listen: String,
+    /// HOST:PORT of the other hosts, by their Chaosnet address in octal.
+    #[serde(default)]
+    pub hosts: BTreeMap<String, String>,
+}
+
+impl ChaosCfg {
+    pub fn hosts(&self) -> Result<BTreeMap<u16, String>, String> {
+        self.hosts
+            .iter()
+            .map(|(k, v)| match u16::from_str_radix(k, 8) {
+                Ok(n) if n != 0 => Ok((n, v.clone())),
+                _ => Err(format!("[chaosnet.hosts] {k}: an octal address expected")),
+            })
+            .collect()
     }
 }
 

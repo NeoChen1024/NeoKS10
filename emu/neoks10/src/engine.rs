@@ -7,13 +7,13 @@
 //! `--record` writes it. A replay feeds the recorded inputs at the same
 //! counts, so it repeats the run without the terminal or the socket.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -21,6 +21,7 @@ use pdp10::W36;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::chaos;
 use crate::checkpoint;
 use crate::cmd::{Command, Space, Units};
 use crate::cpu::{self, Cpu};
@@ -119,6 +120,11 @@ pub enum Input {
         line: usize,
         on: bool,
     },
+    /// The address of the CH11 (`[chaosnet] address`), before the boot.
+    ChaosAddress(u16),
+    /// A message for the CH11, with its 3 last words: destination, source,
+    /// check word.
+    Chaos(Vec<u16>),
     /// The end of the run (`quit`); a replay ends here.
     Quit,
     /// The processor of the run (`[machine] cpu`, `run --cpu`), before
@@ -236,6 +242,8 @@ pub enum Request {
         line: usize,
         id: u64,
     },
+    /// A message from a host of the Chaosnet (`chaos.rs`).
+    Chaos(Vec<u16>),
 }
 
 /// The host side of one DZ11 line.
@@ -354,6 +362,7 @@ pub struct Engine {
     /// `--pace normal`: the ticks done since `base`.
     ticks: u64,
     dz: [DzLine; 8],
+    chaos: Option<chaos::Net>,
     dz_next: u64,
     /// A sender for the DZ11 listeners, if the run takes requests.
     requests: Option<Sender<Request>>,
@@ -448,6 +457,7 @@ impl Engine {
             base: (Instant::now(), 0),
             ticks: 0,
             dz: Default::default(),
+            chaos: None,
             dz_next: 0,
             requests: None,
             script: None,
@@ -782,6 +792,14 @@ impl Engine {
                 }
                 None => Err(format!("dz line {line}: no such line")),
             },
+            Input::ChaosAddress(a) => {
+                self.m.io().chaos.address = a;
+                Ok(format!("chaosnet: address {a:o}"))
+            }
+            Input::Chaos(msg) => {
+                self.m.io().chaos.arrive(msg);
+                Ok(String::new())
+            }
             Input::Quit => {
                 self.quit = true;
                 Ok("quit".into())
@@ -1168,6 +1186,7 @@ impl Engine {
                 return None;
             }
             Command::ShowDevices => self.show_devices(),
+            Command::ChaosShow => self.chaos_show(),
             Command::DzShow => self.dz_show(),
             Command::DzListen(l, a) => r(self.dz_listen(l, &a)),
             Command::DzClose(l) => match self.dz[l].listener.take() {
@@ -1434,6 +1453,11 @@ impl Engine {
             }
         }
         self.dz_flow();
+        for msg in std::mem::take(&mut self.m.io().chaos.output) {
+            if let Some(net) = &self.chaos {
+                net.send(&msg);
+            }
+        }
         let out = &self.m.console().output;
         if out.len() > self.sent {
             let b = out[self.sent..].to_vec();
@@ -1498,6 +1522,11 @@ impl Engine {
                     let _ = self.input(Input::DzHangup(line));
                 }
             }
+            Request::Chaos(msg) => {
+                if !self.replaying() {
+                    let _ = self.input(Input::Chaos(msg));
+                }
+            }
         }
     }
 
@@ -1521,6 +1550,54 @@ impl Engine {
         let t = format!("dz line {line}: listens on {}", l.addr);
         self.dz[line].listener = Some(l);
         Ok(t)
+    }
+
+    /// Connect the CH11 to the hosts of its cable. A replay has no
+    /// connection: its record has the messages.
+    pub fn chaos_open(
+        &mut self,
+        listen: &str,
+        hosts: &BTreeMap<u16, String>,
+    ) -> Result<String, String> {
+        let tx = self.requests.clone().ok_or("this run takes no requests")?;
+        let net = chaos::open(listen, hosts, tx)?;
+        let t = format!("chaosnet: {} hosts, on {}", net.hosts.len(), net.addr);
+        self.chaos = Some(net);
+        Ok(t)
+    }
+
+    fn chaos_show(&self) -> Reply {
+        let address = self.m.io_ref().chaos.address;
+        let mut text = format!("chaosnet: address {address:o}\n");
+        let Some(net) = &self.chaos else {
+            text += "no connection\n";
+            return Reply::ok(text, json!({"address": address}));
+        };
+        let n = |c: &AtomicU64| c.load(Ordering::SeqCst);
+        let c = &net.counts;
+        text += &format!("listens on {}\n", net.addr);
+        for (k, a) in &net.hosts {
+            text += &format!("host {k:o}: {a}\n");
+        }
+        text += &format!(
+            "messages: {} sent, {} not sent, {} received, {} refused\n",
+            n(&c.sent),
+            n(&c.not_sent),
+            n(&c.received),
+            n(&c.refused)
+        );
+        Reply::ok(
+            text,
+            json!({
+                "address": address,
+                "listen": net.addr,
+                "hosts": net.hosts,
+                "sent": n(&c.sent),
+                "not_sent": n(&c.not_sent),
+                "received": n(&c.received),
+                "refused": n(&c.refused),
+            }),
+        )
     }
 
     fn dz_show(&self) -> Reply {
@@ -2045,6 +2122,7 @@ fn changes_guest(c: &Command) -> bool {
             | Command::Expect { .. }
             | Command::ShowDevices
             | Command::ScriptShow
+            | Command::ChaosShow
             | Command::DzShow
             | Command::DzListen(..)
             | Command::DzClose(_)
@@ -3562,6 +3640,79 @@ mod tests {
         let (a, b) = (run(true), run(false));
         assert_eq!(a.0.len(), 4, "{:?}", a.0);
         assert_eq!(a, b);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // A guest sends a message on the Chaosnet and waits for the answer. The host
+    // is a UDP socket. A replay has no socket: the answer comes from the record.
+    #[test]
+    fn chaosnet_message_and_answer() {
+        use ks10_machine::ch11::check_word;
+        let dir = test_dir("chaosnet");
+        let rec = dir.join("run.rec");
+        let host = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        host.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut e = Engine::new(options(Some(rec.clone()), None)).unwrap();
+        e.input(Input::ChaosAddress(0o177001)).unwrap();
+        // ch11.defs1: CAICSR 764140, CAIWBF +2, CAIRBF +4, CAIXMT +12.
+        let program = [
+            0o201040_001234, // MOVEI 1,1234
+            0o714040_764142, // IOWRI 1,CAIWBF
+            0o201040_177003, // MOVEI 1,177003
+            0o714040_764142, // IOWRI 1,CAIWBF
+            0o710040_764152, // IORDI 1,CAIXMT
+            0o710100_764140, // IORDI 2,CAICSR
+            0o606100_100000, // TRNN 2,%CARDN
+            0o254000_001005, // JRST .-2
+            0o710140_764144, // IORDI 3,CAIRBF
+            0o254000_001011, // JRST .
+        ];
+        for (addr, word) in (0o1000..).zip(program) {
+            let space = Space::Phys;
+            e.input(Input::Deposit { space, addr, word }).unwrap();
+        }
+        let hosts = BTreeMap::from([(0o177003, host.local_addr().unwrap().to_string())]);
+        let refused = e.chaos_open("127.0.0.1:0", &hosts);
+        assert!(refused.is_err(), "a run without requests");
+        let (tx, rx) = std::sync::mpsc::channel();
+        e.set_requests(tx);
+        e.chaos_open("127.0.0.1:0", &hosts).unwrap();
+        e.input(Input::Start {
+            space: Space::Phys,
+            addr: 0o1000,
+        })
+        .unwrap();
+        // The transmission takes 1 ms of device time.
+        for _ in 0..3000 {
+            e.m.step().unwrap();
+        }
+        e.distribute();
+        let mut buf = [0; 100];
+        let (n, from) = host.recv_from(&mut buf).unwrap();
+        let mut msg = vec![0o1234, 0o177003, 0o177001];
+        msg.push(check_word(&msg));
+        assert_eq!(chaos::decode(&buf[..n]).unwrap(), msg);
+        let mut answer = vec![0o4321, 0o177001, 0o177003];
+        answer.push(check_word(&answer));
+        host.send_to(&chaos::encode(&answer), from).unwrap();
+        let r = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        e.request(r);
+        for _ in 0..100 {
+            e.m.step().unwrap();
+        }
+        let r = cmd(&mut e, "chaos show");
+        assert!(r.text.contains("address 177001"), "{}", r.text);
+        assert!(r.text.contains("1 sent, 0 not sent, 1 received"));
+        e.input(Input::Halt).unwrap();
+        let end = |e: &mut Engine| (e.m.soft().count, e.m.soft().ac[3].get());
+        let want = end(&mut e);
+        assert_eq!(want.1, 0o4321);
+        drop(e);
+        let mut b = Engine::new(options(None, Some(rec))).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<Request>();
+        drop(tx);
+        b.serve(&rx);
+        assert_eq!(end(&mut b), want);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

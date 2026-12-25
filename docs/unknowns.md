@@ -34,9 +34,13 @@ one of these kinds:
 - **Answer not found.** The serial number of the TM03 and the TM03 check character. `emu/ks10-machine`
   gives 0.
 - **Answer not found.** The parity bits of the UBA paging RAM as read (%UPPAR, %UPPVL), the
-  serial number of the RP06, the CH11 check word, and how the IMP
+  serial number of the RP06, and how the IMP
   interface counts its address register in 32-bit mode. `emu/ks10-machine` gives
   0 or leaves the register as it is.
+- **Answer not found.** The polynomial of the CRC in the check word of the CH11.
+  `emu/ks10-machine` gives the Internet checksum, which CHUDP has in its place.
+  ITS does not compare the word, except in a build for KLH10, which expects
+  this checksum **[its]** (`chaos.292`, `CHSRCZ`).
 - **Answer not found.** Whether a device read (NPR) with corrected data
   sets APR flag 29. MMCA CORRECTED DATA presets the flag with no gate for
   the cycles of the processor (MP00540 MMCA rev B1, E403; DPMB rev B,

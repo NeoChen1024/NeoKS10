@@ -1,0 +1,10 @@
+# `make its-chaosnet`: boot ITS and save a checkpoint.
+boot disk
+expect DSKDMP
+send "its\r"
+expect its
+send "\eg"
+expect "IN OPERATION" --steps 400000000
+expect DELRNM --steps 1000000000000
+checkpoint save up.ckpt
+quit

@@ -1,5 +1,6 @@
 //! The program `neoks10` (docs/emulator.md, "Command line").
 
+mod chaos;
 mod checkpoint;
 mod cmd;
 mod config;
@@ -273,7 +274,7 @@ fn run(args: &[String]) -> Result<i32, String> {
         Some(p) => p,
         None if a.script.is_none()
             && a.replay.is_none()
-            && (interactive || !a.no_control || cfg.dz11.is_some()) =>
+            && (interactive || !a.no_control || cfg.dz11.is_some() || cfg.chaosnet.is_some()) =>
         {
             // A record must be repeatable, and `normal` is not: the
             // choice of the other two is for the user.
@@ -317,6 +318,9 @@ fn run(args: &[String]) -> Result<i32, String> {
         if let Some(p) = &a.checkpoint {
             let path = std::path::absolute(p).map_err(|x| x.to_string())?;
             e.input(Input::Load { path, sha256: None })?;
+        }
+        if let Some(address) = cfg.chaosnet.as_ref().and_then(|c| c.address) {
+            e.input(Input::ChaosAddress(address))?;
         }
         let microcode = a
             .microcode
@@ -365,15 +369,19 @@ fn run(args: &[String]) -> Result<i32, String> {
         e.set_script(script::Script::load(p)?, true);
     }
     let (tx, rx) = channel::<Request>();
-    // The DZ11 listeners send their requests through `tx`. A run that
+    // The DZ11 listeners and the Chaosnet send their requests through `tx`. A run that
     // takes requests ends only with `quit`.
-    let takes_requests = interactive || !a.no_control || cfg.dz11.is_some();
+    let takes_requests =
+        interactive || !a.no_control || cfg.dz11.is_some() || cfg.chaosnet.is_some();
     if takes_requests && !e.replaying() {
         e.set_requests(tx.clone());
         if let Some(d) = &cfg.dz11 {
             for (k, addr) in d.addresses()?.iter().enumerate() {
                 eprintln!("neoks10: {}", e.dz_listen(k, addr)?);
             }
+        }
+        if let Some(c) = &cfg.chaosnet {
+            eprintln!("neoks10: {}", e.chaos_open(&c.listen, &c.hosts()?)?);
         }
     }
     // Set when the machine thread ends (a quit from the socket or a

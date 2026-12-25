@@ -1,8 +1,9 @@
 # Emulator design
 
-State (2026-11-30): `neoks10` boots ITS on `ks10-core-soft` and on
-`ks10-core-uop`, and builds ITS from source on `ks10-core-soft`. The
-processor `pl` and the host side of the CH11 and the IMP are not built.
+State (2026-12-26): `neoks10` boots ITS on `ks10-core-soft`, on
+`ks10-core-uop` and on the core in the PL, and builds ITS from source on
+`ks10-core-soft`. The CH11 has a connection to other hosts ("Chaosnet"). The
+host side of the IMP is not built.
 `ks10-core-soft` is the reference of the pipelined core
 ([`architecture.md`](architecture.md), "Design decisions", decision 6).
 
@@ -909,6 +910,48 @@ connects to the same port again thus gets the same ITS terminal.
 - That run with `--pace fast --record`, and its replay on a fresh copy
   of the disk: the same CTY output and the same disk image.
 
+### Chaosnet
+
+The CH11 reaches other hosts through UDP, in the format CHUDP. KLH10, SIMH and
+the bridge programs of the Chaosnet use the same format.
+
+- `[chaosnet] listen = "HOST:PORT"` gives the UDP socket. Without
+  `[chaosnet]`, the interface has no cable: it sends into nothing.
+- `[chaosnet.hosts]` has a line for each host on the cable: its Chaosnet
+  address in octal, and the HOST:PORT of its UDP socket. A bridge to other
+  subnets is one of these hosts. A message with the destination 0 goes to
+  all of them.
+- `[chaosnet] address` is the address of the interface. ITS reads it from the
+  interface at its start **[its]** (`its.1652`, `XCTRI [IORDI A,CAIMYN]`). So the
+  same disk image works at each address. Without `address`, it is that of `DB`,
+  177002 **[its]** (`config.202`, `MYCHAD`).
+- For a connection to a host that runs in real time, use `--pace normal`. With `--pace
+  fast`, the guest clock is much faster, and a connection attempt of ITS ends too early.
+- `neoks10` refuses a datagram that does not come from one of the hosts.
+  `chaos show` gives the addresses and the counts of the messages.
+- A message has the header 1, 1, 0, 0, then the words of the packet with the
+  high byte first, then the destination, the source and the Internet checksum.
+  The checksum takes the place of the CRC of the CH11.
+- A message waits on the cable until the receiver is free. Above 64 messages,
+  the interface counts a lost message, as the CH11 does.
+- A message is an input of the host layer (`chaos` in a record). So a replay
+  repeats it, and opens no socket.
+- A run with `[chaosnet]` ends only with `quit`.
+
+The host table of the ITS build has two names on this subnet: `DB` is 177002, and
+`BRIDGE` is 177001 **[its]** (`build/chaos-hosts`). With a second ITS at 177001,
+`:CHTN BRIDGE` gives a terminal on it. `make its-chaosnet` does this with two copies
+of `neoks10`.
+
+**[measured]** 2026-12-26, with ITS on the KS10 of SIMH (sims 9556eca0, `ks10_ch11.c`) at
+177001 and ITS on `neoks10` at 177002:
+
+- `:CHTN DB` on the SIMH side: the login on `neoks10`, and the listing of `SYS;`
+  through the connection.
+- SIMH found no wrong checksum in the messages of `neoks10`.
+- SIMH takes messages only if the socket of the other side is open before it
+  attaches its interface.
+
 ### Configuration file
 
 The configuration file names the machine and the attachments. An example
@@ -933,6 +976,13 @@ read_only = true
 
 [dz11]
 listen = "127.0.0.1:10004"
+
+[chaosnet]
+address = 0o177002
+listen = "127.0.0.1:42042"
+
+[chaosnet.hosts]
+177001 = "127.0.0.1:42043"
 
 [control]
 socket = "neoks10.sock"
@@ -1130,14 +1180,21 @@ measurements in [`impldef.md`](impldef.md).
     "Design decisions", decisions 5 and 6). It keeps the instruction
     count as its time (2026-11-29). Step P2 decides the time of the
     pipelined core.
+30. 2026-12-26: the CH11 uses CHUDP, with a table of the hosts ("Chaosnet").
+    Reason: the other emulators and the bridges use it, and it needs no
+    privilege on the host.
+31. 2026-12-26: the IMP is the `SSIMP` of the `DB` configuration. Reason: the ITS of
+    the build then runs without a change. A NAT in `neoks10` connects it to
+    the sockets of the host, with the crate `smoltcp` for the TCP side of ITS.
+    Reason: it needs no TUN device, no privilege and no second program. ITS
+    can connect to each host, and the listeners for connections to ITS are on the
+    loopback address by default. The FTP programs of ITS need a data connection in the
+    opposite direction (no PASV). The first version does not have this.
 
 ## Open items
 
 - Step 6 of the plan ([`architecture.md`](architecture.md), "Plan"): the
-  host side of the CH11 and the IMP. The choice of the IMP interface is
-  open. The choices include the emulator-only `SSIMP` of the `DB`
-  configuration, the ACC LH/DH of a real KS10 (`KSIMP`), and an
-  interface of this project. The choice waits for step 6.
+  host side of the IMP (decision 31).
 - The timing of the devices in `--pace normal`. The seek and transfer
   times of the RH11/RP06, the tape motion of the TM03 and the character
   time of the DZ11 are in instructions. Because the guest works at full

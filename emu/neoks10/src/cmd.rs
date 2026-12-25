@@ -92,6 +92,7 @@ pub enum Id {
     CheckpointSave,
     ScriptStop,
     ScriptShow,
+    ChaosShow,
     DzShow,
     DzListen,
     DzClose,
@@ -363,6 +364,12 @@ pub const SPECS: &[Spec] = &[
         halted: false,
     },
     Spec {
+        id: Id::ChaosShow,
+        toks: &[Lit("chaos"), Lit("show")],
+        help: "Show the Chaosnet interface: address, hosts, messages",
+        halted: false,
+    },
+    Spec {
         id: Id::DzShow,
         toks: &[Lit("dz"), Lit("show")],
         help: "Show the DZ11 lines: listeners and connections",
@@ -398,6 +405,7 @@ pub const SPECS: &[Spec] = &[
 pub const NOUNS: &[(&str, &str)] = &[
     ("boot", "Boot from a disk or a tape"),
     ("break", "The breakpoint: set, clear"),
+    ("chaos", "The Chaosnet interface CH11"),
     ("checkpoint", "Save the state of the machine"),
     (
         "cpu",
@@ -501,6 +509,7 @@ pub enum Command {
     CheckpointSave(String),
     ScriptStop,
     ScriptShow,
+    ChaosShow,
     DzShow,
     DzListen(usize, String),
     DzClose(usize),
@@ -1018,6 +1027,7 @@ fn build(id: Id, v: Vec<Val>) -> Result<Command, String> {
         Id::CheckpointSave => Command::CheckpointSave(path()),
         Id::ScriptStop => Command::ScriptStop,
         Id::ScriptShow => Command::ScriptShow,
+        Id::ChaosShow => Command::ChaosShow,
         Id::DzShow => Command::DzShow,
         Id::DzListen => Command::DzListen(unit(), text()),
         Id::DzClose => Command::DzClose(unit()),

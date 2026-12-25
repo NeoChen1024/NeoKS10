@@ -222,10 +222,13 @@ each difference.
 - DZ11: the silo, the transmit scanner, the line parameters, both
   interrupts. The receive poll comes each `CHAR_TIME`. A test can set
   another period (`Dz11::set_poll_period`); the period is not state of a
-  checkpoint, and a restored DZ11 polls each `CHAR_TIME`. CH11: transmit, receive, loop back. IMP: the registers
-  only, with "IMP not ready". The host side of the DZ11 lines is in
-  `neoks10` ([`emulator.md`](emulator.md), "DZ11 lines"). The host side
-  of the Chaosnet and the IMP comes later.
+  checkpoint, and a restored DZ11 polls each `CHAR_TIME`.
+- CH11: transmit, receive, loop back, the check of a message, the lost count.
+  A message waits on the cable while the receiver is full. IMP: the registers
+  only, with "IMP not ready".
+- The host side of the DZ11 lines and of the CH11 is in `neoks10`
+  ([`emulator.md`](emulator.md), "DZ11 lines", "Chaosnet"). The host side of the
+  IMP comes later.
 - The 8080 `BT` command runs the channel command list `DSKSEQ`
   (`dr.m80`) on the emulated RH11. `boot::boot_disk_load` is its disk
   part, between the master reset and the start: the co-simulation runs
