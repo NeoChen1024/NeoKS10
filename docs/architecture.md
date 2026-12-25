@@ -201,7 +201,7 @@ test runs.
 | 3 | Measurements of the PS/PL memory path | Part B is measured, and Part A for the ITS boot. The PL cache is decided. Part C is open ([`mem-path-experiment.md`](mem-path-experiment.md)) |
 | 4a | The microcode-level model | Done. It boots ITS to a login. With the DEC microcode, it boots TOPS-10 7.04 to "Why reload:" ([`microcode-model.md`](microcode-model.md)) |
 | 4b | The core with the KS10 data path, which agrees with the model in co-simulation | Ended at step R2f and archived ("Design decisions", decision 3). It passes its co-simulation, and the DEC diagnostics of its board sessions |
-| 5 | The pipelined core runs ITS on the board, with the devices on the PS ("Steps of the pipelined core") | Done with step P6 ([`core.md`](core.md)). Step P7 is next |
+| 5 | The pipelined core runs ITS on the board, with the devices on the PS ("Steps of the pipelined core") | Done with step P6 ([`core.md`](core.md)). Step P7 is in progress |
 | 6 | Front panel on HDMI, Chaosnet, IMP interface | The CH11 and IMP registers are modelled with no network. The rest is not started |
 
 Goals for the speed (not measurements):
@@ -229,7 +229,7 @@ Goals for the speed (not measurements):
 | P4 | Done ([`core.md`](core.md), "Step P4"). Paging, traps, interrupts and the I/O instructions with the devices on the PS | The same comparison in the ITS boot; the DEC diagnostics |
 | P5 | Done ([`core.md`](core.md), "Step P5"). The memory bridge: the cache, the write queue and the AXI master | Co-simulation with an AXI model of random latency; a proof of the order; the timing report |
 | P6 | Done ([`core.md`](core.md), "Step P6"). `neoks10` with the core in the PL | The ITS boot on the board; a replay on `ks10-core-soft` |
-| P7 | More instructions in logic, and fewer stalls | The goal for the speed |
+| P7 | In progress ([`core.md`](core.md), "Step P7"): the table of targets is done. More instructions in logic, and fewer stalls | The goal for the speed |
 
 The core stops at an instruction count, and the events of the devices come only at
 such a stop. So the same input gives the same run on the core and on

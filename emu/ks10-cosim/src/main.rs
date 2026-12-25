@@ -879,8 +879,8 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
     const TO_ADDRESS: u64 = 3;
     /// An operand that the writer has only in W.
     const LATE: u64 = 2;
-    /// F after X of the jump or the skip, then D.
-    const AFTER_X: u64 = 5;
+    /// F after W of a jump or a skip for which the fetch was wrong, then D.
+    const WRONG: u64 = 6;
     /// F after D of the jump.
     const AFTER_D: u64 = 2;
     /// The fetch looks in the page table: the address was not known before.
@@ -896,7 +896,7 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
     const REFILL: u64 = 5;
     const NOP: u64 = 0o300000_000000; // CAI
     // The memory for the operands. AC 17 is 2100, AC 16 is
-    // 200000,,0, and the other ACs are 0.
+    // 200000,,0, AC 10 is 24, and the other ACs are 0.
     // EBR and UBR are 5000: the words 41, 5056 and 5430 are for the UUOs and
     // the interrupt.
     let data: [(u32, u64); 13] = [
@@ -914,9 +914,6 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
         (0o5421, NOP),
         (0o7000, plain_pair(0)), // the page table of the pages 0 and 1
     ];
-    for (a, w) in data {
-        b.memory(a, W36::wrap(w))?;
-    }
     let programs: &[(&str, &[u64], &[u64])] = &[
         (
             "the ACs of the operands do not wait",
@@ -974,7 +971,7 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
         (
             "a jump with an index register: JRST 1001(1)",
             &[0o254001_001001, 0o201040_000005],
-            &[AFTER_X],
+            &[WRONG],
         ),
         (
             "JRSTF 1002(1)",
@@ -1031,7 +1028,7 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
         (
             "JSR 1002, which goes to the word after its store",
             &[NOP, 0o264000_001002, NOP, NOP],
-            &[NEXT, AFTER_X, NEXT],
+            &[NEXT, WRONG, NEXT],
         ),
         (
             "a skip that does not skip: CAIE 1,777777, then CAI (it never skips)",
@@ -1075,17 +1072,17 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
         (
             "PUSHJ 17,1002(1)",
             &[NOP, 0o260741_001002, NOP],
-            &[NEXT + 1, AFTER_X],
+            &[NEXT + 1, WRONG],
         ),
         (
             "POPJ 17,",
             &[NOP, 0o263740_000000, NOP],
-            &[NEXT, AFTER_X + LOOK],
+            &[NEXT, WRONG + LOOK],
         ),
         (
             "JRA 1,1002",
             &[NOP, 0o267040_001002, NOP],
-            &[NEXT + PASS, AFTER_X],
+            &[NEXT + PASS, WRONG],
         ),
         ("LDB 1,2002", &[NOP, 0o135040_002002], &[NEXT + PASS]),
         ("IDPB 1,2002", &[NOP, 0o136040_002002], &[NEXT + PASS]),
@@ -1199,40 +1196,215 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
     for (k, a) in lines.iter().enumerate() {
         b.memory(LOADER + k as u32, W36::wrap(0o200 << 27 | a))?;
     }
-    let all = programs.iter().map(|p| (p, false));
-    for (&(name, program, want), paging) in all.chain(paged.iter().map(|p| (p, true))) {
-        for (k, &w) in program.iter().enumerate() {
-            b.memory(0o1000 + k as u32, W36::wrap(w))?;
-        }
-        // The words after the program do not change its clocks.
-        for k in program.len()..program.len() + 40 {
-            b.memory(0o1000 + k as u32, W36::wrap(NOP))?;
+    // In the second run, the table of targets knows the jumps and skips of the
+    // first one.
+    struct Learned<'a> {
+        name: &'a str,
+        /// The program of the first run, if it is another one.
+        before: &'a [u64],
+        program: &'a [u64],
+        /// The words that the core does in the second run, and their clocks. No
+        /// clocks: the test is only for the words.
+        trace: &'a [u64],
+        clocks: &'a [u64],
+        paging: bool,
+    }
+    const SOJG: u64 = 0o367400_001000;
+    const LOOP: [u64; 21] = {
+        let mut words = [SOJG; 21];
+        words[20] = NOP;
+        words
+    };
+    const LOOP_CLOCKS: [u64; 20] = {
+        let mut clocks = [NEXT; 20];
+        clocks[19] = WRONG;
+        clocks
+    };
+    const JRST: u64 = 0o254000_001003;
+    const CAIE: u64 = 0o302400_000024;
+    let learned = [
+        Learned {
+            name: "a jump to Y: JRST 1001",
+            before: &[],
+            program: &[0o254000_001001, NOP],
+            trace: &[0o254000_001001, NOP],
+            clocks: &[NEXT],
+            paging: false,
+        },
+        Learned {
+            name: "a jump with an index register: JRST 1002(1)",
+            before: &[],
+            program: &[0o254001_001002, 0, NOP],
+            trace: &[0o254001_001002, NOP],
+            clocks: &[NEXT],
+            paging: false,
+        },
+        Learned {
+            name: "a skip that skips a jump: CAIE 1,0 / JRST 1000",
+            before: &[],
+            program: &[0o302040_000000, 0o254000_001000, NOP],
+            trace: &[0o302040_000000, NOP],
+            clocks: &[NEXT],
+            paging: false,
+        },
+        Learned {
+            name: "JSR 1002",
+            before: &[],
+            program: &[NOP, 0o264000_001002, 0, NOP],
+            trace: &[NOP, 0o264000_001002, NOP],
+            clocks: &[NEXT, NEXT],
+            paging: false,
+        },
+        Learned {
+            name: "a loop: SOJG 10,1000, 19 times to itself, then CAI",
+            before: &[],
+            program: &[SOJG, NOP],
+            trace: &LOOP,
+            clocks: &LOOP_CLOCKS,
+            paging: false,
+        },
+        Learned {
+            name: "POPJ 17, has no entry",
+            before: &[],
+            program: &[0o263740_000000, 0, NOP],
+            trace: &[0o263740_000000, NOP],
+            clocks: &[WRONG + LOOK],
+            paging: false,
+        },
+        Learned {
+            name: "the word is not a jump any more: JRST 1002, then CAI",
+            before: &[0o254000_001002, 0, NOP],
+            program: &[NOP, 0o201040_000005, 0],
+            trace: &[NOP, 0o201040_000005],
+            clocks: &[WRONG],
+            paging: false,
+        },
+        Learned {
+            // The guess is the address of the word with the PC, not that PC.
+            name: "JRST 1010, then POPJ 17, with 1010 in AC 17",
+            before: &[NOP, 0o254000_001010, 0, 0, 0, 0, 0, 0, NOP],
+            program: &[0o201740_001010, 0o263740_000000, 0, NOP, 0, 0, 0, 0, 0o1003],
+            trace: &[0o201740_001010, 0o263740_000000, NOP],
+            clocks: &[TO_ADDRESS, WRONG + LOOK],
+            paging: false,
+        },
+        Learned {
+            // The first one waits in M for the page of its store, and the second one
+            // is after it.
+            name: "PUSHJ 17,1003(1) with a refill, then PUSHJ 2,1006",
+            before: &[],
+            program: &[0o260741_001003, 0, 0, 0o260100_001006, 0, 0, NOP],
+            trace: &[0o260741_001003, 0o260100_001006, NOP],
+            clocks: &[],
+            paging: true,
+        },
+        Learned {
+            // AC 10 is 24 only in the first pass of the loop.
+            name: "a skip that skips one time: CAIE 10,24, 8 times CAI, SOJG 10,1000",
+            before: &[],
+            program: &[CAIE, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, SOJG],
+            trace: &[
+                CAIE, NOP, NOP, NOP, NOP, NOP, NOP, NOP, SOJG, // it skips
+                CAIE, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, SOJG, // it does not
+                CAIE, NOP,
+            ],
+            clocks: &[
+                NEXT + 1,
+                NEXT,
+                NEXT,
+                NEXT,
+                NEXT,
+                NEXT,
+                NEXT,
+                NEXT,
+                NEXT, //
+                WRONG,
+                NEXT,
+                NEXT,
+                NEXT,
+                NEXT,
+                NEXT,
+                NEXT,
+                NEXT,
+                NEXT,
+                NEXT, //
+                NEXT,
+            ],
+            paging: false,
+        },
+        Learned {
+            // The record of the trap has the word that it replaces.
+            name: "an overflow trap in place of a jump that the table knows",
+            before: &[],
+            program: &[0o270700_000016, JRST, 0, NOP],
+            trace: &[0o270700_000016, JRST, JRST, NOP],
+            clocks: &[AFTER_SERIAL + 1 + PASS, AFTER_SERIAL, NEXT],
+            paging: true,
+        },
+    ];
+    // Jumps at the same places of the table, with another address: after them, the
+    // table does not know the program.
+    const FORGET: u32 = 0o21000;
+    const JUMPS: u32 = 48;
+    for a in FORGET..FORGET + JUMPS {
+        b.memory(a, W36::wrap(0o254000 << 18 | u64::from(a + 1)))?;
+    }
+    let first_runs = programs.iter().map(|p| (p, false));
+    let first_runs = first_runs.chain(paged.iter().map(|p| (p, true)));
+    let first_runs = first_runs.map(|(&(name, program, clocks), paging)| {
+        let l = Learned {
+            name,
+            before: &[],
+            program,
+            trace: program,
+            clocks,
+            paging,
+        };
+        (l, 1)
+    });
+    for (l, runs) in first_runs.chain(learned.into_iter().map(|l| (l, 2))) {
+        for (a, w) in data {
+            b.memory(a, W36::wrap(w))?;
         }
         let mut state = State::of(&Machine::new());
+        state.acs[0][8] = W36::wrap(20);
         state.acs[0][14] = W36::wrap(0o200000_000000);
         state.acs[0][15] = W36::wrap(0o2100);
         state.pc = Half::wrap(0o1000);
         state.sys[..2].fill(W36::wrap(0o5000));
-        if paging {
+        if l.paging {
             state.sys[1] = W36::wrap(1 << 22 | 0o5000);
             state.sys[5] = W36::wrap(0o7000);
         }
         let mut first = State::of(&Machine::new());
-        first.pc = Half::wrap(u64::from(LOADER));
+        first.pc = Half::wrap(u64::from(FORGET));
         b.load(&first)?;
-        b.go(lines.len() as u64, (0, 0), 10_000, &mut out)?;
-        b.sweep()?;
-        b.load(&state)?;
-        // Near the limit, the core does one instruction at a time.
-        b.go(program.len() as u64 + 16, (0, 0), 1000, &mut out)?;
-        let list = &out.records;
-        let words = list.iter().take(program.len()).map(|r| r.word.get());
-        if !words.eq(program.iter().copied()) {
-            return Err(format!("\"{name}\": the core does not run the program"));
+        b.go(u64::from(JUMPS), (0, 0), 10_000, &mut out)?;
+        first.pc = Half::wrap(u64::from(LOADER));
+        for run in 0..runs {
+            // The words after the program do not change its clocks.
+            let other = run + 1 < runs && !l.before.is_empty();
+            let program = if other { l.before } else { l.program };
+            let words = program.iter().copied().chain([NOP; 40]);
+            for (a, w) in (0o1000..).zip(words) {
+                b.memory(a, W36::wrap(w))?;
+            }
+            b.load(&first)?;
+            b.go(lines.len() as u64, (0, 0), 10_000, &mut out)?;
+            b.sweep()?;
+            b.load(&state)?;
+            // Near the limit, the core does one instruction at a time.
+            b.go(l.trace.len() as u64 + 16, (0, 0), 1000, &mut out)?;
         }
-        let at: Vec<u64> = list.iter().take(program.len()).map(|r| r.clock).collect();
+        let (name, want) = (l.name, l.clocks);
+        let list = || out.records.iter().take(l.trace.len());
+        if !list().map(|r| r.word.get()).eq(l.trace.iter().copied()) {
+            let words: Vec<_> = list().map(|r| r.word.halves_text()).collect();
+            return Err(format!("\"{name}\": the core does {words:?}"));
+        }
+        let at: Vec<u64> = list().map(|r| r.clock).collect();
         let got: Vec<u64> = at.windows(2).map(|w| w[1] - w[0]).collect();
-        if got != want {
+        if !want.is_empty() && got != want {
             return Err(format!("clocks of \"{name}\": {got:?}, expected {want:?}"));
         }
     }

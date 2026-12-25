@@ -28,8 +28,7 @@ module pdp10_core
 #(
     parameter bit BYPASS = 1'b1,
     parameter bit AHEAD  = 1'b1,
-    parameter bit TARGETS = 1'b1, // the table of targets; it needs AHEAD
-    parameter bit LATE    = 1'b1  // a wrong fetch starts again from W, not from X
+    parameter bit TARGETS = 1'b1  // the table of targets; it needs AHEAD
 ) (
     input logic clk,
     input logic rst,
@@ -170,8 +169,7 @@ module pdp10_core
   assign x_go = !w_hold && !x_wait;
   assign a_go = x_go && !m_hold;
 
-  logic w_restart, x_restart, kill;
-  assign kill = w_restart || x_restart;
+  logic w_restart;
   // X has a skip that skips, and M has the only pass of the next instruction:
   // this pass goes away, and the instructions after it are the right ones.
   logic x_void;
@@ -181,14 +179,11 @@ module pdp10_core
   // the same name, without a driver (fpga/core/build.sh).
   half_t ir_pc;
   logic  d_stack, f_go, unit_ready, near;
-  logic  x_gives, x_there_ok, w_done, w_quit;
-  phys_t x_there_pa;
+  logic  x_gives, w_done, w_quit;
   word_t x_b, x_ptr;
   guess_t f_guess, ir_guess;
-  logic  x_right, x_far, w_again, w_there_ok;
+  logic  w_again, w_there_ok;
   phys_t w_there_pa;
-  half_t x_goes;
-  logic  w_traps, stale;  // `stale`: a pass before the last one changed a word of the fetch
 
   // ------------------------------------------------- the executive state
   logic [2:0] block, prev_block, irq_n, ev_n;
@@ -448,7 +443,7 @@ module pdp10_core
     at_end <= limit == done;
     empty <= start || behind ? '0 : {empty[0], 1'b1};
     // A pass of the instruction in D, or of its event, has left D.
-    if (kill || start || f_go) begun <= 1'b0;
+    if (w_restart || start || f_go) begun <= 1'b0;
     else if (d_go) begun <= 1'b1;
   end
   assign still = empty == '1 && !behind;
@@ -493,14 +488,14 @@ module pdp10_core
       && (d_index && (soon_x || d_strict && busy_x) || d_stack && (soon_ac || d_strict && busy_ac)
           || d_strict && (d_c.rd_ac && (d_c.rd_x ? busy_x : d_c.rd_next ? busy_next : busy_ac)
                           || d_c.both && (busy_ac || busy_next)));
-  // `kill` is late. So the signals of D and F do not have it, and only the
+  // `w_restart` is late. So the signals of D and F do not have it, and only the
   // `valid` bits and the address of the fetch do.
   assign d_go = ir_valid && !hold && d_can && !d_wait && a_go;
   assign d_ends = d_go && d_c.last;
   // A jump to Y of the word changes the fetch at once. At another jump, the
   // fetch waits for X.
   assign d_turn = AHEAD && ir_valid && !hold && d_can && d_c.direct && !turned && !ir_guess.jumps;
-  assign d_stops = d_go && (AHEAD ? d_c.jump && !d_c.direct && (d_c.to_b || !ir_guess.jumps) : d_c.skip || d_c.cond || d_c.jump);
+  assign d_stops = d_go && (AHEAD ? d_c.jump && !d_c.direct && !ir_guess.jumps : d_c.skip || d_c.cond || d_c.jump);
 
   // ------------------------------------------------------------------- F
   logic  f_valid, f_ac, f_ok, d_stop, d_take;
@@ -511,7 +506,7 @@ module pdp10_core
   logic  f_bad;    // it did not have the page
   word_t f_word;
   logic  x_take, x_changes, x_may_jump, x_single, x_wrong_if;
-  half_t x_next, x_goto, x_pc1;
+  half_t x_next, x_pc1;
   assign f_ac = f_pc[17:4] == 0;
   assign f_look = f_valid && !f_known && !f_ac && !f_bad;
   assign f_va = f_look ? f_pc : d_y;
@@ -547,17 +542,13 @@ module pdp10_core
   phys_t f_next_pa;
   assign f_again = start || r_done && d_want;
   always_comb begin
-    f_new = f_again || kill || f_go || d_turn;
+    f_new = f_again || w_restart || f_go || d_turn;
     f_next_known = 1'b0;
     f_next_pa = f_page_pa;
     if (w_restart) begin
       f_next = w.next;
       f_next_pa = w_there_pa;
-      f_next_known = w_again && w_there_ok && !w_quit && !w_traps && !stale;
-    end else if (x_restart) begin
-      f_next = x_goto;
-      f_next_pa = x_there_pa;
-      f_next_known = AHEAD && x_there_ok && !x_u.c.to_b && !x_far;
+      f_next_known = w_again && w_there_ok;
     end else if (f_again) f_next = pc;
     else if (d_turn) begin
       f_next = d_y;
@@ -566,17 +557,13 @@ module pdp10_core
     end else begin
       f_next = f_guess.jumps ? {f_pc[17:9], f_guess.to} : f_pc + 18'd1;
       f_next_pa = {f_pa[19:9], f_low};
-      f_next_known = f_known && (f_guess.jumps || f_pc[8:0] != '1);
+      f_next_known = f_known && f_pc[8:0] != '1;
     end
   end
   // The memory can also read at an address that is not the right one; nothing
-  // uses the word. `x_restart` is the last signal of the clock, so the memory
-  // has its own copy of it, which only selects between two addresses. If the
-  // address of the next fetch is not known, this one has no meaning.
-  (* keep = "true" *) logic x_restart_im;
-  assign x_restart_im = !LATE && x_may_jump && x_go && !w_restart && (!AHEAD || (x_take ? x_wrong_if : x_u.guess.jumps));
-  assign im_en = x_restart_im || f_again || w_restart || f_go || d_turn || f_look;
-  assign im_a = LATE && w_again ? w_there_pa : x_restart_im ? x_there_pa : d_turn || f_look ? f_page_pa : {f_pa[19:9], f_low};
+  // uses the word. So only registers select the address after a wrong fetch.
+  assign im_en = f_again || w_restart || f_go || d_turn || f_look;
+  assign im_a = w_again ? w_there_pa : d_turn || f_look ? f_page_pa : {f_pa[19:9], f_low};
 
   always_ff @(posedge clk) begin
     if (f_new) {f_pc, f_pa, f_known} <= {f_next, f_next_pa, f_next_known};
@@ -584,7 +571,7 @@ module pdp10_core
     if (f_new) f_bad <= 1'b0;
     if (f_new) f_valid <= 1'b1;
     else if (d_stops || d_stop) f_valid <= 1'b0;
-    turned <= (d_turn || turned) && !d_ends && !d_stop && !kill && !rst;
+    turned <= (d_turn || turned) && !d_ends && !d_stop && !w_restart && !rst;
     if (x_gives) begin
       unique case (x_u.c.ld)
         LD_EA: ir[22:0] <= x_b[22:0];
@@ -616,7 +603,6 @@ module pdp10_core
     if (d_take) begin
       {ev, ev_trap, ev_n} <= {EV_READ, !d_irq, irq_n};
       ir <= {9'o256, 27'd0};
-      ir_guess.jumps <= 1'b0;
       {ir_bad, ir_miss, pxct} <= '0;
     end else if (x_gives && x_u.ev && x_u.c.ld == LD_XCT && ev == EV_READ) begin
       // An interrupt with another instruction than JSR is for the PS.
@@ -632,13 +618,13 @@ module pdp10_core
     if (r_done && d_want) ir_valid <= 1'b0;
     if (r_fault && d_want) ps_next <= 1'b1;
     if (d_go) uuo_op <= ir[35:23];
-    if (kill) begin
+    if (w_restart) begin
       ir_valid <= 1'b0;
       hold <= 1'b0;
       step <= '0;
       ps_next <= w_done && w_quit;
     end
-    if (kill || d_stop) ev <= EV_NONE;
+    if (w_restart || d_stop) ev <= EV_NONE;
     if (d_stop) ps_next <= 1'b0;
     if (start) running <= 1'b1;
     else if (d_stop) running <= 1'b0;
@@ -707,7 +693,7 @@ module pdp10_core
         default: a_y <= d_y;
       endcase
     end
-    if (rst || kill) a_u.valid <= 1'b0;
+    if (rst || w_restart) a_u.valid <= 1'b0;
   end
   // E for a jump that another pass makes.
   half_t held_e, m_held_e;
@@ -786,7 +772,7 @@ module pdp10_core
       m_u.c.wr_ac <= m_u.c.block;
       m_b <= m_u.c.adr == AD_SRC ? {m_ad.e, m_ad.e + distance} : {m_ad.e - distance, m_ad.e};
     end
-    if (rst || kill || x_void && !a_go) m_u.valid <= 1'b0;
+    if (rst || w_restart || x_void && !a_go) m_u.valid <= 1'b0;
   end
   // The older store can be to the same word. The page is not known yet.
   assign near = a_ad.e_ac == m_ad.e_ac && a_ad.pa[8:0] == m_ad.pa[8:0];
@@ -861,6 +847,9 @@ module pdp10_core
 
   // ------------------------------------------------------------------- X
   half_t x_there;  // the next PC if the condition is true
+  // The address in the memory of the PC after a wrong fetch, if `x_there_ok`.
+  phys_t x_there_pa;
+  logic  x_there_ok, x_right, x_far;
   half_t m_skip, m_past;
   assign m_skip = m_u.pc + (m_u.ev ? 18'd1 : 18'd2);
   assign m_past = m_ad.e + 18'd1;
@@ -891,13 +880,12 @@ module pdp10_core
       x_pc1 <= m_u.pc + 18'(!m_u.ev);
       x_there <= m_there;
       x_right <= m_right;
-      x_goes <= m_back ? m_u.pc + 18'd1 : m_there;
       if (m_back) begin
         x_there_pa <= {m_u.page, m_u.pc[8:0] + 9'd1};
         x_there_ok <= m_u.pc[17:4] != 0 && m_u.pc[8:0] != '1;
       end else begin
-      x_there_pa <= m_u.c.to_held ? m_held_pa : m_u.c.skip ? {m_u.page, m_skip[8:0]} : {m_ad.pa[19:9], m_u.c.past_e ? m_past[8:0] : m_ad.e[8:0]};
-      x_there_ok <= m_u.c.to_held ? m_held_ok : m_u.c.skip ? m_u.pc[17:4] != 0 && m_u.pc[8:1] != '1 : m_ad.ok && !(m_u.c.past_e && m_ad.e[8:0] == '1);
+        x_there_pa <= m_u.c.to_held ? m_held_pa : m_u.c.skip ? {m_u.page, m_skip[8:0]} : {m_ad.pa[19:9], m_u.c.past_e ? m_past[8:0] : m_ad.e[8:0]};
+        x_there_ok <= m_u.c.to_held ? m_held_ok : m_u.c.skip ? m_u.pc[17:4] != 0 && m_u.pc[8:1] != '1 : m_ad.ok && !(m_u.c.past_e && m_ad.e[8:0] == '1);
       end
       x_places <= places;
       x_rot <= m_u.c.sub == SH_LDB || m_u.c.sub == SH_DPB ? byte_rot : turn;
@@ -936,7 +924,7 @@ module pdp10_core
         x_b <= {x_ad.e, x_ad.e + distance};
       end
     end
-    if (rst || kill) {x_u.valid, x_wait} <= '0;
+    if (rst || w_restart) {x_u.valid, x_wait} <= '0;
   end
   word_t  x_later, x_other;
   flags_t x_set, x_clr, unit_set, flags_now;
@@ -973,20 +961,13 @@ module pdp10_core
   assign x_changes = x_u.c.skip || x_u.c.cond || x_u.c.jump;
   assign x_target = x_u.c.to_b ? x_b[17:0] : x_there;
   assign x_next = x_changes && x_take ? x_target : x_pc1;
-  // The fetch went another way.
+  // The fetch went another way: it starts again from W.
   assign x_may_jump = x_u.valid && (x_changes && !(AHEAD && x_u.c.direct) || x_u.guess.jumps && x_u.c.last);
   assign x_single = AHEAD && x_u.c.skip && m_u.valid && m_single && !x_u.guess.jumps;
   assign x_wrong_if = x_u.guess.jumps ? !x_right : !x_single;  // the fetch is wrong if it jumps
   logic x_wrong;
   assign x_wrong = x_may_jump && (!AHEAD || (x_take ? x_wrong_if : x_u.guess.jumps));
-  assign x_restart = !LATE && x_wrong && x_go && !w_restart;
   assign x_void = x_single && x_ends && x_take;
-  always_comb begin
-    if (!AHEAD) x_goto = x_next;
-    else if (x_u.c.to_b) x_goto = x_b[17:0];
-    else if (x_far && !x_take) x_goto = x_pc1;
-    else x_goto = x_goes;
-  end
   // The guess had another target: the address is not known before the condition.
   assign x_far = x_u.guess.jumps && x_changes && !x_right;
   assign x_ends = x_u.valid && x_go && !w_restart;
@@ -1108,7 +1089,7 @@ module pdp10_core
         .clk(clk), .a_en(im_en), .a(im_a[9:0]), .a_q(q),
         .b_en(t_we), .b_we(t_we), .b(t_a), .b_d(t_d), .b_q(unused));
     always_comb begin
-      f_guess.hit = f_known && !f_ac && q.tag == f_pa[19:10];
+      f_guess.hit = !f_ac && q.tag == f_pa[19:10];
       f_guess.jumps = f_guess.hit && q.n[1];
       f_guess.n = q.n;
       f_guess.to = q.to;
@@ -1130,6 +1111,7 @@ module pdp10_core
 
   // ------------------------------------------------------------------- W
   logic w_fetch;
+  logic stale;  // a pass before the last one changed a word of the fetch
   assign w_done = w_valid && !w_hold && !rst;
   always_ff @(posedge clk) begin
     w_second <= w_hold;
@@ -1142,7 +1124,7 @@ module pdp10_core
       w.word <= x_u.word;
       w.next <= x_rare ? x_u.pc : x_next;
       w_quit <= x_rare;
-      w_again <= LATE && x_ends && x_wrong;
+      w_again <= x_ends && x_wrong;
       w_there_pa <= x_there_pa;
       w_there_ok <= AHEAD && x_there_ok && !x_u.c.to_b && !x_far && !x_u.c.serial;
       // With First Part Done, there is no write of the pointer.
@@ -1178,6 +1160,7 @@ module pdp10_core
   always_ff @(posedge clk) if (w_done) hi_sign <= w_res[35];
 
   // A trap waits after the instruction: the fetch starts again for it.
+  logic w_traps;
   assign w_traps = paging && (w_flags & TRAPS) != 0;
   always_comb begin
     w_ac_val = w_res;

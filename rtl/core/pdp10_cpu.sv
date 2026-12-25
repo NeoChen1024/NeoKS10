@@ -6,7 +6,6 @@ module pdp10_cpu
     parameter logic BYPASS   = 1'b1,
     parameter logic AHEAD    = 1'b1,
     parameter logic TARGETS  = 1'b1,
-    parameter logic LATE     = 1'b1,
     parameter int   SET_BITS = 10
 ) (
     input logic clk,
@@ -65,6 +64,6 @@ module pdp10_cpu
   phys_t im_a, dm_a, i_a, d_a, wm_a;
   word_t im_d, dm_d, i_word, d_word, wm_d;
   assign stopped = core_stopped && idle;
-  pdp10_core #(.BYPASS(BYPASS), .AHEAD(AHEAD), .TARGETS(TARGETS), .LATE(LATE)) core (.stopped(core_stopped), .*);
+  pdp10_core #(.BYPASS(BYPASS), .AHEAD(AHEAD), .TARGETS(TARGETS)) core (.stopped(core_stopped), .*);
   pdp10_mem #(.SET_BITS(SET_BITS)) mem (.rst(rst_mem), .*);
 endmodule

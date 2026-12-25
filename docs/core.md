@@ -44,7 +44,7 @@ the I/O cycles and with the misses at the same number of clocks.
 
 ## What is built
 
-`rtl/core/` has the pipeline of form 2 ("Waits and bypasses") with these
+`rtl/core/` has the pipeline of form 4 ("Waits and bypasses") with these
 instructions, with indirect addresses:
 
 - the moves, the halfwords, the Boolean functions, the tests, the compares,
@@ -204,17 +204,17 @@ microcode ([`conformance.md`](conformance.md), "Rules for the levels").
 ## Waits and bypasses
 
 The later forms change only the time, so the comparison of the first form is
-also theirs. The core has form 2.
+also theirs. The core has form 4. Form 3 is not built ("Step P7").
 
 | Form | Rule | Candidate of [`perf-model.md`](perf-model.md) |
 |---|---|---|
 | 1 | D waits until each AC that the instruction reads is in the AC file. The fetch waits at each instruction that can change the PC | a |
 | 2 | The bypass to X and to the address adder. The fetch goes on with PC+1 | c |
 | 3 | The fetch goes past a jump after a skip. A stack of return addresses | d, e |
-| 4 | A table of targets | h |
+| 4 | A table of targets, without the stack | h |
 
-Two parameters of the logic give form 1: `BYPASS` = 0 and `AHEAD` = 0. So a
-fault can be tested against the form before it.
+The parameter `TARGETS` = 0 of the logic gives form 2. `BYPASS` = 0 and `AHEAD` = 0
+give form 1. So a fault can be tested against the form before it.
 
 **The bypass.** An instruction in A or M reads the AC file, and takes each
 later value on its way to X:
@@ -232,13 +232,19 @@ later value on its way to X:
   a product or a double word, and an AC that a store writes. The next
   instruction waits one clock in M for them.
 
-**The fetch at a jump.** A skip and a conditional jump continue with PC+1. If
-X finds that they go to another address, the instructions after them do not
-end, and the next instruction comes 5 clocks after. If a skip skips and M has
-the only pass of the next instruction, only this pass goes away. Then the
-instruction at PC+2 comes 2 clocks after the skip. A jump to Y of its word,
-without an index register, changes the fetch in D and costs 1 clock more than
-another instruction. At each other jump, the fetch waits for X.
+**The fetch at a jump.** The table of targets ("Step P7") says if an instruction
+jumps or skips, and to which word of its page.
+
+- If the table is right, the next instruction comes 1 clock after the jump, as after
+  each other instruction.
+- If the table has no entry, the fetch goes on with PC+1. A jump to Y of its word,
+  without an index register, changes the fetch in D and costs 1 clock more than
+  another instruction. At each other jump, the fetch waits.
+- If the fetch is wrong, the instructions after the jump do not end, and W starts the
+  fetch again. The next instruction comes 6 clocks after the jump, or 7 if the
+  page table must give the address.
+- If a skip without an entry skips and M has the only pass of the next instruction,
+  only this pass goes away. Then the instruction at PC+2 comes 2 clocks after the skip.
 
 ## The fetch
 
@@ -478,38 +484,34 @@ Limits of the experiment:
   it.
 - One build for each cell. The place and route differs from build to build.
 
-**The design of step P6** (`make synth-core`): the core with its memory bridge on
+**The design of step P7** (`make synth-core`): the core with its memory bridge on
 the port HP0 and its registers on GP0. **[measured]** 2026-12-25, Vivado
 2025.2.1, one build for each period:
 
 | Period | Setup slack | Longest path |
 |---|---|---|
-| 10 ns | +0.06 ns | X to the address of the next fetch, 9.39 ns to the block RAM |
-| 8 ns | −0.75 ns | The address adder in A to the enable of the block RAM, 8.29 ns |
+| 10 ns | +0.23 ns | The address adder in A and the page table to the address of the block RAM, 9.12 ns |
+| 8 ns | −1.13 ns | The same, 8.59 ns |
 
-It uses about 10700 LUTs, 4400 registers, 18 DSP blocks and 38.5 RAMB36:
+It uses about 10900 LUTs, 4400 registers, 18 DSP blocks and 39.5 RAMB36:
 
 | Part | LUTs | Registers | DSP blocks |
 |---|---|---|---|
-| The pipeline, with the 8 AC blocks | 3000 | 1500 | 0 |
-| The page table | 900 | 100 | 0 |
+| The pipeline, with the 8 AC blocks and the table of targets | 3300 | 1600 | 0 |
+| The page table | 1000 | 100 | 0 |
 | The executive state | 1100 | 300 | 0 |
-| The floating point unit | 3300 | 1200 | 12 |
+| The floating point unit | 3300 | 1000 | 12 |
 | The unit of the long functions | 1200 | 400 | 6 |
 | The memory bridge | 500 | 300 | 0 |
-| The registers of the PS | 700 | 500 | 0 |
+| The registers of the PS | 600 | 500 | 0 |
 
-The tools stop when the period is met. With 8 ns to reach, they got to 8.75 ns.
+The tools stop when the period is met. With 8 ns to reach, they got to 9.13 ns.
 
 One build is not exact. The same bridge in a design without the registers had a
 slack of 0.01 ns. With the same logic, before the bridge, the default
 options of the tools gave −0.11 ns, and those of `fpga/core/build.tcl` gave
 +0.09 ns. 70 to 85 % of the delay of the longest paths is in the wires. Each
 step of the core repeats the build.
-
-If the core does not meet 100 MHz, the first path to change is the one from
-X to the fetch: a register between them costs one clock for each wrong
-fetch.
 
 ## Steps after this one
 
@@ -695,10 +697,8 @@ Each part has its comparison, its mutants and a build for the timing.
   `make diag-core`. So a request changes only at a stop, and both take the
   interrupt at the same instruction. The mode for events from outside comes
   with step P6.
-- **The risk is the timing.** The slack at 100 MHz is 0.06 ns, and a build for 8 ns gets to 8.75 ns
-  ("The timing experiment"). If a later step does not meet 10 ns, the
-  first change is a register between X and the fetch, which costs one clock for
-  each wrong fetch.
+- **The risk is the timing.** The slack at 100 MHz is 0.23 ns, and a build for 8 ns
+  gets to 9.13 ns ("The timing experiment").
 
 ## Step P5
 
@@ -792,14 +792,6 @@ the model, 0.25 to 0.31 clocks for the misses and the queue. At 100 MHz, this is
 
 - An operand that is not in the cache costs 24 to 33 clocks on average in the 8
   parts, and a word of the program 27 to 30.
-
-- A skip that skips removes the next instruction, and costs 1 clock. If the
-  next instruction is a jump or has more than one pass, or if D waited, the
-  fetch starts again, which costs 4 clocks.
-- In MIDAS, 17 % of the instructions are skips that skip. The word after the
-  skip is a jump in more than half of them. Form 3 is for this case.
-- **[estimate]** The model gives 2.09 clocks for the boot and 2.14 for MIDAS
-  with the table of targets (form 4), with the misses.
 
 ## Step P6
 
@@ -913,14 +905,13 @@ the board. `its_boot` compares the state with `ks10-core-soft` each
 
 ## Step P7
 
-Proposed on 2026-12-25. A table of targets (form 4) without form 3, and a wrong fetch
-that starts again from W. Both are in `rtl/core/` as parameters (`TARGETS`, `LATE`)
-for the measurements below.
+Decided on 2026-12-25 ("Points decided", 23 and 24). A table of targets, and a wrong
+fetch that starts again from W.
 
 ### What the numbers say
 
 **[measured]** 2026-12-25, in simulation, the work of `make its-boot-core` without the
-idle loop of ITS, 21 million instructions. The core needs 3.31 clocks for each
+idle loop of ITS, 21 million instructions. The core of step P6 needs 3.31 clocks for each
 instruction. The clocks from a jump or skip to its target, more than for other
 instructions:
 
@@ -948,7 +939,8 @@ instructions:
   same page. Only the low 9 bits of the address change.
 - An entry is only a guess. X compares it with the next PC of each instruction for
   which the fetch used it, also if the word is not a jump any more.
-- X writes the table. An instruction in the ACs, an interrupt and a jump to a word
+- X writes the table. The counter goes up at a jump and down at an instruction that
+  does not jump. An instruction in the ACs, an interrupt and a jump to a word
   from the memory (POPJ) have no entry.
 - At a wrong fetch, W starts the fetch again, not X. This costs one clock more, but
   the longest path of the core goes away: from the condition in X to the address of
@@ -961,11 +953,13 @@ run of Vivado 2025.2.1.
 
 | Candidate | Clocks for each instruction | Slack at 10 ns | Shortest period with 8 ns to reach |
 |---|---|---|---|
-| Now | 3.31 | +0.06 ns | 8.75 ns |
+| Step P6 | 3.31 | +0.06 ns | 8.75 ns |
 | A: the table, start again from X | 2.57 | +0.02 ns | 9.76 ns |
-| B: the table, start again from W | 2.62 | +0.28 ns | 9.17 ns |
+| **B: the table, start again from W** | 2.62 | +0.28 ns | 9.17 ns |
 
-B uses 180 LUTs and one RAMB36 more than the core now.
+B uses 180 LUTs and one RAMB36 more than the core of step P6. A has the logic of
+both ways to start again, so its numbers are those of a prototype. "The timing
+experiment" has the complete design of B.
 
 ## Points decided
 
@@ -1017,3 +1011,8 @@ Design decisions of 2026-12-25:
     about 3 %. A measurement can change this.
 22. The check of a run on the board is a record and its replay on
     `ks10-core-soft`.
+23. Form 4 without form 3. Reason: form 3 is only for a jump after a skip, and it
+    makes some loops slower **[estimate]**. The table is for all jumps and skips
+    with a target in their page.
+24. A wrong fetch starts again from W. Reason: it costs 2 % of the clocks, and the
+    longest path of the core goes away.
