@@ -851,6 +851,20 @@ run each:
 | `--pace fast --mips 30`, a wait of 3400000 instructions | 1063 s |
 | `--pace normal`, a wait of 0.1 s of host time | 4135 s |
 
+The build also passes on the board, with ITS on the core in the PL and `build.tcl` on the
+PS. **[measured]** 2026-12-26, one run each, `--pace fast`, the rate 30 and a wait of 3400000
+instructions:
+
+| Processor | Wall time |
+|---|---|
+| `--cpu pl` on the board | 2979 s |
+| `--cpu soft` on an x86-64 computer, with `make its-build` | 1293 s |
+
+The two output tapes have the same 5936 files and 399 links. 941 files other than directories
+have other contents. Each of them also differs between the build with `--cpu soft` and
+the SIMH build of step 0. In the files that were examined, the differences are dates, run
+times and the numbers of generated names.
+
 **[measured]** 2026-11-28, one more run with `--pace fast --mips 30`
 and `run --stats` (1029 s of wall time): the two runs of `neoks10` did
 31921602889 instructions one by one and 936886541693 passes of the idle
