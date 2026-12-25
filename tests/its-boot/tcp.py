@@ -2,7 +2,8 @@
 
 Usage: tcp.py NEOKS10 DISK DIR
 
-ITS boots with an IMP and saves a checkpoint (`--pace fast`). From the checkpoint,
+ITS boots with an IMP and the time server of the Chaosnet, and saves a checkpoint
+(`--pace fast`). From the checkpoint,
 with `--pace normal`, programs of this computer and ITS connect to each other. All
 connections stay on the loopback interface. The TCP of ITS and that of the
 host are the two ends, so each checks the NAT between them.
@@ -12,6 +13,7 @@ import datetime
 import ftplib
 import io
 import json
+import re
 import shutil
 import socket
 import subprocess
@@ -90,7 +92,7 @@ def boot(neoks10, disk, where):
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             ports[name] = s.getsockname()[1]
-    net = "[imp]\n[imp.forward]\n" + "".join(f"{ports[k]} = {p}\n" for k, p in SERVICES.items())
+    net = "[chaosnet]\n[imp]\n[imp.forward]\n" + "".join(f"{ports[k]} = {p}\n" for k, p in SERVICES.items())
     (where / "net.toml").write_text(net)
     (where / "its.toml").write_text((SOURCE / "its.toml").read_text() + net)
     shutil.copy(SOURCE / "tcp-boot.script", where)
@@ -99,6 +101,13 @@ def boot(neoks10, disk, where):
     with open(where / "boot.out", "wb") as out:
         if subprocess.run(command, cwd=where, stdin=subprocess.DEVNULL, stdout=out).returncode != 0:
             fail(f"ITS did not boot: {where / 'boot.out'}")
+    # The date from the time server, in another time zone.
+    date = re.search(r"IT IS NOW.*, ([A-Z]{3} +\d+, \d{4})", (where / "boot.out").read_text(errors="replace"))
+    if not date:
+        fail(f"ITS has no date: {where / 'boot.out'}")
+    days = datetime.datetime.now() - datetime.datetime.strptime(" ".join(date[1].split()), "%b %d, %Y")
+    if not -1 <= days.days <= 1:
+        fail(f"ITS has the date {date[1]}")
     return ports
 
 
@@ -177,14 +186,6 @@ def main():
         its.wait()
         its.type("\\x1a", "Happy hacking!")
         its.type(":login neoi\\r", "NON-EXISTENT DIRECTORY")
-        # The FTP and SMTP server ends if ITS does not know the date.
-        its.type(":pdset\\r", "commands.")
-        now = datetime.datetime.now()
-        for text in (f"{now:%Y}"[:2] + "C", f"{now:%y%m%d}D", f"{now:%H%M%S}T"):
-            its.control("cty", "send", text)
-            time.sleep(0.3)
-        its.type("!.", "IT IS NOW")
-        its.type("Q", ":KILL")
         to_its(ports)
         files(ports)
         from_its(its)

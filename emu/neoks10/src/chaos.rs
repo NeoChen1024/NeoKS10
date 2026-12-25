@@ -11,7 +11,9 @@ use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use ks10_machine::ch11::check_word;
 
 use crate::engine::Request;
 
@@ -19,6 +21,32 @@ use crate::engine::Request;
 /// that are 0. Then the words of the message, the high byte first, with the
 /// destination, the source and the checksum at the end.
 const HEADER: [u8; 4] = [1, 1, 0, 0];
+
+/// The seconds from 1900-01-01, the start of the TIME protocol, to 1970-01-01.
+const YEARS_1900_TO_1970: u64 = 2_208_988_800;
+
+/// The answer of a time server to the message `msg`, if it is an RFC with the
+/// contact name TIME: an ANS with the seconds since 1900 in 4 bytes, the low
+/// byte first **[its]** (netime.128, `NETIN`). `now` is in seconds since 1970.
+/// The answer comes from the host that ITS asked.
+pub fn time_answer(msg: &[u16], now: u64) -> Option<Vec<u16>> {
+    // chsdef.15: the opcode, the count, the destination and its index, the
+    // source and its index, the packet number, the acknowledgement.
+    let (&[op, count, dest, _, source, index, number, _], data) = msg.split_first_chunk()?;
+    let (&time, end) = data.split_first_chunk::<2>()?;
+    // The first byte of a word is its low byte.
+    let name = [u16::from_le_bytes(*b"TI"), u16::from_le_bytes(*b"ME")];
+    if op != 1 << 8 || count & 0o7777 != 4 || time != name || end.len() != 3 {
+        return None;
+    }
+    let t = (now + YEARS_1900_TO_1970) as u32;
+    let (low, high) = (t as u16, (t >> 16) as u16);
+    let mut m = vec![5 << 8, 4, source, index, dest, 0, 0, number, low, high];
+    // The 3 words of the interface: the other host of the cable sends it.
+    m.extend([end[1], end[0]]);
+    m.push(check_word(&m));
+    Some(m)
+}
 
 /// The longest datagram: the header, 8 words of the Chaosnet header, 488
 /// bytes of data, 3 words of the interface.
@@ -45,17 +73,22 @@ pub struct Counts {
     /// Messages to a Chaosnet address that has no host, or that the socket
     /// did not take.
     pub not_sent: AtomicU64,
+    /// Answers to TIME requests.
+    pub time: AtomicU64,
     /// Datagrams that are not from one of the hosts, or not CHUDP.
     pub refused: AtomicU64,
 }
 
-/// The connection of the interface to the hosts of its cable.
+/// The cable of the interface: other hosts, and a time server.
 pub struct Net {
-    pub addr: SocketAddr,
+    /// The address of the UDP socket, if there is one.
+    pub addr: Option<SocketAddr>,
     /// The hosts by their Chaosnet address.
     pub hosts: BTreeMap<u16, SocketAddr>,
+    /// Answer the TIME requests to a host that is not in `hosts`.
+    pub time: bool,
     pub counts: Arc<Counts>,
-    socket: UdpSocket,
+    socket: Option<UdpSocket>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -69,12 +102,28 @@ impl Drop for Net {
     }
 }
 
-/// Open the UDP socket on `listen` for the hosts `hosts`.
+/// Open the UDP socket on `listen` for the hosts `hosts`. Without `listen`, the
+/// cable has no other hosts.
 pub fn open(
-    listen: &str,
+    listen: Option<&str>,
     hosts: &BTreeMap<u16, String>,
+    time: bool,
     tx: Sender<Request>,
 ) -> Result<Net, String> {
+    let Some(listen) = listen else {
+        if !hosts.is_empty() {
+            return Err("chaosnet: the hosts need \"listen\"".into());
+        }
+        return Ok(Net {
+            addr: None,
+            hosts: BTreeMap::new(),
+            time,
+            counts: Arc::default(),
+            socket: None,
+            stop: Arc::default(),
+            thread: None,
+        });
+    };
     let socket = UdpSocket::bind(listen).map_err(|e| format!("chaosnet: {listen}: {e}"))?;
     let addr = socket.local_addr().map_err(|e| e.to_string())?;
     let hosts = hosts
@@ -123,10 +172,11 @@ pub fn open(
         }
     });
     Ok(Net {
-        addr,
+        addr: Some(addr),
         hosts,
+        time,
         counts,
-        socket,
+        socket: Some(socket),
         stop,
         thread: Some(thread),
     })
@@ -134,22 +184,29 @@ pub fn open(
 
 impl Net {
     /// Send a message to its destination, the third word from the end. The
-    /// destination 0 is all hosts.
-    pub fn send(&self, msg: &[u16]) {
+    /// destination 0 is all hosts. The result is an answer of the time server.
+    pub fn send(&self, msg: &[u16]) -> Option<Vec<u16>> {
         let dest = msg.len().checked_sub(3).map_or(0, |k| msg[k]);
         let b = encode(msg);
         let mut sent = false;
         for (&k, a) in &self.hosts {
             if dest == 0 || dest == k {
-                sent |= self.socket.send_to(&b, a).is_ok();
+                let s = self.socket.as_ref();
+                sent |= s.is_some_and(|s| s.send_to(&b, a).is_ok());
             }
         }
-        let c = if sent {
-            &self.counts.sent
-        } else {
-            &self.counts.not_sent
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        let answer = now
+            .ok()
+            .filter(|_| self.time && !self.hosts.contains_key(&dest))
+            .and_then(|t| time_answer(msg, t.as_secs()));
+        let c = match (&answer, sent) {
+            (Some(_), _) => &self.counts.time,
+            (None, true) => &self.counts.sent,
+            (None, false) => &self.counts.not_sent,
         };
         c.fetch_add(1, Ordering::SeqCst);
+        answer
     }
 }
 
@@ -173,6 +230,48 @@ mod tests {
         assert_eq!(decode(&[]), None);
     }
 
+    // The request is one that ITS sent. RFC 868 gives the example: 2,208,988,800
+    // is 00:00 1 Jan 1970 GMT.
+    #[test]
+    fn time() {
+        let ask = [
+            0o400, 4, 0o5401, 0, 0o177002, 0o104033, 1, 0, 0o44524, 0o42515, 0o3040, 0o177002,
+            0o155426,
+        ];
+        let a = time_answer(&ask, 0).unwrap();
+        let t = 2_208_988_800u32.to_le_bytes();
+        let (low, high) = ([t[0], t[1]], [t[2], t[3]]);
+        let want = [0o2400, 4, 0o177002, 0o104033, 0o5401, 0, 0, 1];
+        assert_eq!(a[..8], want);
+        assert_eq!(a[8..10], [low, high].map(u16::from_le_bytes));
+        assert_eq!(a[10..12], [0o177002, 0o3040]);
+        assert_eq!(check_word(&a), 0);
+        // Another opcode, another name, a longer name, no data.
+        for (k, w) in [(0, 0o1000), (9, 0o42516), (1, 6)] {
+            let mut m = ask;
+            m[k] = w;
+            assert_eq!(time_answer(&m, 0), None);
+        }
+        assert_eq!(time_answer(&ask[..9], 0), None);
+        // Without a socket, the time server is the only host. A host of the
+        // table answers for itself.
+        let (tx, _rx) = channel();
+        let none = BTreeMap::new();
+        let mut net = open(None, &none, true, tx.clone()).unwrap();
+        assert!(net.send(&ask).is_some());
+        let peer = "127.0.0.1:9".parse().unwrap();
+        net.hosts.insert(0o3040, peer);
+        assert!(net.send(&ask).is_none());
+        assert!(
+            open(None, &none, false, tx.clone())
+                .unwrap()
+                .send(&ask)
+                .is_none()
+        );
+        let hosts = BTreeMap::from([(1, "127.0.0.1:9".to_string())]);
+        assert!(open(None, &hosts, true, tx).is_err());
+    }
+
     #[test]
     fn send_and_receive() {
         let (tx, rx) = channel();
@@ -181,21 +280,22 @@ mod tests {
         let other = UdpSocket::bind("127.0.0.1:0").unwrap();
         let at = |s: &UdpSocket| s.local_addr().unwrap();
         let hosts = BTreeMap::from([(0o177003, at(&peer).to_string())]);
-        let net = open("127.0.0.1:0", &hosts, tx).unwrap();
+        let net = open(Some("127.0.0.1:0"), &hosts, true, tx).unwrap();
+        let addr = net.addr.unwrap();
         let mut buf = [0; 600];
         for dest in [0o177003, 0o177004, 0] {
             net.send(&[dest ^ 1, dest, 0o177002, 5]);
         }
         for dest in [0o177003, 0] {
             let (n, a) = peer.recv_from(&mut buf).unwrap();
-            assert_eq!(a, net.addr);
+            assert_eq!(a, addr);
             assert_eq!(decode(&buf[..n]).unwrap(), [dest ^ 1, dest, 0o177002, 5]);
         }
         // Not from a host, not CHUDP, then a message.
         let good = encode(&[1, 0o177002, 0o177003, 9]);
-        other.send_to(&good, net.addr).unwrap();
-        peer.send_to(b"hello", net.addr).unwrap();
-        peer.send_to(&good, net.addr).unwrap();
+        other.send_to(&good, addr).unwrap();
+        peer.send_to(b"hello", addr).unwrap();
+        peer.send_to(&good, addr).unwrap();
         match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
             Request::Chaos(m) => assert_eq!(m, [1, 0o177002, 0o177003, 9]),
             _ => panic!(),

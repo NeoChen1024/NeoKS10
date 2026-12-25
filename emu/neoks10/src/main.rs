@@ -384,7 +384,10 @@ fn run(args: &[String]) -> Result<i32, String> {
             }
         }
         if let Some(c) = &cfg.chaosnet {
-            eprintln!("neoks10: {}", e.chaos_open(&c.listen, &c.hosts()?)?);
+            eprintln!(
+                "neoks10: {}",
+                e.chaos_open(c.listen.as_deref(), &c.hosts()?, c.time)?
+            );
         }
         if let Some(c) = &cfg.imp {
             eprintln!("neoks10: {}", e.imp_open(&c.forwards())?);

@@ -1,18 +1,11 @@
-# `make its-tcp`: boot ITS and save a checkpoint.
+# `make its-tcp`: boot ITS, let it take the time from the Chaosnet, and save a checkpoint.
 boot disk
 expect DSKDMP
 send "its\r"
 expect its
-# DDT: the network mask and the network of the Chaosnet interface, 255.255.0.0
-# and 128.31.0.0. The build of ITS has 0 (docs/emulator.md, "TCP/IP").
-send "nifipm+1/"
-expect "NIFIPM+1/"
-send "37777,,600000\r"
-send "nifipn+1/"
-expect "NIFIPN+1/"
-send "20007,,600000\r"
 send "\eg"
 expect "IN OPERATION" --steps 400000000
+expect "IT IS NOW" --steps 1000000000000
 expect DELRNM --steps 1000000000000
 checkpoint save up.ckpt
 quit

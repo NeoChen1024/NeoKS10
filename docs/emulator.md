@@ -915,8 +915,8 @@ connects to the same port again thus gets the same ITS terminal.
 The CH11 reaches other hosts through UDP, in the format CHUDP. KLH10, SIMH and
 the bridge programs of the Chaosnet use the same format.
 
-- `[chaosnet] listen = "HOST:PORT"` gives the UDP socket. Without
-  `[chaosnet]`, the interface has no cable: it sends into nothing.
+- `[chaosnet] listen = "HOST:PORT"` gives the UDP socket. Without it, the cable has no
+  other hosts. Without `[chaosnet]`, the interface has no cable: it sends into nothing.
 - `[chaosnet.hosts]` has a line for each host on the cable: its Chaosnet
   address in octal, and the HOST:PORT of its UDP socket. A bridge to other
   subnets is one of these hosts. A message with the destination 0 goes to
@@ -932,11 +932,25 @@ the bridge programs of the Chaosnet use the same format.
 - A message has the header 1, 1, 0, 0, then the words of the packet with the
   high byte first, then the destination, the source and the Internet checksum.
   The checksum takes the place of the CRC of the CH11.
+- **The time server.** ITS asks 6 hosts of the Chaosnet for the time at its start, and wants
+  3 answers that agree **[its]** (`netime.128`). `neoks10` answers each TIME request to a host
+  that is not in `[chaosnet.hosts]`, with the time of the host computer. So `[chaosnet]`
+  alone is sufficient for the date of ITS. `[chaosnet] time = false` turns this off.
 - A message waits on the cable until the receiver is free. Above 64 messages,
   the interface counts a lost message, as the CH11 does.
 - A message is an input of the host layer (`chaos` in a record). So a replay
   repeats it, and opens no socket.
 - A run with `[chaosnet]` ends only with `quit`.
+
+The ITS tree of this project (`3rdparty/its`) has 3 changes for the networks:
+
+- `config.202`, `NM%CHA`: the network mask of the Chaosnet interface is 255.255.0.0. The macro
+  `IPMASK` gave 0, so ITS sent the traffic for each network outside that of the IMP to the
+  Chaosnet. The configuration for KLH10 has the same correction.
+- `config.202`, `TZONE`: the time zone is 5 hours, US Eastern time. Without `TZONE`, NETIME uses
+  the offset of the zone in seconds as hours, and the date is 750 days too early.
+- `netime.128`, `days`: NETIME does not set the time if the last logout is more than this
+  number of days ago. The number is 36500, not 3.
 
 The host table of the ITS build has two names on this subnet: `DB` is 177002, and
 `BRIDGE` is 177001 **[its]** (`build/chaos-hosts`). With a second ITS at 177001,
@@ -980,14 +994,8 @@ user-mode network of QEMU does. It needs no privilege and no device of the host.
 
 The ITS side **[measured]** 2026-12-26, `make its-tcp` and by hand:
 
-- **The Chaosnet interface takes the traffic to other networks.** The build of ITS computes the
-  network mask of this interface with the macro `IPMASK` (`config.202`, `NM%CHA`), and
-  the result is 0. So each address outside the network of the IMP belongs to the Chaosnet
-  for ITS. At the prompt of DDT after `its`, type `NIFIPM+1/`, `37777,,600000` and RETURN, then
-  `NIFIPN+1/`, `20007,,600000` and RETURN, before ESC G. These are 255.255.0.0 and 128.31.0.0.
-  Connections to ITS do not need this.
 - **FTP and mail need the date.** The server (`ftps.336`) ends at once if ITS does not know the
-  date. `:PDSET` sets it.
+  date. The time server of `neoks10` gives it ("Chaosnet"), or `:PDSET` sets it.
 - FTP has no PASV: the server opens the data connection. This works for a client on
   the host, which gives 127.0.0.1 as its address. The FTP client of ITS does not work
   with a server outside.
@@ -1023,6 +1031,8 @@ listen = "127.0.0.1:10004"
 [chaosnet]
 address = 0o177002
 listen = "127.0.0.1:42042"
+
+# time = false             # no answers to TIME requests
 
 [chaosnet.hosts]
 177001 = "127.0.0.1:42043"
@@ -1238,13 +1248,13 @@ measurements in [`impldef.md`](impldef.md).
     Reason: it needs no TUN device, no privilege and no second program. ITS
     can connect to each host, and the listeners for connections to ITS are on the
     loopback address by default.
+32. 2026-12-26: `neoks10` answers the TIME requests of ITS on the Chaosnet ("Chaosnet").
+    Reason: ITS then sets its date at the start without `:PDSET`, and needs no other
+    host. The answer is an input of the host
+    layer, so a replay gives the same date.
 
 ## Open items
 
-- The network mask of the Chaosnet interface in the ITS build ("TCP/IP"). A correct
-  build of ITS makes the two words at the DDT prompt unnecessary.
-- The date of ITS at the start. ITS asks for it on the Chaosnet and wants 3 hosts that
-  agree **[its]** (`netime.128`, `minq`). A time service in `neoks10` can answer.
 - The timing of the devices in `--pace normal`. The seek and transfer
   times of the RH11/RP06, the tape motion of the TM03 and the character
   time of the DZ11 are in instructions. Because the guest works at full

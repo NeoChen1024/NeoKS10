@@ -53,17 +53,25 @@ impl DzCfg {
     }
 }
 
-/// `[chaosnet]`: the cable of the CH11, as UDP datagrams (`chaos.rs`).
+/// `[chaosnet]`: the cable of the CH11 (`chaos.rs`): UDP datagrams to other hosts,
+/// and a time server.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChaosCfg {
     /// The address of the interface. Without it, it is that of ITS `DB`.
     pub address: Option<u16>,
     /// HOST:PORT of the UDP socket.
-    pub listen: String,
+    pub listen: Option<String>,
+    /// Answer the TIME requests to a host that is not in `hosts`.
+    #[serde(default = "yes")]
+    pub time: bool,
     /// HOST:PORT of the other hosts, by their Chaosnet address in octal.
     #[serde(default)]
     pub hosts: BTreeMap<String, String>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl ChaosCfg {

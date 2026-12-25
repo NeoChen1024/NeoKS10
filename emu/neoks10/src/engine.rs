@@ -1476,8 +1476,8 @@ impl Engine {
         }
         self.dz_flow();
         for msg in std::mem::take(&mut self.m.io().chaos.output) {
-            if let Some(net) = &self.chaos {
-                net.send(&msg);
+            if let Some(answer) = self.chaos.as_ref().and_then(|net| net.send(&msg)) {
+                let _ = self.input(Input::Chaos(answer));
             }
         }
         for d in std::mem::take(&mut self.m.io().imp.output) {
@@ -1588,12 +1588,19 @@ impl Engine {
     /// connection: its record has the messages.
     pub fn chaos_open(
         &mut self,
-        listen: &str,
+        listen: Option<&str>,
         hosts: &BTreeMap<u16, String>,
+        time: bool,
     ) -> Result<String, String> {
         let tx = self.requests.clone().ok_or("this run takes no requests")?;
-        let net = chaos::open(listen, hosts, tx)?;
-        let t = format!("chaosnet: {} hosts, on {}", net.hosts.len(), net.addr);
+        let net = chaos::open(listen, hosts, time, tx)?;
+        let mut t = format!("chaosnet: {} hosts", net.hosts.len());
+        if let Some(a) = net.addr {
+            t += &format!(", on {a}");
+        }
+        if time {
+            t += ", with a time server";
+        }
         self.chaos = Some(net);
         Ok(t)
     }
@@ -1607,16 +1614,19 @@ impl Engine {
         };
         let n = |c: &AtomicU64| c.load(Ordering::SeqCst);
         let c = &net.counts;
-        text += &format!("listens on {}\n", net.addr);
+        if let Some(a) = net.addr {
+            text += &format!("listens on {a}\n");
+        }
         for (k, a) in &net.hosts {
             text += &format!("host {k:o}: {a}\n");
         }
         text += &format!(
-            "messages: {} sent, {} not sent, {} received, {} refused\n",
+            "messages: {} sent, {} not sent, {} received, {} refused; {} answers to TIME\n",
             n(&c.sent),
             n(&c.not_sent),
             n(&c.received),
-            n(&c.refused)
+            n(&c.refused),
+            n(&c.time)
         );
         Reply::ok(
             text,
@@ -1628,6 +1638,7 @@ impl Engine {
                 "not_sent": n(&c.not_sent),
                 "received": n(&c.received),
                 "refused": n(&c.refused),
+                "time": n(&c.time),
             }),
         )
     }
@@ -3786,11 +3797,11 @@ mod tests {
             e.input(Input::Deposit { space, addr, word }).unwrap();
         }
         let hosts = BTreeMap::from([(0o177003, host.local_addr().unwrap().to_string())]);
-        let refused = e.chaos_open("127.0.0.1:0", &hosts);
+        let refused = e.chaos_open(Some("127.0.0.1:0"), &hosts, false);
         assert!(refused.is_err(), "a run without requests");
         let (tx, rx) = std::sync::mpsc::channel();
         e.set_requests(tx);
-        e.chaos_open("127.0.0.1:0", &hosts).unwrap();
+        e.chaos_open(Some("127.0.0.1:0"), &hosts, false).unwrap();
         e.input(Input::Start {
             space: Space::Phys,
             addr: 0o1000,
