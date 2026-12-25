@@ -554,7 +554,8 @@ impl Engine {
                 let base = base
                     .filter(|b| !b.as_os_str().is_empty())
                     .unwrap_or(Path::new("."));
-                let base = std::path::absolute(base).unwrap_or_default();
+                // `relative` cannot go up from a `..` in the directory.
+                let base = base.canonicalize().map_err(|x| x.to_string())?;
                 *path = relative(path, &base);
             }
             let s = Stamped {
@@ -2348,6 +2349,31 @@ mod tests {
         assert_eq!(b.m.soft().count, count);
         assert_eq!(b.m.soft().mem[0o32], w32);
         assert!(!b.running);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // The path of an image in a record is relative to the directory of the
+    // record, also if the name of that directory has `..`.
+    #[test]
+    fn a_record_in_another_directory() {
+        let dir = std::env::temp_dir().join(format!("neoks10-dir-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("run")).unwrap();
+        std::fs::write(dir.join("run/t.tape"), [1u8, 2, 3, 4]).unwrap();
+        let rec = dir.join("run/../run.rec");
+        let mut a = Engine::new(options(Some(rec.clone()), None)).unwrap();
+        a.input(Input::Attach {
+            kind: Kind::Tape,
+            unit: 0,
+            path: dir.join("run/t.tape"),
+            read_only: true,
+            create: false,
+            sha256: None,
+        })
+        .unwrap();
+        a.input(Input::Halt).unwrap();
+        drop(a);
+        let text = std::fs::read_to_string(&rec).unwrap();
+        assert!(text.contains(r#""path":"run/t.tape""#), "{text}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
