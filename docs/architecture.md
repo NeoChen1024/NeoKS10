@@ -201,7 +201,7 @@ test runs.
 | 3 | Measurements of the PS/PL memory path | Part B is measured, and Part A for the ITS boot. The PL cache is decided. Part C is open ([`mem-path-experiment.md`](mem-path-experiment.md)) |
 | 4a | The microcode-level model | Done. It boots ITS to a login. With the DEC microcode, it boots TOPS-10 7.04 to "Why reload:" ([`microcode-model.md`](microcode-model.md)) |
 | 4b | The core with the KS10 data path, which agrees with the model in co-simulation | Ended at step R2f and archived ("Design decisions", decision 3). It passes its co-simulation, and the DEC diagnostics of its board sessions |
-| 5 | The pipelined core runs ITS on the board, with the devices on the PS ("Steps of the pipelined core") | Steps P1 and P2 are done. Step P3 has two of its four parts ([`core.md`](core.md)) |
+| 5 | The pipelined core runs ITS on the board, with the devices on the PS ("Steps of the pipelined core") | Steps P1 and P2 are done. Step P3 has three of its four parts ([`core.md`](core.md)) |
 | 6 | Front panel on HDMI, Chaosnet, IMP interface | The CH11 and IMP registers are modelled with no network. The rest is not started |
 
 Goals for the speed (not measurements):

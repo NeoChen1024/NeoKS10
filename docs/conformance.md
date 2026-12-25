@@ -99,6 +99,12 @@ for its restart.
     the order of the sources, `ks10-core-soft` follows the microcode in
     them (design decision 2026-11-28).
   - `dmovn-carry` is not checked against the rule yet.
+- **No copy of an accident** (design decision 2026-12-25). Some results of
+  the KS10 come only from the contents of its registers, for example the last
+  bit of a truncated product. If no DEC diagnostic and no known program
+  depends on such a result, the project uses the rule of the PRM or of the
+  arithmetic. The case has level B, and the table records the difference:
+  `float-negative-unrounded` and `float-unnormalized`.
 - If the PRM and a KS10 source differ in a case of level A, the order of
   the sources decides the behaviour of the KS10
   ([`AGENTS.md`](../AGENTS.md), "Sources of truth"). Each core follows

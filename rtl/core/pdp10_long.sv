@@ -1,7 +1,9 @@
 // The unit of the long functions: IMUL, MUL, IDIV, DIV, ASHC and CIRC. It is
 // beside the pipeline. Stage X gives the operands: `load` with the AC, the
-// operand and E, and `go` with the last operand (AC+1 for DIV, ASHC and CIRC;
-// `load` and `go` together for the others).
+// operand and E, and `take` with the last operand (AC+1 for DIV, ASHC and CIRC;
+// `load` and `take` together for the others). `go` comes with `take` if the
+// instruction does not start again: it starts the work. The operands do not
+// wait for this late signal.
 //
 // `ready` is 1 for one clock when a pass that leaves D in the next clock can
 // read `hi` and `lo` in M. That pass can use `nodiv` in D, and `set` in X.
@@ -11,6 +13,7 @@ module pdp10_long
     input  logic   clk,
     input  logic   rst,
     input  logic   load,
+    input  logic   take,
     input  logic   go,
     input  long_e  op,
     input  word_t  a,
@@ -26,7 +29,7 @@ module pdp10_long
     IDLE,
     MAGNITUDE,  // IDIV, DIV: the operands without their signs
     CHECK,      // IDIV, DIV: does the quotient fit
-    RUN         // `left` steps, then the result
+    RUN         // the steps, then the result
   } state_e;
   state_e state;
   long_e f;
@@ -57,19 +60,31 @@ module pdp10_long
   // The dividend, 72 bits.
   logic [71:0] wide;
   assign wide = f == LG_DIV ? {hi[35], hi, lo[34:0]} : {hi, lo};
-  // One bit of the quotient.
-  logic [36:0] rest;
-  assign rest = {hi, lo[35]} - {1'b0, d};
-  // The next 6 bits of the quotient are 0.
-  logic skip;
-  assign skip = (f == LG_IDIV || f == LG_DIV) && left >= 9'd6 && hi == '0 && lo[35:30] == '0;
   // The high word of the dividend is not below the divisor.
   logic big;
   assign big = {hi[34:0], lo[35]} >= d;
   logic refuse;
   assign refuse = d == '0 || !signs && big;
   assign nodiv = set[FL_NODIV];
-  assign ready = !told && (state == RUN && left <= 9'd2 || state == CHECK && refuse);
+  word_t quotient, remainder;
+  logic [5:0] divide_left;
+  pdp10_divide #(
+      .W(36)
+  ) divide (
+      .clk(clk),
+      .load(state == CHECK),
+      .rest(hi),
+      .low(lo),
+      .divisor(d),
+      .steps(6'd18),
+      .left(divide_left),
+      .q(quotient),
+      .r(remainder)
+  );
+  // The steps before the last clock of RUN.
+  logic [8:0] steps;
+  assign steps = f == LG_IDIV || f == LG_DIV ? {3'b0, divide_left} : left;
+  assign ready = !told && (state == RUN && steps <= 9'd2 || state == CHECK && refuse);
 
   logic lost;
   assign lost = hi[34] ^ hi[35];
@@ -86,7 +101,7 @@ module pdp10_long
       over <= 1'b0;
       last <= 1'b0;
       set <= '0;
-    end else if (go) lo <= a;
+    end else if (take) lo <= a;
     if (go) begin
       state <= op == LG_IDIV || op == LG_DIV ? MAGNITUDE : RUN;
       told <= 1'b0;
@@ -99,7 +114,6 @@ module pdp10_long
         if (sign_b) d <= -d;
         // DIV does not make the check if the high word has only sign bits.
         signs <= f == LG_IDIV || hi == '0 || hi == '1;
-        left <= 9'd36;
         state <= CHECK;
       end
       CHECK: begin
@@ -111,8 +125,8 @@ module pdp10_long
         end
       end
       RUN: begin
-        left <= left - (skip ? 9'd6 : 9'd1);
-        if (left == 0) state <= IDLE;
+        left <= left - 9'd1;
+        if (steps == 0) state <= IDLE;
         unique case (f)
           LG_IMUL, LG_MUL:
           if (left == 9'd1) begin
@@ -126,13 +140,9 @@ module pdp10_long
             end
           end
           LG_IDIV, LG_DIV:
-          if (skip) lo <= lo << 6;
-          else if (left != 0) begin
-            hi <= rest[36] ? {hi[34:0], lo[35]} : rest[35:0];
-            lo <= {lo[34:0], !rest[36]};
-          end else begin
-            hi <= sign_a ^ sign_b ? -lo : lo;
-            lo <= sign_a ? -hi : hi;
+          if (steps == 0) begin
+            hi <= sign_a ^ sign_b ? -quotient : quotient;
+            lo <= sign_a ? -remainder : remainder;
           end
           LG_ASHC:
           if (left != 0) begin

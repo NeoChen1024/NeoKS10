@@ -19,7 +19,7 @@ case gives both statements and the source that the project uses.
 | Instructions | Shift count -256 | microcode; SIMH | microcode | `shift-count-minus-256` |
 | Instructions | CIRC | microcode; SIMH | microcode | `circ` |
 | Instructions | FDV: the quotient | DSKCB; microcode; SIMH | DSKCB for P7700, microcode for the rest | `fdv-quotient` |
-| Instructions | FAD, FSB, FMP: a negative result without rounding | microcode; `ks10-core-soft` | open | — |
+| Instructions | FAD, FSB, FMP: a negative result without rounding | microcode; PRM | PRM | `float-negative-unrounded` |
 | Instructions | IMUL: a negative product that does not fit | microcode; SIMH | microcode | `imul-negative-overflow` |
 | Instructions | IDIV of -2^35 by 1 or -1 | microcode and PRM; SIMH | microcode and PRM | `idiv-min-by-unit` |
 | Instructions | DIV of -2^70 by 0 | microcode; SIMH | microcode | `div-min-by-zero` |
@@ -200,8 +200,11 @@ Of the 258624 different operations of MacLisp and the numeric programs of
 `make perf`, 8 differ. All 8 are FMP with an exact product, for example
 577265,,215455 by 165400,,000000.
 
-The case is open: the microcode has the higher rank, and `ks10-core-soft` is
-the reference of the pipelined core.
+The project uses the exact test (design decision 2026-12-25, case
+[`float-negative-unrounded`](impldef.md#float-negative-unrounded)), although
+the microcode has the higher rank. The quirk is an accident of the registers:
+it changes only the last bit of a truncated result, and a copy of it needs the
+old contents of Q in each core.
 
 ## IMUL: a negative product that does not fit
 

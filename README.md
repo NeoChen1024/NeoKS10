@@ -39,9 +39,11 @@ console are software on the ARM cores of the same chip.
   On the board, it passed DEC diagnostics and agreed with the model. By
   estimate, it is too slow for the goal, so its work ended. It is in
   [`archive/ucode-core`](archive/ucode-core/README.md).
-- The next step is the pipelined core, with the emulator as its reference.
-  A performance model estimates 19 to 47 MIPS at 100 MHz for the candidate
-  pipelines ([`docs/perf-model.md`](docs/perf-model.md)).
+- The pipelined core ([`docs/core.md`](docs/core.md)) runs the integer and
+  the floating point instructions in simulation, and agrees with the emulator.
+  It has no paging, traps or cache yet. A performance model estimates 19 to
+  47 MIPS at 100 MHz for the candidate pipelines
+  ([`docs/perf-model.md`](docs/perf-model.md)).
 
 The parts, the plan and the state of each step are in
 [`docs/architecture.md`](docs/architecture.md).

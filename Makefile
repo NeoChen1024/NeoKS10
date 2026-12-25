@@ -22,7 +22,8 @@ MEMPROBE_RTL = rtl/gen/regmap_pkg.sv rtl/memprobe/memprobe_sync.sv \
 MEMPROBE_TOP = rtl/memprobe/memprobe_top.sv
 # The pipelined core (docs/core.md).
 CORE_RTL = rtl/core/pdp10_pkg.sv rtl/gen/pdp10_ops_pkg.sv rtl/core/pdp10_decode.sv \
-           rtl/core/pdp10_alu.sv rtl/core/pdp10_long.sv rtl/core/pdp10_core.sv
+           rtl/core/pdp10_alu.sv rtl/core/pdp10_divide.sv rtl/core/pdp10_long.sv \
+           rtl/core/pdp10_float.sv rtl/core/pdp10_core.sv
 COSIM_SEEDS ?= 1 2 3 4 5 6
 
 # Write the files that come from spec/.

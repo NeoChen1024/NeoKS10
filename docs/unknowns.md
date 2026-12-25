@@ -68,18 +68,21 @@ one of these kinds:
   microcode handles them in its own way **[microcode]** (`flt.5`). SIMH
   follows the KL10; KLH10 is not yet run with such operands. The
   differential run does not compare them ([`verification.md`](verification.md),
-  "Differential runs"). **[measured]** 2026-12-25: MacLisp and the numeric
-  programs of `make perf` use them in FAD, FADR, DFAD and FSC (8350 of 418369
-  operations), for example FAD of a word and 0 to normalize it. They do not
-  use them in FMP, FDV, DFMP and DFDV. In each of these 8350 cases,
-  `ks10-core-soft` gives the result of the microcode on `ks10-core-uop`. With
-  random unnormalized operands, the two agree in FSC, FIX and FIXR. They
-  differ in up to 8 % of the cases of FAD, FADR, FSB and FSBR, in up to 18 %
-  of FMP and FMPR, in 49 % of FDV with such a dividend, in 34 % to 80 % of
-  DFAD and DFSB, in 98 % or more
-  of DFMP, and in 20 % of DFDV with two such operands. Two operands with the sign 1 and the
-  fraction 0 differ in each FMP. The case `float-unnormalized` of
-  [`impldef.md`](impldef.md) holds them.
+  "Differential runs").
+  - `ks10-core-soft` and the pipelined core use the rule for normalized
+    operands (design decision 2026-12-25): the sum or the product, then the
+    normalization and the rounding. The case `float-unnormalized` of
+    [`impldef.md`](impldef.md) records it.
+  - **[measured]** 2026-12-25: MacLisp and the numeric programs of `make
+    perf` use such operands in FAD, FADR, DFAD and FSC (8350 of 418369
+    operations), for example FAD of a word and 0 to normalize it. They do
+    not use them in FMP, FDV, DFMP and DFDV. In each of the 8350 operations,
+    the result is that of the microcode on `ks10-core-uop`.
+  - With random unnormalized operands, the two agree in FDV, FDVR, FSC, FIX
+    and FIXR. They differ in up to 8 % of the cases of FAD, FADR, FSB and
+    FSBR, in up to 18 % of FMP and FMPR, in 34 % to 80 % of DFAD and DFSB, in
+    98 % or more of DFMP, and in 20 % of DFDV with two such operands. Two
+    operands with the sign 1 and the fraction 0 differ in each FMP.
 - **Answer not found.** Why the SUBSM programs on the ITS microcode make
   no progress below 112 Ki words on the model **[measured]** 2026-12-02
   (`tests/diag.rs` in a changed copy, with the memory size of

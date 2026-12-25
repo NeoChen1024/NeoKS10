@@ -40,6 +40,59 @@ module pdp10_decode
         c.rd_ac = 1'b1;
         c.wr_ac = 1'b1;
       end
+      9'o110, 9'o111, 9'o112, 9'o113: begin  // DFAD, DFSB, DFMP, DFDV
+        // The high words, the low words, then the two results.
+        c.last = step == 2'd3;
+        c.rd_e = !step[1];
+        if (!step[1]) begin
+          c.adr = step[0] ? AD_E1 : AD_E;
+          c.rd_ac = 1'b1;
+          c.rd_next = step[0];
+          c.first = !step[0];
+          c.fp = 1'b1;
+          c.sub = {1'b1, 1'b0, op[1:0]};
+          c.ld = step[0] ? LD_LONG : LD_NONE;
+        end else begin
+          c.b = step[0] ? B_LO : B_HI;
+          c.result = !step[0];
+          c.wr_ac = 1'b1;
+          c.next_ac = step[0];
+        end
+      end
+      9'o122, 9'o126, 9'o127, 9'o132: begin  // FIX, FIXR, FLTR, FSC
+        c.last = step[0];
+        if (!step[0]) begin
+          c.rd_e = !op[3];
+          c.rd_ac = op[3];
+          c.first = 1'b1;
+          c.fp = 1'b1;
+          c.sub = op[3] ? {1'b0, FL_SCALE} : op[0] ? {1'b1, FL_FLOAT} : op[2] ? {1'b0, FL_FIXR} : {1'b0, FL_FIX};
+          c.ld = LD_LONG;
+        end else begin
+          c.rd_e = 1'b0;
+          c.b = B_HI;
+          c.result = 1'b1;
+          c.wr_ac = 1'b1;
+        end
+      end
+      9'o14?, 9'o15?, 9'o16?, 9'o17?: begin  // FAD, FSB, FMP, FDV
+        c.known = op[2:0] != 3'd1;  // not the long forms of the KA10
+        c.last = step[0];
+        c.wr_e = 1'b0;
+        if (!step[0]) begin
+          c.rd_ac = 1'b1;
+          c.first = 1'b1;
+          c.fp = 1'b1;
+          c.sub = {op[2], 1'b0, op[4:3]};
+          c.ld = LD_LONG;
+        end else begin
+          c.rd_e = 1'b0;
+          c.b = B_HI;
+          c.result = 1'b1;
+          c.wr_e = mode[1];
+          c.wr_ac = mode != 2'd2;
+        end
+      end
       9'o114, 9'o115, 9'o120, 9'o121: begin  // DADD, DSUB, DMOVE, DMOVN
         // Both words of E, the low result, then the high result to AC and
         // the low result to AC+1: no write before the last read.

@@ -138,7 +138,7 @@ module pdp10_core
   logic  above;            // the destination was above E at the start
   logic  fill;             // the source is the word before the destination
   logic  near;             // it is two words before
-  logic  nodiv;
+  logic  nodiv;            // a unit has no result
   always_comb begin
     d_c = d_op;
     if (ir[22]) begin  // a level of an indirect address
@@ -242,7 +242,7 @@ module pdp10_core
       if (d_c.last) step <= '0;
       else if (d_c.adr == AD_DST) step <= fill ? 2'd3 : 2'd2;
       else if (d_c.ld != LD_EA && d_c.ld != LD_XCT) step <= step + 2'd1;
-    end else if (x_gives && x_u.c.ld != LD_LONG || long_ready) hold <= 1'b0;
+    end else if (x_gives && x_u.c.ld != LD_LONG || unit_ready) hold <= 1'b0;
     if (kill) begin
       hold <= 1'b0;
       step <= '0;
@@ -467,21 +467,51 @@ module pdp10_core
     end
   end
 
-  logic long_ready;
+  // The units beside the pipeline. One of them works at a time.
+  logic long_ready, float_ready, unit_ready, floats, long_none, float_none;
+  word_t long_hi, long_lo, float_hi, float_lo;
+  flags_t long_set, float_set;
+  always_ff @(posedge clk) if (x_gives && x_u.c.ld == LD_LONG) floats <= x_u.c.fp;
+  logic x_takes;
+  assign x_takes = x_u.valid && x_u.c.ld == LD_LONG;
+  assign unit_ready = long_ready || float_ready;
+  assign nodiv = floats ? float_none : long_none;
+  assign unit_hi = floats ? float_hi : long_hi;
+  assign unit_lo = floats ? float_lo : long_lo;
+  assign unit_set = floats ? float_set : long_set;
+  pdp10_float float_unit (
+      .clk(clk),
+      .rst(rst),
+      .load(x_u.valid && x_u.c.first && x_u.c.fp),
+      .take(x_takes && x_u.c.fp),
+      .go(x_gives && x_u.c.ld == LD_LONG && x_u.c.fp),
+      .op(float_e'(x_u.c.sub[2:0])),
+      .round(x_u.c.sub[3]),
+      .a(x_u.a),
+      // The immediate mode has E in the left half.
+      .b(x_u.c.rd_e ? x_b : {x_b[17:0], 18'd0}),
+      .e(x_ad.e),
+      .ready(float_ready),
+      .hi(float_hi),
+      .lo(float_lo),
+      .set(float_set),
+      .none(float_none)
+  );
   pdp10_long long_unit (
       .clk(clk),
       .rst(rst),
-      .load(x_ends && x_u.c.first),
-      .go(x_gives && x_u.c.ld == LD_LONG),
+      .load(x_u.valid && x_u.c.first && !x_u.c.fp),
+      .take(x_takes && !x_u.c.fp),
+      .go(x_gives && x_u.c.ld == LD_LONG && !x_u.c.fp),
       .op(long_e'(x_u.c.sub[2:0])),
       .a(x_u.a),
       .b(x_b),
       .e(x_ad.e),
       .ready(long_ready),
-      .hi(unit_hi),
-      .lo(unit_lo),
-      .set(unit_set),
-      .nodiv(nodiv)
+      .hi(long_hi),
+      .lo(long_lo),
+      .set(long_set),
+      .nodiv(long_none)
   );
 
   // ------------------------------------------------------------------- W

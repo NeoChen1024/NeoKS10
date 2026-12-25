@@ -47,6 +47,7 @@ PREDICATES = {
     "lost_bit_before_last_step": ([], "a left shift that loses a bit in a step before the last step, and none in the last step (one place in each step: simple.42, ASHL, ASHCL)"),
     "exponent_difference_over": (["n"], "two operands that are not 0, with an exponent difference of more than n"),
     "unnormalized_operand": ([], "an operand that is not normalized"),
+    "negative_result": ([], "a negative result"),
     "page_fail": ([], "a reference that page-fails"),
 }
 # The program flags and their DEC bit numbers in the PC word (PRM 1982, 2.9,

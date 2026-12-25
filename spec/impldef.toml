@@ -521,28 +521,52 @@ program = """
 """
 
 [[case]]
+name = "float-negative-unrounded"
+title = "FAD, FSB and FMP without rounding: the last bit of a negative result"
+area = "processor"
+level = "B"
+state = "decided"
+discrepancy = "FAD, FSB, FMP: a negative result without rounding"
+instructions = ["FAD", "FADM", "FADB", "FSB", "FSBM", "FSBB", "FMP", "FMPM", "FMPB"]
+when = { pred = "negative_result" }
+differs = ["ac", "mem"]
+sources = [
+  { who = "microcode", mark = "microcode", ref = "flt.5, SNORM to SNNOT", does = "the test for dropped bits looks at Q: it does not see bit 37 of AR, and it sees old bits to the left of Q 02" },
+  { who = "PRM", mark = "manual", ref = "PRM 1982, 2.3", does = "the sum or the product, truncated" },
+]
+choice = { uop = "microcode", soft = "exact truncation (design decision 2026-12-25)", pipelined = "as soft" }
+compare = { simh = "not-generated", klh10 = "not-generated", uop_soft = "not-generated" }
+program = """
+	MOVE 1,[577265,,215455]
+	FMP 1,[165400,,0]	; exact: 613265,,215455; microcode: 613265,,215454
+	HALT .
+"""
+level_b = "Design decision 2026-12-25. ks10-core-uop and ks10-core-soft differ in the case, and both pass the DEC diagnostics (make diag), so no diagnostic tests it."
+note = "The results differ by 1 in bit 35, in 8 of the 258624 operations that make perf records (docs/discrepancies.md). No program can depend on it in a useful way, so the project does not copy it. The random cases of the generator can reach the case, but too rarely to be seen: 18 of 24000 FAD and FSB."
+
+[[case]]
 name = "float-unnormalized"
 title = "Floating point instructions with unnormalized operands"
 area = "processor"
-level = "open"
-state = "open"
+level = "B"
+state = "decided"
 unknown = "Floating point instructions with unnormalized operands"
-instructions = ["FAD", "FSB", "FMP", "FDV"]
+instructions = ["FAD", "FADR", "FSB", "FSBR", "FMP", "FMPR", "DFAD", "DFSB", "DFMP", "DFDV"]
 when = { pred = "unnormalized_operand" }
 differs = ["ac", "mem"]
 sources = [
-  { who = "microcode", mark = "microcode", ref = "flt.5", does = "its own handling" },
-  { who = "DSKCB", mark = "manual", ref = "DSKCB.SEQ page 32, test P7700", does = "FDV of 377400,,777777 by 577400,,777777 gives 777375,,773771" },
+  { who = "microcode", mark = "microcode", ref = "flt.5", does = "loses low bits of the sum or the product that the normalization would keep" },
   { who = "SIMH", mark = "emulator", ref = "docs/unknowns.md", does = "follows the KL10" },
 ]
-choice = { uop = "microcode", soft = "open", pipelined = "open" }
+choice = { uop = "microcode", soft = "the rule for normalized operands (design decision 2026-12-25)", pipelined = "as soft" }
 compare = { simh = "not-generated", klh10 = "not-generated", uop_soft = "not-generated" }
 program = """
-	MOVE 1,[377400,,777777]
-	FDV 1,[577400,,777777]	; DSKCB P7700: 777375,,773771
+	MOVE 1,[220015,,433647]
+	FMP 1,[144000,,3]	; exact: 126505,,233650; microcode: 126505,,233640
 	HALT .
 """
-note = "The diagnostic vector is level A; the other unnormalized operands are not classified."
+level_b = "Design decision 2026-12-25. ks10-core-uop and ks10-core-soft differ in the case, and both pass the DEC diagnostics (make diag), so no diagnostic tests the difference. DSKCB P7700 tests FDV with an unnormalized divisor, in which the two agree."
+note = "FDV, FDVR, FSC, FIX and FIXR agree with the microcode. FAD, FADR and DFAD agree in each case that MacLisp and the numeric programs of make perf use (docs/unknowns.md)."
 
 [[case]]
 name = "pfw-address-high"

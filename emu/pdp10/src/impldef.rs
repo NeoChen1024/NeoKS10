@@ -88,6 +88,7 @@ pub enum Pred {
     StartFlags(&'static [u8]),
     ExponentDifferenceOver(u32),
     UnnormalizedOperand,
+    NegativeResult,
     PageFail,
     LostBitBeforeLastStep,
 }
@@ -254,7 +255,7 @@ impl Pred {
                 let (x, y) = (o.acw(a), o.e[0]);
                 x.get() != 0 && y.get() != 0 && exponent(x).abs_diff(exponent(y)) > n
             }
-            Pred::UnnormalizedOperand | Pred::PageFail => return None,
+            Pred::UnnormalizedOperand | Pred::NegativeResult | Pred::PageFail => return None,
             Pred::LostBitBeforeLastStep => {
                 let n = o.count();
                 match o.code() {

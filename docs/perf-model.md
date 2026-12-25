@@ -72,6 +72,8 @@ Each of these values is an input of the model, not a result:
 | FAD, FMP, FDV | 5, 6, 31 | None |
 | An I/O cycle that the PS answers | 160 | 1.1 to 1.6 µs of register time for a stop of the archived core ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), "Stop cost") |
 
+- These clocks of the long functions are from before the design. [`core.md`](core.md),
+  "The floating point unit", has those of the logic.
 - The cache has 16 Ki words, lines of 8 words and 2 ways, for the fetch and
   the data together. A fetch and a data reference can use it in one clock.
 - The clock is 100 MHz for each shape. No synthesis shows that a shape can
@@ -153,7 +155,8 @@ candidate h with 6 stages of "Results":
 | MIPS, if the PS runs the double precision in 160 clocks for each instruction | 38.9 | 5.8 | 37.9 | 29.1 |
 
 - The CPI of DLIN has no time for the double-precision instructions, so its
-  MIPS value is an upper limit.
+  MIPS value is an upper limit. With the clocks of the floating point unit
+  ([`core.md`](core.md)), they add 0.9 clocks: about 36 MIPS **[estimate]**.
 - F40 uses DFAD, DFSB, DFMP, DFDV, DMOVE and DMOVNM. So the double precision
   in the logic can make such a program up to 9 times faster.
 - In LIN, FFT and ORBIT, the execution clocks are the largest part of the

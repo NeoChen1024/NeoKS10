@@ -60,7 +60,7 @@ impl Rng {
 
     /// An instruction for the address `at`.
     fn instruction(&mut self, at: u32) -> W36 {
-        let op = match self.below(40) {
+        let op = match self.below(43) {
             0..=3 => 0o200 + self.below(16),
             4 | 5 => 0o240 + self.below(8),
             6 => [0o250, 0o252, 0o253, 0o254, 0o255, 0o264, 0o265, 0o266][self.below(8) as usize],
@@ -76,7 +76,8 @@ impl Rng {
             35..=37 => {
                 [0o105, 0o114, 0o115, 0o120, 0o121, 0o124, 0o125, 0o267][self.below(8) as usize]
             }
-            _ => 0o256,
+            38 | 39 => 0o256,
+            _ => FLOAT[self.below(FLOAT.len() as u64) as usize],
         };
         // JRST with another AC field is not in the logic. IBP with one is
         // ADJBP, for the PS.
@@ -124,7 +125,7 @@ const WINDOW: u64 = 0o4000;
 /// Opcodes that the logic does not have and that `ks10-core-soft` does for
 /// it: they change only the ACs, the flags and the memory at virtual
 /// addresses. ADJBP is one more.
-const ON_THE_PS: [u64; 6] = [0o116, 0o117, 0o132, 0o140, 0o160, 0o170];
+const ON_THE_PS: [u64; 2] = [0o116, 0o117];
 
 fn on_the_ps(w: W36) -> bool {
     let op = w.field(0, 8);
@@ -133,7 +134,8 @@ fn on_the_ps(w: W36) -> bool {
 
 /// The instructions of the logic (docs/core.md, "What is built").
 fn in_logic(op: u64) -> bool {
-    matches!(op, 0o105 | 0o114 | 0o115 | 0o120 | 0o121 | 0o124 | 0o125 | 0o133..=0o137 | 0o200..=0o256 | 0o260..=0o677)
+    FLOAT.contains(&op)
+        || matches!(op, 0o105 | 0o114 | 0o115 | 0o120 | 0o121 | 0o124 | 0o125 | 0o133..=0o137 | 0o200..=0o256 | 0o260..=0o677)
 }
 
 #[derive(Default)]
@@ -173,7 +175,8 @@ fn new_case(rng: &mut Rng, m: &mut Machine, b: &mut Bench) -> Result<(), String>
     if pc >= 16 {
         match rng.below(8) {
             0 => block(rng, m, b, pc as u32)?,
-            1 | 2 => numbers(rng, m, b, pc as u32)?,
+            1 => numbers(rng, m, b, pc as u32)?,
+            2 | 3 => floats(rng, m, b, pc as u32)?,
             _ => {}
         }
     }
@@ -202,6 +205,77 @@ fn block(rng: &mut Rng, m: &mut Machine, b: &mut Bench, pc: u32) -> Result<(), S
     let w = W36::wrap(0o251 << 27 | ac << 23 | end);
     m.mem.set(pc as usize, w);
     b.memory(pc, w)
+}
+
+/// The floating point instructions.
+const FLOAT: [u64; 36] = [
+    0o110, 0o111, 0o112, 0o113, 0o122, 0o126, 0o127, 0o132, 0o140, 0o142, 0o143, 0o144, 0o145,
+    0o146, 0o147, 0o150, 0o152, 0o153, 0o154, 0o155, 0o156, 0o157, 0o160, 0o162, 0o163, 0o164,
+    0o165, 0o166, 0o167, 0o170, 0o172, 0o173, 0o174, 0o175, 0o176, 0o177,
+];
+
+/// Make the first 6 instructions floating point instructions, each with its
+/// own operands. The exponents are near each other, or at the ends of the
+/// range. Some fractions are not normalized, and some have only a few bits.
+fn floats(rng: &mut Rng, m: &mut Machine, b: &mut Bench, pc: u32) -> Result<(), String> {
+    let mut put = |a: u32, w: W36| {
+        m.mem.set(a as usize, w);
+        b.memory(a, w)
+    };
+    let mut ac = [W36::ZERO; 12];
+    for k in 0..6 {
+        let exponent = match rng.below(4) {
+            0 => rng.below(4) + 254,
+            1 => rng.below(4),
+            _ => 64 + rng.below(128),
+        };
+        let mut number = || {
+            let e = match rng.below(4) {
+                0 => rng.next(),
+                1 => exponent + rng.below(80),
+                _ => exponent + rng.below(5) + 254,
+            } & 0o377;
+            let top = 1 << 61;
+            let f = match rng.below(11) {
+                0 => top,
+                1 => 2 * top - 1,
+                2 => top | rng.below(4) << rng.below(60),
+                3 => top | rng.next() >> 3 & !((1 << 35) - 1),
+                4 | 5 => rng.next() >> (2 + rng.below(63)),
+                6 => 0,
+                7 => 1 << rng.below(62),
+                _ => top | rng.next() >> 3,
+            };
+            let x = u128::from(e) << 62 | u128::from(f);
+            let x = if rng.below(2) == 0 {
+                x
+            } else {
+                x.wrapping_neg()
+            };
+            let high = (x >> 35) as u64 & ((1 << 36) - 1);
+            [W36::wrap(high), W36::wrap(x as u64 & ((1 << 35) - 1))]
+        };
+        let (x, y) = (number(), number());
+        ac[2 * k..2 * k + 2].copy_from_slice(&x);
+        let a = WINDOW as u32 + 2 * k as u32;
+        put(a, y[0])?;
+        put(a + 1, y[1])?;
+        let op = FLOAT[rng.below(FLOAT.len() as u64) as usize];
+        let e = match op {
+            0o132 => rng.below(600) + (1 << 18) - 300,
+            _ if op & 0o147 == 0o145 => y[0].get() >> 18,
+            _ => u64::from(a),
+        };
+        put(
+            pc + k as u32,
+            W36::wrap(op << 27 | (k as u64) << 24 | e & 0o777777),
+        )?;
+    }
+    for (k, w) in ac.into_iter().enumerate() {
+        m.ac[k] = w;
+        b.ac(k, w)?;
+    }
+    Ok(())
 }
 
 /// Make the first instruction one of the functions with two words or with the
@@ -283,7 +357,13 @@ fn run(tb: &str, seed: u64, records: u64) -> Result<Counts, String> {
                     if let Some(r) = &out.divided {
                         follow::divided(&mut m, r);
                     }
-                    break;
+                    // Go on at once, so that what the reset leaves in a
+                    // unit can reach the next instructions.
+                    let (ac, pc, flags) = b.state()?;
+                    if (ac, pc, flags) != (m.ac, m.pc, m.flags.0 & Flags::ALL) {
+                        break;
+                    }
+                    continue;
                 }
                 Cause::Time => {
                     n.endless += 1;
@@ -355,17 +435,19 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
     const NOP: u64 = 0o300000_000000; // CAI
     // The memory for the operands. AC 17 is 2100, AC 16 is
     // 200000,,0, and the other ACs are 0.
-    let data: [(u32, u64); 5] = [
+    let data: [(u32, u64); 7] = [
         (0o2000, 0o2001),
         (0o2001, NOP),
         (0o2002, 0o300600_002000), // a byte pointer
         (0o2100, 0o1002),
         (0o2003, 0),
+        (0o2006, 0o202600_000000), // 3.0
+        (0o2007, 0),
     ];
     for (a, w) in data {
         b.memory(a, W36::wrap(w))?;
     }
-    let programs: [(&str, &[u64], &[u64]); 35] = [
+    let programs: [(&str, &[u64], &[u64]); 44] = [
         (
             "no common AC, and E with the number of an AC in its low bits",
             &[
@@ -479,23 +561,54 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
         // time for M of the pass of the result.
         ("IMULI 1,3", &[NOP, 0o221040_000003], &[NEXT + PASS + 2]),
         ("MULI 1,3", &[NOP, 0o225040_000003], &[NEXT + PASS + 3]),
-        // 2 clocks more, then 36 steps for a dividend with a 1 in its first
-        // 6 bits. Each 6 zeros before the first 1 take one clock. If they are
-        // the last steps, D gets the end 2 clocks later.
+        // 2 clocks more, then 18 steps for a dividend with a 1 in its first
+        // 6 bits. Each 6 zeros before the first 1 take one clock, not 3. If
+        // they are the last steps, D gets the end 2 clocks later.
         (
             "IDIVI 16,3",
             &[NOP, 0o231700_000003],
-            &[NEXT + PASS + 2 + 36],
+            &[NEXT + PASS + 2 + 18],
         ),
         (
             "IDIVI 17,3 with 11 bits in AC 17",
             &[NOP, 0o231740_000003],
-            &[NEXT + PASS + 2 + 4 + 12],
+            &[NEXT + PASS + 2 + 4 + 6],
         ),
         (
             "DIVI 1,3 of 0",
             &[NOP, 0o235040_000003],
             &[NEXT + 1 + PASS + 2 + 6 + 2],
+        ),
+        // The alignment and the sum come before D can go on.
+        ("FADR 1,2006", &[NOP, 0o144040_002006], &[NEXT + PASS + 2]),
+        ("FSC 17,3", &[NOP, 0o132740_000003], &[NEXT + PASS + 2]),
+        ("FIX 1,2006", &[NOP, 0o122040_002006], &[NEXT + PASS + 2]),
+        ("FMPR 1,2006", &[NOP, 0o164040_002006], &[NEXT + PASS + 3]),
+        // The magnitudes, the compare, 14 steps, the sign, the sum.
+        (
+            "FDVR 17,2006",
+            &[NOP, 0o174740_002006],
+            &[NEXT + PASS + 2 + 14 + 2],
+        ),
+        (
+            "FDVR 17,2003: no result",
+            &[NOP, 0o174740_002003],
+            &[NEXT + PASS + 3],
+        ),
+        (
+            "DFAD 1,2006",
+            &[NOP, 0o110040_002006],
+            &[NEXT + 1 + PASS + 2 + 1],
+        ),
+        (
+            "DFMP 1,2006",
+            &[NOP, 0o112040_002006],
+            &[NEXT + 1 + PASS + 3 + 1],
+        ),
+        (
+            "DFDV 16,2006",
+            &[NOP, 0o113700_002006],
+            &[NEXT + 1 + PASS + 2 + 32 + 2 + 1],
         ),
         (
             "IDIVI 1,0: no result",

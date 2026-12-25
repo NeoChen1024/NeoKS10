@@ -13,6 +13,7 @@ package pdp10_pkg;
   localparam int FL_FPD = 13;
   localparam int FL_TRAP2 = 8;
   localparam int FL_TRAP1 = 7;
+  localparam int FL_FXU = 6;
   localparam int FL_NODIV = 5;
 
   typedef enum logic [3:0] {
@@ -61,7 +62,7 @@ package pdp10_pkg;
     B_E,
     B_KEEP,  // that of the pass before
     B_T,     // the result of the last pass with `to_t`
-    B_HI,    // the high word of the unit of the long functions
+    B_HI,    // the high or only word of a unit
     B_LO,    // its low word
     B_BLT    // the last value of the AC of a BLT
   } b_e;
@@ -83,8 +84,19 @@ package pdp10_pkg;
     LD_PTR,   // a byte pointer
     LD_BLOCK, // the addresses of a block
     LD_WAIT,  // nothing
-    LD_LONG   // the unit has all operands: D waits for its result
+    LD_LONG   // a unit has all operands: D waits for its result
   } ld_e;
+
+  typedef enum logic [2:0] {
+    FL_ADD,
+    FL_SUB,
+    FL_MUL,
+    FL_DIV,
+    FL_SCALE,  // FSC
+    FL_FLOAT,  // FLTR
+    FL_FIX,
+    FL_FIXR
+  } float_e;
 
   typedef enum logic [2:0] {
     LG_IMUL,
@@ -132,7 +144,8 @@ package pdp10_pkg;
     logic       call;      // clear the flags as a subroutine call
     logic       fpd_set;
     logic       fpd_clr;
-    logic       first;     // the first operands of the unit
+    logic       first;     // the first operands of a unit
+    logic       fp;        // of the floating point unit; sub: float_e, rounding
     logic       result;    // the flags of the unit
     logic [2:0] when_;     // the condition: the low bits of the opcode
   } ctl_t;

@@ -177,8 +177,17 @@ pub const CASES: &[Case] = &[
         uop_soft: Mask,
     },
     Case {
+        name: "float-negative-unrounded",
+        ops: Ops::Codes(&[Op { code: 0o140, ac: None }, Op { code: 0o142, ac: None }, Op { code: 0o143, ac: None }, Op { code: 0o150, ac: None }, Op { code: 0o152, ac: None }, Op { code: 0o153, ac: None }, Op { code: 0o160, ac: None }, Op { code: 0o162, ac: None }, Op { code: 0o163, ac: None }]),
+        pred: Pred::NegativeResult,
+        differs: &[Field::Ac, Field::Mem],
+        simh: NotGenerated,
+        klh10: NotGenerated,
+        uop_soft: NotGenerated,
+    },
+    Case {
         name: "float-unnormalized",
-        ops: Ops::Codes(&[Op { code: 0o140, ac: None }, Op { code: 0o150, ac: None }, Op { code: 0o160, ac: None }, Op { code: 0o170, ac: None }]),
+        ops: Ops::Codes(&[Op { code: 0o140, ac: None }, Op { code: 0o144, ac: None }, Op { code: 0o150, ac: None }, Op { code: 0o154, ac: None }, Op { code: 0o160, ac: None }, Op { code: 0o164, ac: None }, Op { code: 0o110, ac: None }, Op { code: 0o111, ac: None }, Op { code: 0o112, ac: None }, Op { code: 0o113, ac: None }]),
         pred: Pred::UnnormalizedOperand,
         differs: &[Field::Ac, Field::Mem],
         simh: NotGenerated,

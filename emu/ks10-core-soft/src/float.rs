@@ -249,8 +249,8 @@ fn fmp(m: &mut Machine, a: W36, b: W36, round: bool) -> W36 {
 }
 
 /// FDV: `None` for no divide (FDV, FDV4, FDV5: a zero divisor word, or
-/// |AC fraction| >= 2 |divisor fraction|). The quotient has 27 bits, 28
-/// for FDVR (PRM, FDVR); it is computed from the magnitudes. A dividend
+/// |AC fraction| >= 2 |divisor fraction|). The quotient has 28 bits, one for
+/// the rounding (PRM, FDVR); it is computed from the magnitudes. A dividend
 /// with a fraction at least the divisor fraction is first halved (FDV6,
 /// FDV7: "IS ANSWER .LE. 1?").
 fn fdv(m: &mut Machine, a: W36, b: W36, round: bool) -> Option<W36> {
@@ -264,7 +264,6 @@ fn fdv(m: &mut Machine, a: W36, b: W36, round: bool) -> Option<W36> {
         return None;
     }
     let mut exp = ea - eb + 128;
-    let bits = if round { 28 } else { 27 };
     // The quotient fraction is below 1 after the halving.
     let den = if na >= nb {
         exp += 1;
@@ -272,31 +271,15 @@ fn fdv(m: &mut Machine, a: W36, b: W36, round: bool) -> Option<W36> {
     } else {
         nb
     };
-    let fbits = bits;
-    let num = na << bits;
-    let q = num / den;
-    let rem = num % den != 0;
-    let neg = (fa < 0) != (fb < 0);
-    let r = if round {
-        // Round with the extra bit, then normalize (PRM, FDVR).
-        let q = (q + 1) >> 1;
-        Raw {
-            neg,
-            mag: q,
-            fbits: fbits - 1,
-            exp,
-            sticky: false,
-        }
-    } else {
-        Raw {
-            neg,
-            mag: q,
-            fbits,
-            exp,
-            sticky: rem,
-        }
+    let num = na << 28;
+    let r = Raw {
+        neg: (fa < 0) != (fb < 0),
+        mag: num / den,
+        fbits: 28,
+        exp,
+        sticky: num % den != 0,
     };
-    Some(single(m, &r, false))
+    Some(single(m, &r, round))
 }
 
 /// FIX, FIXR (FIX, FIXR, FIXX, FIXT): the exponent test, then the
@@ -458,6 +441,21 @@ mod tests {
             run(0o174, 0o200777_777777, 0o200777_777774).0,
             0o201400_000002
         );
+    }
+
+    // The quotient has 28 bits before the normalization, so an unnormalized
+    // dividend loses none of them. The result is that of the microcode on
+    // ks10-core-uop (2026-12-25).
+    #[test]
+    fn fdv_of_an_unnormalized_dividend() {
+        let mut m = Machine::new();
+        let q = fdv(
+            &mut m,
+            W36::wrap(0o215000_000133),
+            W36::wrap(0o154517_435326),
+            false,
+        );
+        assert_eq!(q.map(W36::get), Some(0o216425_000000));
     }
 
     #[test]

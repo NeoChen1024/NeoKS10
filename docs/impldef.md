@@ -37,7 +37,8 @@ The programs are not assembled or run yet.
 | [dmul-trap-old-overflow](#dmul-trap-old-overflow) | A | decided | microcode | microcode | open | not-generated | not-generated | exact |
 | [dmovn-carry](#dmovn-carry) | B | decided | microcode | PRM (design decision 2026-11-28) | open | exact | exact | mask |
 | [dmul-carry](#dmul-carry) | B | decided | microcode | PRM (design decision 2026-11-28) | open | exact | exact | mask |
-| [float-unnormalized](#float-unnormalized) | open | open | microcode | open | open | not-generated | not-generated | not-generated |
+| [float-negative-unrounded](#float-negative-unrounded) | B | decided | microcode | exact truncation (design decision 2026-12-25) | as soft | not-generated | not-generated | not-generated |
+| [float-unnormalized](#float-unnormalized) | B | decided | microcode | the rule for normalized operands (design decision 2026-12-25) | as soft | not-generated | not-generated | not-generated |
 | [pfw-address-high](#pfw-address-high) | open | open | microcode | 0 | open | not-generated | not-generated | not-generated |
 
 ## Devices
@@ -64,6 +65,7 @@ The operands of a case (`when` in the table):
 - `lost_bit_before_last_step`: a left shift that loses a bit in a step before the last step, and none in the last step (one place in each step: simple.42, ASHL, ASHCL).
 - `exponent_difference_over`: two operands that are not 0, with an exponent difference of more than n.
 - `unnormalized_operand`: an operand that is not normalized.
+- `negative_result`: a negative result.
 - `page_fail`: a reference that page-fails.
 
 ## Cases
@@ -534,27 +536,51 @@ Program:
 	HALT .
 ```
 
-### float-unnormalized
+### float-negative-unrounded
 
-Floating point instructions with unnormalized operands.
+FAD, FSB and FMP without rounding: the last bit of a negative result.
 
-- Instructions: FAD, FSB, FMP, FDV; operands: `unnormalized_operand`.
+- Instructions: FAD, FADM, FADB, FSB, FSBM, FSBB, FMP, FMPM, FMPB; operands: `negative_result`.
 - Differs: ac, mem.
-- Origin: [`unknowns.md`](unknowns.md), "Floating point instructions with unnormalized operands".
+- Level B: Design decision 2026-12-25. ks10-core-uop and ks10-core-soft differ in the case, and both pass the DEC diagnostics (make diag), so no diagnostic tests it.
+- Origin: [`discrepancies.md`](discrepancies.md), "FAD, FSB, FMP: a negative result without rounding".
 
 Sources:
 
-- microcode **[microcode]** (flt.5): its own handling.
-- DSKCB **[manual]** (DSKCB.SEQ page 32, test P7700): FDV of 377400,,777777 by 577400,,777777 gives 777375,,773771.
-- SIMH **[emulator]** (docs/unknowns.md): follows the KL10.
+- microcode **[microcode]** (flt.5, SNORM to SNNOT): the test for dropped bits looks at Q: it does not see bit 37 of AR, and it sees old bits to the left of Q 02.
+- PRM **[manual]** (PRM 1982, 2.3): the sum or the product, truncated.
 
-The diagnostic vector is level A; the other unnormalized operands are not classified.
+The results differ by 1 in bit 35, in 8 of the 258624 operations that make perf records (docs/discrepancies.md). No program can depend on it in a useful way, so the project does not copy it. The random cases of the generator can reach the case, but too rarely to be seen: 18 of 24000 FAD and FSB.
 
 Program:
 
 ```
-	MOVE 1,[377400,,777777]
-	FDV 1,[577400,,777777]	; DSKCB P7700: 777375,,773771
+	MOVE 1,[577265,,215455]
+	FMP 1,[165400,,0]	; exact: 613265,,215455; microcode: 613265,,215454
+	HALT .
+```
+
+### float-unnormalized
+
+Floating point instructions with unnormalized operands.
+
+- Instructions: FAD, FADR, FSB, FSBR, FMP, FMPR, DFAD, DFSB, DFMP, DFDV; operands: `unnormalized_operand`.
+- Differs: ac, mem.
+- Level B: Design decision 2026-12-25. ks10-core-uop and ks10-core-soft differ in the case, and both pass the DEC diagnostics (make diag), so no diagnostic tests the difference. DSKCB P7700 tests FDV with an unnormalized divisor, in which the two agree.
+- Origin: [`unknowns.md`](unknowns.md), "Floating point instructions with unnormalized operands".
+
+Sources:
+
+- microcode **[microcode]** (flt.5): loses low bits of the sum or the product that the normalization would keep.
+- SIMH **[emulator]** (docs/unknowns.md): follows the KL10.
+
+FDV, FDVR, FSC, FIX and FIXR agree with the microcode. FAD, FADR and DFAD agree in each case that MacLisp and the numeric programs of make perf use (docs/unknowns.md).
+
+Program:
+
+```
+	MOVE 1,[220015,,433647]
+	FMP 1,[144000,,3]	; exact: 126505,,233650; microcode: 126505,,233640
 	HALT .
 ```
 

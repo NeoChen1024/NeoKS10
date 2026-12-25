@@ -4,8 +4,8 @@ State (2026-12-25): the design of step P2 of the plan
 ([`architecture.md`](architecture.md), "Steps of the pipelined core").
 Decisions 3 to 6 of [`architecture.md`](architecture.md) and "Points
 decided" are decided. Each other choice in this document is a proposal,
-which the step that builds it can change. The first two parts of step P3 are
-built ("What is built").
+which the step that builds it can change. The first three parts of step
+P3 are built ("What is built").
 
 The core is a PDP-10 of its own design in the PL. It follows levels A and B
 of [`conformance.md`](conformance.md). Its reference is `ks10-core-soft`,
@@ -54,6 +54,8 @@ instructions, with indirect addresses:
 - the double words: DADD, DSUB, DMOVE, DMOVN, DMOVEM, DMOVNM;
 - the bytes: IBP, ILDB, LDB, IDPB, DPB;
 - the stack: ADJSP, PUSHJ, PUSH, POP, POPJ;
+- the floating point: FAD, FSB, FMP, FDV with their modes, DFAD, DFSB, DFMP,
+  DFDV, FSC, FIX, FIXR, FLTR;
 - BLT, XCT, JSR, JSP, JSA, JRA, JFCL, and JRST with the AC field 0 or 1.
 
 At another instruction, the core stops before the instruction with an empty
@@ -66,6 +68,8 @@ is no paging, trap, interrupt or cache. An address is a physical address.
 | `pdp10_decode.sv` | The decoder: what each pass of an instruction does. The use of E comes from `spec/instructions.toml`, through `rtl/gen/pdp10_ops_pkg.sv` |
 | `pdp10_alu.sv` | Stage X |
 | `pdp10_long.sv` | The unit of the long functions: IMUL, MUL, IDIV, DIV, ASHC, CIRC |
+| `pdp10_float.sv` | The floating point unit |
+| `pdp10_divide.sv` | The divider of both units |
 | `pdp10_core.sv` | The stages, the waits, the passes, the ACs, the start and the stop |
 
 Two rules that the design did not have before:
@@ -98,7 +102,7 @@ table or a full write queue stops it, and then all stages stop.
 - **More than one pass.** An instruction that needs more than one address or
   makes more than one result stays in D and sends more than one pass ("The
   passes").
-- **Long functions.** The multiplier, the divider and the floating point
+- **Long functions.** The unit of the long functions and the floating point
   unit are beside the pipeline. D waits for their result.
 
 ## The passes
@@ -120,7 +124,7 @@ one address for the memory, one result for E and one for an AC.
 | ROTC, LSHC | 3: the high word turned, then the two results |
 | IMUL, MUL, IDIV, DIV, ASHC, CIRC | 1 or 2 with the operands. D waits for the unit. Then 1 for each word of the result |
 | JRA | 2. D waits for the AC |
-| Floating point | 1, or 2 for a double ("Points decided", 2). Not built |
+| Floating point | 1, or 2 for a double, with the operands. D waits for the unit. Then 1 for each word of the result |
 | EXTEND, ADJBP, DMUL, DDIV | None: the PS runs them |
 
 - **D waits** until the pass that gives it something has left X: 4 clocks
@@ -146,9 +150,49 @@ one address for the memory, one result for E and one for an AC.
   address of a byte pointer that has no end. Step P4 gives it the interrupt.
 
 **The unit of the long functions** has a multiplier of 6 DSP blocks (4
-clocks), a divider of one bit for each clock, and one step for each clock for
-ASHC and CIRC. The divider goes over 6 bits in one clock while the dividend
-has only zeros there.
+clocks), the divider, and one step for each clock for ASHC and CIRC.
+
+**The divider** (`pdp10_divide.sv`) gives 2 bits of the quotient in each
+clock. It goes over 6 bits in one clock while the dividend has only zeros
+there. Each unit has its own, with its own width.
+
+## The floating point unit
+
+- **One path for both precisions.** A single precision operand is a double
+  precision operand with the low word 0. The sum has 124 bits after the point.
+  So the unit has each bit that `ks10-core-soft` has, also with unnormalized
+  operands.
+- **The twos complement to the end.** A negative floating point word is the
+  twos complement of the positive word, also with its exponent. So the unit
+  makes no magnitude for a sum or a product. The result without rounding is
+  the sum without its low bits. The rounding adds 1 if the dropped part is 1/2
+  or more of a positive number, or more than 1/2 of a negative number.
+- **The operands do not wait** for the signal that the instruction starts
+  again. Only the start of the work does.
+
+| Step | FAD, FSB, FSC, FLTR, FIX | FMP | FDV |
+|---|---|---|---|
+| X | The exponents, the exchange of the operands | The exponent | The exponent |
+| 1 | The alignment, 0 to 255 places | 12 products of 25 by 18 bits | The magnitudes |
+| 2 | The sum | Two sums of the products | The compare: does the quotient fit |
+| Then | The normalization, 4 bits at a time; the last 3 bits, the rounding and the exponent | The sum, and the same | 14 or 32 steps, the sign, the sum, and the same |
+
+The clocks from the instruction in D to the next one in D (`make
+cosim-core` tests them):
+
+| Instruction | Clocks |
+|---|---|
+| FAD, FSB, FSC, FIX, FIXR, FLTR | 7 |
+| FMP | 8 |
+| FDV | 23 |
+| DFAD, DFSB | 9 |
+| DFMP | 10 |
+| DFDV | 43 |
+| IMUL, MUL | 7, 8 |
+| IDIV, DIV | 15 to 25, 16 to 26. 7 and 8 if there is no quotient |
+
+The last bits follow the rule of `ks10-core-soft`, not each accident of the
+microcode ([`conformance.md`](conformance.md), "Rules for the levels").
 
 ## Waits and bypasses
 
@@ -338,11 +382,10 @@ These parts have an interface, and one form for ITS now:
 
 ## The implementation-defined cases
 
-[`impldef.md`](impldef.md) has the choice `open` for this core in 15 of its
+[`impldef.md`](impldef.md) has the choice `open` for this core in 14 of its
 cases. The core takes the choice of `ks10-core-soft` in each case, because
 it is the reference ("Points decided", 3). Then the comparison needs no
-mask. Where `ks10-core-soft` is open itself (`float-unnormalized`), the
-floating point unit needs a decision first.
+mask.
 
 ## Two instructions in each clock
 
@@ -398,13 +441,20 @@ for each period:
 
 | Period | Setup slack | Longest path |
 |---|---|---|
-| 10 ns | +0.11 ns | X to the address of the next fetch, 9.24 ns to the block RAM |
-| 8 ns | −0.97 ns | The same, 8.24 ns to the block RAM |
+| 10 ns | +0.45 ns | The rounding of the floating point unit to its flags, 9.48 ns |
+| 8 ns | −1.27 ns | X to the address of the next fetch, 8.65 ns to the block RAM |
 
-It uses about 3800 LUTs, 1600 registers and 6 DSP blocks. The unit of the
-long functions has 1200 of the LUTs. The build has no tags, no page table and
-no traps, so the complete core needs more time in F, A and M. The slack at
-10 ns is small: each step of the core repeats this build.
+It uses about 7000 LUTs, 2600 registers and 18 DSP blocks:
+
+| Part | LUTs | Registers | DSP blocks |
+|---|---|---|---|
+| The pipeline | 2600 | 1200 | 0 |
+| The floating point unit | 3200 | 1000 | 12 |
+| The unit of the long functions | 1300 | 400 | 6 |
+
+The build has no tags, no page table and no traps, so the complete core needs
+more time in F, A and M. One build is not exact: each step of the core repeats
+it.
 
 If the core does not meet 100 MHz, the first path to change is the one from
 X to the fetch: a register between them costs one clock for each wrong
@@ -419,12 +469,7 @@ Step P3 has four parts, each with its comparison:
    the core comes with step P4, which has the first events.
 2. Done ("The passes"): XCT, indirect addresses, bytes, stack, BLT, doubles;
    the multiplier and the divider.
-3. The floating point unit, single and double precision. The use of each
-   operation is known ([`perf-model.md`](perf-model.md), "The numeric
-   programs"). Two choices for the last bits are open: the negative result
-   without rounding ([`discrepancies.md`](discrepancies.md), "FAD, FSB, FMP:
-   a negative result without rounding") and the unnormalized operands
-   ([`unknowns.md`](unknowns.md)).
+3. Done ("The floating point unit"): single and double precision.
 4. Form 2. The DEC diagnostics that need no paging, against the same
    records.
 
@@ -433,9 +478,7 @@ Step P3 has four parts, each with its comparison:
 Design decisions of 2026-12-25:
 
 1. The core has 6 stages: F D A M X W. Reason: "The shape".
-2. Floating point runs in the logic, single and double precision. The unit
-   is a part of step P3. Until it exists, the PS runs these instructions
-   ("The stop for the PS"). Reason: in a small program of MacLisp, 1.2 % of
+2. Floating point runs in the logic, single and double precision. Reason: in a small program of MacLisp, 1.2 % of
    the instructions are floating point ([`perf-model.md`](perf-model.md),
    "The instruction mix"). At 10 µs for each one on the PS, they add 12
    clocks to each instruction **[estimate]**, and the program runs at about
