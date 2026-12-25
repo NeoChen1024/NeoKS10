@@ -184,6 +184,8 @@ assumptions above. MIPS is at 100 MHz, with the time of the I/O cycles.
 | g: e with early results for the address | 7 | 2.88 | 2.74 | 30.0 | 35.6 |
 | h: f with early results for the address | 7 | 2.33 | 2.32 | 35.8 | 41.9 |
 | i: h, a write does not stop a read | 7 | 2.23 | 2.23 | 37.3 | 43.6 |
+| c with early results: the core of step P6 | 6 | 2.87 | 2.85 | 30.0 | 34.3 |
+| d with early results | 6 | 2.75 | 2.65 | 31.2 | 36.9 |
 | g | 6 | 2.63 | 2.52 | 32.4 | 38.7 |
 | g | 5 | 2.48 | 2.40 | 34.0 | 40.7 |
 | h | 8 | 2.37 | 2.37 | 35.3 | 41.1 |

@@ -14,7 +14,7 @@ mod operands;
 mod pipe;
 mod trace;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use ks10_core_soft::Machine;
 use ks10_machine::boot;
@@ -29,6 +29,11 @@ use pipe::{
 use trace::{Fetch, Insn, Tracer};
 
 const LIMIT: u64 = 400_000_000;
+
+/// The instructions between two characters of the script. ITS echoes a character
+/// before the program reads it, and drops the next ones if its buffer is full. So at
+/// the full speed of the CTY, a program that is busy loses a part of the text.
+const TYPE_GAP: u64 = 5000;
 
 const fn config(name: &'static str, shape: pipe::Shape, branch: Branch) -> Config {
     Config {
@@ -76,7 +81,7 @@ const fn over_skip(c: Config) -> Config {
 
 /// The candidates: first one function after the other on the shape of 7
 /// stages, then the shapes.
-const CONFIGS: [Config; 25] = [
+const CONFIGS: [Config; 27] = [
     Config {
         bypass: false,
         ..config("a no bypass, wait at a branch", SEVEN, Branch::Wait)
@@ -94,6 +99,8 @@ const CONFIGS: [Config; 25] = [
     },
     early(config("g, 5 stages", FIVE, Branch::Stack)),
     early(config("h, 5 stages", FIVE, Branch::Table)),
+    early(config("form 2, 6 stages", SIX, Branch::Static)),
+    early(config("form 3, 6 stages", SIX, Branch::Past)),
     early(config("g, 6 stages", SIX, Branch::Stack)),
     early(config("h, 6 stages", SIX, Branch::Table)),
     early(config("h, 8 stages", EIGHT, Branch::Table)),
@@ -439,6 +446,8 @@ fn main() -> Result<(), String> {
         writer: [0; 16],
     };
     let (mut seen, mut idle) = (0, 0u64);
+    // The characters that are not typed yet, and the count for the next one.
+    let (mut text, mut next_key) = (VecDeque::new(), 0);
     // Each part of the workload with the text that ends it. A part without a
     // title has no report: the compiler and the loader.
     let mut phases = vec![
@@ -458,6 +467,14 @@ fn main() -> Result<(), String> {
             return Err(format!("no end after {LIMIT} instructions: {tail:?}"));
         }
         script.tick(m.count, &mut m.console);
+        text.append(&mut m.console.input);
+        if m.count >= next_key
+            && let Some(c) = text.pop_front()
+        {
+            m.console.input.push_back(c);
+            next_key = m.count + TYPE_GAP;
+            m.wake();
+        }
         if m.console.output.len() > seen {
             seen = m.console.output.len();
             let text: String = m
@@ -480,7 +497,8 @@ fn main() -> Result<(), String> {
             }
         }
         if m.idle() {
-            let limit = script.due(&m.console).unwrap_or(u64::MAX);
+            let key = if text.is_empty() { u64::MAX } else { next_key };
+            let limit = script.due(&m.console).unwrap_or(u64::MAX).min(key);
             let start = m.count;
             m.step_idle(limit).map_err(|e| format!("{e:?}"))?;
             idle += m.count - start;

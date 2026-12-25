@@ -911,6 +911,62 @@ the board. `its_boot` compares the state with `ks10-core-soft` each
 | 3, done | The top with the PS7 cell | `make synth-core`, the timing report |
 | 4, done | The board | The ITS boot, the login and MIDAS, and a replay on another computer with the same state and the same output |
 
+## Step P7
+
+Proposed on 2026-12-25. A table of targets (form 4) without form 3, and a wrong fetch
+that starts again from W. Both are in `rtl/core/` as parameters (`TARGETS`, `LATE`)
+for the measurements below.
+
+### What the numbers say
+
+**[measured]** 2026-12-25, in simulation, the work of `make its-boot-core` without the
+idle loop of ITS, 21 million instructions. The core needs 3.31 clocks for each
+instruction. The clocks from a jump or skip to its target, more than for other
+instructions:
+
+| Cause | Instructions | Clocks for each instruction |
+|---|---|---|
+| A skip that skips, before a jump | 9.3 % | 0.42 |
+| A conditional jump that jumps | 9.6 % | 0.41 |
+| A jump to Y of its word | 23.2 % | 0.23 |
+| Another jump: POPJ, with an index or an indirect address | 2.5 % | 0.13 |
+| Another skip that skips | 2.4 % | 0.12 |
+
+- Form 3 is for the first line only. In the model, it makes the loops of FORTRAN
+  slower: LIN needs 2.66 clocks with form 2 and 2.77 with form 3
+  (`make perf`) **[estimate]**. A table is for all lines but the fourth one.
+- The simulation of a table on the same instructions: 1024 entries with a target
+  in the page of the jump are right for 88 % of the jumps and skips. 512 entries give
+  86 %, 2048 give 88 %, and 1024 with any target give 94 %.
+
+### The design
+
+- The table has 1024 entries in one block RAM: a counter of 2 bits, 10 bits of the
+  address, and the low 9 bits of the target. The fetch reads it with the address of
+  the instruction in the memory. So it does not depend on the page table or the mode.
+- If an entry says that the instruction jumps, the next fetch is at its target in the
+  same page. Only the low 9 bits of the address change.
+- An entry is only a guess. X compares it with the next PC of each instruction for
+  which the fetch used it, also if the word is not a jump any more.
+- X writes the table. An instruction in the ACs, an interrupt and a jump to a word
+  from the memory (POPJ) have no entry.
+- At a wrong fetch, W starts the fetch again, not X. This costs one clock more, but
+  the longest path of the core goes away: from the condition in X to the address of
+  the cache in the same clock.
+
+### The candidates
+
+**[measured]** 2026-12-25. The clocks are those of the work above. Each build is one
+run of Vivado 2025.2.1.
+
+| Candidate | Clocks for each instruction | Slack at 10 ns | Shortest period with 8 ns to reach |
+|---|---|---|---|
+| Now | 3.31 | +0.06 ns | 8.75 ns |
+| A: the table, start again from X | 2.57 | +0.02 ns | 9.76 ns |
+| B: the table, start again from W | 2.62 | +0.28 ns | 9.17 ns |
+
+B uses 180 LUTs and one RAMB36 more than the core now.
+
 ## Points decided
 
 Design decisions of 2026-12-25:
