@@ -235,6 +235,7 @@ const AGE: u64 = 1 << 31 | 1 << 13;
 ///   which can be an operand of the instruction that the PS does.
 /// - An LUUO stores at 40 again. This matters only if the instruction at 41
 ///   changed the word at 40 before its page fail, for example as its byte pointer.
+///   If it is a BLT, the last item applies too.
 /// - A byte instruction can have its pointer in its index register, so its first
 ///   pass changes its address.
 /// - A BLT can change its own word, the AC of its address, or the page tables
@@ -251,6 +252,12 @@ pub fn hand_over(
     };
     let before = (m.count, m.oneproc);
     let (word, e) = with_address(m);
+    // The locations 40 and 41 of an LUUO can be those of the previous context.
+    let stored = W36::from_halves(Half::wrap(word.lh().get() & 0o777740), e);
+    let at_40 = (r.mem.iter())
+        .find(|w| w.1 == stored && (1..0o40).contains(&word.field(0, 8)))
+        .map(|w| w.0 as usize);
+    let at_41 = at_40.map(|a| m.mem[a + 1]);
     let here = alone(m)?;
     let want = State::of(m);
     let mut changed: BTreeMap<u32, W36> = here.into_iter().collect();
@@ -271,11 +278,10 @@ pub fn hand_over(
     let blt = word.field(0, 8) == 0o251
         && (r.acs.len() > 2 || !r.previous.is_empty() || left.keys().any(table));
     let dmovnm = word.field(0, 8) == 0o125 && !(r.acs.is_empty() && r.previous.is_empty());
-    // The instruction at 41 used the word that the LUUO stored at 40, and changed it.
-    let at_40 = word_at(m, Half::wrap(0o40));
-    let luuo = (1..0o40).contains(&word.field(0, 8))
-        && left.values().any(|&w| w == at_40)
-        && at_40 != W36::from_halves(Half::wrap(word.lh().get() & 0o777740), e);
+    // The instruction at 41 changed itself, the word that the LUUO stored at 40, or
+    // the page tables.
+    let luuo = at_40.is_some_and(|a| m.mem[a] != stored || Some(m.mem[a + 1]) != at_41)
+        || at_40.is_some() && left.keys().any(table);
     let other = blt || dmovnm || luuo || with_address(m) != (word, e);
     let again = alone(m)?;
     if other {
@@ -509,8 +515,6 @@ pub fn idle(m: &mut Machine, limit: u64) -> Result<Vec<(u32, W36)>, String> {
 
 fn changed(m: &mut Machine, mut writes: Vec<u32>) -> Vec<(u32, W36)> {
     writes.extend(m.mem.take_device_log());
-    // The PS clears the page table of the core after its step.
-    m.pager.clear_all();
     writes
         .iter()
         .filter(|a| (**a as usize) < m.mem.len())

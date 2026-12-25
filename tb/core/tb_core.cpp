@@ -170,11 +170,14 @@ private:
         }
     }
 
-    // Clear the lines that `write` changed, as ranges. If the memory waits at
-    // random, sometimes clear all.
+    // Clear the lines that `write` changed, as ranges. If they are half of the
+    // cache, clear all, as the driver does. If the memory waits at random,
+    // sometimes clear all too.
     void clear() {
         std::sort(changed_.begin(), changed_.end());
-        if (pr_ + pw_ != 0 && rng_() % 64 == 0) {
+        size_t lines = 0;
+        for (size_t k = 0; k < changed_.size(); k++) lines += k == 0 || changed_[k] >> 3 != changed_[k - 1] >> 3;
+        if (lines >= 512 || pr_ + pw_ != 0 && rng_() % 64 == 0) {
             clear(rng_() % WORDS, 1024);
         } else {
             for (size_t k = 0; k < changed_.size();) {

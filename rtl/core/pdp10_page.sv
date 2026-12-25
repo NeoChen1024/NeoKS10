@@ -4,8 +4,13 @@
 //
 // The table has 512 entries, one for each DEC page (512 words) of the virtual
 // addresses, in two copies: one for the fetch and one for the address in A.
-// An entry is valid if its number is the number of the last clear. The number
+// An entry is valid if its number is the current one of its mode. The number
 // 0 is never the current one.
+//
+// ITS clears the table often, but mostly the ITS page tables did not change. Then
+// a refill would give the same entries. So a clear gives a mode a new number only
+// if one of its two page tables changed after its last new number: another
+// pointer, or a write to the table, also one of the PS.
 //
 // The core starts a refill only when all older instructions are complete. So
 // each refill is that of an instruction that certainly runs, and the memory
@@ -64,7 +69,12 @@ module pdp10_page
     output logic  wr_en,  // the word of the ITS page table without the age bit
     output word_t wr_d,
 
-    input logic  sweep,    // clear the table
+    input logic       sweep,      // clear the table
+    input logic       sweep_all,  // the same, also if no page table changed
+    input logic [1:0] moved,      // new pointers for the executive (0) or the user (1)
+    input logic        wrote,     // a write to the line `wrote_a`
+    input logic        wrote_all, // to unknown lines
+    input logic [16:0] wrote_a,
     input logic  clear,    // clear the entry of `clear_va`
     input half_t clear_va
 );
@@ -76,7 +86,7 @@ module pdp10_page
   } entry_t;
   (* ram_style = "distributed" *) entry_t table_f[512];
   (* ram_style = "distributed" *) entry_t table_a[512];
-  logic [5:0] number;
+  logic [5:0] number[2];  // of the executive and of the user
   // After the last number, a counter clears each entry. Meanwhile no entry is
   // valid, and a refill only gives the address.
   logic [8:0] old;
@@ -92,8 +102,8 @@ module pdp10_page
   entry_t fe, ae;
   assign fe = table_f[f_va[17:9]];
   assign ae = table_a[a_va[17:9]];
-  assign f_ok = !paging || !clearing && fe.number == number && fe.user == f_user;
-  assign a_ok = !paging || !clearing && ae.number == number && ae.user == a_user && (ae.write || !a_write);
+  assign f_ok = !paging || !clearing && fe.number == number[f_user] && fe.user == f_user;
+  assign a_ok = !paging || !clearing && ae.number == number[a_user] && ae.user == a_user && (ae.write || !a_write);
   assign f_pa = paging ? {fe.page, f_va[8:0]} : {2'b0, f_va};
   assign a_pa = paging ? {ae.page, a_va[8:0]} : {2'b0, a_va};
 
@@ -126,7 +136,7 @@ module pdp10_page
   logic [8:0] wa;
   entry_t wd;
   always_comb begin
-    wd = {number, r_user, half[17:16] == 2'd3, half[9:0], state == SECOND};
+    wd = {number[r_user], r_user, half[17:16] == 2'd3, half[9:0], state == SECOND};
     wa = {r_va[17:10], state == SECOND};
     we = state == CHECK && allowed || state == SECOND;
     if (clear) {we, wa, wd} = {1'b1, clear_va[17:9], 19'd0};
@@ -137,6 +147,21 @@ module pdp10_page
       table_f[wa] <= wd;
       table_a[wa] <= wd;
     end
+
+  // A page table has 64 words. A write counts for its complete line.
+  logic        s_v, s_all;
+  logic [16:0] s_a;
+  logic [3:0]  near;
+  logic [1:0]  touched, dirty, renew;
+  always_comb begin
+    for (int k = 0; k < 4; k++) near[k] = s_v && {s_a, 3'd7} - dbr[k][19:0] < 20'd71;
+    touched = moved | {near[0] || near[1], near[2] || near[3]} | {2{s_all}};
+    renew = {2{sweep_all || rst}} | {2{sweep}} & (dirty | touched);
+  end
+  always_ff @(posedge clk) begin
+    {s_v, s_all, s_a} <= {wrote, wrote_all, wrote_a};
+    dirty <= (dirty | touched) & ~renew;
+  end
 
   always_ff @(posedge clk) begin
     unique case (state)
@@ -166,10 +191,11 @@ module pdp10_page
       old <= old - 9'd1;
       if (old == '0) clearing <= 1'b0;
     end
-    if ((sweep || rst) && !clearing) begin
-      number <= number == '1 ? 6'd1 : number + 6'd1;
-      if (number == '1) {clearing, old} <= {1'b1, 9'd511};
-    end
+    for (int m = 0; m < 2; m++)
+      if (renew[m] && !clearing) begin
+        number[m] <= number[m] == '1 ? 6'd1 : number[m] + 6'd1;
+        if (number[m] == '1) {clearing, old} <= {1'b1, 9'd511};
+      end
     if (rst) begin
       state <= IDLE;
     end

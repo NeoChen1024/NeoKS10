@@ -37,6 +37,7 @@ module pdp10_sys
     output logic       paging, // the page table and the traps are on
     output word_t      dbr[4],
     output logic       sweep,  // W changes the page tables
+    output logic [1:0] moved,  // new pointers of the executive (0) or of the user (1)
     output phys_t      ept,    // the process tables
     output phys_t      upt,
 
@@ -56,6 +57,13 @@ module pdp10_sys
   assign prev_block = ubr[26:24];
   assign paging = ebr[22];
   assign sweep = we && wr inside {SYS_UBR, SYS_EBR, SYS_DBR, SYS_LPMR};
+  always_comb begin
+    moved = '0;
+    if (we && wr == SYS_DBR) moved[!wr_n[1]] = {2'd0, e} != dbr[wr_n][19:0];
+    if (we && wr == SYS_LPMR) moved[1] = word_0[19:0] != dbr[0][19:0] || word_1[19:0] != dbr[1][19:0];
+    if (st_we && st_a inside {ST_DBR1, ST_DBR2}) moved[1] = 1'b1;
+    if (st_we && st_a inside {ST_DBR3, ST_DBR4}) moved[0] = 1'b1;
+  end
   assign ept = ebr[19:0];
   assign upt = ubr[19:0];
 

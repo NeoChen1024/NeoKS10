@@ -144,19 +144,24 @@ instruction after a predicted jump can be in a pair with it.
 
 ## What a single lane can still gain
 
-**[measured]** 2026-12-25, the same work after "The words for D" and "The counts for an
-address" ([`core.md`](core.md)), 2.41 clocks for each instruction:
+**[measured]** 2026-12-25, the same work after "The clears of the page table"
+([`core.md`](core.md)), 2.21 clocks for each instruction:
 
 | Cause | Clocks for each instruction |
 |---|---|
-| An operand that is not in the cache | 0.21 |
-| Bytes: ILDB, LDB, IDPB, DPB, IBP | 0.13 |
-| BLT | 0.11 |
-| XCT | 0.09 |
-| D waits for the AC of an address | 0.04 |
+| An operand or a word of the program that is not in the cache | 0.28 |
+| Bytes: ILDB, LDB, IDPB, DPB, IBP | 0.12 |
+| BLT | 0.12 |
+| XCT | 0.08 |
+| A jump or a skip that the table of targets does not know | 0.16 |
 
-An instruction with more than one pass is in no pair. If an XCT or a byte instruction
-gets one pass, more pairs are possible.
+- **A faster BLT needs faster writes to the memory.** 74 % of its words are in a BLT of more
+  than 256 words. The core stores one word in 1 clock (the same word) or 2 clocks (a copy), and
+  the port of the memory takes one word in about 2 clocks. With a memory that takes
+  one word in each clock, the simulation gives 2.18.
+- A cache of 32 Ki words gives 4 % fewer clocks. A build for 10 ns has a slack of −0.38 ns.
+- An instruction with more than one pass is in no pair. If an XCT or a byte instruction
+  gets one pass, more pairs are possible.
 
 ## Steps
 

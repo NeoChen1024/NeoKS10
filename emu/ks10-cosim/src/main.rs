@@ -637,6 +637,118 @@ fn numbers(rng: &mut Rng, m: &mut Machine, b: &mut Bench, pc: u32) -> Result<(),
     b.memory(pc, w)
 }
 
+/// A clear of the page table keeps the entries of the page tables that did not
+/// change. For each way to change one, the core must use the new page: a store,
+/// a write of the PS, alone or with half of the cache, another pointer from an instruction or from the PS. This
+/// is for each of the 4 pointers, for the first and the last word of a table, and
+/// for a table that does not start at a line of the cache.
+fn changes(b: &mut Bench) -> Result<(), String> {
+    const OLD: u64 = 64; // ITS pages of the memory
+    const NEW: u64 = 68;
+    const ON: u64 = 1 << 22; // EBR: the page table is on
+    const TABLES: u64 = 5 << 10; // in ITS page 5, which the executive has at Y
+    const Y: u64 = 9 << 11;
+    const POINTERS: u64 = TABLES + 0o1700; // for LPMR
+    let entry = |left: u64, right: u64| W36::wrap((3 << 16 | left) << 18 | 3 << 16 | right);
+    let at = |a: u64| Y | a & 0o1777;
+    b.memory((OLD << 10 | 0o100) as u32, W36::wrap(OLD))?;
+    b.memory((NEW << 10 | 0o100) as u32, W36::wrap(NEW))?;
+    for (k, index, off, way) in (0..4u64)
+        .flat_map(|k| [0, 5, 63].map(|i| (k, i)))
+        .flat_map(|(k, i)| [0, 3].map(|off| (k, i, off)))
+        .flat_map(|(k, i, off)| (0..6).map(move |way| (k, i, off, way)))
+    {
+        let table = |n: u64, second: u64| TABLES + 0o1000 * second + 0o100 * n + 8 * n + off;
+        let x = u64::from(k == 1 || k == 2) << 17 | index << 11 | 0o100;
+        for n in 0..4 {
+            for second in 0..2 {
+                b.memory((table(n, second) + index) as u32, entry(OLD, OLD))?;
+                b.memory((table(3, second) + (Y >> 11)) as u32, entry(5, 6))?;
+                // LDBR tests its E, which is a physical address, for a write.
+                b.memory((table(3, second) + (TABLES >> 11)) as u32, entry(4, 5))?;
+            }
+        }
+        b.memory((table(k, 0) + index) as u32, entry(OLD, OLD))?;
+        b.memory((table(k, 1) + index) as u32, entry(NEW, NEW))?;
+        for n in 0..2 {
+            let second = u64::from(n == k);
+            b.memory((POINTERS + n) as u32, W36::wrap(table(n, second)))?;
+        }
+        let mut state = State::of(&Machine::new());
+        state.sys[1] = W36::wrap(ON);
+        for n in 0..4 {
+            state.sys[2 + n as usize] = W36::wrap(table(n, 0));
+        }
+        state.acs[0][2] = entry(NEW, NEW);
+        state.acs[0][5] = W36::wrap(0o200040_000000 | x); // MOVE 1,X
+        state.acs[0][6] = W36::wrap(match way {
+            0 => 0o202100_000000 | at(table(k, 0) + index), // MOVEM 2,
+            3 if k < 2 => 0o702740_000000 | at(POINTERS),   // LPMR
+            2 | 3 => 0o702400_000000 | k << 23 | table(k, 1), // LDBR1 to LDBR4
+            _ => 0o300000_000000,                           // CAI
+        });
+        state.acs[0][7] = W36::wrap(0o701200_020000); // WREBR: as before
+        let user = if k < 2 { Flags::USER } else { 0 };
+        let load = |b: &mut Bench, state: &mut State| {
+            state.pc = Half::wrap(5);
+            state.flags = user;
+            state.acs[0][1] = W36::ZERO;
+            b.load(state)?;
+            b.go(1, (0, 0), 2000, &mut Run::default())?;
+            Ok::<u64, String>(b.state()?.acs[0][1].get())
+        };
+        // The core gets the lines that the PS wrote at its next start. After it, a
+        // clear by the PS makes all tables new.
+        load(b, &mut state)?;
+        b.sweep()?;
+        // If this was the last number, the table keeps no entry for 512 clocks.
+        state.pc = Half::wrap(8);
+        state.acs[0][8] = W36::wrap(0o254000_000010); // JRST 10
+        b.load(&state)?;
+        b.go(600, (0, 0), 10_000, &mut Run::default())?;
+        b.state()?;
+        let first = load(b, &mut state)?;
+        // The changes, and a clear.
+        if way == 1 || way == 5 {
+            b.memory((table(k, 0) + index) as u32, entry(NEW, NEW))?;
+        }
+        // With so many lines, the core does not get their addresses.
+        for line in 0..if way == 5 { 512 } else { 0 } {
+            b.memory(0o100000 + 8 * line, W36::ZERO)?;
+        }
+        if way == 4 {
+            state.sys[2 + k as usize] = W36::wrap(table(k, 1));
+        }
+        let one = |b: &mut Bench, state: &mut State, pc: u64| {
+            state.pc = Half::wrap(pc);
+            state.flags = 0;
+            b.load(state)?;
+            let cause = b.go(1, (0, 0), 2000, &mut Run::default())?;
+            *state = b.state()?;
+            if cause != Cause::Limit {
+                return Err(format!(
+                    "the change of pointer {}, way {way}: {cause:?}",
+                    k + 1
+                ));
+            }
+            Ok(())
+        };
+        one(b, &mut state, 6)?;
+        // LDBR and LPMR clear the table themselves. Else the old entry stays.
+        let between = load(b, &mut state)?;
+        one(b, &mut state, 7)?;
+        let second = load(b, &mut state)?;
+        let kept = if matches!(way, 2 | 3) { NEW } else { OLD };
+        if (first, between, second) != (OLD, kept, NEW) {
+            return Err(format!(
+                "a changed page table: pointer {}, word {index}, offset {off}, way {way}: {first}, {between}, {second}",
+                k + 1
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// After a clear of the page table, the core does not use an old entry, also
 /// if the numbers of the clears start again (rtl/core/pdp10_page.sv). For each
 /// number of clears: a program and its operand in one page of the memory, then
@@ -681,6 +793,7 @@ fn run(tb: &str, seed: u64, records: u64, no_clocks: bool) -> Result<Counts, Str
         clocks(&mut b)?;
     }
     clears(&mut b)?;
+    changes(&mut b)?;
     let mut m = Machine::new();
     m.debug.log_refs(true);
     m.debug.log_phys(true);
@@ -836,6 +949,9 @@ fn case(
                 for (a, _) in mem {
                     b.copy(m, a)?;
                 }
+                // The programs change their page tables without a clear, and
+                // the two tables can have other entries after the step.
+                m.pager.clear_all();
                 b.sweep()?;
                 // A random I/O instruction can make the memory store wrong
                 // check bits. The core has no memory controller yet.
@@ -991,7 +1107,7 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
         (
             "an index register that SPM 15 writes in its last pass",
             &[0o702340_000015, 0o200117_002000],
-            &[AFTER_W - 1],
+            &[AFTER_SERIAL],
         ),
         (
             "a function of the APR: WRAPR 0, then a read of the state: CONSO 0",
@@ -1086,31 +1202,19 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
             &[NEXT, TO_ADDRESS],
         ),
         (
-            "a store far from the ACs: MOVEM 1,2003(3) / MOVE 2,2000(5)",
+            "a store with an index register: MOVEM 1,2003(3) / MOVE 2,2000(5)",
             &[0o202043_002003, 0o200105_002000],
             &[NEXT],
         ),
         (
-            "a store near them, at AC 3: MOVEM 1,3(3) / MOVE 2,2000(5)",
-            &[0o202043_000003, 0o200105_002000],
-            &[NEXT + 1],
+            "the same to AC 5, so the MOVE starts again: MOVEM 1,5(3)",
+            &[0o202043_000005, 0o200105_002000],
+            &[AFTER_SERIAL],
         ),
         (
-            "the same with a negative Y, at AC 4: MOVEM 1,-20(10)",
-            &[0o202050_777760, 0o200105_002000],
-            &[NEXT + 1],
-        ),
-        (
-            "with a negative index, at AC 10: MOVNI 3,10 / 3 times CAI / MOVEM 1,20(3)",
-            &[
-                0o211140_000010,
-                NOP,
-                NOP,
-                NOP,
-                0o202043_000020,
-                0o200105_002000,
-            ],
-            &[NEXT, NEXT, NEXT, NEXT, NEXT + 1],
+            "without an index register, D knows the AC and waits: MOVEM 1,5",
+            &[0o202040_000005, 0o200105_002000],
+            &[AFTER_W - 1],
         ),
         (
             "a flag, and an instruction that reads it: ADDI 1,1 / JFCL 17,",
@@ -1401,6 +1505,56 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
             before: &[],
             program: &[0o340040_000000, 0o120101_002007, 0o254003_000002, 0, NOP],
             trace: &[0o340040_000000, 0o120101_002007, 0o254003_000002, NOP],
+            clocks: &[],
+            paging: false,
+        },
+        Learned {
+            // The old stack pointer gives 1002.
+            name: "JRST 1003, and there: MOVEI 2,2105 / MOVEM 2,17(3) / POP 17,1 / JRST (1)",
+            before: &[],
+            program: &[
+                JRST,
+                NOP,
+                0,
+                0o201100_002105,
+                0o202103_000017,
+                0o262740_000001,
+                0o254001_000000,
+            ],
+            trace: &[
+                JRST,
+                0o201100_002105,
+                0o202103_000017,
+                0o262740_000001,
+                0o254001_000000,
+                NOP,
+            ],
+            clocks: &[],
+            paging: false,
+        },
+        Learned {
+            // The jump and the count need the AC that the store changes.
+            name: "MOVEI 2,2 / MOVEM 2,5(3) / JRST 1002(5) / the same with AC 6 and an AOJ 6, before the JRST",
+            before: &[],
+            program: &[
+                0o201100_000002,
+                0o202103_000005,
+                0o254005_001002,
+                0,
+                0o202103_000006,
+                0o340300_000000,
+                0o254006_001004,
+                NOP,
+            ],
+            trace: &[
+                0o201100_000002,
+                0o202103_000005,
+                0o254005_001002,
+                0o202103_000006,
+                0o340300_000000,
+                0o254006_001004,
+                NOP,
+            ],
             clocks: &[],
             paging: false,
         },

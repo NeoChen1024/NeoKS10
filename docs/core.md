@@ -227,8 +227,8 @@ later value on its way to X:
 | The word that W stores | The instruction in M that reads the same address | 0 |
 
 - An AC of an address must have its value before A, so D waits for it. An
-  indexed store in A can write an AC. If its E is not surely in the memory, D waits one
-  clock ("The counts for an address").
+  indexed store in A can write an AC. This is rare, so D does not wait for it ("The counts
+  for an address").
 - Three results are complete only in W: the word of a store, the low word of
   a product or a double word, and an AC that a store writes. The next
   instruction waits one clock in M for them.
@@ -595,8 +595,8 @@ stop is a function of the register block, so it comes with step P6.
 - **Two copies** of 512 entries in distributed RAM: one for the address in A,
   one for the fetch. An entry has the user bit, the write bit, the page of 11
   bits and a clear number of 6 bits. An entry is valid if its number is the
-  current number.
-- **A clear** adds 1 to the current number, in one clock. When the number
+  current number of its mode ("The clears of the page table").
+- **A clear** adds 1 to the current number of a mode, in one clock. When the number
   returns to 0, a counter clears the 512 entries. This is 8 clocks for each
   clear on average.
 - **A** translates E. If the entry is not good, the instruction goes to M
@@ -1011,12 +1011,32 @@ instruction for an index register or a stack pointer.
 - If a skip before the count can remove only the count, D waits as before.
 - A later pass of an instruction keeps the number that its first pass had in A. The AC file can still
   have the old one.
-- A store with an index register does not stop D if E is far from the ACs. A few bits of Y and
-  the index register show this before the adder: both are below 400000, or one of them is
-  small. The compare is safe: if it is not sure, D waits one clock.
+- A store with an index register can go to each AC, but nearly always goes to the memory. So D
+  does not wait for its E. M compares E with the AC of the next address. If they are the same, the
+  instructions after the store start again.
 - 2.53 clocks for each instruction become 2.41.
 - A word that MOVE, HRRx or HLRx reads could go to the address adder at the end of M. This
   gave 2.40 in a prototype. It needs a repair after a miss of the cache, so it is not in the core.
+
+### The clears of the page table
+
+**[measured]** 2026-12-25, the work of "What the numbers say": M waited 0.11 clocks for each
+instruction, and D 0.07. Nearly all of this is refills of the page table. A read after a store to
+the same word is only 0.005.
+
+- **The comparison made too many.** `ks10-cosim` cleared the page table after each step of
+  the PS and of the devices, 40 913 times. ITS cleared it 35 468 times. Now `ks10-cosim` clears it only if
+  `ks10-core-soft` did. This changes the measurement, not the core: 2.41 clocks for each
+  instruction become 2.32. The driver of the board always had few such clears.
+- **The clears of ITS** caused 11.7 refills each, and each refill took 7.1 clocks: 0.14 clocks for
+  each instruction. But ITS changes few page tables: WRUBR and LPMR clear the table also for
+  another AC block or for the same user.
+- **The core keeps the entries that a refill would give again.** A clear gives the executive or the
+  user a new number only if one of its two page tables changed after its last new number:
+  another pointer (LDBR, LPMR), a store to the table, or a write of the PS to one of its lines. A
+  clear by the PS always gives new numbers.
+- The result is exact: until the clear, the old entries stay in use, as on `ks10-core-soft`.
+- 94 % of the refills go away. 2.32 clocks for each instruction become 2.21.
 
 ### The speed on the board in step P7
 

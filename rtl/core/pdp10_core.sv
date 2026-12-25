@@ -55,6 +55,10 @@ module pdp10_core
     output logic  im_en,
     output phys_t im_a,
     input  logic  im_hit,
+    // While the core is stopped: the PS changed this line, or all of them.
+    input  logic  drops,
+    input  logic  drops_all,
+    input  logic [16:0] drops_a,
     input  word_t im_d,
     output logic  dm_en,
     output phys_t dm_a,
@@ -194,6 +198,7 @@ module pdp10_core
   logic split;  // the previous AC block is not the current one
   assign split = prev_block != block;
   logic irq, irq_ps, paging, sweep;
+  logic [1:0] moved;
   word_t dbr[4];
   phys_t ept, upt;
   word_t a_sys, st_sys, x_t, x_t_1;
@@ -219,6 +224,7 @@ module pdp10_core
       .paging(paging),
       .dbr(dbr),
       .sweep(sweep),
+      .moved(moved),
       .ept(ept),
       .upt(upt),
       .irq(irq),
@@ -272,7 +278,12 @@ module pdp10_core
       .wr_way(r_way),
       .wr_en(r_wr_en),
       .wr_d(r_wr_d),
-      .sweep(sweep || stopped && st_we && st_a == {4'b1000, ST_SWEEP}),
+      .sweep(sweep),
+      .sweep_all(stopped && st_we && st_a == {4'b1000, ST_SWEEP}),
+      .moved(moved),
+      .wrote(w_done && w.mem || drops),
+      .wrote_all(drops && drops_all),
+      .wrote_a(drops ? drops_a : w.e[19:3]),
       .clear(w_done && w_sys_wr && w_sys == SYS_CLRPT),
       .clear_va(w_e)
   );
@@ -416,17 +427,16 @@ module pdp10_core
   assign a_single = a_u.c.last && !a_u.c.jump && !a_u.guess.jumps;
   assign a_gives = a_counts && !(m_u.valid && m_u.c.skip && !m_u.guess.jumps && a_single);
   assign m_count_ok = m_counts && !x_single;
-  // With an index register or a stack pointer, E is mostly far from the ACs. This
-  // is easy to see before the adder: two numbers below 400000, or a small one.
-  logic a_far;
-  assign a_far = a_used && !a_plus[1] && (
-      !a_y[17] && !a_xv[17] && (a_y[17:4] != 0 || a_xv[17:4] != 0)
-      || a_y[17:5] == '1 && a_xv[17:6] != 0
-      || a_y[17:4] != 0 && a_y[17:9] != '1 && a_xv[17:9] == 0
-      || a_xv[17:4] != 0 && a_xv[17:9] != '1 && a_y[17:9] == 0);
+  // A store in A whose E needs the adder can go to each AC, but nearly always goes to
+  // the memory. So the next instruction does not wait. If the AC of its address
+  // changes, it starts again after the store (`m_redo`). That is also right for a
+  // later pass: it is `free`, or it comes when the E of the store is known.
+  logic  a_takes, m_redo, x_redo, w_redo;
+  logic [3:0] a_xn;
+  assign m_redo = m_u.valid && m_u.c.wr_e && m_ad.e_ac && a_u.valid && a_takes && a_xn == m_ad.e[3:0];
   // The address adder in A cannot have AC k at the next clock.
   function automatic logic unknown(input logic [3:0] k);
-    return a_u.valid && a_u.c.wr_e && (a_used || a_plus != 0 ? !a_far : a_y[17:4] == 0 && a_y[3:0] == k)
+    return a_u.valid && a_u.c.wr_e && !a_used && a_plus == 0 && a_y[17:4] == 0 && a_y[3:0] == k
         || m_u.valid && by_e(m_u, m_ad, k)
         || x_u.valid && by_e(x_u, x_ad, k)
         || (a_u.valid && by_result(a_u, k) ? !a_gives : m_u.valid && by_result(m_u, k) && !m_count_ok);
@@ -740,6 +750,8 @@ module pdp10_core
       a_plus <= {d_c.adr == AD_E2, d_c.adr == AD_E1 || d_c.adr == AD_SP1 || x_next_y};
       a_pa <= d_pa;
       a_counts <= BYPASS && d_c.count && !d_index && !unknown_ac;
+      a_takes <= d_index || d_stack || d_c.count;
+      a_xn <= d_xn;
       m_counts <= a_counts;
       m_count <= a_count;
       // A later pass keeps the number of the first one. The AC file can have an older
@@ -939,6 +951,7 @@ module pdp10_core
   always_ff @(posedge clk) begin
     if (x_go) begin
       x_u <= m_u;
+      x_redo <= m_redo;
       // X is empty if a skip removed the instruction with the result.
       x_u.a <= m_from_a && x_u.valid ? x_res : m_a_now;
       x_u.valid <= m_u.valid && !m_hold && !x_void;
@@ -1214,6 +1227,7 @@ module pdp10_core
       w_sys_wr <= x_u.c.sys_wr;
       w_sys_n <= x_u.ac[1:0];
       w_serial <= x_u.c.serial;
+      w_redo <= x_redo;
       // Of the passes that give up, only that of a BLT writes an AC.
       w.ac <= x_u.c.wr_ac;
       w.ac_n <= x_u.dst;
@@ -1271,7 +1285,7 @@ module pdp10_core
     return w.mem && a[17:4] != 0 && {p, a[8:0]} == w.e
         || a[17:4] == 0 && (w.e_ac && a[3:0] == w.e[3:0] || w.ac && a[3:0] == w.ac_n);
   endfunction
-  assign w_fetch = f_valid && changed(f_pc, f_pa[19:9]) || ir_valid && changed(ir_pc, ir_page)
+  assign w_fetch = w_redo || f_valid && changed(f_pc, f_pa[19:9]) || ir_valid && changed(ir_pc, ir_page)
       || a_u.valid && changed(a_u.pc, a_u.page) || m_u.valid && changed(m_u.pc, m_u.page)
       || x_u.valid && changed(x_u.pc, x_u.page);
   assign w_restart = w_done && (w_quit || w_again || w.last && (stale || w_fetch || w_serial || w_traps));

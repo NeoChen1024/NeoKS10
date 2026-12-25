@@ -61,6 +61,8 @@ module pdp10_cpu
   logic im_en, im_hit, dm_en, dm_hit, dm_way;
   logic i_req, i_first, i_done, i_bad, d_req, d_store, d_done, d_bad, d_way, filling;
   logic wm_en, wm_hit, wm_way, wm_ok, core_stopped, idle;
+  logic drops, drops_all;
+  logic [16:0] drops_a;
   phys_t im_a, dm_a, i_a, d_a, wm_a;
   word_t im_d, dm_d, i_word, d_word, wm_d;
   assign stopped = core_stopped && idle;

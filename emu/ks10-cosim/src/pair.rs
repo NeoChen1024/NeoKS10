@@ -62,8 +62,10 @@ impl Pair {
     /// `ks10-core-soft` is at the PC `stop`: the core did more instructions.
     pub fn advance(&mut self, limit: u64, stop: Option<u64>) -> Result<bool, String> {
         let Pair { m, b, out, .. } = self;
+        let clears = m.pager.clears;
         if m.idle() {
-            self.give(|m| follow::idle(m, limit))?;
+            let changed = follow::idle(m, limit)?;
+            self.give(&changed, clears)?;
             return Ok(true);
         }
         let n = follow::most(m).min(limit.saturating_sub(m.count)).min(MOST);
@@ -90,7 +92,7 @@ impl Pair {
             core = b.state()?;
             if let Some(changed) = out.failed.take() {
                 self.on_the_ps += 1;
-                self.give(|_| Ok(changed))?;
+                self.give(&changed, clears)?;
                 return Ok(true);
             }
             let here = State::of(m);
@@ -116,20 +118,24 @@ impl Pair {
         }
         self.on_the_ps += 1;
         let Pair { m, b, out, .. } = self;
+        let clears = m.pager.clears;
         let changed = follow::hand_over(m, b, &core, out).map_err(|e| format!("{e:?}"))?;
-        self.give(|_| Ok(changed))?;
+        self.give(&changed, clears)?;
         Ok(true)
     }
 
-    /// Give the core the words that a step of `ks10-core-soft` changed.
-    fn give(
-        &mut self,
-        step: impl FnOnce(&mut Machine) -> Result<Vec<(u32, W36)>, String>,
-    ) -> Result<(), String> {
-        for (a, _) in step(&mut self.m)? {
-            self.b.copy(&self.m, a)?;
+    /// Give the core what a step of `ks10-core-soft` changed: the words, and an
+    /// empty page table if the step cleared it. `clears` is the number of clears
+    /// before the step.
+    fn give(&mut self, changed: &[(u32, W36)], clears: u64) -> Result<(), String> {
+        for (a, _) in changed {
+            self.b.copy(&self.m, *a)?;
         }
-        self.b.sweep()
+        if self.m.pager.clears != clears {
+            self.m.pager.clear_all();
+            self.b.sweep()?;
+        }
+        Ok(())
     }
 }
 

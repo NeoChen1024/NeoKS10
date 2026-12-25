@@ -70,6 +70,9 @@ module pdp10_mem #(
     input  pdp10_pkg::phys_t       clr_a,
     input  logic [10:0] clr_n,
     output logic        idle,
+    output logic        drops,      // it clears the line `drops_a`
+    output logic        drops_all,  // the complete cache
+    output logic [16:0] drops_a,
 
     output logic        arvalid,
     input  logic        arready,
@@ -110,6 +113,7 @@ module pdp10_mem #(
   logic [10:0] sweep_n;  // the lines to clear
   logic sweeping;
   assign sweeping = sweep_n != 0;
+  assign drops = sweeping;
 
   // --------------------------------------------------------- the two copies
   pdp10_pkg::phys_t i_q, d_q;
@@ -341,6 +345,8 @@ module pdp10_mem #(
   logic [16:0] sweep;
   logic sweep_all;
   logic swept;  // the tags of the line are at port B
+  assign drops_all = sweep_all;
+  assign drops_a = sweep;
   always_ff @(posedge clk) begin
     swept <= sweeping && !swept && !sweep_all;
     if (clr) {sweep, sweep_n, sweep_all} <= {clr_a[19:3], clr_n, clr_n[10]};

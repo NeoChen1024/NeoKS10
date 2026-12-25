@@ -62,6 +62,8 @@ pub struct Pager {
     /// The refills of the table since the start, for statistics. It is not
     /// a part of the processor state.
     pub refills: u64,
+    /// The clears since the start, as `refills`.
+    pub clears: u64,
 }
 
 impl Default for Pager {
@@ -69,6 +71,7 @@ impl Default for Pager {
         Pager {
             table: [Entry::default(); 512],
             refills: 0,
+            clears: 0,
         }
     }
 }
@@ -77,12 +80,14 @@ impl Pager {
     /// A sweep (WREBR, WRUBR, LDBRn, LPMR, CLRCSH: "J/SWEEP").
     pub fn clear_all(&mut self) {
         self.table = [Entry::default(); 512];
+        self.clears += 1;
     }
 
     /// CLRPT: the entry of the DEC page of `a` (ksdefs.194, CLRPT: "only
     /// invalidate the page table entry for half page referenced by E").
     pub fn clear(&mut self, a: Half) {
         self.table[(a.get() >> 9) as usize] = Entry::default();
+        self.clears += 1;
     }
 }
 
