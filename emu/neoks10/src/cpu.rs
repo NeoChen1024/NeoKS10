@@ -174,7 +174,9 @@ impl Cpu {
         }
     }
 
+    /// The devices, for an input of the host.
     pub fn io(&mut self) -> &mut Io {
+        self.settle();
         match self.view_mut() {
             ViewMut::Soft(m) => &mut m.io,
             ViewMut::Uop(m) => &mut m.io,
@@ -188,9 +190,17 @@ impl Cpu {
         }
     }
 
+    /// Complete the state of the devices ([`ks10_core_soft::machine::Machine::settle`]).
+    pub fn settle(&mut self) {
+        if let ViewMut::Soft(m) = self.view_mut() {
+            m.settle();
+        }
+    }
+
     /// The state of a checkpoint (docs/checkpoint.md): the processor, the
     /// memory, the console and the devices. The model must be at an
-    /// instruction boundary or in the halt loop.
+    /// instruction boundary or in the halt loop. For the devices, the caller
+    /// does [`Cpu::settle`] before it.
     pub fn machine_state(&self) -> Result<(ProcState, &Memory, &Console, &Io), String> {
         match self.view() {
             View::Soft(m) => Ok((m.processor_state(), &m.mem, &m.console, &m.io)),

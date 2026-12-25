@@ -167,9 +167,9 @@ mod tests {
         while m.count < 50_000 {
             skipped += m.step_idle(50_000).unwrap();
         }
-        // The DZ11 polls every CHAR_TIME: one step for each.
+        // No device has work: one skip goes to the limit.
         assert_eq!(m.count, 50_000);
-        assert!(skipped > 49_900, "{skipped}");
+        assert!(skipped > 49_990, "{skipped}");
         assert_eq!(m.timer.time1.get(), 0);
         m.tick();
         m.tick();

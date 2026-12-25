@@ -854,6 +854,7 @@ impl Engine {
 
     /// `checkpoint save FILE`: the state at this instruction boundary.
     fn checkpoint_save(&mut self, file: &Path) -> Result<String, String> {
+        self.m.settle();
         let (processor, mem, console, io) = self.m.machine_state()?;
         let mut images = Vec::new();
         for (k, kind) in [Kind::Disk, Kind::Tape].into_iter().enumerate() {
@@ -3522,6 +3523,46 @@ mod tests {
         e.m.step().unwrap();
         assert!(trdy(&e));
         assert!(e.m.soft().io.dz.tx_irq);
+    }
+
+    // Input for a line of the DZ11 comes at the same count, and a checkpoint has the
+    // same devices, as in a machine that does each receive poll.
+    #[test]
+    fn dz_input_without_polls() {
+        use ks10_machine::devregs::dz11 as d;
+        let dir = test_dir("dz-polls");
+        let run = |each_step: bool| {
+            let mut e = Engine::new(options(None, None)).unwrap();
+            let m = e.m.soft();
+            m.devices_each_step = each_step;
+            m.wall_clock = true;
+            m.mem.set(0o1000, W36::wrap(0o254000_001000)); // JRST 1000
+            m.pc = pdp10::Half::wrap(0o1000);
+            m.io.dz.csr = d::csr::MSE as u16;
+            m.io.dz.lines[2].lpr = d::rbuf::LPR_RXON as u16;
+            let mut came = vec![];
+            for step in 1..=20_300 {
+                if step == 7_400 || step == 12_001 {
+                    let data = b"ab".to_vec();
+                    e.input(Input::DzData { line: 2, data }).unwrap();
+                }
+                e.m.step().unwrap();
+                if e.m.soft().io.dz.silo.len() > came.len() {
+                    came.push(e.m.count());
+                }
+            }
+            let file = dir.join(format!("{each_step}.ckpt"));
+            let r = cmd(&mut e, &format!("checkpoint save {}", file.display()));
+            assert!(r.ok, "{}", r.text);
+            let bytes = std::fs::read(&file).unwrap();
+            let header = bytes.split(|&b| b == b'\n').nth(1).unwrap();
+            let header: serde_json::Value = serde_json::from_slice(header).unwrap();
+            (came, header["devices"]["io"].to_string())
+        };
+        let (a, b) = (run(true), run(false));
+        assert_eq!(a.0.len(), 4, "{:?}", a.0);
+        assert_eq!(a, b);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     // A client that does not read: above HOLD_HIGH bytes the line holds

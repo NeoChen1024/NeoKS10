@@ -263,3 +263,18 @@ fn clocks_of_this_machine() {
     assert!((1000..10_000).contains(&clocks), "{clocks} clocks");
     assert_eq!(io, 0);
 }
+
+/// Without input and I/O, the core stops only at the ticks of the 1 ms clock.
+#[test]
+fn starts_without_work_of_the_ps() {
+    let Some((_, mut b)) = both(&[0o254000_001000], &[], &[]) else {
+        return;
+    };
+    b.sync();
+    b.pc = Half::wrap(0o1000);
+    b.timer.per_ms = 25_000;
+    let (c, starts) = (b.count, b.counts.starts);
+    b.step_idle(c + 250_000).unwrap();
+    let starts = b.counts.starts - starts;
+    assert!((10..=12).contains(&starts), "{starts} starts");
+}

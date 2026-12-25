@@ -234,7 +234,41 @@ impl Dz11 {
     /// the state, if the processor does no I/O: the next receive poll,
     /// or the end of a busy transmitter that the scanner waits for.
     pub fn deadline(&self) -> u64 {
-        let mut t = self.last_poll.wrapping_add(self.poll_period);
+        let poll = self.last_poll.wrapping_add(self.poll_period);
+        poll.min(self.transmit_deadline())
+    }
+
+    /// As [`Dz11::deadline`], without the receive polls that find no input: they
+    /// change only the time of the last poll. The caller must use
+    /// [`Dz11::skip_polls`].
+    pub fn input_deadline(&self) -> u64 {
+        if self.has_input() {
+            self.deadline()
+        } else {
+            self.transmit_deadline()
+        }
+    }
+
+    /// True if the next receive poll takes a character.
+    fn has_input(&self) -> bool {
+        self.lines
+            .iter()
+            .any(|l| l.lpr & d::rbuf::LPR_RXON as u16 != 0 && !l.input.is_empty())
+    }
+
+    /// Count the receive polls before `now` that found no input
+    /// ([`Dz11::input_deadline`]). A caller does this before a poll, before an I/O
+    /// write or the host changes the input, and before it keeps the state.
+    pub fn skip_polls(&mut self, now: u64) {
+        // A poll at `now` itself is not past: it can still get input.
+        let polls = now.saturating_sub(self.last_poll).saturating_sub(1) / self.poll_period;
+        if polls != 0 && !self.has_input() {
+            self.last_poll += polls * self.poll_period;
+        }
+    }
+
+    fn transmit_deadline(&self) -> u64 {
+        let mut t = u64::MAX;
         if self.csr & d::csr::TRDY as u16 == 0 && self.csr & d::csr::MSE as u16 != 0 {
             for (n, l) in self.lines.iter().enumerate() {
                 if self.tcr & (1 << n) != 0 && !l.hold {
@@ -428,6 +462,76 @@ mod tests {
         z.write(d::TCR, 1, 0o177777, near, &mut ev);
         z.write(d::MSR, u16::from(b'A'), 0o377, near, &mut ev);
         assert_eq!(z.lines[0].busy_until, near.wrapping_add(CHAR_TIME));
+    }
+
+    // A machine that does not stop for polls without input has the state of one that
+    // does each poll, at each time, for any input and any change of RXON.
+    #[test]
+    fn polls_without_input_can_come_later() {
+        let mut seed = 1u64;
+        let mut below = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let copy = |z: &Dz11| -> Dz11 {
+            serde_json::from_str(&serde_json::to_string(z).unwrap()).unwrap()
+        };
+        // The second start is not a multiple of the step, as after a checkpoint of
+        // the microcode-level model.
+        for start in [0, 1_234_567] {
+            let mut a = Dz11::new(devregs::DZ0);
+            a.last_poll = start;
+            a.csr = d::csr::MSE as u16;
+            let mut b = copy(&a);
+            let (mut ea, mut eb) = (Vec::new(), Vec::new());
+            let (mut taken, mut stops) = (0, 0);
+            for step in 1..200_000 {
+                let now = start.next_multiple_of(1000) + step * 1000;
+                a.poll(now, &mut ea);
+                if b.input_deadline() <= now {
+                    b.skip_polls(now);
+                    b.poll(now, &mut eb);
+                    stops += 1;
+                }
+                let n = below(3) as usize;
+                // More often at the time of a poll.
+                let near = (now + 1000 - a.last_poll) % CHAR_TIME < 3000;
+                match below(if near { 8 } else { 4000 }) {
+                    0 => {
+                        b.skip_polls(now + 1000);
+                        a.lines[n].input.push_back(b'x');
+                        b.lines[n].input.push_back(b'x');
+                    }
+                    1 => {
+                        let on = below(2) as u16 * d::rbuf::LPR_RXON as u16;
+                        let v = n as u16 | on;
+                        b.skip_polls(now + 1000);
+                        a.write(d::RBUF, v, 0o177777, now + 1000, &mut ea);
+                        b.write(d::RBUF, v, 0o177777, now + 1000, &mut eb);
+                    }
+                    2 => {
+                        b.skip_polls(now + 1000);
+                        // A poll comes at a step, so its time can be up to one step later.
+                        let state = |z: &Dz11| {
+                            let mut z = copy(z);
+                            z.last_poll = z.last_poll.next_multiple_of(1000);
+                            serde_json::to_string(&z).unwrap()
+                        };
+                        assert_eq!(state(&a), state(&b), "at {now}");
+                        while a.read(d::RBUF) & d::rbuf::VALID as u16 != 0 {
+                            b.read(d::RBUF);
+                            taken += 1;
+                        }
+                        b.read(d::RBUF);
+                    }
+                    _ => {}
+                }
+            }
+            assert!(taken > 10, "{taken} characters");
+            assert!(stops < 190, "{stops} stops in 200 polls");
+        }
     }
 
     // The period of the receive poll is a setting of a test: the next

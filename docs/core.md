@@ -865,31 +865,32 @@ Verilator model, 1000 instructions for each ms:
 | Instructions that `ks10-core-soft` does | 3429 |
 | Starts of the core | 46 538 |
 
-Most of the starts are for the DZ11, which looks for input after each ms of device
-time. Device time is 1000 ns for each instruction, also with `--mips 25`
-([`time.md`](time.md)). So the core stops at least once in 1000 instructions.
+Most of the starts are for the ticks of the 1 ms clock.
 
 ### The speed on the board
 
 **[measured]** 2026-12-25 on the PYNQ-Z2, the bitstream of commit 6e8688b,
-`neoks10 run --cpu pl --pace fast` with the default rate of 25:
+`neoks10 run --cpu pl --pace fast` with the default rate of 25 000 instructions for
+each ms. The program is a loop of MacLisp that adds the sines of square roots:
 
-| | The boot, the login and MIDAS | A loop of MacLisp |
-|---|---|---|
-| Instructions in the logic | 28 812 403 | 322 314 363 |
-| Clocks for each, with the waits for the PS | 4.12 | 2.99 |
-| Clocks for each, without them | 3.56 | |
-| Rate in the logic | 24 MIPS | 33 MIPS |
-| Rate with the time of the PS | | 19.7 MIPS |
+| | Number |
+|---|---|
+| Instructions | 322 306 174 |
+| Clocks for each instruction | 2.96 |
+| Rate in the logic | 33.8 MIPS |
+| Rate with the time of the PS | 30.9 MIPS |
+| Starts of the core | 45 191, one for 7132 instructions |
+| Time of the PS for each start | 20 µs |
 
-- The loop adds the sines of square roots. Its numbers are the difference of two runs
-  with 1024 and 262 144 passes, so they do not have the boot.
-- An I/O instruction waits 2.8 µs for the PS on average.
-- A start of the core and the work before it take 19.0 µs on average in the loop. The
-  loop has 354 621 starts, one for 909 instructions. This is the difference between
-  33 and 19.7 MIPS.
-- **[estimate]** With one start for each tick of the 1 ms clock, the loop gets
-  32.6 MIPS.
+- The numbers are the difference of two runs with 1024 and 262 144 passes, so they do
+  not have the boot.
+- The starts are for the ticks and for the end of a batch of `neoks10`, which has
+  10 000 instructions. The core does not stop for a poll of the DZ11 without input
+  ([`machine.md`](machine.md)).
+- An I/O instruction waits 3.0 µs for the PS on average in the boot, the login and
+  MIDAS. This work takes 5.7 s.
+- The driver sees the idle loop of ITS only at a stop. Until then, the core does the
+  passes of the loop, which takes time with `--pace fast`.
 
 ### The check on the board
 

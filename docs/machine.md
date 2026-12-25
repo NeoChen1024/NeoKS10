@@ -196,6 +196,10 @@ each difference.
   causes no panic. The behaviour after the wrap is not a goal (2^64 ns is
   584 years). `Io::shift_time` keeps its clamp: it moves a checkpoint to
   another time base.
+- `ks10-core-soft` and the core in the PL do not stop for a poll of the DZ11 that finds
+  no input. `Dz11::skip_polls` counts these polls later, so the state is that of a
+  machine that does each poll. The microcode-level model does each poll: its
+  time of a poll is that of a microcycle.
 - `ks10_machine::bus` gives the answers of the bus to the I/O cycles of
   the microcode-level model and of the archived microcode core
   ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decisions 6, 34 and

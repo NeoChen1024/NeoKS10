@@ -469,10 +469,17 @@ impl Io {
     /// [`Io::run_events`] can change the state, if the processor does no
     /// I/O.
     pub fn deadline(&self) -> u64 {
-        self.events
-            .iter()
-            .map(|e| e.0)
-            .fold(self.dz.deadline(), u64::min)
+        self.events_deadline().min(self.dz.deadline())
+    }
+
+    /// As [`Io::deadline`], without the polls of the DZ11 that find no input
+    /// ([`Dz11::input_deadline`]).
+    pub fn input_deadline(&self) -> u64 {
+        self.events_deadline().min(self.dz.input_deadline())
+    }
+
+    fn events_deadline(&self) -> u64 {
+        self.events.iter().map(|e| e.0).min().unwrap_or(u64::MAX)
     }
 
     /// Move the device times of the events and of the DZ11 from the time

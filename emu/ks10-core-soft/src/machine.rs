@@ -669,6 +669,7 @@ impl Machine {
         timer::run(self);
         self.console();
         let now = self.now_ns();
+        self.settle();
         self.io.poll(now);
         if !self.io.events.is_empty() {
             self.io.run_events(&mut self.mem, now);
@@ -680,6 +681,13 @@ impl Machine {
     /// [`INSTRUCTION_NS`] for each instruction.
     pub(crate) fn now_ns(&self) -> u64 {
         self.count.wrapping_mul(INSTRUCTION_NS)
+    }
+
+    /// Complete the state of the devices at this count: no step stops for a poll of
+    /// the DZ11 that finds no input ([`ks10_machine::dz11::Dz11::skip_polls`]). A
+    /// caller does this before it changes or keeps the state of the devices.
+    pub fn settle(&mut self) {
+        self.io.dz.skip_polls(self.now_ns());
     }
 
     /// A device read with corrected data presets APR flag 29, as a read of
@@ -701,7 +709,7 @@ impl Machine {
             self.timer.last_tick + self.timer.per_ms
         };
         tick.min(count_at(self.console.deadline()))
-            .min(count_at(self.io.deadline()))
+            .min(count_at(self.io.input_deadline()))
     }
 
     /// The work between two instructions, if it is due: [`Machine::step`]
@@ -739,6 +747,7 @@ impl Machine {
         if self.device_deadline() <= self.count {
             return false;
         }
+        self.settle();
         self.io.poll(self.now_ns());
         if self.device_deadline() <= self.count {
             return false;
@@ -1965,11 +1974,47 @@ mod tests {
         assert_eq!(b.requests(), 0);
     }
 
+    // The program turns the receiver of a line of the DZ11 on and off, and the host
+    // gives input, at any time and at the time of a poll. Each character must
+    // come at the same count as in a machine that does each poll.
+    #[test]
+    fn polls_without_input_do_not_change_the_devices() {
+        use ks10_machine::devregs::dz11 as d;
+        let make = |each_step| {
+            let mut m = Machine::new();
+            m.devices_each_step = each_step;
+            m.timer.per_ms = 1700; // the ticks are not at the polls
+            put(&mut m, 0o1000, 0o367100_001000); // SOJG 2,1000
+            put(&mut m, 0o1001, 0o430040_000003); // XOR 1,3
+            put(&mut m, 0o1002, 0o714040_760012); // write the LPR of line 0 from AC 1
+            put(&mut m, 0o1003, 0o200100_000004); // MOVE 2,4
+            put(&mut m, 0o1004, 0o254000_001000); // JRST 1000
+            m.ac[3] = W36::wrap(d::rbuf::LPR_RXON);
+            m.ac[4] = W36::wrap(2700);
+            m.pc = Half::wrap(0o1000);
+            m.io.dz.csr = d::csr::MSE as u16;
+            m
+        };
+        let (mut a, mut b) = (make(true), make(false));
+        for _ in 0..150_000 {
+            if a.count % 7919 == 0 || a.count % 13_000 == 0 {
+                for m in [&mut a, &mut b] {
+                    m.settle();
+                    m.io.dz.lines[0].input.push_back(b'x');
+                    m.wake();
+                }
+            }
+            a.step().unwrap();
+            b.step().unwrap();
+            let state = |m: &Machine| (m.io.dz.silo.clone(), m.io.dz.csr, m.io.dz.lines[0].lpr);
+            assert_eq!(state(&a), state(&b), "at {}", a.count);
+        }
+        assert!(a.io.dz.silo.len() > 20, "{} characters", a.io.dz.silo.len());
+    }
+
     // The doorbell starts a service of the 8080 OUTPUT_DELAY later. With
-    // the wall clock there is no tick of the timer before it. The DZ11
-    // polls each CHAR_TIME, which is OUTPUT_DELAY too, so with these
-    // values the wake at the doorbell does not change the result: the
-    // test passes without it. It keeps the result if the values change.
+    // the wall clock there is no tick of the timer before it, and no other
+    // device has work: only the wake at the doorbell brings the service.
     #[test]
     fn the_doorbell_brings_the_service_of_the_8080() {
         let b = same_as_each_step(

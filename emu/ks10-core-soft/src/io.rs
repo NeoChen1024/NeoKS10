@@ -49,6 +49,7 @@ pub fn io_read(m: &mut Machine, a: u32, byte: bool) -> Result<u64, Fault> {
 /// selects: the high byte for an odd address.
 pub fn io_write(m: &mut Machine, a: u32, value: u64, byte: bool) -> Result<(), Fault> {
     m.wake();
+    m.settle();
     let now = m.now_ns();
     let Machine { io, mem, .. } = m;
     if io.write_cycle(mem, now, a, value, byte) {
