@@ -6,7 +6,7 @@ CARGO     ?= cargo
 VERILATOR ?= verilator
 NICE      ?= nice -n 19
 
-.PHONY: FORCE gen check check-gen check-py check-rust check-rtl check-cachesim check-oracle mem-trace perf cosim cosim-core cosim-memprobe ks10-cosim formal mutate synth synth-memprobe synth-core-path synth-core cross references its-boot its-boot-soft its-boot-neoks10 its-checkpoint mips its-build microcode microcode-test diag diag-soft diag-uop csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
+.PHONY: FORCE gen check check-gen check-py check-rust check-rtl check-cachesim check-oracle mem-trace perf cosim cosim-core cosim-memprobe ks10-cosim formal mutate synth synth-memprobe synth-core-path synth-core cross references its-boot its-boot-soft its-boot-neoks10 its-checkpoint mips its-build microcode microcode-test diag diag-soft diag-uop diag-core csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
 
 # The targets that need these give them to cargo themselves. Without this,
 # a variable on the command line reaches every recipe, and `cargo test` of
@@ -151,13 +151,23 @@ $(TB_PDP10): $(CORE_RTL) tb/core/tb_core.cpp
 	    --top-module pdp10_core -Mdir $(BUILD_DIR)/tb/core/obj -o ../tb_core \
 	    -CFLAGS -O2 -CFLAGS -std=c++17 $(CORE_RTL) tb/core/tb_core.cpp
 
+# The same core with form 1 of the waits (docs/core.md, "Waits and bypasses").
+TB_PDP10_FORM1 = $(BUILD_DIR)/tb/core/tb_form1
+$(TB_PDP10_FORM1): $(CORE_RTL) tb/core/tb_core.cpp
+	mkdir -p $(BUILD_DIR)/tb/core/obj1
+	$(NICE) $(VERILATOR) --cc --exe --build -j 0 -Wall -Wno-UNUSEDSIGNAL --assert \
+	    -GBYPASS=0 -GAHEAD=0 --top-module pdp10_core -Mdir $(BUILD_DIR)/tb/core/obj1 -o ../tb_form1 \
+	    -CFLAGS -O2 -CFLAGS -std=c++17 $(CORE_RTL) tb/core/tb_core.cpp
+
 ks10-cosim:
 	cd emu && $(NICE) $(CARGO) build --locked --release -p ks10-cosim
 
-cosim-core: $(TB_PDP10) ks10-cosim
+cosim-core: $(TB_PDP10) $(TB_PDP10_FORM1) ks10-cosim
 	@pids=; for s in $(COSIM_SEEDS); do \
 	    $(NICE) emu/target/release/ks10-cosim $(TB_PDP10) --seed $$s --records $(CORE_RECORDS) & pids="$$pids $$!"; \
-	done; fail=0; for p in $$pids; do wait $$p || fail=1; done; exit $$fail
+	done; \
+	$(NICE) emu/target/release/ks10-cosim $(TB_PDP10_FORM1) --form-1 --records $(CORE_RECORDS) & pids="$$pids $$!"; \
+	fail=0; for p in $$pids; do wait $$p || fail=1; done; exit $$fail
 
 # The testbenches of rtl/memprobe with each seed.
 cosim: cosim-core cosim-memprobe
@@ -387,7 +397,7 @@ DIAG_DIR = $(abspath $(BUILD_DIR))/diag
 DIAG_TAPE = references/trailing-edge/tapes/ks_diag_gs.tap.bz2
 DIAG_STAMP = $(DIAG_DIR)/extracted
 TAPEUTILS = $(ITS_TREE)/tools/tapeutils
-diag: diag-soft diag-uop
+diag: diag-soft diag-uop diag-core
 
 $(DIAG_STAMP): $(wildcard $(DIAG_TAPE))
 	@test -f $(DIAG_TAPE) || { echo "diag: $(DIAG_TAPE) is missing; run make references" >&2; exit 2; }
@@ -401,6 +411,12 @@ $(DIAG_STAMP): $(wildcard $(DIAG_TAPE))
 diag-soft: $(DIAG_STAMP)
 	cd emu && KS10_DIAG_DIR=$(DIAG_DIR)/files $(NICE) $(CARGO) test --locked --release -p ks10-core-soft \
 	    --test diag -- --nocapture
+
+# The DEC diagnostics without paging on the pipelined core, up to
+# DIAG_PASSES passes of each program (docs/core.md, "The comparison").
+DIAG_PASSES ?= 2
+diag-core: $(TB_PDP10) ks10-cosim $(DIAG_STAMP)
+	KS10_DIAG_DIR=$(DIAG_DIR)/files $(NICE) emu/target/release/ks10-cosim $(TB_PDP10) --diag $(DIAG_PASSES)
 
 UCODE_V123_TAPE = references/trailing-edge/tapes/bb-m917a-bk_t1020_ks_mcrd_v123.tap.bz2
 UCODE_V123_DIR = $(DIAG_DIR)/v123
@@ -465,7 +481,7 @@ verify-build:
 	@test -n "$(KS10_ITS_DISK)" || { echo "verify: KS10_ITS_DISK must name rp0.dsk of the ITS build" >&2; exit 2; }
 	cd emu && $(NICE) $(CARGO) test --locked --no-run
 	cd emu && $(NICE) $(CARGO) test --locked --release --no-run -p ks10-core-soft -p ks10-core-uop
-	cd emu && $(NICE) $(CARGO) build --locked --release -p neoks10
+	cd emu && $(NICE) $(CARGO) build --locked --release -p neoks10 -p ks10-cosim
 
 # The reference emulators with their trace hooks (oracle/). Each source is
 # a submodule of 3rdparty/its, which must be at the commit of its pin

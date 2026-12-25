@@ -712,6 +712,20 @@ impl Machine {
     }
 
     /// The level of the interrupt that the next step takes, if any.
+    /// The instruction count before which each step does only the instruction
+    /// at the PC, if no step has an I/O instruction: no interrupt, no trap,
+    /// no page table and no work of a device. `None` if the next step can
+    /// have one of these. The comparison with a core that does not have these
+    /// events uses it (docs/core.md, "The comparison").
+    pub fn plain_until(&self) -> Option<u64> {
+        let plain = !self.paging
+            && self.oneproc == OneProc::Off
+            && self.console.input.is_empty()
+            && self.count < self.next_event
+            && self.pending_interrupt().is_none();
+        plain.then_some(self.next_event)
+    }
+
     fn pending_interrupt(&self) -> Option<u8> {
         self.pi.accept(self.requests())
     }

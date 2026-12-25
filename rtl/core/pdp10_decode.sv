@@ -423,5 +423,6 @@ module pdp10_decode
       end
       default: c.known = 1'b0;
     endcase
+    c.direct = c.known && c.jump && !indexed && !c.past_e && !c.to_b && c.adr != AD_SRC;
   end
 endmodule

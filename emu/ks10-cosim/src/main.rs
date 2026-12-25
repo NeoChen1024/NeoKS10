@@ -1,7 +1,10 @@
 //! `ks10-cosim`: random programs on the pipelined core in Verilator, with
 //! `ks10-core-soft` as the reference (docs/core.md, "The comparison").
 //!
-//! Usage: `ks10-cosim TB_CORE [--seed S] [--records N]`. Each word of the
+//! Usage: `ks10-cosim TB_CORE [--seed S] [--records N] [--form-1]`. With
+//! --form-1, TB_CORE has the core without the bypass and without the fetch of
+//! PC+1 at a jump, and the test of the clocks does not run. `ks10-cosim
+//! TB_CORE --diag PASSES` runs the DEC diagnostics (diag.rs). Each word of the
 //! memory is a random instruction, and a case starts at a random PC with
 //! random ACs. `ks10-core-soft` compares each record. If the core stops at
 //! an instruction that the logic does not have, `ks10-core-soft` does it
@@ -10,6 +13,7 @@
 //! be equal.
 
 mod bench;
+mod diag;
 mod follow;
 
 use std::collections::BTreeMap;
@@ -307,10 +311,12 @@ fn numbers(rng: &mut Rng, m: &mut Machine, b: &mut Bench, pc: u32) -> Result<(),
     b.memory(pc, w)
 }
 
-fn run(tb: &str, seed: u64, records: u64) -> Result<Counts, String> {
+fn run(tb: &str, seed: u64, records: u64, form_1: bool) -> Result<Counts, String> {
     let mut rng = Rng(seed);
     let mut b = Bench::new(tb, seed)?;
-    clocks(&mut b)?;
+    if !form_1 {
+        clocks(&mut b)?;
+    }
     let mut m = Machine::new();
     m.debug.log_refs(true);
     for a in 16..1u32 << 18 {
@@ -419,17 +425,23 @@ fn run(tb: &str, seed: u64, records: u64) -> Result<Counts, String> {
 }
 
 /// Short programs and the clocks between their instructions, by hand from the
-/// diagram of the stages (docs/core.md, "Waits and bypasses", form 1). An
+/// diagram of the stages (docs/core.md, "Waits and bypasses", form 2). An
 /// instruction in D at clock 0 is in A at 1, M at 2, X at 3 and W at 4.
 ///
 /// The comparison of the results does not see a wait that is not necessary;
 /// this test does.
 fn clocks(b: &mut Bench) -> Result<(), String> {
     const NEXT: u64 = 1;
-    /// D after W of the writer of the AC.
+    /// D after W of the writer of the AC, without a bypass.
     const AFTER_W: u64 = 5;
+    /// The address adder in A after X of the writer of the AC.
+    const TO_ADDRESS: u64 = 3;
+    /// An operand that the writer has only in W.
+    const LATE: u64 = 2;
     /// F after X of the jump or the skip, then D.
     const AFTER_X: u64 = 5;
+    /// F after D of the jump.
+    const AFTER_D: u64 = 2;
     /// D after X of a pass that gives D something.
     const PASS: u64 = 4;
     const NOP: u64 = 0o300000_000000; // CAI
@@ -447,46 +459,39 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
     for (a, w) in data {
         b.memory(a, W36::wrap(w))?;
     }
-    let programs: [(&str, &[u64], &[u64]); 44] = [
+    let programs: &[(&str, &[u64], &[u64])] = &[
         (
-            "no common AC, and E with the number of an AC in its low bits",
+            "the ACs of the operands do not wait",
             &[
                 0o201040_000005, // MOVEI 1,5
-                0o201100_000005, // MOVEI 2,5
-                0o202040_002003, // MOVEM 1,2003 (waits for AC 1)
+                0o271040_000001, // ADDI 1,1
+                0o202040_002003, // MOVEM 1,2003
+                0o270140_000001, // ADD 3,1
                 0o271140_000001, // ADDI 3,1
-                0o271200_000001, // ADDI 4,1
-                0o271240_000001, // ADDI 5,1
+                0o270200_000003, // ADD 4,3
                 0o271300_000001, // ADDI 6,1
-                0o271340_000001, // ADDI 7,1
             ],
-            &[NEXT, AFTER_W - 1, NEXT, NEXT, NEXT, NEXT, NEXT],
-        ),
-        (
-            "the same with the store in W: MOVEM 1,2003, three CAI, ADDI 3,1",
-            &[
-                0o202040_002003,
-                0o300000_000000,
-                0o300000_000000,
-                0o300000_000000,
-                0o271140_000001,
-            ],
-            &[NEXT, NEXT, NEXT, NEXT],
-        ),
-        (
-            "each AC of a chain",
-            &[0o201040_000005, 0o271040_000001, 0o271040_000001],
-            &[AFTER_W, AFTER_W],
+            &[NEXT, NEXT, NEXT, NEXT, NEXT, NEXT],
         ),
         (
             "an index register: MOVEI 1,5 / MOVE 2,2000(1)",
             &[0o201040_000005, 0o200101_002000],
-            &[AFTER_W],
+            &[TO_ADDRESS],
         ),
         (
-            "an AC as E: MOVEM 1,2 / MOVE 3,4 / MOVE 5,2",
+            "the same with a CAI between them",
+            &[0o201040_000005, NOP, 0o200101_002000],
+            &[NEXT, TO_ADDRESS - 1],
+        ),
+        (
+            "an AC that a store writes: MOVEM 1,2 / MOVE 5,2",
+            &[0o202040_000002, 0o200240_000002],
+            &[LATE],
+        ),
+        (
+            "the same with MOVE 3,4 between them",
             &[0o202040_000002, 0o200140_000004, 0o200240_000002],
-            &[NEXT, AFTER_W - 1],
+            &[NEXT, NEXT],
         ),
         (
             "two writes: MOVEI 0,0 / ADDB 1,2 / MOVEI 3,0",
@@ -494,24 +499,64 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
             &[NEXT + 1, NEXT],
         ),
         (
-            "the E of an indexed store can be an AC: MOVEM 1,2000(7) / ADDI 3,1",
-            &[0o202047_002000, 0o271140_000001],
+            "the E of an indexed store can be the index: MOVEM 1,2000(7) / MOVE 3,2000(6)",
+            &[0o202047_002000, 0o200146_002000],
             &[NEXT + 1],
         ),
         (
-            "a jump: JRST 1001",
+            "two double words need the AC file: MOVEI 1,5 / DMOVEM 1,2004",
+            &[0o201040_000005, 0o124040_002004],
+            &[AFTER_W + 1],
+        ),
+        (
+            "a jump to Y: JRST 1001",
             &[0o254000_001001, 0o201040_000005],
+            &[AFTER_D],
+        ),
+        (
+            "a jump with an index register: JRST 1001(1)",
+            &[0o254001_001001, 0o201040_000005],
             &[AFTER_X],
         ),
         (
-            "a skip that does not skip: CAIE 1,777777, then CAI (it never skips)",
-            &[0o302040_777777, 0o300040_000000, 0o201040_000005],
-            &[AFTER_X, NEXT],
+            "the low digits of a store are not an AC: MOVEM 1,2003 / MOVE 2,2000(3)",
+            &[0o202040_002003, 0o200103_002000],
+            &[NEXT],
         ),
         (
-            "a load after a store of the same word starts again after X",
-            &[0o202040_002000, 0o200100_002000],
-            &[NEXT + 5],
+            "PUSHJ 17,1002 waits for its pointer, and the fetch does not",
+            &[0o201740_002100, 0o260740_001002, NOP],
+            &[TO_ADDRESS, NEXT],
+        ),
+        (
+            "JSR 1002, which goes to the word after its store",
+            &[NOP, 0o264000_001002, NOP, NOP],
+            &[NEXT, AFTER_X, NEXT],
+        ),
+        (
+            "a skip that does not skip: CAIE 1,777777, then CAI (it never skips)",
+            &[0o302040_777777, NOP, 0o201040_000005],
+            &[NEXT, NEXT],
+        ),
+        (
+            "a skip that skips the first CAI: CAIE 1,0",
+            &[0o302040_000000, NOP],
+            &[AFTER_X],
+        ),
+        (
+            "a load after a store of the same word: MOVEM 1,2005 / MOVE 2,2005",
+            &[0o202040_002005, 0o200100_002005],
+            &[LATE],
+        ),
+        (
+            "the same with a CAI between them",
+            &[0o202040_002005, NOP, 0o200100_002005],
+            &[NEXT, NEXT],
+        ),
+        (
+            "PUSH 17,2000 two times: the second one waits for the pointer",
+            &[NOP, 0o261740_002000, 0o261740_002000],
+            &[NEXT + 1, TO_ADDRESS],
         ),
         (
             "a flag, and an instruction that reads it: ADDI 1,1 / JFCL 17,",
@@ -525,7 +570,7 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
         (
             "PUSHJ 17,1003",
             &[NOP, 0o260740_001002, NOP],
-            &[NEXT, AFTER_X],
+            &[NEXT, AFTER_D],
         ),
         (
             "PUSHJ 17,1002(1)",
@@ -551,7 +596,7 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
             // One read, and then only the writes.
             "BLT 17,2107 from the word before: 8 words",
             &[0o505740_002077, 0o251740_002107],
-            &[AFTER_W + 2 * PASS + 1 + 8 - 1],
+            &[NEXT + 2 * PASS + 1 + 8 - 1],
         ),
         ("DMOVE 1,2000", &[NOP, 0o120040_002000], &[NEXT + 3]),
         ("DADD 1,2000", &[NOP, 0o114040_002000], &[NEXT + 3]),
@@ -618,7 +663,7 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
         ("ASHC 1,7", &[NOP, 0o244040_000007], &[NEXT + 1 + PASS + 7]),
     ];
     let mut out = Run::default();
-    for (name, program, want) in programs {
+    for &(name, program, want) in programs {
         for (k, &w) in program.iter().enumerate() {
             b.memory(0o1000 + k as u32, W36::wrap(w))?;
         }
@@ -654,10 +699,18 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
 
 fn main() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
-    let usage = "usage: ks10-cosim TB_CORE [--seed S] [--records N]";
+    let usage = "usage: ks10-cosim TB_CORE [--seed S] [--records N] [--form-1], or ks10-cosim TB_CORE --diag PASSES";
     let tb = args.next().ok_or(usage)?;
-    let (mut seed, mut records) = (1, 200_000);
+    let (mut seed, mut records, mut form_1) = (1, 200_000, false);
     while let Some(a) = args.next() {
+        if a == "--diag" {
+            let passes = args.next().and_then(|v| v.parse().ok()).ok_or(usage)?;
+            return diag::all(&tb, passes);
+        }
+        if a == "--form-1" {
+            form_1 = true;
+            continue;
+        }
         let v = args.next().and_then(|v| v.parse().ok()).ok_or(usage)?;
         match a.as_str() {
             "--seed" => seed = v,
@@ -665,7 +718,7 @@ fn main() -> Result<(), String> {
             _ => return Err(usage.into()),
         }
     }
-    let n = run(&tb, seed, records).map_err(|e| format!("FAIL, seed {seed}: {e}"))?;
+    let n = run(&tb, seed, records, form_1).map_err(|e| format!("FAIL, seed {seed}: {e}"))?;
     let missing: Vec<_> = (0..0o1000u64)
         .filter(|&op| in_logic(op) && !n.opcodes.contains_key(&op))
         .map(|op| ins::OPS[op as usize].name)

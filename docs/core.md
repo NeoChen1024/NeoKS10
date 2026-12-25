@@ -44,7 +44,7 @@ the I/O cycles and with the misses at the same number of clocks.
 
 ## What is built
 
-`rtl/core/` has the pipeline of form 1 ("Waits and bypasses") with these
+`rtl/core/` has the pipeline of form 2 ("Waits and bypasses") with these
 instructions, with indirect addresses:
 
 - the moves, the halfwords, the Boolean functions, the tests, the compares,
@@ -71,14 +71,6 @@ is no paging, trap, interrupt or cache. An address is a physical address.
 | `pdp10_float.sv` | The floating point unit |
 | `pdp10_divide.sv` | The divider of both units |
 | `pdp10_core.sv` | The stages, the waits, the passes, the ACs, the start and the stop |
-
-Two rules that the design did not have before:
-
-- **An operand that is not ready after D.** D does not know an indexed E. If
-  a store before the instruction has the same E, the instruction continues to
-  X as a `replay`: it changes nothing and starts again from the fetch.
-- **An indexed store** can write each AC until its address is known. The next
-  instruction waits one clock in D, if it reads an AC.
 
 ## Work in the stages
 
@@ -129,17 +121,16 @@ one address for the memory, one result for E and one for an AC.
 
 - **D waits** until the pass that gives it something has left X: 4 clocks
   for the pass.
-- **No write before the last read.** So an instruction can start again from
-  the fetch, or fail, and leaves nothing. Two exceptions are those of
-  the KS10: a byte instruction writes the pointer and sets the flag First
-  Part Done, and BLT writes the AC first ([`emulator.md`](emulator.md),
-  "Processor model"). The passes after such a write start only when no older
-  store can change their operand.
+- **No write before the last read.** So a page fail, which comes with step
+  P4, leaves nothing. Two exceptions are those of the KS10: a byte
+  instruction writes the pointer and sets the flag First Part Done, and BLT
+  writes the AC first ([`emulator.md`](emulator.md), "Processor model").
   DMOVEM and DMOVNM have no read in a pass. They write E+1 before E, as
   `ks10-core-soft` does, so a page fail at E finds E+1 written.
-- **The old ACs.** The later passes of a double word, ROTC and LSHC do not
-  wait for an AC. They read the ACs before the first pass writes, so they
-  get the values from before the instruction.
+- **The old ACs.** The later passes of a double word, ROTC and LSHC need the
+  values from before the instruction. So they take no bypass. The first pass
+  waits until both ACs are in the AC file, and the later passes read them
+  before the first pass writes.
 - **A store to the next instructions** by a pass before the last one: the
   instruction continues, and the instructions after it start again when its
   last pass is in W.
@@ -196,8 +187,8 @@ microcode ([`conformance.md`](conformance.md), "Rules for the levels").
 
 ## Waits and bypasses
 
-The first form is simple. The later forms change only the time, so the
-comparison of the first form is also theirs.
+The later forms change only the time, so the comparison of the first form is
+also theirs. The core has form 2.
 
 | Form | Rule | Candidate of [`perf-model.md`](perf-model.md) |
 |---|---|---|
@@ -206,8 +197,30 @@ comparison of the first form is also theirs.
 | 3 | The fetch goes past a jump after a skip. A stack of return addresses | d, e |
 | 4 | A table of targets | h |
 
-Each form has a parameter of the logic that switches it off. So a fault can
-be tested against the form before it.
+Two parameters of the logic give form 1: `BYPASS` = 0 and `AHEAD` = 0. So a
+fault can be tested against the form before it.
+
+**The bypass.** An instruction in A or M reads the AC file, and takes each
+later value on its way to X:
+
+| The value comes from | It goes to | Wait |
+|---|---|---|
+| The result at the end of X | The operands of the next instruction, and the address adder of the instruction in D | 0 clocks for an operand, 2 for an address |
+| The word that W writes to an AC | The instructions in D, A and M | 0 |
+| The word that W stores | The instruction in M that reads the same address | 0 |
+
+- An AC of an address must have its value before A, so D waits for it. An
+  indexed store in A can write each AC. So D waits one clock if it needs an
+  AC for an address.
+- Three results are complete only in W: the word of a store, the low word of
+  a product or a double word, and an AC that a store writes. The next
+  instruction waits one clock in M for them.
+
+**The fetch at a jump.** A skip and a conditional jump continue with PC+1. If
+X finds that they go to another address, the instructions after them do not
+end, and the next instruction comes 5 clocks after. A jump to Y of its word,
+without an index register, changes the fetch in D and costs 1 clock more than
+another instruction. At each other jump, the fetch waits for X.
 
 ## The fetch
 
@@ -339,6 +352,11 @@ core gives a record for each completed instruction:
 
 - The follower takes the events and the inputs from the record and does the
   same instruction. Then it compares the result and the memory.
+- `make diag-core` runs the DEC diagnostics that need no paging, with the
+  same comparison. `ks10-core-soft` has the devices and the 8080. It tells
+  how many instructions the core can do before the next event. The step with
+  the event, and each instruction that the logic does not have, run on
+  `ks10-core-soft` alone. The core gets their result.
 - `make cosim-core` does this now: `emu/ks10-cosim` runs the testbench
   `tb/core/` as a child process with random programs. `ks10-core-soft` does
   the instruction of each record and compares it. If the core stops at an
@@ -348,6 +366,7 @@ core gives a record for each completed instruction:
   records of an instruction.
 - Some programs end with a reset at a random clock. If it divides an
   instruction, the follower takes the passes that are done.
+- One seed runs on form 1 of the core.
 - A table of short programs has the clocks of each instruction, by hand from
   the diagram of the stages. It finds a wait that is not necessary, which
   the comparison of the results cannot see.
@@ -441,14 +460,14 @@ for each period:
 
 | Period | Setup slack | Longest path |
 |---|---|---|
-| 10 ns | +0.45 ns | The rounding of the floating point unit to its flags, 9.48 ns |
-| 8 ns | −1.27 ns | X to the address of the next fetch, 8.65 ns to the block RAM |
+| 10 ns | +0.21 ns | X to the multiplier of the floating point unit, 9.37 ns |
+| 8 ns | −1.15 ns | X to the enable of the next fetch, 8.63 ns to the block RAM |
 
-It uses about 7000 LUTs, 2600 registers and 18 DSP blocks:
+It uses about 7300 LUTs, 2700 registers and 18 DSP blocks:
 
 | Part | LUTs | Registers | DSP blocks |
 |---|---|---|---|
-| The pipeline | 2600 | 1200 | 0 |
+| The pipeline | 2800 | 1200 | 0 |
 | The floating point unit | 3200 | 1000 | 12 |
 | The unit of the long functions | 1300 | 400 | 6 |
 
@@ -470,8 +489,8 @@ Step P3 has four parts, each with its comparison:
 2. Done ("The passes"): XCT, indirect addresses, bytes, stack, BLT, doubles;
    the multiplier and the divider.
 3. Done ("The floating point unit"): single and double precision.
-4. Form 2. The DEC diagnostics that need no paging, against the same
-   records.
+4. Done ("Waits and bypasses"): form 2, and the DEC diagnostics that need no
+   paging, against the same records.
 
 ## Points decided
 

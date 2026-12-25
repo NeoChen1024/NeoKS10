@@ -124,7 +124,7 @@ package pdp10_pkg;
     logic       rd_next;   // the AC that it reads is AC+1
     logic       next_ac;   // the result goes to AC+1
     logic       both;      // a later pass reads AC and AC+1
-    logic       free;      // the first pass did the wait
+    logic       free;      // the first pass did the wait; the AC is the old one
     logic       src_ac;    // the only operand is the AC
     logic       one;       // the second operand is 1
     logic       minus;     // the adder subtracts
@@ -137,6 +137,7 @@ package pdp10_pkg;
     logic       skip;      // the condition skips
     logic       cond;      // the condition jumps
     logic       jump;      // always jumps
+    logic       direct;    // to Y of the word: D changes the fetch
     logic       past_e;    // the jump goes to E+1
     logic       to_b;      // the jump goes to the operand
     logic       hold_e;    // keep E for `to_held`

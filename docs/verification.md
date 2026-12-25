@@ -291,13 +291,16 @@ submodule update --init tools/tapeutils`). The files stay in
 - The title of `DSKCA` gave `CPU#=4097`, `MCV=416` and `MCO=570`. These
   values of `APRID` differ from the ITS microcode (`docs/discrepancies.md`).
 
-`make diag` has two parts. `make diag-soft` runs the programs on
+`make diag` has three parts. `make diag-soft` runs the programs on
 `ks10-core-soft`, with the results below. `make diag-uop` runs them on
 `ks10-core-uop` with the ITS microcode and with the DEC microcodes V117,
 V123 and V130 ("DEC diagnostics on the DEC microcode" below). It also
 boots the TOPS-10 tape ([`microcode-model.md`](microcode-model.md), "A
 DEC tape: TOPS-10 7.04") and runs DSXLA ("The diagnostic magtape DSXLA"
-below).
+below). `make diag-core` runs two passes of the programs of `make diag-soft`
+on the pipelined core in simulation, and compares each instruction
+([`core.md`](core.md), "The comparison"). It ends `DSKBA` after 3 million
+instructions, before the end of its first pass.
 
 **`make diag` [measured]** (2026-11-27, x86-64 host, 3.7 s for all; on
 that date, `make diag` ran the programs on the software processor only):

@@ -143,6 +143,27 @@ pub fn instruction(m: &mut Machine) -> Result<W36, String> {
     Ok(w)
 }
 
+/// Do a step with the devices, for the core. Returns the words of memory that
+/// changed. MUUO, a trap and an interrupt write to physical addresses in the
+/// process tables, which are not in the list of the references.
+pub fn alone(m: &mut Machine) -> Result<Vec<(u32, W36)>, String> {
+    let tables: Vec<_> = [m.ept_addr(0), m.upt_addr(0)]
+        .iter()
+        .flat_map(|&t| t..t + 512)
+        .filter(|&a| a < 1 << 18)
+        .map(|a| (a, m.mem[a as usize]))
+        .collect();
+    let mut writes = step(m)?;
+    writes.extend(m.mem.take_device_log());
+    let changed = tables.iter().filter(|&&(a, w)| m.mem[a as usize] != w);
+    writes.extend(changed.map(|x| x.0));
+    Ok(writes
+        .iter()
+        .filter(|a| (16..1 << 18).contains(*a))
+        .map(|&a| (a, m.mem[a as usize]))
+        .collect())
+}
+
 /// Do an instruction for the core, which stopped before it. Returns the
 /// words of memory that it wrote.
 pub fn for_the_core(m: &mut Machine) -> Result<Vec<(u32, W36)>, String> {
