@@ -91,6 +91,10 @@ pub struct Debug {
     /// is on ([`Debug::log_refs`]): the physical address, and true for a
     /// write.
     pub refs: Option<Vec<(u32, bool)>>,
+    /// The writes of the processor itself to physical addresses (the
+    /// process tables, the ITS page table), if [`Debug::log_phys`] turned
+    /// the log on.
+    pub phys: Option<Vec<u32>>,
     /// A stop condition is set, or the log is on.
     pub on: bool,
     /// The count of the last breakpoint stop: the instruction at that
@@ -133,6 +137,11 @@ impl Debug {
     pub fn log_refs(&mut self, on: bool) {
         self.refs = on.then(Vec::new);
         self.update();
+    }
+
+    /// Log the physical writes into [`Debug::phys`].
+    pub fn log_phys(&mut self, on: bool) {
+        self.phys = on.then(Vec::new);
     }
 
     /// The processor is at an instruction boundary: `count` instructions

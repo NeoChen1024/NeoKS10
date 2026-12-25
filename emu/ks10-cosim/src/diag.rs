@@ -5,19 +5,15 @@
 //! have, are steps of `ks10-core-soft` alone. The core gets their result.
 
 use ks10_core_soft::Machine;
-use ks10_core_soft::flags::Flags;
 use ks10_machine::console::Script;
 use ks10_machine::diag::{self, DSKCG_END_PC, DSKCG_FIXTURE, DSKCG_LH, How};
 use pdp10::{Half, W36};
 
-use crate::bench::{Bench, Cause, Run};
+use crate::bench::{Bench, Cause, Run, State};
 use crate::follow;
 
 /// A program that does not end sooner stops here, without an error.
 const LIMIT: u64 = 3_000_000;
-
-/// After the request to stop, the instructions in A to W still end.
-const IN_FLIGHT: u64 = 4;
 
 /// How a program ends.
 enum End {
@@ -58,19 +54,18 @@ fn one(tb: &str, name: &str, how: &How, rh: &str, passes: u64) -> Result<String,
     }
     m.pc = Half::wrap(0o30000);
     m.debug.log_refs(true);
+    m.debug.log_phys(true);
     m.mem.log_device_writes(true);
 
     let mut b = Bench::new(tb, 1)?;
-    for a in 16..1u32 << 18 {
-        let w = m.mem[a as usize];
-        if w != W36::ZERO {
-            b.memory(a, w)?;
+    for a in 0..m.mem.len() {
+        if m.mem[a] != W36::ZERO {
+            b.memory(a as u32, m.mem[a])?;
         }
     }
     let (mut logic, mut on_the_ps, mut clocks, mut seen) = (0u64, 0u64, 0, 0);
     let mut past_end = false;
     let mut out = Run::default();
-    let mut given = false; // the core has the state of `m`
     let text = |m: &Machine| String::from_utf8_lossy(&m.console.output).replace('\r', "");
     let fail = |m: &Machine, e: String| format!("{name}: {e}\n{}", text(m));
     let done = loop {
@@ -90,32 +85,30 @@ fn one(tb: &str, name: &str, how: &How, rh: &str, passes: u64) -> Result<String,
         }
         script.tick(m.count, &mut m.console);
         let limit = script.due(&m.console).unwrap_or(u64::MAX);
-        let n = m.plain_until().map_or(0, |t| {
-            t.min(limit).saturating_sub(m.count + IN_FLIGHT).min(200)
-        });
+        let n = follow::most(&m).min(limit.saturating_sub(m.count)).min(200);
         if n > 0 {
-            if !given {
-                for k in 0..16 {
-                    b.ac(k, m.ac[k])?;
-                }
-                b.pc(m.pc)?;
-                b.flags(m.flags.0 & Flags::ALL)?;
-                given = true;
-            }
+            b.load(&State::of(&m))?;
             let cause = b.go(n, (0, 0), 1_000_000, &mut out)?;
+            let bus = m.io.requests();
             for r in &out.records {
                 if matches!(end, End::Pc(pc) if m.pc.get() == pc) {
                     // The core did the next instructions too.
                     past_end = true;
                     break;
                 }
-                follow::follow(&mut m, r).map_err(|e| fail(&m, e))?;
+                follow::follow(&mut m, r, bus).map_err(|e| fail(&m, e))?;
             }
             if past_end {
                 break true;
             }
             logic += out.records.len() as u64;
             clocks += out.clocks;
+            follow::inside(&m, &mut b, &out)?;
+            let (core, here) = (b.state()?, State::of(&m));
+            if cause != Cause::Time && core != here {
+                let e = format!("the core, here: {}", core.differences(&here));
+                return Err(fail(&m, e));
+            }
             match cause {
                 Cause::Request => continue,
                 Cause::Instruction => on_the_ps += 1,
@@ -123,15 +116,14 @@ fn one(tb: &str, name: &str, how: &How, rh: &str, passes: u64) -> Result<String,
             }
             // The next event can be at this instruction.
         }
-        for (a, w) in follow::alone(&mut m).map_err(|e| fail(&m, e))? {
+        for (a, w) in follow::alone(&mut m).map_err(|e| fail(&m, format!("{e:?}")))? {
             b.memory(a, w)?;
         }
-        given = false;
     };
     if text(&m).contains("ERROR") {
         return Err(fail(&m, "an error message".into()));
     }
-    for (a, w) in b.dump()?.into_iter().enumerate().skip(16) {
+    for (a, w) in b.dump(m.mem.len())?.into_iter().enumerate() {
         if w != m.mem[a] && !past_end {
             return Err(fail(&m, format!("the word at {a:o} differs at the end")));
         }

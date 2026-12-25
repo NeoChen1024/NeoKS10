@@ -12,10 +12,37 @@ module pdp10_decode
     input  logic [3:0] ac,
     input  logic [1:0] step,
     input  logic       indexed,  // the word has an index register
+    input  logic       indirect,  // the word has the indirect bit
+    input  logic       kept,      // the operand is still the last word of the address
+    input  logic       user,
+    input  logic       io_legal,
     output ctl_t       c
 );
   logic [1:0] mode;  // basic, immediate, memory, both or self
   assign mode = op[1:0];
+
+  // The words of 700 to 702 by the AC field: a read to E.
+  function automatic sys_e reads(input logic [8:0] code, input logic [3:0] n);
+    unique casez ({code[1:0], n})
+      {2'd0, 4'o15}: return SYS_PI;
+      {2'd1, 4'o01}: return SYS_UBR;
+      {2'd1, 4'o05}: return SYS_EBR;
+      {2'd1, 4'o11}: return SYS_PCST;
+      {2'd2, 4'b00??}: return SYS_DBR;
+      default: return SYS_NONE;
+    endcase
+  endfunction
+  // A write with E, or with C(E).
+  function automatic sys_e writes(input logic [8:0] code, input logic [3:0] n);
+    unique casez ({code[1:0], n})
+      {2'd0, 4'o04}: return SYS_APR;
+      {2'd0, 4'o14}: return SYS_PI;
+      {2'd1, 4'o03}: return SYS_UBR;
+      {2'd1, 4'o13}: return SYS_PCST;
+      {2'd2, 4'b10??}: return SYS_DBR;
+      default: return SYS_NONE;
+    endcase
+  endfunction
 
   always_comb begin
     c = '0;
@@ -336,8 +363,126 @@ module pdp10_decode
         c.cond = 1'b1;
       end
       9'o254: begin  // JRST
-        c.known = ac[3:1] == 0;
+        // HALT and XPCW are not here.
         c.jump = 1'b1;
+        c.serial = ac[3:1] != 0;
+        unique case (ac)
+          4'o00, 4'o01: ;
+          4'o02, 4'o10, 4'o12: begin  // JRSTF, JRST 10, JEN
+            // The flags are in the index register, or in the last indirect
+            // word, which is still the operand.
+            if (ac[1]) begin
+              c.fn = FN_FLAGS;
+              c.sub = indexed ? LF_A : LF_B;
+              c.b = B_KEEP;
+              c.rd_ac = indexed;
+              c.rd_x = 1'b1;
+            end
+            if (ac[3]) begin
+              c.sys = SYS_DISMISS;
+              c.sys_wr = 1'b1;
+            end
+            c.known = (!ac[1] || indexed || indirect || kept) && (!ac[3] || io_legal);
+          end
+          4'o05, 4'o06: begin  // XJRSTF, XJEN
+            c.known = !ac[1] || !user;
+            c.rd_e = 1'b1;
+            if (!step[0]) begin
+              c.last = 1'b0;
+              c.jump = 1'b0;
+              c.serial = 1'b0;
+              c.to_t = 1'b1;
+            end else begin
+              c.adr = AD_E1;
+              c.fn = FN_FLAGS;
+              c.sub = LF_T;
+              c.to_b = 1'b1;
+              c.sys = SYS_DISMISS;
+              c.sys_wr = ac[1];
+            end
+          end
+          4'o14: begin  // SFM
+            c.known = !user;
+            c.jump = 1'b0;
+            c.serial = 1'b0;
+            c.wr_e = 1'b1;
+            c.v = V_FLAGS;
+          end
+          default: c.known = 1'b0;
+        endcase
+      end
+      9'o000, 9'o04?, 9'o05?, 9'o06?, 9'o07?: begin  // MUUO
+        // Three words to the user process table, then the new PC word from it.
+        c.last = step == 2'd3;
+        c.phys = 1'b1;
+        c.alone = step == 2'd0;
+        c.wr_e = step != 2'd3;
+        c.rd_e = step == 2'd3;
+        unique case (step)
+          2'd0: c.v = V_UUO;
+          2'd1: c.v = V_PCU;
+          2'd2: begin
+            c.sys = SYS_UBR;
+          end
+          2'd3: begin
+            c.fn = FN_FLAGS;
+            c.sub = LF_EXEC;
+            c.jump = 1'b1;
+            c.to_b = 1'b1;
+            c.serial = 1'b1;
+          end
+        endcase
+      end
+      9'o001, 9'o002, 9'o003, 9'o004, 9'o005, 9'o006, 9'o007, 9'o01?, 9'o02?, 9'o03?: begin  // LUUO
+        // E, the store at 40, then the instruction at 41.
+        c.last = 1'b0;
+        c.rd_e = step[1];
+        c.wr_e = step == 2'd1;
+        c.v = V_UUO;
+        c.hold_e = step == 2'd0;
+        c.to_held = step == 2'd1;
+        if (step != 2'd0) c.adr = step[1] ? AD_41 : AD_40;
+        c.ld = step[1] ? LD_XCT : LD_NONE;
+      end
+      9'o700, 9'o701, 9'o702: begin
+        c.rd_e = 1'b0;
+        c.wr_e = 1'b0;
+        c.known = io_legal;
+        if (reads(op, ac) != SYS_NONE) begin
+          c.sys = reads(op, ac);
+          c.wr_e = 1'b1;
+        end else if (writes(op, ac) != SYS_NONE) begin
+          c.sys = writes(op, ac);
+          c.sys_wr = 1'b1;
+          c.serial = 1'b1;
+          c.rd_e = op[0];
+        end else
+          unique casez ({op[1:0], ac})
+            {2'd0, 4'b?11?}: begin  // CONSZ and CONSO of the APR and of the PI system
+              c.sys = ac[3] ? SYS_PI : SYS_APR;
+              c.fn = FN_CONS;
+              c.sub[0] = ac[0];
+              c.skip = 1'b1;
+            end
+            {2'd1, 4'o00}, {2'd1, 4'o02}: ;  // CLRCSH, CLRPT: no cache of the KS10, no page table yet
+            {2'd2, 4'o07}: begin  // SPM
+              c.last = step[1];
+              c.adr = step[1] ? AD_E2 : step[0] ? AD_E1 : AD_E;
+              c.sys = step[1] ? SYS_QUANTUM : step[0] ? SYS_DBR2 : SYS_DBR1;
+              c.wr_e = 1'b1;
+              c.free = step != 2'd0;  // the first store can change the index register
+            end
+            {2'd2, 4'o17}: begin  // LPMR
+              c.last = step[1];
+              c.adr = step[1] ? AD_E2 : step[0] ? AD_E1 : AD_E;
+              c.rd_e = 1'b1;
+              c.to_t = !step[1];
+              c.sys = SYS_LPMR;
+              c.sys_wr = step[1];
+              c.serial = 1'b1;
+            end
+            default: c.known = 1'b0;
+          endcase
       end
       9'o255: begin  // JFCL
         c.fn = FN_JFCL;
@@ -423,6 +568,6 @@ module pdp10_decode
       end
       default: c.known = 1'b0;
     endcase
-    c.direct = c.known && c.jump && !indexed && !c.past_e && !c.to_b && c.adr != AD_SRC;
+    c.direct = c.known && c.jump && !indexed && !c.past_e && !c.to_b && c.adr != AD_SRC && !c.serial;
   end
 endmodule

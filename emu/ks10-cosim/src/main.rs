@@ -5,8 +5,8 @@
 //! --form-1, TB_CORE has the core without the bypass and without the fetch of
 //! PC+1 at a jump, and the test of the clocks does not run. `ks10-cosim
 //! TB_CORE --diag PASSES` runs the DEC diagnostics (diag.rs). Each word of the
-//! memory is a random instruction, and a case starts at a random PC with
-//! random ACs. `ks10-core-soft` compares each record. If the core stops at
+//! memory is a random instruction, and a case starts at a random PC with a
+//! random state. `ks10-core-soft` compares each record. If the core stops at
 //! an instruction that the logic does not have, `ks10-core-soft` does it
 //! and gives the core the result, as the PS does on the board. Some cases end
 //! with a reset at a random clock. At the end, the state and the memory must
@@ -18,12 +18,15 @@ mod follow;
 
 use std::collections::BTreeMap;
 
-use ks10_core_soft::Machine;
+use ks10_core_soft::apr::{Apr, Pi, flag};
 use ks10_core_soft::flags::Flags;
+use ks10_core_soft::machine::OneProc;
+use ks10_core_soft::{Machine, Stop};
+use ks10_machine::memory::Memory;
 use pdp10::instructions as ins;
 use pdp10::{Half, W36};
 
-use bench::{Bench, Cause, Run};
+use bench::{Bench, Cause, Run, State};
 
 /// splitmix64, so that a seed gives the same case on each host.
 struct Rng(u64);
@@ -64,7 +67,7 @@ impl Rng {
 
     /// An instruction for the address `at`.
     fn instruction(&mut self, at: u32) -> W36 {
-        let op = match self.below(43) {
+        let op = match self.below(48) {
             0..=3 => 0o200 + self.below(16),
             4 | 5 => 0o240 + self.below(8),
             6 => [0o250, 0o252, 0o253, 0o254, 0o255, 0o264, 0o265, 0o266][self.below(8) as usize],
@@ -81,19 +84,30 @@ impl Rng {
                 [0o105, 0o114, 0o115, 0o120, 0o121, 0o124, 0o125, 0o267][self.below(8) as usize]
             }
             38 | 39 => 0o256,
+            43 | 44 => 0o700 + self.below(3),
+            45 => 0o254,
+            46 => self.below(0o40),
+            47 => [0, 0o40 + self.below(0o40)][self.below(2) as usize],
             _ => FLOAT[self.below(FLOAT.len() as u64) as usize],
         };
-        // JRST with another AC field is not in the logic. IBP with one is
-        // ADJBP, for the PS.
+        // IBP with an AC field is ADJBP, for the PS. WREBR can start the page
+        // table, which the core does not have.
         let ac = match op {
-            0o254 => 0,
             0o133 if self.below(4) != 0 => 0,
+            0o254 => [0, 2, 5, 6, 8, 10, 12, self.below(16)][self.below(8) as usize],
+            0o701 => [0, 1, 2, 3, 3, 5, 9, 11][self.below(8) as usize],
+            0o700 | 0o702 => self.below(16),
             _ => self.few(),
         };
         let index = if self.below(3) == 0 { self.few() } else { 0 };
-        let indirect = u64::from(self.below(16) == 0);
+        // JRSTF takes the flags from an indirect word.
+        let indirect = u64::from(self.below(if op == 0o254 { 3 } else { 16 }) == 0);
         let y = if op & 0o770 == 0o240 {
             self.below(200) + (1 << 18) - 100
+        } else if op == 0o700 && self.below(8) != 0 {
+            // The functions of WRPI and WRAPR, seldom with the bits that WRPI
+            // does not have.
+            self.next() & 0o37777
         } else {
             self.address(at)
         };
@@ -126,20 +140,16 @@ const EDGES: [u64; 8] = [
 /// The addresses that many instructions use.
 const WINDOW: u64 = 0o4000;
 
-/// Opcodes that the logic does not have and that `ks10-core-soft` does for
-/// it: they change only the ACs, the flags and the memory at virtual
-/// addresses. ADJBP is one more.
+/// Opcodes that the logic does not have. ADJBP, HALT and XPCW are three more.
 const ON_THE_PS: [u64; 2] = [0o116, 0o117];
 
-fn on_the_ps(w: W36) -> bool {
-    let op = w.field(0, 8);
-    ON_THE_PS.contains(&op) || op == 0o133 && w.field(9, 12) != 0
-}
+/// A run with this number of records must have each opcode of the logic.
+const ALL_OPCODES: u64 = 300_000;
 
 /// The instructions of the logic (docs/core.md, "What is built").
 fn in_logic(op: u64) -> bool {
     FLOAT.contains(&op)
-        || matches!(op, 0o105 | 0o114 | 0o115 | 0o120 | 0o121 | 0o124 | 0o125 | 0o133..=0o137 | 0o200..=0o256 | 0o260..=0o677)
+        || matches!(op, 0..=0o77 | 0o700..=0o702 | 0o105 | 0o114 | 0o115 | 0o120 | 0o121 | 0o124 | 0o125 | 0o133..=0o137 | 0o200..=0o256 | 0o260..=0o677)
 }
 
 #[derive(Default)]
@@ -153,10 +163,65 @@ struct Counts {
     on_the_ps: u64,
     resets: u64,
     endless: u64,
+    events: u64,
     opcodes: BTreeMap<u64, u64>,
 }
 
-/// Start a case: new instructions around a random PC, new ACs and flags.
+/// The memory for the process tables: a program seldom writes there.
+const TABLES: u64 = 0o6000;
+
+/// Random executive state: the process tables, the AC blocks, the APR and the
+/// PI system. The interrupt locations have a JSR in most cases.
+fn system(rng: &mut Rng, m: &mut Machine, b: &mut Bench, pc: u32) -> Result<(), String> {
+    let mut put = |a: u64, w: W36| {
+        m.mem.set(a as usize, w);
+        b.memory(a as u32, w)
+    };
+    let ept = TABLES + rng.below(0o1000);
+    let upt = TABLES + 0o2000 + rng.below(0o1000);
+    for k in 0..16 {
+        let w = match rng.below(8) {
+            0 => rng.instruction(pc),
+            1 => W36::wrap(0o264 << 27 | rng.few() << 18 | rng.address(pc) & 0o777777),
+            _ => W36::wrap(0o264 << 27 | rng.address(pc) & 0o777777),
+        };
+        put(ept + 0o40 + k, w)?;
+    }
+    for k in 0..8 {
+        put(
+            upt + 0o430 + k,
+            W36::wrap(rng.next() << 18 | rng.address(pc) & 0o777777),
+        )?;
+    }
+    put(0o41, rng.instruction(pc))?;
+    m.ebr = W36::wrap(ept);
+    m.ubr = W36::wrap(rng.next() & 0o507700_000000 | upt);
+    m.cur_block = m.ubr.field(6, 8) as u8;
+    let quiet = rng.below(2) == 0;
+    let mut levels = || rng.next() as u8 & 0o177;
+    m.pi = Pi {
+        on: !quiet,
+        active: levels(),
+        requested: levels() & levels(),
+        in_progress: levels() & levels() & levels(),
+    };
+    m.apr = Apr {
+        enabled: rng.next() as u8,
+        flags: rng.next() as u8 & rng.next() as u8 & !flag::KS_TO_8080,
+        level: rng.below(8) as u8,
+    };
+    for w in m.dbr.iter_mut().chain([&mut m.pcst, &mut m.timer.quan]) {
+        *w = W36::wrap(rng.next());
+    }
+    for block in &mut m.blocks {
+        for w in block {
+            *w = rng.word(pc);
+        }
+    }
+    Ok(())
+}
+
+/// Start a case: new instructions around a random PC, and a new state.
 fn new_case(rng: &mut Rng, m: &mut Machine, b: &mut Bench) -> Result<(), String> {
     let pc = if rng.below(8) == 0 {
         rng.below(16)
@@ -168,13 +233,13 @@ fn new_case(rng: &mut Rng, m: &mut Machine, b: &mut Bench) -> Result<(), String>
         m.mem.set(a as usize, w);
         b.memory(a as u32, w)?;
     }
+    system(rng, m, b, pc as u32)?;
     for k in 0..16 {
         m.ac[k] = if pc < 16 {
             rng.instruction(k as u32)
         } else {
             rng.word(pc as u32)
         };
-        b.ac(k, m.ac[k])?;
     }
     if pc >= 16 {
         match rng.below(8) {
@@ -185,9 +250,14 @@ fn new_case(rng: &mut Rng, m: &mut Machine, b: &mut Bench) -> Result<(), String>
         }
     }
     m.pc = Half::wrap(pc);
-    b.pc(m.pc)?;
-    m.flags = Flags(rng.next() as u32 & Flags::ALL & !(Flags::USER | Flags::USERIO | Flags::OIP));
-    b.flags(m.flags.0)
+    m.oneproc = OneProc::Off;
+    m.hsb = W36::wrap(0o500);
+    m.paging = false;
+    m.flags = Flags(rng.next() as u32 & Flags::ALL);
+    if rng.below(2) == 0 {
+        m.flags.clear(Flags::USER);
+    }
+    b.load(&State::of(m))
 }
 
 /// Make the first instruction a BLT of a short block: often from the word
@@ -202,7 +272,6 @@ fn block(rng: &mut Rng, m: &mut Machine, b: &mut Bench, pc: u32) -> Result<(), S
     };
     let ac = rng.few();
     m.ac[ac as usize] = W36::from_halves(half(from), half(to));
-    b.ac(ac as usize, m.ac[ac as usize])?;
     let end = (to + (1 << 18) - 2 + rng.below(20)) & 0o777777;
     // An end on the other side of address 0 can be a long block.
     let end = if end.abs_diff(to) > 18 { to } else { end };
@@ -275,10 +344,7 @@ fn floats(rng: &mut Rng, m: &mut Machine, b: &mut Bench, pc: u32) -> Result<(), 
             W36::wrap(op << 27 | (k as u64) << 24 | e & 0o777777),
         )?;
     }
-    for (k, w) in ac.into_iter().enumerate() {
-        m.ac[k] = w;
-        b.ac(k, w)?;
-    }
+    m.ac[..12].copy_from_slice(&ac);
     Ok(())
 }
 
@@ -296,7 +362,6 @@ fn numbers(rng: &mut Rng, m: &mut Machine, b: &mut Bench, pc: u32) -> Result<(),
     };
     for k in 0..2 {
         m.ac[k] = number();
-        b.ac(k, m.ac[k])?;
         let a = WINDOW as u32 + k as u32;
         m.mem.set(a as usize, number());
         b.memory(a, m.mem[a as usize])?;
@@ -318,7 +383,13 @@ fn run(tb: &str, seed: u64, records: u64, form_1: bool) -> Result<Counts, String
         clocks(&mut b)?;
     }
     let mut m = Machine::new();
+    // Each physical address has a word: the core has no page fail yet.
+    m.mem = Memory::new(1 << 20);
     m.debug.log_refs(true);
+    m.debug.log_phys(true);
+    m.mem.log_device_writes(true);
+    // No tick of the clock: only the program changes the state.
+    m.wall_clock = true;
     for a in 16..1u32 << 18 {
         let w = rng.instruction(a);
         m.mem.set(a as usize, w);
@@ -328,22 +399,52 @@ fn run(tb: &str, seed: u64, records: u64, form_1: bool) -> Result<Counts, String
     let mut out = Run::default();
     while n.records < records {
         n.cases += 1;
-        new_case(&mut rng, &mut m, &mut b)?;
-        let wait = match rng.below(4) {
-            0 | 1 => (0, 0),
-            2 => (64, 64),
-            _ => (rng.below(256) as u32, rng.below(256) as u32),
-        };
-        // Some cases end with a reset in the program.
-        let reset = rng.below(8) == 0;
-        let mut left = 200;
-        while left > 0 {
+        let first = n.records;
+        case(&mut rng, &mut m, &mut b, &mut n, &mut out)
+            .map_err(|e| format!("case {}, record {} of it: {e}", n.cases, n.records - first))?;
+    }
+    for (a, w) in b.dump(m.mem.len())?.into_iter().enumerate() {
+        if w != m.mem[a] {
+            return Err(format!("the word at {a:o} differs at the end"));
+        }
+    }
+    Ok(n)
+}
+
+/// One random program.
+fn case(
+    rng: &mut Rng,
+    m: &mut Machine,
+    b: &mut Bench,
+    n: &mut Counts,
+    out: &mut Run,
+) -> Result<(), String> {
+    new_case(rng, m, b)?;
+    let wait = match rng.below(4) {
+        0 | 1 => (0, 0),
+        2 => (64, 64),
+        _ => (rng.below(256) as u32, rng.below(256) as u32),
+    };
+    // Some cases end with a reset in the program.
+    let reset = rng.below(8) == 0;
+    // The requests of devices, which the core gives to the PS.
+    let mut bus = match rng.below(4) {
+        0 => rng.next() as u8 & 0o177,
+        _ => 0,
+    };
+    let mut left = 200;
+    while left > 0 && !m.paging {
+        let most = follow::most(m).min(left);
+        if most > 0 {
+            let mut state = State::of(m);
+            state.sys[10] = W36::wrap(u64::from(bus));
+            b.load(&state)?;
             let max = if reset { 1 + rng.below(300) } else { 1_000_000 };
-            let cause = b.go(1 + rng.below(left), wait, max, &mut out)?;
+            let cause = b.go(1 + rng.below(most), wait, max, out)?;
             for r in &out.records {
-                follow::follow(&mut m, r)
-                    .map_err(|e| format!("case {}, record {}: {e}", n.cases, n.records))?;
+                follow::follow(m, r, bus)?;
                 n.records += 1;
+                n.events += u64::from(r.event);
                 *n.opcodes.entry(r.word.field(0, 8)).or_default() += 1;
             }
             let done = out.records.len() as u64;
@@ -356,72 +457,72 @@ fn run(tb: &str, seed: u64, records: u64, form_1: bool) -> Result<Counts, String
                 }
             }
             left = left.saturating_sub(done + 1);
+            if let Some(r) = &out.divided
+                && cause == Cause::Time
+                && reset
+            {
+                follow::divided(m, r);
+            }
+            let (core, mut here) = (b.state()?, State::of(m));
+            here.sys[10] = state.sys[10];
             match cause {
-                Cause::Request => continue,
                 Cause::Time if reset => {
                     n.resets += 1;
-                    if let Some(r) = &out.divided {
-                        follow::divided(&mut m, r);
+                    // Go on at once, so that what the reset leaves in a unit
+                    // can reach the next instructions. A reset can come
+                    // between the two AC writes of one instruction.
+                    let acs = |s: &State| s.acs.into_iter().flatten();
+                    let differ = acs(&core).zip(acs(&here)).filter(|(x, y)| x != y).count();
+                    let mut rest = core.clone();
+                    rest.acs = here.acs;
+                    if differ == 1 && rest == here {
+                        return Ok(());
                     }
-                    // Go on at once, so that what the reset leaves in a
-                    // unit can reach the next instructions.
-                    let (ac, pc, flags) = b.state()?;
-                    if (ac, pc, flags) != (m.ac, m.pc, m.flags.0 & Flags::ALL) {
-                        break;
-                    }
-                    continue;
                 }
                 Cause::Time => {
                     n.endless += 1;
-                    let mem = follow::endless(&mut m, out.divided.take())
-                        .map_err(|e| format!("case {}, record {}: {e}", n.cases, n.records))?;
-                    for (a, w) in mem {
+                    if follow::interrupt(m, bus).is_some() {
+                        return Ok(());
+                    }
+                    for (a, w) in follow::endless(m, out.divided.take())? {
                         b.memory(a, w)?;
                     }
+                    return Ok(());
                 }
-                Cause::Instruction => {
-                    if !on_the_ps(follow::instruction(&mut m)?) {
-                        break;
-                    }
-                    // ADJBP is not complete in `ks10-core-soft` either.
-                    let Ok(mem) = follow::for_the_core(&mut m) else {
-                        break;
-                    };
-                    n.on_the_ps += 1;
-                    for (a, w) in mem {
-                        b.memory(a, w)?;
-                    }
-                }
+                _ => follow::inside(m, b, out)?,
             }
-            for k in 0..16 {
-                b.ac(k, m.ac[k])?;
+            if core != here {
+                return Err(format!("the core, here: {}", core.differences(&here)));
             }
-            b.pc(m.pc)?;
-            b.flags(m.flags.0 & Flags::ALL)?;
-            if cause == Cause::Time {
-                break;
+            if cause != Cause::Instruction {
+                continue;
             }
         }
-        let (ac, pc, flags) = b.state()?;
-        // A reset can come between the two AC writes of one instruction.
-        let differ = (0..16).filter(|&k| ac[k] != m.ac[k]).count();
-        if (pc, flags) != (m.pc, m.flags.0 & Flags::ALL) || differ > usize::from(reset) {
-            let core: Vec<_> = ac.iter().map(|w| w.halves_text()).collect();
-            let here: Vec<_> = m.ac.iter().map(|w| w.halves_text()).collect();
-            return Err(format!(
-                "case {}: the state at the stop differs: {pc} {flags:o} {core:?} in the core, {} {:o} {here:?} here",
-                n.cases,
-                m.pc,
-                m.flags.0 & Flags::ALL
-            ));
+        // The logic does not have the instruction or the event. A device drops
+        // its request.
+        bus = 0;
+        n.on_the_ps += 1;
+        left = left.saturating_sub(1);
+        match follow::alone(m) {
+            Ok(mem) => {
+                for (a, w) in mem {
+                    b.memory(a, w)?;
+                }
+            }
+            Err(Stop::Halt { .. }) => {
+                let block = m.hsb.get() as u32;
+                for a in (0..2).chain((0..17).map(|k| block.wrapping_add(k))) {
+                    if (a as usize) < m.mem.len() {
+                        b.memory(a, m.mem[a as usize])?;
+                    }
+                }
+                return Ok(());
+            }
+            // ADJBP and others are not complete in `ks10-core-soft` either.
+            Err(_) => return Ok(()),
         }
     }
-    for (a, w) in b.dump()?.into_iter().enumerate().skip(16) {
-        if w != m.mem[a] {
-            return Err(format!("the word at {a:o} differs at the end"));
-        }
-    }
-    Ok(n)
+    Ok(())
 }
 
 /// Short programs and the clocks between their instructions, by hand from the
@@ -442,12 +543,20 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
     const AFTER_X: u64 = 5;
     /// F after D of the jump.
     const AFTER_D: u64 = 2;
+    /// F after W of an instruction that changes the executive state, then D.
+    const AFTER_SERIAL: u64 = 6;
     /// D after X of a pass that gives D something.
     const PASS: u64 = 4;
     const NOP: u64 = 0o300000_000000; // CAI
     // The memory for the operands. AC 17 is 2100, AC 16 is
     // 200000,,0, and the other ACs are 0.
-    let data: [(u32, u64); 7] = [
+    // EBR and UBR are 5000: the words 41, 5056 and 5430 are for the UUOs and
+    // the interrupt.
+    let data: [(u32, u64); 11] = [
+        (0o2011, 0o1002),
+        (0o5056, 0o264000_001002),
+        (0o41, NOP),
+        (0o5430, 0o1002),
         (0o2000, 0o2001),
         (0o2001, NOP),
         (0o2002, 0o300600_002000), // a byte pointer
@@ -517,6 +626,48 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
             "a jump with an index register: JRST 1001(1)",
             &[0o254001_001001, 0o201040_000005],
             &[AFTER_X],
+        ),
+        (
+            "JRSTF 1002(1)",
+            &[NOP, 0o254101_001002, NOP],
+            &[NEXT, AFTER_SERIAL],
+        ),
+        (
+            "JRSTF @2011",
+            &[NOP, 0o254120_002011, NOP],
+            &[NEXT + PASS, AFTER_SERIAL],
+        ),
+        (
+            "an index register that SPM 15 writes in its last pass",
+            &[0o702340_000015, 0o200117_002000],
+            &[AFTER_W - 1],
+        ),
+        (
+            "a function of the APR: WRAPR 0, then a read of the state: CONSO 0",
+            &[NOP, 0o700200_000000, 0o700340_000000, NOP],
+            &[NEXT, AFTER_SERIAL, NEXT],
+        ),
+        (
+            "SPM 2010, LPMR 2010",
+            &[NOP, 0o702340_002010, 0o702740_002010, NOP],
+            &[NEXT + 2, NEXT + 2, AFTER_SERIAL],
+        ),
+        (
+            "LUUO: the store of E at 40, then the CAI at 41",
+            &[NOP, 0o001040_002000, NOP],
+            &[NEXT + 2 + PASS, NEXT],
+        ),
+        (
+            "MUUO: it waits for the instructions before it, and goes to 1002",
+            &[NOP, 0o040000_000000, NOP],
+            &[AFTER_W + 3, AFTER_SERIAL],
+        ),
+        (
+            // The interrupt waits for WRPI, reads its instruction, and does
+            // it in place of the CAI at 1002.
+            "WRPI starts an interrupt of level 7, with JSR 1002 at 5056",
+            &[NOP, 0o700600_006201, NOP, NOP],
+            &[NEXT, AFTER_SERIAL + 1 + PASS, AFTER_SERIAL],
         ),
         (
             "the low digits of a store are not an AC: MOVEM 1,2003 / MOVE 2,2000(3)",
@@ -671,17 +822,12 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
         for k in program.len()..program.len() + 8 {
             b.memory(0o1000 + k as u32, W36::wrap(NOP))?;
         }
-        for k in 0..16 {
-            b.ac(
-                k,
-                W36::wrap(match k {
-                    14 => 0o200000_000000,
-                    15 => 0o2100,
-                    _ => 0,
-                }),
-            )?;
-        }
-        b.pc(Half::wrap(0o1000))?;
+        let mut state = State::of(&Machine::new());
+        state.acs[0][14] = W36::wrap(0o200000_000000);
+        state.acs[0][15] = W36::wrap(0o2100);
+        state.pc = Half::wrap(0o1000);
+        state.sys[..2].fill(W36::wrap(0o5000));
+        b.load(&state)?;
         b.go(program.len() as u64, (0, 0), 1000, &mut out)?;
         let list = &out.records;
         let words = list.iter().take(program.len()).map(|r| r.word.get());
@@ -692,6 +838,17 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
         let got: Vec<u64> = at.windows(2).map(|w| w[1] - w[0]).collect();
         if got != want {
             return Err(format!("clocks of \"{name}\": {got:?}, expected {want:?}"));
+        }
+    }
+    // WRPI 200000 gives up. After the PS did it, the core does not stop again.
+    b.memory(0o1000, W36::wrap(0o700600_200000))?;
+    b.memory(0o1001, W36::wrap(NOP))?;
+    let mut state = State::of(&Machine::new());
+    for (pc, cause) in [(0o1000, Cause::Instruction), (0o1001, Cause::Request)] {
+        state.pc = Half::wrap(pc);
+        b.load(&state)?;
+        if b.go(1, (0, 0), 1000, &mut out)? != cause {
+            return Err(format!("the stop at {pc:o}, expected {cause:?}"));
         }
     }
     Ok(())
@@ -724,16 +881,19 @@ fn main() -> Result<(), String> {
         .map(|op| ins::OPS[op as usize].name)
         .collect();
     println!(
-        "seed {seed}: {} records in {} cases, {} instructions on the PS, {} resets, {} without an end; {:.2} clocks for each record, {:.2} without waits",
+        "seed {seed}: {} records in {} cases, {} interrupts, {} steps on the PS, {} resets, {} without an end; {:.2} clocks for each record, {:.2} without waits",
         n.records,
         n.cases,
+        n.events,
         n.on_the_ps,
         n.resets,
         n.endless,
         n.all.1 as f64 / n.all.0 as f64,
         n.fast.1 as f64 / n.fast.0 as f64
     );
-    if !missing.is_empty() {
+    // A short run does not have each opcode. This is not a fault of the core,
+    // so it must not look like one in a mutation test.
+    if !missing.is_empty() && records >= ALL_OPCODES {
         return Err(format!(
             "FAIL, seed {seed}: no record of {}",
             missing.join(" ")

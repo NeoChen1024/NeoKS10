@@ -3,12 +3,17 @@
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
+use ks10_core_soft::Machine;
+use ks10_core_soft::flags::Flags;
+use ks10_core_soft::machine::context_word;
 use pdp10::{Half, W36};
 
 /// A completed instruction: the records of its passes (`record_t` of
 /// rtl/core/pdp10_pkg.sv) together.
 #[derive(Clone, Debug, Default)]
 pub struct Record {
+    /// An interrupt, in place of the instruction.
+    pub event: bool,
     pub pc: Half,
     pub word: W36,
     pub next: Half,
@@ -25,7 +30,8 @@ pub struct Record {
 /// Why the core stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cause {
-    /// The logic does not have the instruction at the PC.
+    /// The logic does not have the instruction at the PC, or the interrupt
+    /// before it.
     Instruction,
     Request,
     /// The core did not stop, and had a reset.
@@ -37,11 +43,83 @@ pub enum Cause {
 pub struct Run {
     pub records: Vec<Record>,
     pub clocks: u64,
-    /// The passes of an instruction that a reset divided.
+    /// The passes of an instruction that a reset divided, or that has a part
+    /// (the instruction of an LUUO) that the logic does not have.
     pub divided: Option<Record>,
 }
 
+/// The state of the processor, without the page table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct State {
+    pub acs: [[W36; 16]; 8],
+    pub pc: Half,
+    /// The left half of the PC word.
+    pub flags: u32,
+    /// The words from ST_UBR to ST_BUS of rtl/core/pdp10_pkg.sv.
+    pub sys: [W36; 11],
+}
+
+impl State {
+    pub fn of(m: &Machine) -> State {
+        let mut acs = m.blocks;
+        acs[usize::from(m.cur_block)] = m.ac;
+        let [d1, d2, d3, d4] = m.dbr;
+        let bus = W36::wrap(u64::from(m.io.requests()));
+        State {
+            acs,
+            pc: m.pc,
+            flags: m.flags.0 & Flags::ALL,
+            sys: [
+                // The core keeps the bits that RDUBR gives.
+                context_word(m),
+                m.ebr,
+                d1,
+                d2,
+                d3,
+                d4,
+                m.apr.word(),
+                m.pi.word(),
+                m.pcst,
+                m.timer.quan,
+                bus,
+            ],
+        }
+    }
+
+    /// Each value with its number in the testbench.
+    fn words(&self) -> impl Iterator<Item = W36> {
+        let acs = self.acs.into_iter().flatten();
+        let two = [
+            W36::wrap(self.pc.get()),
+            W36::wrap(u64::from(self.flags) << 18),
+        ];
+        acs.chain(two).chain(self.sys)
+    }
+
+    /// The values that differ, for a message.
+    pub fn differences(&self, other: &State) -> String {
+        const NAMES: [&str; 13] = [
+            "PC", "flags", "UBR", "EBR", "DBR1", "DBR2", "DBR3", "DBR4", "APR", "PI", "PCST",
+            "quantum", "bus",
+        ];
+        let pairs = self.words().zip(other.words()).enumerate();
+        pairs
+            .filter(|(_, (a, b))| a != b)
+            .map(|(k, (a, b))| {
+                let name = match k.checked_sub(128) {
+                    Some(n) => NAMES[n].to_string(),
+                    None => format!("AC {:o} of block {}", k % 16, k / 16),
+                };
+                format!("{name} {}, {}", a.halves_text(), b.halves_text())
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+}
+
 pub struct Bench {
+    /// The state of the core at the last stop.
+    known: Option<State>,
     child: Child,
     input: BufWriter<ChildStdin>,
     output: BufReader<ChildStdout>,
@@ -71,6 +149,7 @@ impl Bench {
         let input = child.stdin.take().ok_or("no stdin")?;
         let output = child.stdout.take().ok_or("no stdout")?;
         Ok(Bench {
+            known: None,
             child,
             input: BufWriter::new(input),
             output: BufReader::new(output),
@@ -90,23 +169,23 @@ impl Bench {
         writeln!(self.input, "m {a:x} {:x}", w.get()).map_err(text)
     }
 
-    pub fn ac(&mut self, k: usize, w: W36) -> R<()> {
-        writeln!(self.input, "s {k:x} {:x}", w.get()).map_err(text)
-    }
-
-    pub fn pc(&mut self, pc: Half) -> R<()> {
-        writeln!(self.input, "s 10 {:x}", pc.get()).map_err(text)
-    }
-
-    /// `flags` is the left half of a PC word.
-    pub fn flags(&mut self, flags: u32) -> R<()> {
-        writeln!(self.input, "s 11 {:x}", u64::from(flags) << 18).map_err(text)
+    /// Give the core the state `s`.
+    pub fn load(&mut self, s: &State) -> R<()> {
+        let old: Vec<_> = self.known.iter().flat_map(State::words).collect();
+        for (k, w) in s.words().enumerate() {
+            if old.get(k) != Some(&w) {
+                writeln!(self.input, "s {k:x} {:x}", w.get()).map_err(text)?;
+            }
+        }
+        self.known = Some(s.clone());
+        Ok(())
     }
 
     /// Run until `n` instructions are done, or for `max` clocks. `wait` is
     /// the chance of 256 that a fetch and a read of data wait.
     pub fn go(&mut self, n: u64, wait: (u32, u32), max: u64, out: &mut Run) -> R<Cause> {
         *out = Run::default();
+        self.known = None;
         writeln!(self.input, "g {n:x} {:x} {:x} {max:x}", wait.0, wait.1).map_err(text)?;
         self.input.flush().map_err(text)?;
         let mut now: Option<Record> = None;
@@ -118,6 +197,7 @@ impl Bench {
                     return Err(format!("a bad record: {line}"));
                 };
                 let mut r = now.take().unwrap_or_default();
+                r.event = kinds & 16 != 0;
                 r.pc = Half::wrap(pc);
                 r.word = W36::wrap(word);
                 r.next = Half::wrap(next);
@@ -145,8 +225,13 @@ impl Bench {
                     "r" => Cause::Request,
                     _ => Cause::Time,
                 };
-                if now.is_some() && cause != Cause::Time {
-                    return Err("a stop inside an instruction".into());
+                // Before the instruction at 41, an LUUO changed only the
+                // word at 40, and the next start does this again.
+                if let Some(r) = &now
+                    && cause != Cause::Time
+                    && !(r.acs.is_empty() && r.mem.iter().all(|w| w.0 == 0o40))
+                {
+                    return Err(format!("a stop inside an instruction: {r:?}"));
                 }
                 out.divided = now;
                 return Ok(cause);
@@ -156,23 +241,28 @@ impl Bench {
         }
     }
 
-    /// The ACs, the PC and the flags.
-    pub fn state(&mut self) -> R<([W36; 16], Half, u32)> {
+    pub fn state(&mut self) -> R<State> {
         writeln!(self.input, "x").map_err(text)?;
         self.input.flush().map_err(text)?;
         let v = numbers(self.answer()?)?;
-        if v.len() != 18 {
+        if v.len() != 141 {
             return Err("a bad state".into());
         }
-        let ac = std::array::from_fn(|k| W36::wrap(v[k]));
-        Ok((ac, Half::wrap(v[16]), (v[17] >> 18) as u32))
+        let s = State {
+            acs: std::array::from_fn(|b| std::array::from_fn(|k| W36::wrap(v[16 * b + k]))),
+            pc: Half::wrap(v[128]),
+            flags: (v[129] >> 18) as u32,
+            sys: std::array::from_fn(|k| W36::wrap(v[130 + k])),
+        };
+        self.known = Some(s.clone());
+        Ok(s)
     }
 
-    /// All words of the memory.
-    pub fn dump(&mut self) -> R<Vec<W36>> {
-        writeln!(self.input, "d").map_err(text)?;
+    /// The first `n` words of the memory.
+    pub fn dump(&mut self, n: usize) -> R<Vec<W36>> {
+        writeln!(self.input, "d {n:x}").map_err(text)?;
         self.input.flush().map_err(text)?;
-        (0..1 << 18)
+        (0..n)
             .map(|_| Ok(W36::wrap(numbers(self.answer()?)?[0])))
             .collect()
     }

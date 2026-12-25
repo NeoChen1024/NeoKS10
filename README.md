@@ -39,8 +39,9 @@ console are software on the ARM cores of the same chip.
   On the board, it passed DEC diagnostics and agreed with the model. By
   estimate, it is too slow for the goal, so its work ended. It is in
   [`archive/ucode-core`](archive/ucode-core/README.md).
-- The pipelined core ([`docs/core.md`](docs/core.md)) runs the integer and
-  the floating point instructions in simulation, and agrees with the emulator.
+- The pipelined core ([`docs/core.md`](docs/core.md)) runs the integer, the
+  floating point and most executive instructions in simulation, with
+  interrupts, and agrees with the emulator.
   It runs the DEC diagnostics that need no paging without an error; the
   emulator does the rare instructions and the devices.
   It has no paging, traps or cache yet. A performance model estimates 19 to

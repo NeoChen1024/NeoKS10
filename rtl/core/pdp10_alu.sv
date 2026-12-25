@@ -7,6 +7,8 @@ module pdp10_alu
     input  word_t      a,        // the AC
     input  word_t      b,        // the operand: C(E) or 0,,E
     input  half_t      e,
+    input  logic       common,   // the state and E have a common bit (FN_CONS)
+    input  word_t      uuo,      // the word of an UUO for location 40 or the process table
     input  half_t      pc1,      // PC+1
     input  flags_t     flags,
     input  flags_t     unit,     // the flags of the unit of the long functions
@@ -145,12 +147,16 @@ module pdp10_alu
 
   assign later = c.fn == FN_SHIFT ? turned : c.fn == FN_ADD ? sum : s;
 
+  localparam flags_t TRAPS = 13'd1 << (FL_TRAP2 - 5) | 13'd1 << (FL_TRAP1 - 5);
   word_t pc_word;
   assign pc_word = {flags, 5'd0, pc1};
   always_comb begin
     unique case (c.v)
       V_AC: other = a;
       V_PC: other = pc_word;
+      V_PCU: other = {flags & ~TRAPS, 5'd0, pc1};
+      V_FLAGS: other = {flags, 23'd0};
+      V_UUO: other = uuo;
       V_PTR: other = ptr;
       default: other = b;
     endcase
@@ -203,9 +209,30 @@ module pdp10_alu
       FN_JFFO: take = a != 0;
       FN_AOB: take = (a[35] ^ (a[34:18] == '1)) == c.when_[0];
       FN_JFCL: take = (flags & chosen) != 0;
+      FN_CONS: take = c.sub[0] ^ !common;
       default: take = c.when_[2] ^ (c.when_[0] && less || c.when_[1] && equal);
     endcase
     if (c.jump) take = 1'b1;
+  end
+
+  // The flags from a word. A user program cannot leave user mode, and
+  // cannot give itself the I/O instructions. At the start of an executive
+  // program, bit 6 has the mode before it.
+  word_t  from;
+  flags_t loaded;
+  always_comb begin
+    unique case (c.sub[1:0])
+      LF_A[1:0]: from = a;
+      LF_T[1:0]: from = t;
+      default: from = b;
+    endcase
+    loaded = from[35:23];
+    loaded[10:9] = '0;
+    if (c.sub[2]) loaded[FL_USERIO] = from[18+FL_USERIO] || flags[FL_USER];
+    else if (flags[FL_USER]) begin
+      loaded[FL_USER] = 1'b1;
+      loaded[FL_USERIO] = from[18+FL_USERIO] && flags[FL_USERIO];
+    end
   end
 
   logic arith;
@@ -233,5 +260,10 @@ module pdp10_alu
     if (c.result) fl_set = unit;
     if (c.fpd_set) fl_set[FL_FPD] = 1'b1;
     if (c.fpd_clr) fl_clr[FL_FPD] = 1'b1;
+    if (c.fn == FN_FLAGS) begin
+      fl_set = loaded;
+      fl_clr = '1;
+    end
+    if (c.clr_all) fl_clr = '1;
   end
 endmodule

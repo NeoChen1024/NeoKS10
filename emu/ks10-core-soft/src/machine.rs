@@ -544,6 +544,9 @@ impl Machine {
     }
 
     pub fn phys_write(&mut self, a: u32, w: W36) -> Result<(), Fault> {
+        if let Some(log) = &mut self.debug.phys {
+            log.push(a);
+        }
         match self.mem.write(a as usize, w) {
             true => Ok(()),
             false => Err(Fault::PageFail(W36::wrap(
@@ -713,7 +716,7 @@ impl Machine {
 
     /// The level of the interrupt that the next step takes, if any.
     /// The instruction count before which each step does only the instruction
-    /// at the PC, if no step has an I/O instruction: no interrupt, no trap,
+    /// at the PC or an interrupt, if no step has an I/O instruction: no trap,
     /// no page table and no work of a device. `None` if the next step can
     /// have one of these. The comparison with a core that does not have these
     /// events uses it (docs/core.md, "The comparison").
@@ -721,8 +724,7 @@ impl Machine {
         let plain = !self.paging
             && self.oneproc == OneProc::Off
             && self.console.input.is_empty()
-            && self.count < self.next_event
-            && self.pending_interrupt().is_none();
+            && self.count < self.next_event;
         plain.then_some(self.next_event)
     }
 

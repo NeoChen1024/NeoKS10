@@ -1,27 +1,30 @@
 // The testbench of the pipelined core (rtl/core/pdp10_core.sv): a memory of
-// 256 Ki words with random latency. emu/ks10-cosim runs it as a child
+// 1 Mi words with random latency. emu/ks10-cosim runs it as a child
 // process, gives it the programs, and compares its records with
 // ks10-core-soft.
 //
 // The protocol is lines of text; each number is hexadecimal:
 //
 //   m ADDR WORD    write a word of the memory
-//   s K WORD       write the state: 0 to 15 the ACs, 16 the PC, 17 the flags
+//   s K WORD       write the state K: 0 to 7F the ACs of the 8 blocks, 80 and
+//                  up the ST_* of rtl/core/pdp10_pkg.sv
 //   g N PF PD MAX  run until N records are done, then stop at the next
 //                  boundary. PF and PD are the chances of 256 that a fetch
 //                  and a read of data wait. The answer is one line for each
 //                  record, and then "e CAUSE CLOCKS": CAUSE is i for an
-//                  instruction that the logic does not have, r for the
-//                  request, t for no stop in MAX clocks or no record in 2000
+//                  instruction or an interrupt that the logic does not have, r
+//                  for the request, t for no stop in MAX clocks or no record in 2000
 //                  clocks. After t, the core has a reset.
-//   x              the answer is one line with the 18 values of the state
-//   d              the answer is one line for each word of the memory
+//   x              the answer is one line with the 141 values of the state
+//   d N            the answer is one line for each of the first N words of the
+//                  memory
 //   q              end
 //
 // A record is one pass of an instruction: r PC WORD NEXT FLAGS KINDS E EVAL
 // ACN ACVAL CLOCK. CLOCK is the clock of W, from the start of the run. KINDS
 // has bit 0 for a write of the memory at E, bit 1 for a write of the AC at E,
-// bit 2 for a write of an AC, bit 3 for the last pass. A pass before the last
+// bit 2 for a write of an AC, bit 3 for the last pass, bit 4 for an interrupt
+// in place of the instruction. E is a physical address. A pass before the last
 // one has a record only if it changes something.
 #include <cstdint>
 #include <cstdio>
@@ -45,7 +48,7 @@ struct Port {
 
 class Bench {
 public:
-    explicit Bench(uint64_t seed) : rng_(seed), mem_(1u << 18) {
+    explicit Bench(uint64_t seed) : rng_(seed), mem_(1u << 20) {
         top_.rst = 1;
         clock();
         clock();
@@ -79,7 +82,7 @@ public:
         top_.start = 0;
         clocks_ = 0;
         last_ = 0;
-        flags_ = state(17) >> 23;
+        flags_ = state(0x81) >> 23;
         while (!top_.stopped && clocks_ < max && clocks_ - last_ < 2000) {
             clock();
             clocks_++;
@@ -128,20 +131,21 @@ private:
 
     // The fields of record_t (rtl/core/pdp10_pkg.sv), from the first one.
     void record() {
-        int at = 183;
+        int at = 186;
         auto take = [&](int bits) {
             uint64_t v = 0;
             for (at -= bits; bits--;) v = v << 1 | (top_.rec[(at + bits) / 32] >> ((at + bits) % 32) & 1);
             return static_cast<unsigned long>(v);
         };
-        unsigned long last = take(1), pc = take(18), word = take(36), next = take(18), flags = take(13), mem = take(1), e_ac = take(1),
-                      e = take(18), e_val = take(36), ac = take(1), ac_n = take(4), ac_val = take(36);
+        unsigned long last = take(1), ev = take(1), pc = take(18), word = take(36), next = take(18), flags = take(13), mem = take(1),
+                      e_ac = take(1), e = take(20), e_val = take(36), ac = take(1), ac_n = take(4), ac_val = take(36);
         records_ += last;
         bool same = flags == flags_;
         flags_ = flags;
         if (!last && !mem && !e_ac && !ac && same) return;
-        last_ = clocks_;
-        std::printf("r %lx %lx %lx %lx %lx %lx %lx %lx %lx %lx\n", pc, word, next, flags, mem | e_ac << 1 | ac << 2 | last << 3, e, e_val,
+        // An LUUO whose instruction is an LUUO writes at 40 again and again.
+        if (last || e != 040) last_ = clocks_;
+        std::printf("r %lx %lx %lx %lx %lx %lx %lx %lx %lx %lx\n", pc, word, next, flags, mem | e_ac << 1 | ac << 2 | last << 3 | ev << 4, e, e_val,
                     ac_n, ac_val, clocks_);
     }
 
@@ -163,17 +167,17 @@ int main(int argc, char** argv) {
         unsigned long p = 0, q = 0, r = 0, s = 0;
         int n = std::sscanf(line + 1, "%lx %lx %lx %lx", &p, &q, &r, &s);
         if (line[0] == 'm' && n == 2) {
-            b.memory()[p & 0x3FFFF] = q;
+            b.memory()[p & 0xFFFFF] = q;
         } else if (line[0] == 's' && n == 2) {
             b.state(p, q);
         } else if (line[0] == 'g' && n == 4) {
             b.go(p, q, r, s);
             std::fflush(stdout);
         } else if (line[0] == 'x') {
-            for (unsigned k = 0; k < 18; k++) std::printf("%lx%c", static_cast<unsigned long>(b.state(k)), k == 17 ? '\n' : ' ');
+            for (unsigned k = 0; k < 141; k++) std::printf("%lx%c", static_cast<unsigned long>(b.state(k)), k == 140 ? '\n' : ' ');
             std::fflush(stdout);
-        } else if (line[0] == 'd') {
-            for (uint64_t w : b.memory()) std::printf("%lx\n", static_cast<unsigned long>(w));
+        } else if (line[0] == 'd' && n == 1) {
+            for (uint64_t a = 0; a < p; a++) std::printf("%lx\n", static_cast<unsigned long>(b.memory()[a & 0xFFFFF]));
             std::fflush(stdout);
         } else if (line[0] == 'q') {
             return 0;
