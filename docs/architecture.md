@@ -12,7 +12,7 @@ program `neoks10`, which supplies the memory and all the devices.
 
 | Part | Where | Contents |
 |---|---|---|
-| Processor | PL | A pipelined PDP-10 of its own design that runs ITS ([`conformance.md`](conformance.md)). It runs in simulation, and its bitstream meets the timing ([`core.md`](core.md)) |
+| Processor | PL | A pipelined PDP-10 of its own design that runs ITS ([`conformance.md`](conformance.md)). It runs ITS on the board ([`core.md`](core.md)) |
 | Console | PS, software | A high-level model of the 8080 console: the console words, the boot, examine, deposit, halt and continue ([`console-interface.md`](console-interface.md)). It does not run the 8080 program, and it has no time base of its own. It reaches the processor through the console registers of the PS/PL interface |
 | Main memory | PS DDR3 | 512 Ki words **[its]** (`TSYSM==512.`, machine `DB` of the ITS build), 8 bytes for each 36-bit word (4 MiB) |
 | Memory bridge | PL | A write-through cache of 16 Ki words in block RAM, with lines of 8 words and 2 ways ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 11, and "Memory"). A write queue to the PS memory. The ECC of the KS10 memory controller ([`memory-word.md`](memory-word.md)) |
@@ -197,11 +197,11 @@ test runs.
 |---|---|---|
 | 0 | A reference emulator builds and boots ITS on a host computer. This gives known-good disk images and traces | Done |
 | 1 | The Rust emulator with the software processor passes the diagnostics and boots ITS on a host computer | Done ([`emulator.md`](emulator.md)) |
-| 2 | The same emulator runs on the PS of the board | It builds for the board and passes its tests in qemu-arm. It has not run on the board |
+| 2 | The same emulator runs on the PS of the board | It builds for the board and passes its tests in qemu-arm. On the board, it ran up to the prompt of DSKDMP |
 | 3 | Measurements of the PS/PL memory path | Part B is measured, and Part A for the ITS boot. The PL cache is decided. Part C is open ([`mem-path-experiment.md`](mem-path-experiment.md)) |
 | 4a | The microcode-level model | Done. It boots ITS to a login. With the DEC microcode, it boots TOPS-10 7.04 to "Why reload:" ([`microcode-model.md`](microcode-model.md)) |
 | 4b | The core with the KS10 data path, which agrees with the model in co-simulation | Ended at step R2f and archived ("Design decisions", decision 3). It passes its co-simulation, and the DEC diagnostics of its board sessions |
-| 5 | The pipelined core runs ITS on the board, with the devices on the PS ("Steps of the pipelined core") | Steps P1 to P5 are done, and step P6 up to the run on the board ([`core.md`](core.md)) |
+| 5 | The pipelined core runs ITS on the board, with the devices on the PS ("Steps of the pipelined core") | Done with step P6 ([`core.md`](core.md)). Step P7 is next |
 | 6 | Front panel on HDMI, Chaosnet, IMP interface | The CH11 and IMP registers are modelled with no network. The rest is not started |
 
 Goals for the speed (not measurements):
@@ -228,7 +228,7 @@ Goals for the speed (not measurements):
 | P3 | Done ([`core.md`](core.md), "What is built"). The integer and floating point instructions on a memory of the testbench, without paging | The record of each instruction against `ks10-core-soft`; the first DEC diagnostics |
 | P4 | Done ([`core.md`](core.md), "Step P4"). Paging, traps, interrupts and the I/O instructions with the devices on the PS | The same comparison in the ITS boot; the DEC diagnostics |
 | P5 | Done ([`core.md`](core.md), "Step P5"). The memory bridge: the cache, the write queue and the AXI master | Co-simulation with an AXI model of random latency; a proof of the order; the timing report |
-| P6 | In progress ([`core.md`](core.md), "Step P6"): it runs on the Verilator model, not yet on the board. `neoks10` with the core in the PL | The ITS boot on the board; a replay on `ks10-core-soft` |
+| P6 | Done ([`core.md`](core.md), "Step P6"). `neoks10` with the core in the PL | The ITS boot on the board; a replay on `ks10-core-soft` |
 | P7 | More instructions in logic, and fewer stalls | The goal for the speed |
 
 The core stops at an instruction count, and the events of the devices come only at

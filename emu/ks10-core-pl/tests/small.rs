@@ -247,3 +247,19 @@ fn writes_of_the_ps() {
         }
     }
 }
+
+/// The logic keeps its counters when a program ends. The next one starts from 0.
+#[test]
+fn clocks_of_this_machine() {
+    let Some((_, mut b)) = both(&[0o254000_001000], &[], &[]) else {
+        return;
+    };
+    assert_eq!(b.clocks(), (0, 0));
+    b.sync();
+    b.pc = Half::wrap(0o1000);
+    let c = b.count;
+    b.step_idle(c + 1000).unwrap();
+    let (clocks, io) = b.clocks();
+    assert!((1000..10_000).contains(&clocks), "{clocks} clocks");
+    assert_eq!(io, 0);
+}

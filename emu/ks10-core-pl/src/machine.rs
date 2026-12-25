@@ -85,6 +85,8 @@ pub struct Machine {
     /// instruction has no end. The longest one is a BLT of 256 Ki words, with some
     /// clocks for each word.
     pub patience: u64,
+    /// The counters of the clocks before this machine.
+    clocks_at_start: (u64, u64),
 }
 
 impl Deref for Machine {
@@ -138,6 +140,7 @@ impl Machine {
             apr: 0,
             counts: Counts::default(),
             patience: 20_000_000,
+            clocks_at_start: (0, 0),
         };
         let (stopped, _) = m.wait().map_err(|e| format!("{e:?}"))?;
         if map::status::STATE.get(stopped) == map::status::state::IO {
@@ -151,6 +154,8 @@ impl Machine {
             m.write_state(k, w);
         }
         m.m.mem.take_lines();
+        // The counters go on from the program before this one.
+        m.clocks_at_start = m.clocks();
         match m.regs.fault() {
             Some(f) => Err(f),
             None => Ok(m),
@@ -486,9 +491,11 @@ impl Machine {
     /// instruction waited for the PS.
     pub fn clocks(&mut self) -> (u64, u64) {
         let mut two = |lo, hi| u64::from(self.read(lo)) | u64::from(self.read(hi)) << 32;
-        (
+        let (run, io) = (
             two(map::CLOCKS_LO, map::CLOCKS_HI),
             two(map::IO_CLOCKS_LO, map::IO_CLOCKS_HI),
-        )
+        );
+        let (run_0, io_0) = self.clocks_at_start;
+        (run - run_0, io - io_0)
     }
 }

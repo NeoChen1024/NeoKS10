@@ -484,22 +484,22 @@ the port HP0 and its registers on GP0. **[measured]** 2026-12-25, Vivado
 
 | Period | Setup slack | Longest path |
 |---|---|---|
-| 10 ns | +0.30 ns | The address adder in A to the page table and M, 9.37 ns |
-| 8 ns | −1.35 ns | X to the address of the next fetch, 8.65 ns to the block RAM |
+| 10 ns | +0.06 ns | X to the address of the next fetch, 9.39 ns to the block RAM |
+| 8 ns | −0.75 ns | The address adder in A to the enable of the block RAM, 8.29 ns |
 
-It uses about 10700 LUTs, 4300 registers, 18 DSP blocks and 38.5 RAMB36:
+It uses about 10700 LUTs, 4400 registers, 18 DSP blocks and 38.5 RAMB36:
 
 | Part | LUTs | Registers | DSP blocks |
 |---|---|---|---|
 | The pipeline, with the 8 AC blocks | 3000 | 1500 | 0 |
 | The page table | 900 | 100 | 0 |
 | The executive state | 1100 | 300 | 0 |
-| The floating point unit | 3300 | 1100 | 12 |
+| The floating point unit | 3300 | 1200 | 12 |
 | The unit of the long functions | 1200 | 400 | 6 |
 | The memory bridge | 500 | 300 | 0 |
 | The registers of the PS | 700 | 500 | 0 |
 
-The tools stop when the period is met. With 8 ns to reach, they got to 9.35 ns.
+The tools stop when the period is met. With 8 ns to reach, they got to 8.75 ns.
 
 One build is not exact. The same bridge in a design without the registers had a
 slack of 0.01 ns. With the same logic, before the bridge, the default
@@ -695,7 +695,7 @@ Each part has its comparison, its mutants and a build for the timing.
   `make diag-core`. So a request changes only at a stop, and both take the
   interrupt at the same instruction. The mode for events from outside comes
   with step P6.
-- **The risk is the timing.** The slack at 100 MHz is 0.30 ns
+- **The risk is the timing.** The slack at 100 MHz is 0.06 ns, and a build for 8 ns gets to 8.75 ns
   ("The timing experiment"). If a later step does not meet 10 ns, the
   first change is a register between X and the fetch, which costs one clock for
   each wrong fetch.
@@ -865,14 +865,41 @@ Verilator model, 1000 instructions for each ms:
 | Instructions that `ks10-core-soft` does | 3429 |
 | Starts of the core | 46 538 |
 
-About 28 000 of the starts are for the ticks of the 1 ms clock. With `--mips 25`,
-the ticks are 25 times fewer. The time of the PS for them is not measured yet.
+Most of the starts are for the DZ11, which looks for input after each ms of device
+time. Device time is 1000 ns for each instruction, also with `--mips 25`
+([`time.md`](time.md)). So the core stops at least once in 1000 instructions.
+
+### The speed on the board
+
+**[measured]** 2026-12-25 on the PYNQ-Z2, the bitstream of commit 6e8688b,
+`neoks10 run --cpu pl --pace fast` with the default rate of 25:
+
+| | The boot, the login and MIDAS | A loop of MacLisp |
+|---|---|---|
+| Instructions in the logic | 28 812 403 | 322 314 363 |
+| Clocks for each, with the waits for the PS | 4.12 | 2.99 |
+| Clocks for each, without them | 3.56 | |
+| Rate in the logic | 24 MIPS | 33 MIPS |
+| Rate with the time of the PS | | 19.7 MIPS |
+
+- The loop adds the sines of square roots. Its numbers are the difference of two runs
+  with 1024 and 262 144 passes, so they do not have the boot.
+- An I/O instruction waits 2.8 µs for the PS on average.
+- A start of the core and the work before it take 19.0 µs on average in the loop. The
+  loop has 354 621 starts, one for 909 instructions. This is the difference between
+  33 and 19.7 MIPS.
+- **[estimate]** With one start for each tick of the 1 ms clock, the loop gets
+  32.6 MIPS.
 
 ### The check on the board
 
 `neoks10` records each input with its instruction count. The same record on
 `ks10-core-soft` must give the same state at the same count. The logic also keeps
 the PC words of the last 512 instructions, for a fault.
+
+With `KS10_PL_MODEL=board`, the tests `small` and `its_boot` of `ks10-core-pl` run on
+the board. `its_boot` compares the state with `ks10-core-soft` each
+`KS10_PL_GRAIN` instructions.
 
 ### The parts
 
@@ -881,7 +908,7 @@ the PC words of the last 512 instructions, for a fault.
 | 1, done | The limit and the I/O instructions in the core | `make cosim-core`, `make its-boot-core` |
 | 2, done | The register block, the driver, `neoks10 --cpu pl` | `make cosim-pl`, `make its-boot-pl`, a proof of the registers (`make formal MODULE=pdp10_regs`) |
 | 3, done | The top with the PS7 cell | `make synth-core`, the timing report |
-| 4 | The board | The ITS boot, and a replay |
+| 4, done | The board | The ITS boot, the login and MIDAS, and a replay on another computer with the same state and the same output |
 
 ## Points decided
 
