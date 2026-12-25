@@ -1029,6 +1029,7 @@ board" in step P6:
 | 3290837: the table of targets | 2.70 | 37.0 MIPS | 33.3 MIPS |
 | 5ce91b4: the return addresses | 2.67 | 37.5 MIPS | 33.8 MIPS |
 | 92ef7bb: the words for D | 2.64 | 37.9 MIPS | 34.2 MIPS |
+| c248a5b: the counts for an address | 2.54 | 39.5 MIPS | 35.3 MIPS |
 
 - The loop has much floating point and few jumps, so it gets less than the work of
   "What the numbers say".

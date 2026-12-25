@@ -258,3 +258,13 @@ then, the model takes each value as a parameter, or stops.
     (`char_states` in `emu/ks10-csl/src/board.rs`). The place of a bell
     in the CTY output of ITS changes with it
     ([`csl-model.md`](csl-model.md), "Results").
+
+## Board
+
+- **Answer not found.** Why the PS stopped one time on 2026-12-25, in the first minute after a JTAG
+  load of the bitstream of c248a5b. The load gave DONE. Over JTAG, the debug port gave
+  "AHB AP transaction error", and no reset through JTAG was possible. Only a power cycle
+  helped. After it, two loads of the same file worked, and all tests of the board passed.
+  A read of the PL registers that gets no answer has the same effect (the board
+  repository, `docs/pl-interface.md`). A load does not isolate the ports between the PS and
+  the PL. Neither one is shown to be the cause.
