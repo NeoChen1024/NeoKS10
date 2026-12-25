@@ -1,12 +1,17 @@
 // The decoder of the pipelined core. The use of E comes from the dispatch
 // ROM of spec/instructions.toml (rtl/gen/pdp10_ops_pkg.sv); the rest comes
 // from the regular form of the opcodes (PRM 1982, chapter 2).
+//
+// An instruction with more than one address or result has passes: `step` is
+// the number of the pass (docs/core.md, "The passes").
 module pdp10_decode
   import pdp10_pkg::*;
   import pdp10_ops_pkg::*;
 (
     input  logic [8:0] op,
     input  logic [3:0] ac,
+    input  logic [1:0] step,
+    input  logic       indexed,  // the word has an index register
     output ctl_t       c
 );
   logic [1:0] mode;  // basic, immediate, memory, both or self
@@ -15,6 +20,7 @@ module pdp10_decode
   always_comb begin
     c = '0;
     c.known = 1'b1;
+    c.last = 1'b1;
     c.fn = FN_MOVE;
     c.rd_e = OP_READS_E[op];
     c.wr_e = OP_WRITES_E[op];
@@ -28,9 +34,233 @@ module pdp10_decode
         c.rd_ac = mode == 2'd2;
         c.wr_ac = !mode[1] || mode[0] && ac != 0;
       end
+      9'o105: begin  // ADJSP
+        c.fn = FN_AOB;
+        c.sub = AOB_E;
+        c.rd_ac = 1'b1;
+        c.wr_ac = 1'b1;
+      end
+      9'o114, 9'o115, 9'o120, 9'o121: begin  // DADD, DSUB, DMOVE, DMOVN
+        // Both words of E, the low result, then the high result to AC and
+        // the low result to AC+1: no write before the last read.
+        c.last = step == 2'd3;
+        c.rd_e = !step[1];
+        c.adr = step[0] ? AD_E1 : AD_E;
+        c.to_t = !step[1];
+        c.b = step[1] ? B_T : B_E;
+        c.both = !op[4] && step == 2'd0;
+        c.free = step != 2'd0;
+        c.wr_ac = step[1];
+        c.next_ac = step == 2'd3;
+        if ((!op[4] || op[0]) && (step[1] ^ step[0])) begin
+          c.fn = FN_ADD;
+          c.minus = op[0];
+          c.negate = op[4];
+          c.chain = step[1];
+          c.quiet = !step[1];
+          c.rd_ac = !op[4];
+          c.rd_next = !step[1];
+        end
+        c.sign_0 = op[4] && op[0] && step == 2'd3;
+        c.sign_hi = !op[4] && step == 2'd3;
+      end
+      9'o124, 9'o125: begin  // DMOVEM, DMOVNM: E+1 first
+        c.last = step[0];
+        c.adr = step[0] ? AD_E : AD_E1;
+        c.src_ac = 1'b1;
+        c.rd_ac = 1'b1;
+        c.rd_next = !step[0];
+        c.both = !step[0];
+        c.free = step[0];
+        c.rd_e = 1'b0;
+        c.wr_e = 1'b1;
+        if (op[0]) begin
+          c.fn = FN_ADD;
+          c.minus = 1'b1;
+          c.negate = 1'b1;
+          c.chain = step[0];
+          c.quiet = !step[0];
+          c.sign_0 = !step[0];
+        end
+      end
+      9'o133, 9'o134, 9'o135, 9'o136, 9'o137: begin
+        // IBP, ILDB, LDB, IDPB, DPB. ADJBP (IBP with an AC) is not here.
+        c.known = op[2] || ac == 0;
+        c.rd_e = 1'b1;
+        if (step == 2'd0) begin
+          c.fn = FN_IBP;
+          c.sub[0] = !op[2] || !op[0];
+          c.wr_e = c.sub[0];
+          c.v = V_PTR;
+          c.last = !op[2];
+          c.fpd_set = op[2];
+          c.ld = op[2] ? LD_PTR : LD_NONE;
+        end else begin
+          c.fn = FN_SHIFT;
+          c.sub = op[1] ? SH_DPB : SH_LDB;
+          c.src_ac = op[1];
+          c.rd_ac = op[1];
+          c.wr_e = op[1];
+          c.wr_ac = !op[1];
+          c.fpd_clr = 1'b1;
+        end
+      end
+      9'o22?, 9'o23?: begin  // IMUL, MUL, IDIV, DIV
+        // The operands to the unit (DIV: AC+1 in a second pass), the high
+        // or only result by the mode, then the low result to AC+1.
+        c.wr_e = 1'b0;
+        c.last = 1'b0;
+        if (step == 2'd0) begin
+          c.rd_ac = 1'b1;
+          c.first = 1'b1;
+          c.sub = {2'b0, op[3:2]};
+          c.ld = op[3:2] == 2'b11 ? LD_NONE : LD_LONG;
+        end else begin
+          c.rd_e = 1'b0;
+          if (op[3:2] == 2'b11 && step == 2'd1) begin
+            c.rd_ac = 1'b1;
+            c.rd_next = 1'b1;
+            c.sub = {1'b0, LG_DIV};
+            c.ld = LD_LONG;
+          end else if (step[0] == (op[3:2] == 2'b11)) begin
+            c.b = B_LO;
+            c.wr_ac = 1'b1;
+            c.next_ac = 1'b1;
+            c.last = 1'b1;
+          end else begin
+            c.b = B_HI;
+            c.result = 1'b1;
+            c.wr_e = mode[1];
+            c.wr_ac = mode != 2'd2;
+            c.last = mode == 2'd2 || op[3:2] == 2'b00;
+          end
+        end
+      end
+      9'o244, 9'o247: begin  // ASHC, CIRC
+        c.last = step == 2'd3;
+        if (!step[1]) begin
+          c.rd_ac = 1'b1;
+          c.first = !step[0];
+          c.sub = {1'b0, op[0] ? LG_CIRC : LG_ASHC};
+          c.rd_next = step[0];
+          c.ld = step[0] ? LD_LONG : LD_NONE;
+        end else begin
+          c.b = step[0] ? B_LO : B_HI;
+          c.result = !step[0];
+          c.wr_ac = 1'b1;
+          c.next_ac = step[0];
+        end
+      end
+      9'o245, 9'o246: begin  // ROTC, LSHC
+        // The high word turned; the low word turned, with it; the high word
+        // turned, with the low word.
+        c.last = step == 2'd2;
+        c.fn = FN_SHIFT;
+        c.src_ac = 1'b1;
+        c.rd_ac = 1'b1;
+        c.rd_next = step[0];
+        c.both = step == 2'd0;
+        c.free = step != 2'd0;
+        c.to_t = 1'b1;
+        c.wr_ac = step != 2'd0;
+        c.next_ac = step[1];
+        c.sub = step == 2'd0 ? SH_ROT : op[0] ? SH_ROTC : step[0] ? SH_LSHC_HI : SH_LSHC_LO;
+      end
+      9'o251: begin  // BLT
+        // The addresses; the last value of the AC; then a read and a write
+        // for each word. The core gives `last`.
+        c.last = 1'b0;
+        c.rd_e = 1'b0;
+        c.wr_e = 1'b0;
+        unique case (step)
+          2'd0: begin
+            c.rd_ac = 1'b1;
+            c.ld = LD_BLOCK;
+          end
+          2'd1: begin
+            c.b = B_BLT;
+            c.wr_ac = 1'b1;
+            c.ld = LD_WAIT;
+          end
+          2'd2: begin
+            c.adr = AD_SRC;
+            c.rd_e = 1'b1;
+          end
+          2'd3: begin
+            c.adr = AD_DST;
+            c.b = B_KEEP;
+            c.v = V_B;
+            c.wr_e = 1'b1;
+          end
+        endcase
+      end
+      9'o256: begin  // XCT
+        c.last = 1'b0;
+        c.ld = LD_XCT;
+      end
+      9'o260: begin  // PUSHJ
+        c.wr_e = 1'b0;
+        c.rd_e = 1'b0;
+        if (indexed && step == 2'd0) begin
+          c.last = 1'b0;
+          c.hold_e = 1'b1;
+        end else begin
+          c.adr = AD_SP1;
+          c.wr_e = 1'b1;
+          c.v = V_PC;
+          c.fn = FN_AOB;
+          c.sub = AOB_PUSH;
+          c.rd_ac = 1'b1;
+          c.wr_ac = 1'b1;
+          c.call = 1'b1;
+          c.jump = 1'b1;
+          c.to_held = 1'b1;
+        end
+      end
+      9'o261, 9'o262: begin  // PUSH, POP
+        c.last = step[0];
+        c.rd_e = !step[0];
+        c.wr_e = step[0];
+        c.adr = op[0] ? step[0] ? AD_SP1 : AD_E : step[0] ? AD_E : AD_SP;
+        c.rd_ac = step[0] || op[1];
+        if (step[0]) begin
+          c.b = B_KEEP;
+          c.v = V_B;
+          c.fn = FN_AOB;
+          c.sub = op[0] ? AOB_PUSH : AOB_POP;
+          c.wr_ac = 1'b1;
+        end
+      end
+      9'o263: begin  // POPJ
+        c.adr = AD_SP;
+        c.rd_e = 1'b1;
+        c.wr_e = 1'b0;
+        c.fn = FN_AOB;
+        c.sub = AOB_POP;
+        c.rd_ac = 1'b1;
+        c.wr_ac = 1'b1;
+        c.jump = 1'b1;
+        c.to_b = 1'b1;
+      end
+      9'o267: begin  // JRA
+        c.last = step[0];
+        c.wr_e = 1'b0;
+        c.rd_e = step[0];
+        if (!step[0]) begin
+          c.rd_ac = 1'b1;
+          c.hold_e = 1'b1;
+          c.ld = LD_BLOCK;
+        end else begin
+          c.adr = AD_SRC;
+          c.wr_ac = 1'b1;
+          c.jump = 1'b1;
+          c.to_held = 1'b1;
+        end
+      end
       9'o240, 9'o241, 9'o242: begin  // ASH, ROT, LSH
         c.fn = FN_SHIFT;
         c.sub = {2'b0, mode};
+        c.src_ac = 1'b1;
         c.rd_ac = 1'b1;
         c.wr_ac = 1'b1;
       end
@@ -44,7 +274,7 @@ module pdp10_decode
       9'o250: begin  // EXCH
         c.rd_ac = 1'b1;
         c.wr_ac = 1'b1;
-        c.ac_to_e = 1'b1;
+        c.v = V_AC;
       end
       9'o252, 9'o253: begin  // AOBJP, AOBJN
         c.fn = FN_AOB;
@@ -59,27 +289,26 @@ module pdp10_decode
       9'o255: begin  // JFCL
         c.fn = FN_JFCL;
         c.cond = 1'b1;
-        c.serial = 1'b1;
       end
       9'o264: begin  // JSR
-        c.fn = FN_PC;
+        c.v = V_PC;
         c.wr_e = 1'b1;
         c.jump = 1'b1;
         c.past_e = 1'b1;
-        c.serial = 1'b1;
+        c.call = 1'b1;
       end
       9'o265: begin  // JSP
         c.fn = FN_PC;
         c.wr_ac = 1'b1;
         c.jump = 1'b1;
-        c.serial = 1'b1;
+        c.call = 1'b1;
       end
       9'o266: begin  // JSA
         c.fn = FN_JSA;
         c.rd_ac = 1'b1;
         c.wr_ac = 1'b1;
         c.wr_e = 1'b1;
-        c.ac_to_e = 1'b1;
+        c.v = V_AC;
         c.jump = 1'b1;
         c.past_e = 1'b1;
       end

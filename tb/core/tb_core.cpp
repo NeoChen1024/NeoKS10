@@ -12,14 +12,17 @@
 //                  and a read of data wait. The answer is one line for each
 //                  record, and then "e CAUSE CLOCKS": CAUSE is i for an
 //                  instruction that the logic does not have, r for the
-//                  request, t for no stop in MAX clocks.
+//                  request, t for no stop in MAX clocks or no record in 2000
+//                  clocks. After t, the core has a reset.
 //   x              the answer is one line with the 18 values of the state
 //   d              the answer is one line for each word of the memory
 //   q              end
 //
-// A record: r PC WORD NEXT FLAGS KINDS E EVAL ACN ACVAL CLOCK. CLOCK is the
-// clock of W, from the start of the run. KINDS has bit 0 for a write of the memory at E, bit 1 for a write of the AC at E, bit 2 for a
-// write of an AC.
+// A record is one pass of an instruction: r PC WORD NEXT FLAGS KINDS E EVAL
+// ACN ACVAL CLOCK. CLOCK is the clock of W, from the start of the run. KINDS
+// has bit 0 for a write of the memory at E, bit 1 for a write of the AC at E,
+// bit 2 for a write of an AC, bit 3 for the last pass. A pass before the last
+// one has a record only if it changes something.
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -75,12 +78,21 @@ public:
         clock();
         top_.start = 0;
         clocks_ = 0;
-        while (!top_.stopped && clocks_ < max) {
+        last_ = 0;
+        flags_ = state(17) >> 23;
+        while (!top_.stopped && clocks_ < max && clocks_ - last_ < 2000) {
             clock();
             clocks_++;
             if (records_ >= n) top_.run = 0;
         }
         std::printf("e %c %lx\n", !top_.stopped ? 't' : top_.stop_instr ? 'i' : 'r', clocks_);
+        if (!top_.stopped) {
+            top_.rst = 1;
+            clock();
+            top_.rst = 0;
+            top_.eval();
+            if (!top_.stopped || top_.stop_instr) std::printf("the reset does not stop the core\n");
+        }
     }
 
 private:
@@ -116,16 +128,20 @@ private:
 
     // The fields of record_t (rtl/core/pdp10_pkg.sv), from the first one.
     void record() {
-        records_++;
-        int at = 182;
+        int at = 183;
         auto take = [&](int bits) {
             uint64_t v = 0;
             for (at -= bits; bits--;) v = v << 1 | (top_.rec[(at + bits) / 32] >> ((at + bits) % 32) & 1);
             return static_cast<unsigned long>(v);
         };
-        unsigned long pc = take(18), word = take(36), next = take(18), flags = take(13), mem = take(1), e_ac = take(1),
+        unsigned long last = take(1), pc = take(18), word = take(36), next = take(18), flags = take(13), mem = take(1), e_ac = take(1),
                       e = take(18), e_val = take(36), ac = take(1), ac_n = take(4), ac_val = take(36);
-        std::printf("r %lx %lx %lx %lx %lx %lx %lx %lx %lx %lx\n", pc, word, next, flags, mem | e_ac << 1 | ac << 2, e, e_val,
+        records_ += last;
+        bool same = flags == flags_;
+        flags_ = flags;
+        if (!last && !mem && !e_ac && !ac && same) return;
+        last_ = clocks_;
+        std::printf("r %lx %lx %lx %lx %lx %lx %lx %lx %lx %lx\n", pc, word, next, flags, mem | e_ac << 1 | ac << 2 | last << 3, e, e_val,
                     ac_n, ac_val, clocks_);
     }
 
@@ -133,7 +149,7 @@ private:
     std::vector<uint64_t> mem_;
     Port fetch_, data_;
     unsigned pf_ = 0, pd_ = 0;
-    uint64_t records_ = 0, clocks_ = 0;
+    uint64_t records_ = 0, clocks_ = 0, last_ = 0, flags_ = 0;
     Vpdp10_core top_;
 };
 

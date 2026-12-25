@@ -5,8 +5,9 @@
 //! memory is a random instruction, and a case starts at a random PC with
 //! random ACs. `ks10-core-soft` compares each record. If the core stops at
 //! an instruction that the logic does not have, `ks10-core-soft` does it
-//! and gives the core the result, as the PS does on the board. At the end,
-//! the state and the memory must be equal.
+//! and gives the core the result, as the PS does on the board. Some cases end
+//! with a reset at a random clock. At the end, the state and the memory must
+//! be equal.
 
 mod bench;
 mod follow;
@@ -18,7 +19,7 @@ use ks10_core_soft::flags::Flags;
 use pdp10::instructions as ins;
 use pdp10::{Half, W36};
 
-use bench::{Bench, Cause};
+use bench::{Bench, Cause, Run};
 
 /// splitmix64, so that a seed gives the same case on each host.
 struct Rng(u64);
@@ -48,17 +49,9 @@ impl Rng {
 
     /// A word for an AC: an address, a small number, a boundary, or random.
     fn word(&mut self, at: u32) -> W36 {
-        const EDGES: [u64; 6] = [
-            0,
-            1,
-            0o777777_777777,
-            0o400000_000000,
-            0o377777_777777,
-            0o777777_000000,
-        ];
         W36::wrap(match self.below(8) {
             0 | 1 => self.address(at) & 0o777777,
-            2 => EDGES[self.below(6) as usize],
+            2 => EDGES[self.below(8) as usize],
             3 => self.below(64),
             4 => (1u64 << 36) - 1 - self.below(64),
             _ => self.next(),
@@ -67,23 +60,35 @@ impl Rng {
 
     /// An instruction for the address `at`.
     fn instruction(&mut self, at: u32) -> W36 {
-        let op = match self.below(32) {
+        let op = match self.below(40) {
             0..=3 => 0o200 + self.below(16),
-            4 => 0o240 + self.below(8),
-            5 => [0o250, 0o252, 0o253, 0o254, 0o255, 0o264, 0o265, 0o266][self.below(8) as usize],
-            6 => ON_THE_PS[self.below(ON_THE_PS.len() as u64) as usize],
-            7..=9 => 0o270 + self.below(8),
-            10..=16 => 0o300 + self.below(64),
-            17..=20 => 0o400 + self.below(64),
-            21..=24 => 0o500 + self.below(64),
-            _ => 0o600 + self.below(64),
+            4 | 5 => 0o240 + self.below(8),
+            6 => [0o250, 0o252, 0o253, 0o254, 0o255, 0o264, 0o265, 0o266][self.below(8) as usize],
+            7 => ON_THE_PS[self.below(ON_THE_PS.len() as u64) as usize],
+            8..=10 => 0o270 + self.below(8),
+            11..=17 => 0o300 + self.below(64),
+            18..=20 => 0o400 + self.below(64),
+            21..=23 => 0o500 + self.below(64),
+            24..=26 => 0o600 + self.below(64),
+            27..=29 => 0o133 + self.below(5),
+            30..=32 => 0o260 + self.below(4),
+            33 | 34 => 0o220 + self.below(16),
+            35..=37 => {
+                [0o105, 0o114, 0o115, 0o120, 0o121, 0o124, 0o125, 0o267][self.below(8) as usize]
+            }
+            _ => 0o256,
         };
-        // JRST with another AC field is not in the logic.
-        let ac = if op == 0o254 { 0 } else { self.few() };
+        // JRST with another AC field is not in the logic. IBP with one is
+        // ADJBP, for the PS.
+        let ac = match op {
+            0o254 => 0,
+            0o133 if self.below(4) != 0 => 0,
+            _ => self.few(),
+        };
         let index = if self.below(3) == 0 { self.few() } else { 0 };
-        let indirect = u64::from(self.below(24) == 0);
+        let indirect = u64::from(self.below(16) == 0);
         let y = if op & 0o770 == 0o240 {
-            self.below(100) + (1 << 18) - 50
+            self.below(200) + (1 << 18) - 100
         } else {
             self.address(at)
         };
@@ -101,32 +106,47 @@ impl Rng {
     }
 }
 
+/// Numbers at which an overflow, a carry or a sign changes.
+const EDGES: [u64; 8] = [
+    0,
+    1,
+    0o777777_777777,
+    0o400000_000000,
+    0o377777_777777,
+    0o777777_000000,
+    0o400000_000001,
+    0o777777_777776,
+];
+
 /// The addresses that many instructions use.
 const WINDOW: u64 = 0o4000;
 
 /// Opcodes that the logic does not have and that `ks10-core-soft` does for
 /// it: they change only the ACs, the flags and the memory at virtual
-/// addresses.
-const ON_THE_PS: [u64; 17] = [
-    0o120, 0o121, 0o124, 0o133, 0o134, 0o135, 0o136, 0o137, 0o220, 0o224, 0o230, 0o234, 0o244,
-    0o260, 0o261, 0o262, 0o263,
-];
+/// addresses. ADJBP is one more.
+const ON_THE_PS: [u64; 6] = [0o116, 0o117, 0o132, 0o140, 0o160, 0o170];
 
-fn does_on_the_ps(w: W36) -> bool {
+fn on_the_ps(w: W36) -> bool {
     let op = w.field(0, 8);
-    let in_logic = matches!(op, 0o200..=0o217 | 0o240..=0o247 | 0o250 | 0o252 | 0o253 | 0o255 | 0o264..=0o266 | 0o270..=0o677);
-    in_logic && w.bit(13)
-        || matches!(op, 0o120..=0o121 | 0o124..=0o125 | 0o133..=0o137 | 0o220..=0o237 | 0o244..=0o247 | 0o260..=0o263)
+    ON_THE_PS.contains(&op) || op == 0o133 && w.field(9, 12) != 0
+}
+
+/// The instructions of the logic (docs/core.md, "What is built").
+fn in_logic(op: u64) -> bool {
+    matches!(op, 0o105 | 0o114 | 0o115 | 0o120 | 0o121 | 0o124 | 0o125 | 0o133..=0o137 | 0o200..=0o256 | 0o260..=0o677)
 }
 
 #[derive(Default)]
 struct Counts {
     records: u64,
-    clocks: u64,
+    /// The records of the runs with a stop, and their clocks.
+    all: (u64, u64),
     /// The same without waits of the memory.
     fast: (u64, u64),
     cases: u64,
     on_the_ps: u64,
+    resets: u64,
+    endless: u64,
     opcodes: BTreeMap<u64, u64>,
 }
 
@@ -150,10 +170,67 @@ fn new_case(rng: &mut Rng, m: &mut Machine, b: &mut Bench) -> Result<(), String>
         };
         b.ac(k, m.ac[k])?;
     }
+    if pc >= 16 {
+        match rng.below(8) {
+            0 => block(rng, m, b, pc as u32)?,
+            1 | 2 => numbers(rng, m, b, pc as u32)?,
+            _ => {}
+        }
+    }
     m.pc = Half::wrap(pc);
     b.pc(m.pc)?;
     m.flags = Flags(rng.next() as u32 & Flags::ALL & !(Flags::USER | Flags::USERIO | Flags::OIP));
     b.flags(m.flags.0)
+}
+
+/// Make the first instruction a BLT of a short block: often from the word
+/// before the destination, or near it, and often over the ACs or the program.
+fn block(rng: &mut Rng, m: &mut Machine, b: &mut Bench, pc: u32) -> Result<(), String> {
+    let half = |v: u64| Half::wrap(v & 0o777777);
+    let to = rng.address(pc) & 0o777777;
+    let from = match rng.below(4) {
+        0 => to + (1 << 18) - 1,
+        1 => to + (1 << 18) - 4 + rng.below(8),
+        _ => rng.address(pc),
+    };
+    let ac = rng.few();
+    m.ac[ac as usize] = W36::from_halves(half(from), half(to));
+    b.ac(ac as usize, m.ac[ac as usize])?;
+    let end = (to + (1 << 18) - 2 + rng.below(20)) & 0o777777;
+    // An end on the other side of address 0 can be a long block.
+    let end = if end.abs_diff(to) > 18 { to } else { end };
+    let w = W36::wrap(0o251 << 27 | ac << 23 | end);
+    m.mem.set(pc as usize, w);
+    b.memory(pc, w)
+}
+
+/// Make the first instruction one of the functions with two words or with the
+/// unit of the long functions, with operands from [`EDGES`].
+fn numbers(rng: &mut Rng, m: &mut Machine, b: &mut Bench, pc: u32) -> Result<(), String> {
+    let op = match rng.below(8) {
+        0..=4 => 0o220 + rng.below(16),
+        5 => 0o240 + rng.below(8),
+        _ => [0o114, 0o115, 0o121, 0o125][rng.below(4) as usize],
+    };
+    let mut number = || match rng.below(8) {
+        0 => W36::wrap(rng.next()),
+        _ => W36::wrap(EDGES[rng.below(8) as usize]),
+    };
+    for k in 0..2 {
+        m.ac[k] = number();
+        b.ac(k, m.ac[k])?;
+        let a = WINDOW as u32 + k as u32;
+        m.mem.set(a as usize, number());
+        b.memory(a, m.mem[a as usize])?;
+    }
+    let e = match op {
+        0o240..=0o247 => rng.below(200) + (1 << 18) - 100,
+        _ if op & 0o763 == 0o221 => rng.below(3), // the immediate mode
+        _ => WINDOW,
+    };
+    let w = W36::wrap(op << 27 | e & 0o777777);
+    m.mem.set(pc as usize, w);
+    b.memory(pc, w)
 }
 
 fn run(tb: &str, seed: u64, records: u64) -> Result<Counts, String> {
@@ -168,7 +245,7 @@ fn run(tb: &str, seed: u64, records: u64) -> Result<Counts, String> {
         b.memory(a, w)?;
     }
     let mut n = Counts::default();
-    let mut list = Vec::new();
+    let mut out = Run::default();
     while n.records < records {
         n.cases += 1;
         new_case(&mut rng, &mut m, &mut b)?;
@@ -177,46 +254,80 @@ fn run(tb: &str, seed: u64, records: u64) -> Result<Counts, String> {
             2 => (64, 64),
             _ => (rng.below(256) as u32, rng.below(256) as u32),
         };
+        // Some cases end with a reset in the program.
+        let reset = rng.below(8) == 0;
         let mut left = 200;
         while left > 0 {
-            let (cause, clocks) = b.go(1 + rng.below(left), wait, &mut list)?;
-            for r in &list {
+            let max = if reset { 1 + rng.below(300) } else { 1_000_000 };
+            let cause = b.go(1 + rng.below(left), wait, max, &mut out)?;
+            for r in &out.records {
                 follow::follow(&mut m, r)
                     .map_err(|e| format!("case {}, record {}: {e}", n.cases, n.records))?;
                 n.records += 1;
                 *n.opcodes.entry(r.word.field(0, 8)).or_default() += 1;
             }
-            n.clocks += clocks;
-            if wait == (0, 0) {
-                n.fast.0 += list.len() as u64;
-                n.fast.1 += clocks;
+            let done = out.records.len() as u64;
+            if cause != Cause::Time {
+                n.all.0 += done;
+                n.all.1 += out.clocks;
+                if wait == (0, 0) {
+                    n.fast.0 += done;
+                    n.fast.1 += out.clocks;
+                }
             }
-            left = left.saturating_sub(list.len() as u64 + 1);
-            if cause == Cause::Request {
-                continue;
+            left = left.saturating_sub(done + 1);
+            match cause {
+                Cause::Request => continue,
+                Cause::Time if reset => {
+                    n.resets += 1;
+                    if let Some(r) = &out.divided {
+                        follow::divided(&mut m, r);
+                    }
+                    break;
+                }
+                Cause::Time => {
+                    n.endless += 1;
+                    let mem = follow::endless(&mut m, out.divided.take())
+                        .map_err(|e| format!("case {}, record {}: {e}", n.cases, n.records))?;
+                    for (a, w) in mem {
+                        b.memory(a, w)?;
+                    }
+                }
+                Cause::Instruction => {
+                    if !on_the_ps(follow::instruction(&mut m)?) {
+                        break;
+                    }
+                    // ADJBP is not complete in `ks10-core-soft` either.
+                    let Ok(mem) = follow::for_the_core(&mut m) else {
+                        break;
+                    };
+                    n.on_the_ps += 1;
+                    for (a, w) in mem {
+                        b.memory(a, w)?;
+                    }
+                }
             }
-            let pc = m.pc.get() as usize;
-            let w = if pc < 16 { m.ac[pc] } else { m.mem[pc] };
-            if !does_on_the_ps(w) {
-                break;
-            }
-            // ADJBP is not in `ks10-core-soft` either.
-            let Ok(c) = follow::for_the_core(&mut m) else {
-                break;
-            };
-            n.on_the_ps += 1;
-            for (k, w) in c.acs {
-                b.ac(k, w)?;
-            }
-            for (a, w) in c.mem {
-                b.memory(a, w)?;
+            for k in 0..16 {
+                b.ac(k, m.ac[k])?;
             }
             b.pc(m.pc)?;
             b.flags(m.flags.0 & Flags::ALL)?;
+            if cause == Cause::Time {
+                break;
+            }
         }
         let (ac, pc, flags) = b.state()?;
-        if (ac, pc, flags) != (m.ac, m.pc, m.flags.0 & Flags::ALL) {
-            return Err(format!("case {}: the state at the stop differs", n.cases));
+        // A reset can come between the two AC writes of one instruction.
+        let differ = (0..16).filter(|&k| ac[k] != m.ac[k]).count();
+        if (pc, flags) != (m.pc, m.flags.0 & Flags::ALL) || differ > usize::from(reset) {
+            let core: Vec<_> = ac.iter().map(|w| w.halves_text()).collect();
+            let here: Vec<_> = m.ac.iter().map(|w| w.halves_text()).collect();
+            return Err(format!(
+                "case {}: the state at the stop differs: {pc} {flags:o} {core:?} in the core, {} {:o} {here:?} here",
+                n.cases,
+                m.pc,
+                m.flags.0 & Flags::ALL
+            ));
         }
     }
     for (a, w) in b.dump()?.into_iter().enumerate().skip(16) {
@@ -239,7 +350,22 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
     const AFTER_W: u64 = 5;
     /// F after X of the jump or the skip, then D.
     const AFTER_X: u64 = 5;
-    let programs: [(&str, &[u64], &[u64]); 10] = [
+    /// D after X of a pass that gives D something.
+    const PASS: u64 = 4;
+    const NOP: u64 = 0o300000_000000; // CAI
+    // The memory for the operands. AC 17 is 2100, AC 16 is
+    // 200000,,0, and the other ACs are 0.
+    let data: [(u32, u64); 5] = [
+        (0o2000, 0o2001),
+        (0o2001, NOP),
+        (0o2002, 0o300600_002000), // a byte pointer
+        (0o2100, 0o1002),
+        (0o2003, 0),
+    ];
+    for (a, w) in data {
+        b.memory(a, W36::wrap(w))?;
+    }
+    let programs: [(&str, &[u64], &[u64]); 35] = [
         (
             "no common AC, and E with the number of an AC in its low bits",
             &[
@@ -305,21 +431,101 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
             &[0o202040_002000, 0o200100_002000],
             &[NEXT + 5],
         ),
+        (
+            "a flag, and an instruction that reads it: ADDI 1,1 / JFCL 17,",
+            &[0o271040_000001, 0o255740_001000],
+            &[NEXT],
+        ),
+        ("MOVE 1,@2000", &[NOP, 0o200060_002000], &[NEXT + PASS]),
+        ("XCT 2001", &[NOP, 0o256000_002001], &[NEXT + PASS]),
+        ("PUSH 17,2000", &[NOP, 0o261740_002000], &[NEXT + 1]),
+        ("POP 17,2003", &[NOP, 0o262740_002003], &[NEXT + 1]),
+        (
+            "PUSHJ 17,1003",
+            &[NOP, 0o260740_001002, NOP],
+            &[NEXT, AFTER_X],
+        ),
+        (
+            "PUSHJ 17,1002(1)",
+            &[NOP, 0o260741_001002, NOP],
+            &[NEXT + 1, AFTER_X],
+        ),
+        ("POPJ 17,", &[NOP, 0o263740_000000, NOP], &[NEXT, AFTER_X]),
+        (
+            "JRA 1,1002",
+            &[NOP, 0o267040_001002, NOP],
+            &[NEXT + PASS, AFTER_X],
+        ),
+        ("LDB 1,2002", &[NOP, 0o135040_002002], &[NEXT + PASS]),
+        ("IDPB 1,2002", &[NOP, 0o136040_002002], &[NEXT + PASS]),
+        ("IBP 2002", &[NOP, 0o133000_002002], &[NEXT]),
+        (
+            // The addresses, the AC, and a read and a write for each word.
+            "BLT 1,3 with AC 1 = 0: 4 words",
+            &[NOP, 0o251040_000003],
+            &[NEXT + 2 * PASS + 2 * 4 - 1],
+        ),
+        (
+            // One read, and then only the writes.
+            "BLT 17,2107 from the word before: 8 words",
+            &[0o505740_002077, 0o251740_002107],
+            &[AFTER_W + 2 * PASS + 1 + 8 - 1],
+        ),
+        ("DMOVE 1,2000", &[NOP, 0o120040_002000], &[NEXT + 3]),
+        ("DADD 1,2000", &[NOP, 0o114040_002000], &[NEXT + 3]),
+        ("DMOVEM 1,2004", &[NOP, 0o124040_002004], &[NEXT + 1]),
+        ("LSHC 1,7", &[NOP, 0o246040_000007], &[NEXT + 2]),
+        // The unit starts after X. The product is there after 4 clocks, in
+        // time for M of the pass of the result.
+        ("IMULI 1,3", &[NOP, 0o221040_000003], &[NEXT + PASS + 2]),
+        ("MULI 1,3", &[NOP, 0o225040_000003], &[NEXT + PASS + 3]),
+        // 2 clocks more, then 36 steps for a dividend with a 1 in its first
+        // 6 bits. Each 6 zeros before the first 1 take one clock. If they are
+        // the last steps, D gets the end 2 clocks later.
+        (
+            "IDIVI 16,3",
+            &[NOP, 0o231700_000003],
+            &[NEXT + PASS + 2 + 36],
+        ),
+        (
+            "IDIVI 17,3 with 11 bits in AC 17",
+            &[NOP, 0o231740_000003],
+            &[NEXT + PASS + 2 + 4 + 12],
+        ),
+        (
+            "DIVI 1,3 of 0",
+            &[NOP, 0o235040_000003],
+            &[NEXT + 1 + PASS + 2 + 6 + 2],
+        ),
+        (
+            "IDIVI 1,0: no result",
+            &[NOP, 0o231040_000000],
+            &[NEXT + PASS + 2],
+        ),
+        ("ASHC 1,7", &[NOP, 0o244040_000007], &[NEXT + 1 + PASS + 7]),
     ];
-    let mut list = Vec::new();
+    let mut out = Run::default();
     for (name, program, want) in programs {
         for (k, &w) in program.iter().enumerate() {
             b.memory(0o1000 + k as u32, W36::wrap(w))?;
         }
         // The words after the program do not change its clocks.
         for k in program.len()..program.len() + 8 {
-            b.memory(0o1000 + k as u32, W36::wrap(0o300000_000000))?;
+            b.memory(0o1000 + k as u32, W36::wrap(NOP))?;
         }
         for k in 0..16 {
-            b.ac(k, W36::ZERO)?;
+            b.ac(
+                k,
+                W36::wrap(match k {
+                    14 => 0o200000_000000,
+                    15 => 0o2100,
+                    _ => 0,
+                }),
+            )?;
         }
         b.pc(Half::wrap(0o1000))?;
-        b.go(program.len() as u64, (0, 0), &mut list)?;
+        b.go(program.len() as u64, (0, 0), 1000, &mut out)?;
+        let list = &out.records;
         let words = list.iter().take(program.len()).map(|r| r.word.get());
         if !words.eq(program.iter().copied()) {
             return Err(format!("\"{name}\": the core does not run the program"));
@@ -347,19 +553,18 @@ fn main() -> Result<(), String> {
         }
     }
     let n = run(&tb, seed, records).map_err(|e| format!("FAIL, seed {seed}: {e}"))?;
-    let missing: Vec<_> = (0o200..0o700u64)
-        .filter(|op| {
-            matches!(op, 0o200..=0o217 | 0o240..=0o243 | 0o250 | 0o252..=0o255 | 0o264..=0o266 | 0o270..=0o677)
-                && !n.opcodes.contains_key(op)
-        })
+    let missing: Vec<_> = (0..0o1000u64)
+        .filter(|&op| in_logic(op) && !n.opcodes.contains_key(&op))
         .map(|op| ins::OPS[op as usize].name)
         .collect();
     println!(
-        "seed {seed}: {} records in {} cases, {} instructions on the PS; {:.2} clocks for each record, {:.2} without waits",
+        "seed {seed}: {} records in {} cases, {} instructions on the PS, {} resets, {} without an end; {:.2} clocks for each record, {:.2} without waits",
         n.records,
         n.cases,
         n.on_the_ps,
-        n.clocks as f64 / n.records as f64,
+        n.resets,
+        n.endless,
+        n.all.1 as f64 / n.all.0 as f64,
         n.fast.1 as f64 / n.fast.0 as f64
     );
     if !missing.is_empty() {

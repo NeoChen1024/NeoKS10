@@ -9,9 +9,18 @@ module pdp10_alu
     input  half_t      e,
     input  half_t      pc1,      // PC+1
     input  flags_t     flags,
-    input  logic [5:0] rot,      // the shift count modulo 36, to the left
-    input  logic [8:0] places,     // the absolute shift count, 0 to 256
+    input  flags_t     unit,     // the flags of the unit of the long functions
+    input  word_t      t,        // the result of a pass before
+    input  logic       carry,    // the carry into bit 0 of the pass before
+    input  logic [5:0] rot,      // the rotation to the left
+    input  word_t      mask_s,   // the bits from the rotated operand
+    input  word_t      mask_o,   // the bits from the other word
+    input  logic [8:0] places,   // the absolute shift count, 0 to 256
     output word_t      res,
+    output word_t      later,    // the word for `t` of a later pass
+    output word_t      other,    // the value for E, if it is not the result
+    output word_t      ptr,      // the byte pointer
+    output logic       cry1,
     output logic       take,     // the condition of a skip or a jump
     output flags_t     fl_set,
     output flags_t     fl_clr
@@ -21,26 +30,27 @@ module pdp10_alu
   assign s = c.src_ac ? a : b;
 
   // The adder: a + b, a - b, s + 1, s - 1, 0 - s.
-  logic cry0, cry1;
+  logic cry0, cin;
   word_t p, q, sum;
+  assign cin = c.chain ? carry : c.minus;
   assign p = c.negate ? 36'd0 : c.one ? s : a;
   assign q = (c.one ? 36'd1 : c.negate ? s : b) ^ {36{c.minus}};
-  assign {cry1, sum[34:0]} = {1'b0, p[34:0]} + {1'b0, q[34:0]} + 36'(c.minus);
+  assign {cry1, sum[34:0]} = {1'b0, p[34:0]} + {1'b0, q[34:0]} + 36'(cin);
   assign {cry0, sum[35]} = {1'b0, p[35]} + {1'b0, q[35]} + 2'(cry1);
 
   // The halfwords.
-  half_t half, other;
+  half_t half, side;
   word_t dest, half_r;
   always_comb begin
     half = (c.sub[3] == c.sub[0]) ? s[35:18] : s[17:0];
     dest = c.when_[1] ? b : a;  // the memory and self modes change E
     unique case (c.sub[2:1])
-      2'd0: other = c.sub[3] ? dest[35:18] : dest[17:0];
-      2'd1: other = '0;
-      2'd2: other = '1;
-      2'd3: other = {18{half[17]}};
+      2'd0: side = c.sub[3] ? dest[35:18] : dest[17:0];
+      2'd1: side = '0;
+      2'd2: side = '1;
+      2'd3: side = {18{half[17]}};
     endcase
-    half_r = c.sub[3] ? {other, half} : {half, other};
+    half_r = c.sub[3] ? {side, half} : {half, side};
   end
 
   // The Boolean functions.
@@ -70,17 +80,18 @@ module pdp10_alu
     endcase
   end
 
-  // The shifts: one rotation to the left, then a mask.
+  // The shifts and the bytes: one rotation to the left, and the rotated
+  // operand or another word for each bit.
   logic left, sign, lost, last;
-  word_t turned, keep_l, keep_r, shift_r;
+  word_t turned, beside, shift_r;
   logic [71:0] twice;
   logic [34:0] differ, gone;
   assign left = !e[17];
   assign sign = a[35];
-  assign twice = {a, a} << rot;
+  assign twice = {s, s} << rot;
   assign turned = twice[71:36];
-  assign keep_l = 36'hF_FFFF_FFFF << places;
-  assign keep_r = 36'hF_FFFF_FFFF >> places;
+  assign beside = c.sub[2:0] == SH_ASH[2:0] ? {36{sign}} : c.sub[2:0] == SH_DPB[2:0] ? b : t;
+  assign shift_r = turned & mask_s | beside & mask_o;
   // ASH to the left: a bit that leaves bit 1 differs from the sign. The
   // zeros that came in at bit 35 leave it after 35 places.
   assign differ = a[34:0] ^ {35{sign}};
@@ -90,13 +101,6 @@ module pdp10_alu
     last = sign && places > 9'd35;
     for (int k = 0; k < 35; k++) if (places == 9'(35 - k)) last = differ[k];
   end
-  always_comb begin
-    unique case (c.sub[1:0])
-      2'd0: shift_r = left ? {sign, turned[34:0] & keep_l[34:0]} : (turned & keep_r) | (sign ? ~keep_r : '0);
-      2'd1: shift_r = turned;
-      default: shift_r = turned & (left ? keep_l : keep_r);
-    endcase
-  end
 
   // JFFO.
   logic [5:0] zeros;
@@ -105,8 +109,52 @@ module pdp10_alu
     for (int k = 0; k < 36; k++) if (a[k]) zeros = 6'(35 - k);
   end
 
+  // The same number to each half of the AC.
   word_t aob;
-  assign aob = {a[35:18] + 18'd1, a[17:0] + 18'd1};
+  half_t each;
+  logic stack_trap;
+  always_comb begin
+    unique case (c.sub[1:0])
+      AOB_E[1:0]: each = e;
+      AOB_POP[1:0]: each = '1;
+      default: each = 18'd1;
+    endcase
+    aob = {a[35:18] + each, a[17:0] + each};
+    unique case (c.sub[1:0])
+      AOB_ONE[1:0]: stack_trap = 1'b0;
+      AOB_PUSH[1:0]: stack_trap = a[35:18] == '1;
+      AOB_POP[1:0]: stack_trap = a[35:18] == '0;
+      AOB_E[1:0]: stack_trap = a[35] != aob[35];
+    endcase
+  end
+
+  // The next byte (PRM 2.12). With First Part Done, the pointer is already
+  // that of the next byte.
+  logic [5:0] pos, size;
+  assign {pos, size} = b[35:24];
+  always_comb begin
+    ptr = b;
+    if (c.sub[0] && !flags[FL_FPD]) begin
+      if (pos >= size) ptr[35:30] = pos - size;
+      else begin
+        ptr[35:30] = 6'd36 - size;
+        ptr[17:0] = b[17:0] + 18'd1;
+      end
+    end
+  end
+
+  assign later = c.fn == FN_SHIFT ? turned : c.fn == FN_ADD ? sum : s;
+
+  word_t pc_word;
+  assign pc_word = {flags, 5'd0, pc1};
+  always_comb begin
+    unique case (c.v)
+      V_AC: other = a;
+      V_PC: other = pc_word;
+      V_PTR: other = ptr;
+      default: other = b;
+    endcase
+  end
 
   always_comb begin
     unique case (c.fn)
@@ -124,7 +172,7 @@ module pdp10_alu
       FN_SHIFT: res = shift_r;
       FN_AOB: res = aob;
       FN_JFFO: res = {30'd0, zeros};
-      FN_PC: res = {flags, 5'd0, pc1};
+      FN_PC: res = pc_word;
       FN_JSA: res = {e, pc1};
       default: res = s;
     endcase
@@ -161,7 +209,7 @@ module pdp10_alu
   end
 
   logic arith;
-  assign arith = c.fn == FN_ADD || c.negate && (!c.sub[0] || s[35]);
+  assign arith = c.fn == FN_ADD && !c.quiet || c.fn == FN_MOVE && c.negate && (!c.sub[0] || s[35]);
   always_comb begin
     fl_set = '0;
     fl_clr = '0;
@@ -171,15 +219,19 @@ module pdp10_alu
       fl_set[FL_AROV] = cry0 ^ cry1;
       fl_set[FL_TRAP1] = cry0 ^ cry1;
     end
-    if (c.fn == FN_SHIFT && c.sub[1:0] == 0 && left) begin
+    if (c.fn == FN_SHIFT && c.sub == SH_ASH && left) begin
       fl_set[FL_AROV] = lost;
       fl_set[FL_TRAP1] = last;
     end
     if (c.fn == FN_JFCL) fl_clr = chosen;
-    if (c.fn == FN_PC) begin
+    if (c.call) begin
       fl_clr[FL_FPD] = 1'b1;
       fl_clr[FL_TRAP2] = 1'b1;
       fl_clr[FL_TRAP1] = 1'b1;
     end
+    if (c.fn == FN_AOB) fl_set[FL_TRAP2] = stack_trap;
+    if (c.result) fl_set = unit;
+    if (c.fpd_set) fl_set[FL_FPD] = 1'b1;
+    if (c.fpd_clr) fl_clr[FL_FPD] = 1'b1;
   end
 endmodule

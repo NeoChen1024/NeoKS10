@@ -4,7 +4,7 @@ State (2026-12-25): the design of step P2 of the plan
 ([`architecture.md`](architecture.md), "Steps of the pipelined core").
 Decisions 3 to 6 of [`architecture.md`](architecture.md) and "Points
 decided" are decided. Each other choice in this document is a proposal,
-which the step that builds it can change. The first part of step P3 is
+which the step that builds it can change. The first two parts of step P3 are
 built ("What is built").
 
 The core is a PDP-10 of its own design in the PL. It follows levels A and B
@@ -45,23 +45,28 @@ the I/O cycles and with the misses at the same number of clocks.
 ## What is built
 
 `rtl/core/` has the pipeline of form 1 ("Waits and bypasses") with these
-instructions:
+instructions, with indirect addresses:
 
-- 200 to 217, 250 and 270 to 677: the moves, the halfwords, ADD, SUB, the
-  compares, the skips, the counts, the Boolean functions and the tests;
-- ASH, ROT, LSH, JFFO, AOBJP, AOBJN, JRST with the AC field 0 or 1, JFCL,
-  JSR, JSP and JSA.
+- the moves, the halfwords, the Boolean functions, the tests, the compares,
+  the skips and the counts: 200 to 217, 250, 252, 253 and 300 to 677;
+- ADD, SUB, IMUL, MUL, IDIV, DIV: 220 to 237 and 270 to 277;
+- the shifts, with CIRC and JFFO: 240 to 247;
+- the double words: DADD, DSUB, DMOVE, DMOVN, DMOVEM, DMOVNM;
+- the bytes: IBP, ILDB, LDB, IDPB, DPB;
+- the stack: ADJSP, PUSHJ, PUSH, POP, POPJ;
+- BLT, XCT, JSR, JSP, JSA, JRA, JFCL, and JRST with the AC field 0 or 1.
 
-At another instruction, and at an instruction with an indirect address, the
-core stops before the instruction with an empty pipeline. There is no
-paging, trap, interrupt or cache. An address is a physical address.
+At another instruction, the core stops before the instruction with an empty
+pipeline. If XCT gives the instruction, the core stops before the XCT. There
+is no paging, trap, interrupt or cache. An address is a physical address.
 
 | File | Contents |
 |---|---|
-| `pdp10_pkg.sv` | The types: the decoded instruction, the record |
-| `pdp10_decode.sv` | The decoder. The use of E comes from `spec/instructions.toml`, through `rtl/gen/pdp10_ops_pkg.sv` |
+| `pdp10_pkg.sv` | The types: the decoded pass, the record |
+| `pdp10_decode.sv` | The decoder: what each pass of an instruction does. The use of E comes from `spec/instructions.toml`, through `rtl/gen/pdp10_ops_pkg.sv` |
 | `pdp10_alu.sv` | Stage X |
-| `pdp10_core.sv` | The stages, the waits, the ACs, the start and the stop |
+| `pdp10_long.sv` | The unit of the long functions: IMUL, MUL, IDIV, DIV, ASHC, CIRC |
+| `pdp10_core.sv` | The stages, the waits, the passes, the ACs, the start and the stop |
 
 Two rules that the design did not have before:
 
@@ -90,29 +95,60 @@ table or a full write queue stops it, and then all stages stop.
   An instruction reaches W only if it has no page fail, no trap and no
   interrupt. So each event is at an instruction boundary, and the
   instructions after it leave nothing.
-- **More than one pass.** An indirect word, the pointer of a byte
-  instruction and the words of a BLT need more than one address. The
-  instruction then stays in D and sends one pass for each address. The last
-  pass makes the results.
+- **More than one pass.** An instruction that needs more than one address or
+  makes more than one result stays in D and sends more than one pass ("The
+  passes").
 - **Long functions.** The multiplier, the divider and the floating point
-  unit stop D until their result is in W.
+  unit are beside the pipeline. D waits for their result.
 
-| Group | Passes | Memory in the last pass |
-|---|---|---|
-| Moves, halfwords, Boolean, tests, compares, skips, ADD, SUB | 1 | Read, write, or both |
-| Jumps, PUSHJ, JSP, AOBJN | 1 | None, or the write of the stack |
-| PUSH, POP, POPJ | 1 or 2 | One read, one write |
-| Each level of an indirect address | 1 more | A read |
-| LDB, DPB, ILDB, IDPB | 2 | The pointer first, then the byte |
-| BLT | 1 for each word | A read and a write |
-| Doubles (DMOVE, DADD) | 2 | One word in each pass |
-| Floating point | 1, or 2 for a double | The floating point unit ("Points decided", 2) |
-| EXTEND, DMUL, DDIV | None | The PS runs them |
+## The passes
 
-Instructions that a page fail or an interrupt can divide keep the rules of
-the KS10: BLT writes its position into the AC, and a byte instruction uses
-the flag First Part Done ([`emulator.md`](emulator.md), "Processor
-model").
+A pass goes through A, M, X and W as an instruction of one pass does. It has
+one address for the memory, one result for E and one for an AC.
+
+| Group | Passes |
+|---|---|
+| Moves, halfwords, Boolean, tests, compares, skips, ADD, SUB, jumps, POPJ | 1 |
+| Each level of an indirect address; XCT | 1 more. D waits for the word |
+| PUSHJ | 1, or 2 with an index register |
+| PUSH, POP | 2: the read, then the write with the change of the AC |
+| IBP | 1 |
+| ILDB, LDB, IDPB, DPB | 2: the pointer, then the byte. D waits for the pointer |
+| BLT | 2 for the addresses and the AC, then 2 for each word: a read and a write. If the source is the word before the destination, there is one read, and then 1 pass for each word |
+| DMOVE, DMOVN, DADD, DSUB | 4: the two words of E, then the two ACs |
+| DMOVEM, DMOVNM | 2: E+1, then E |
+| ROTC, LSHC | 3: the high word turned, then the two results |
+| IMUL, MUL, IDIV, DIV, ASHC, CIRC | 1 or 2 with the operands. D waits for the unit. Then 1 for each word of the result |
+| JRA | 2. D waits for the AC |
+| Floating point | 1, or 2 for a double ("Points decided", 2). Not built |
+| EXTEND, ADJBP, DMUL, DDIV | None: the PS runs them |
+
+- **D waits** until the pass that gives it something has left X: 4 clocks
+  for the pass.
+- **No write before the last read.** So an instruction can start again from
+  the fetch, or fail, and leaves nothing. Two exceptions are those of
+  the KS10: a byte instruction writes the pointer and sets the flag First
+  Part Done, and BLT writes the AC first ([`emulator.md`](emulator.md),
+  "Processor model"). The passes after such a write start only when no older
+  store can change their operand.
+  DMOVEM and DMOVNM have no read in a pass. They write E+1 before E, as
+  `ks10-core-soft` does, so a page fail at E finds E+1 written.
+- **The old ACs.** The later passes of a double word, ROTC and LSHC do not
+  wait for an AC. They read the ACs before the first pass writes, so they
+  get the values from before the instruction.
+- **A store to the next instructions** by a pass before the last one: the
+  instruction continues, and the instructions after it start again when its
+  last pass is in W.
+- **The flags** go from W to X without a wait.
+- **The stop.** `run` = 0 stops the core before an instruction, also while
+  its address or its XCT has no end. After the first pass with a function,
+  the core completes the instruction. So only a reset ends the indirect
+  address of a byte pointer that has no end. Step P4 gives it the interrupt.
+
+**The unit of the long functions** has a multiplier of 6 DSP blocks (4
+clocks), a divider of one bit for each clock, and one step for each clock for
+ASHC and CIRC. The divider goes over 6 bits in one clock while the dividend
+has only zeros there.
 
 ## Waits and bypasses
 
@@ -264,6 +300,10 @@ core gives a record for each completed instruction:
   the instruction of each record and compares it. If the core stops at an
   instruction that it does not have, `ks10-core-soft` does it and writes the
   result into the core. The testbench makes the memory wait at random.
+- The core gives a record for each pass. The follower compares the sum of the
+  records of an instruction.
+- Some programs end with a reset at a random clock. If it divides an
+  instruction, the follower takes the passes that are done.
 - A table of short programs has the clocks of each instruction, by hand from
   the diagram of the stages. It finds a wait that is not necessary, which
   the comparison of the results cannot see.
@@ -358,10 +398,11 @@ for each period:
 
 | Period | Setup slack | Longest path |
 |---|---|---|
-| 10 ns | +0.07 ns | X, the function to the result |
-| 8 ns | −1.02 ns | X to the address of the next fetch: 9.02 ns |
+| 10 ns | +0.11 ns | X to the address of the next fetch, 9.24 ns to the block RAM |
+| 8 ns | −0.97 ns | The same, 8.24 ns to the block RAM |
 
-It uses about 1600 LUTs and 900 registers. It has no tags, no page table and
+It uses about 3800 LUTs, 1600 registers and 6 DSP blocks. The unit of the
+long functions has 1200 of the LUTs. The build has no tags, no page table and
 no traps, so the complete core needs more time in F, A and M. The slack at
 10 ns is small: each step of the core repeats this build.
 
@@ -373,11 +414,11 @@ fetch.
 
 Step P3 has four parts, each with its comparison:
 
-1. Done ("What is built"): the pipeline of form 1 with the instructions of
-   one pass, on a memory of the testbench. The mode of `ks10-core-soft` for
-   the events of the core comes with step P4, which has the first events.
-2. The passes: XCT, indirect addresses, bytes, stack, BLT, doubles; the
-   multiplier and the divider.
+1. Done: the pipeline of form 1 with the instructions of one pass, on a
+   memory of the testbench. The mode of `ks10-core-soft` for the events of
+   the core comes with step P4, which has the first events.
+2. Done ("The passes"): XCT, indirect addresses, bytes, stack, BLT, doubles;
+   the multiplier and the divider.
 3. The floating point unit, single and double precision. Before its design,
    a workload with more floating point gives the use of each operation.
 4. Form 2. The DEC diagnostics that need no paging, against the same

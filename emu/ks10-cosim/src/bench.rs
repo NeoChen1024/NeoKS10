@@ -5,19 +5,20 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use pdp10::{Half, W36};
 
-/// A completed instruction (`record_t` of rtl/core/pdp10_pkg.sv).
-#[derive(Clone, Debug)]
+/// A completed instruction: the records of its passes (`record_t` of
+/// rtl/core/pdp10_pkg.sv) together.
+#[derive(Clone, Debug, Default)]
 pub struct Record {
     pub pc: Half,
     pub word: W36,
     pub next: Half,
     /// The left half of the PC word.
     pub flags: u32,
-    /// A write of main memory: the address and the word.
-    pub mem: Option<(u32, W36)>,
+    /// The writes of main memory, in order: the address and the word.
+    pub mem: Vec<(u32, W36)>,
     /// The writes of ACs, in order.
     pub acs: Vec<(usize, W36)>,
-    /// The clock of W, from the start of the run.
+    /// The clock of W of the last pass, from the start of the run.
     pub clock: u64,
 }
 
@@ -27,6 +28,17 @@ pub enum Cause {
     /// The logic does not have the instruction at the PC.
     Instruction,
     Request,
+    /// The core did not stop, and had a reset.
+    Time,
+}
+
+/// What one run gave.
+#[derive(Default)]
+pub struct Run {
+    pub records: Vec<Record>,
+    pub clocks: u64,
+    /// The passes of an instruction that a reset divided.
+    pub divided: Option<Record>,
 }
 
 pub struct Bench {
@@ -91,14 +103,13 @@ impl Bench {
         writeln!(self.input, "s 11 {:x}", u64::from(flags) << 18).map_err(text)
     }
 
-    /// Run until `n` records are done. `wait` is the chance of 256 that a
-    /// fetch and a read of data wait. Returns the cause of the stop and the
-    /// clocks.
-    pub fn go(&mut self, n: u64, wait: (u32, u32), records: &mut Vec<Record>) -> R<(Cause, u64)> {
-        records.clear();
-        let max = 1000 + 1000 * n;
+    /// Run until `n` instructions are done, or for `max` clocks. `wait` is
+    /// the chance of 256 that a fetch and a read of data wait.
+    pub fn go(&mut self, n: u64, wait: (u32, u32), max: u64, out: &mut Run) -> R<Cause> {
+        *out = Run::default();
         writeln!(self.input, "g {n:x} {:x} {:x} {max:x}", wait.0, wait.1).map_err(text)?;
         self.input.flush().map_err(text)?;
+        let mut now: Option<Record> = None;
         loop {
             let line = self.answer()?;
             if let Some(r) = line.strip_prefix("r ") {
@@ -106,30 +117,39 @@ impl Bench {
                 let &[pc, word, next, flags, kinds, e, e_val, ac_n, ac_val, clock] = &v[..] else {
                     return Err(format!("a bad record: {line}"));
                 };
-                let mut acs = Vec::new();
+                let mut r = now.take().unwrap_or_default();
+                r.pc = Half::wrap(pc);
+                r.word = W36::wrap(word);
+                r.next = Half::wrap(next);
+                r.flags = (flags << 5) as u32;
+                r.clock = clock;
+                if kinds & 1 != 0 {
+                    r.mem.push((e as u32, W36::wrap(e_val)));
+                }
                 if kinds & 2 != 0 {
-                    acs.push((e as usize & 15, W36::wrap(e_val)));
+                    r.acs.push((e as usize & 15, W36::wrap(e_val)));
                 }
                 if kinds & 4 != 0 {
-                    acs.push((ac_n as usize, W36::wrap(ac_val)));
+                    r.acs.push((ac_n as usize, W36::wrap(ac_val)));
                 }
-                records.push(Record {
-                    pc: Half::wrap(pc),
-                    word: W36::wrap(word),
-                    next: Half::wrap(next),
-                    flags: (flags << 5) as u32,
-                    mem: (kinds & 1 != 0).then(|| (e as u32, W36::wrap(e_val))),
-                    acs,
-                    clock,
-                });
+                if kinds & 8 != 0 {
+                    out.records.push(r);
+                } else {
+                    now = Some(r);
+                }
             } else if let Some(r) = line.strip_prefix("e ") {
                 let (cause, clocks) = r.split_once(' ').ok_or("a bad end")?;
-                let clocks = u64::from_str_radix(clocks, 16).map_err(|e| e.to_string())?;
-                return match cause {
-                    "i" => Ok((Cause::Instruction, clocks)),
-                    "r" => Ok((Cause::Request, clocks)),
-                    _ => Err(format!("no stop after {clocks} clocks")),
+                out.clocks = u64::from_str_radix(clocks, 16).map_err(|e| e.to_string())?;
+                let cause = match cause {
+                    "i" => Cause::Instruction,
+                    "r" => Cause::Request,
+                    _ => Cause::Time,
                 };
+                if now.is_some() && cause != Cause::Time {
+                    return Err("a stop inside an instruction".into());
+                }
+                out.divided = now;
+                return Ok(cause);
             } else {
                 return Err(format!("a bad line: {line}"));
             }

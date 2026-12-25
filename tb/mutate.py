@@ -59,7 +59,7 @@ TB_RTL = ["rtl/gen/regmap_pkg.sv"] + [f"rtl/memprobe/memprobe_{m}.sv"
                                       for m in ("sync", "pattern", "gen", "hist_bank", "hist", "regs", "core")]
 HIST_RTL = ["rtl/memprobe/memprobe_hist_bank.sv", "rtl/memprobe/memprobe_hist.sv"]
 CORE_RTL = ["rtl/core/pdp10_pkg.sv", "rtl/gen/pdp10_ops_pkg.sv", "rtl/core/pdp10_decode.sv",
-            "rtl/core/pdp10_alu.sv", "rtl/core/pdp10_core.sv"]
+            "rtl/core/pdp10_alu.sv", "rtl/core/pdp10_long.sv", "rtl/core/pdp10_core.sv"]
 COSIM = ROOT / "emu/target/release/ks10-cosim"
 COSIM_SEEDS = (1, 2, 3)
 

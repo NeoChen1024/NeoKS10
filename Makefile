@@ -22,7 +22,7 @@ MEMPROBE_RTL = rtl/gen/regmap_pkg.sv rtl/memprobe/memprobe_sync.sv \
 MEMPROBE_TOP = rtl/memprobe/memprobe_top.sv
 # The pipelined core (docs/core.md).
 CORE_RTL = rtl/core/pdp10_pkg.sv rtl/gen/pdp10_ops_pkg.sv rtl/core/pdp10_decode.sv \
-           rtl/core/pdp10_alu.sv rtl/core/pdp10_core.sv
+           rtl/core/pdp10_alu.sv rtl/core/pdp10_long.sv rtl/core/pdp10_core.sv
 COSIM_SEEDS ?= 1 2 3 4 5 6
 
 # Write the files that come from spec/.
@@ -154,9 +154,9 @@ ks10-cosim:
 	cd emu && $(NICE) $(CARGO) build --locked --release -p ks10-cosim
 
 cosim-core: $(TB_PDP10) ks10-cosim
-	for s in $(COSIM_SEEDS); do \
-	    $(NICE) emu/target/release/ks10-cosim $(TB_PDP10) --seed $$s --records $(CORE_RECORDS) || exit 1; \
-	done
+	@pids=; for s in $(COSIM_SEEDS); do \
+	    $(NICE) emu/target/release/ks10-cosim $(TB_PDP10) --seed $$s --records $(CORE_RECORDS) & pids="$$pids $$!"; \
+	done; fail=0; for p in $$pids; do wait $$p || fail=1; done; exit $$fail
 
 # The testbenches of rtl/memprobe with each seed.
 cosim: cosim-core cosim-memprobe
