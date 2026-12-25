@@ -272,6 +272,9 @@ another instruction. At each other jump, the fetch waits for X.
 
 ## Traps, interrupts and page fails
 
+"Proposal for step P4" gives the details and proposes changes to this
+section.
+
 An event takes the place of the next instruction, at the boundary that
 `ks10-core-soft` uses:
 
@@ -491,6 +494,175 @@ Step P3 has four parts, each with its comparison:
 3. Done ("The floating point unit"): single and double precision.
 4. Done ("Waits and bypasses"): form 2, and the DEC diagnostics that need no
    paging, against the same records.
+
+## Proposal for step P4
+
+State: proposed on 2026-12-25. No point of this section is decided.
+
+Step P4 adds paging, the executive functions, traps and interrupts, up to the
+ITS boot in simulation.
+
+### How frequent the functions are
+
+**[measured]** 2026-12-25: temporary counters in `ks10-core-soft`, the
+workload of `make perf`, for each million instructions outside the idle loop.
+FORTRAN gives the largest value of its four programs.
+
+| Function | Boot | MIDAS | MacLisp | FORTRAN |
+|---|---|---|---|---|
+| Refills of the page table | 19 824 | 15 557 | 19 888 | 7605 |
+| Clears of the page table | 1853 | 1288 | 1710 | 772 |
+| 700 to 702, the functions for the logic ("Logic or PS") | 7150 | 4330 | 6338 | 2238 |
+| 700 to 702, the others | 25 | 4 | 4 | 7 |
+| JRST with an AC field above 1 | 1640 | 759 | 1604 | 458 |
+| XCTR, XCTRI | 758 | 555 | 826 | 247 |
+| UMOVE, UMOVEM | 492 | 516 | 733 | 413 |
+| MUUO | 141 | 309 | 299 | 253 |
+| LUUO | 28 | 2 | 1 | 12 |
+| I/O instructions, 710 to 725 | 2867 | 388 | 839 | 71 |
+| Interrupts without a vector | 549 | 225 | 354 | 143 |
+| Interrupts with a vector | 65 | 17 | 43 | 2 |
+| Overflow traps | 15 | 211 | 24 | 0 |
+| Page fails | 13 | 5 | 37 | 0 |
+| One-proceed traps | 0 | 0 | 0 | 0 |
+
+- A stop for the PS takes about 1000 clocks ("The stop for the PS"). If the
+  PS does all of these functions except the I/O instructions and the refills,
+  they add 11, 7 and 10 clocks to each instruction of the boot, MIDAS and
+  MacLisp **[estimate]**. So most of them must be in the logic.
+- Each of the 13 939 interrupts has a JSR as its instruction. Each of the
+  1273 traps has a CAI, which does nothing.
+- In each refill, the age bit was 0 already.
+
+### Logic or PS
+
+A small number in the table is not a sufficient reason for the PS. The last
+column gives a reason that does not depend on the workload.
+
+| Function | Place | Reason |
+|---|---|---|
+| Refill, clear of the page table | Logic | Frequent |
+| WRAPR, WRPI, RDPI and the tests of APR and PI; RDUBR, WRUBR, RDEBR, WREBR, CLRPT, CLRCSH, RDPCST, WRPCST; LDBR, SDBR, SPM, LPMR | Logic | Frequent, or a move of the same registers as a frequent one |
+| JRSTF, JEN and the other forms of JRST; XCTR, UMOVE, UMOVEM | Logic | Frequent |
+| MUUO | Logic | Each system call |
+| LUUO | Logic | It is the call of compiled MacLisp code (`src/l/defns.240` of ITS: `CALL=:14_33`), so another program can have many |
+| Interrupt without a vector, with a JSR | Logic | Frequent |
+| Overflow trap | Logic | The instruction of the trap runs as that of an XCT |
+| Interrupt with a vector | PS | The device that gives the vector is on the PS |
+| Interrupt with another instruction | PS | ITS did not use one |
+| Page fail | PS | The handler of ITS and, for a page on the disk, the disk take much longer than the stop |
+| One-proceed | PS | A debugger uses it, for one instruction at a time |
+| APRID, RDAPR; the time, the interval, the halt status block | PS | The time and the interval are on the PS in this step. The others give constants or a state that seldom changes |
+| I/O instructions | PS | The devices are there |
+| EXTEND, ADJBP, DMUL, DDIV, BLTBU, BLTUB | PS | No change. Step P7 looks at them again |
+
+With this division, the stops without the I/O instructions add 0.10, 0.03 and
+0.08 clocks to each instruction of the boot, MIDAS and MacLisp
+**[estimate]**. The I/O instructions add 2.9, 0.4 and 0.8 clocks with the full
+stop, and 0.5, 0.1 and 0.1 clocks with a short stop of 160 clocks. The short
+stop is a function of the register block, so it comes with step P6.
+
+### The page table
+
+- **Two copies** of 512 entries in distributed RAM: one for the address in A,
+  one for the fetch. An entry has the user bit, the write bit, the page of 11
+  bits and a clear number of 6 bits. An entry is valid if its number is the
+  current number.
+- **A clear** adds 1 to the current number, in one clock. When the number
+  returns to 0, a counter clears the 512 entries. This is 8 clocks for each
+  clear on average.
+- **A** translates E. If the entry is not good, the instruction goes to M
+  with a mark, and M waits for the refill. The late signal goes only into one
+  register.
+- **The fetch** uses the page of the last fetch until the end of the page. A
+  jump in D reads the copy of the fetch with Y. The other jumps take the
+  physical address that A made from E. After a POPJ, and at the start of a
+  new page, the fetch needs one more clock for the table.
+- **A refill is alone.** It waits until all older instructions are complete.
+  Then the instruction that needs it certainly runs, so a wrong fetch changes
+  neither the table nor the age bits. The order of the refills is that of
+  `ks10-core-soft`, and the comparison is exact.
+- The refill writes the word back only if the age bit is 1. The memory is the
+  same in both cases.
+- **[estimate]** A refill takes about 8 clocks: up to 3 for the older
+  instructions, 2 for the read, 2 for the two entries, 1 for the second try.
+  [`perf-model.md`](perf-model.md) assumes 10.
+
+### Serial instructions
+
+An instruction that changes the mode, the AC block, the page table or the
+interrupt system is **serial**: it starts when no other instruction is after
+D, and the fetch starts again after it. So no other part must look at a
+change of this state. The cost is about 10 clocks for each one, 0.06 to 0.10
+clocks for each instruction **[estimate]**. Step P7 can remove the wait where
+it matters.
+
+- **The 8 blocks of ACs** are in the same distributed RAM as the ACs now,
+  with 3 more bits of address. These bits change only at a serial
+  instruction.
+- **XCTR and UMOVE** are serial too. Each pass has the kind of its reference
+  (the bits of XCTR). The kind selects the user bit and the AC block. So the
+  bypass does not compare blocks.
+
+### Events
+
+- **MUUO, LUUO, the trap and the interrupt** are passes in D, as those of BLT.
+  Their addresses come from EBR and UBR. The table of these passes is the
+  only part that knows the places of ITS.
+- **An interrupt or a trap** is found between two instructions. The core
+  completes the older instructions, and then D does the passes of the event.
+- **An interrupt does not divide a BLT** in step P4. `ks10-core-soft` does not
+  divide it either. A BLT of one ITS page takes about 20 µs, and one of 256 Ki
+  words 5 ms. When the requests come at any time (step P6), an interrupt can
+  end a BLT with the function that a page fail needs, below.
+- **A long indirect address or a chain of XCT** ends for an interrupt, because
+  it has changed nothing.
+- **A page fail** goes with its pass to W. The older instructions and the
+  older passes are complete. The core puts the page fail word in a register
+  and stops. For a BLT, it first writes the addresses of the word that failed
+  into the AC, as `ks10-core-soft` does, so the BLT can continue there. The PS
+  does the rest of the event.
+- **Give up.** An instruction that has changed nothing can stop in X and go
+  back to D as an instruction for the PS. A JRSTF that starts one-proceed, a
+  trap with an UUO, and an interrupt without a JSR use it. So a rare form
+  needs no logic.
+
+### The parts of the step
+
+Each part has its comparison, its mutants and a build for the timing.
+
+| Part | Contents | Check |
+|---|---|---|
+| 1 | The state, the 8 AC blocks, serial instructions, 700 to 702, JRST, LUUO, MUUO, interrupts | Random programs with these instructions in both modes. `make diag-core` has fewer stops |
+| 2 | The page table, the refill, page fails, traps | Random programs with random page tables |
+| 3 | XCTR, UMOVE | Random programs with each value of the bits |
+| 4 | The ITS boot and MIDAS on the core in simulation | Each instruction against `ks10-core-soft` |
+
+- `ks10-core-soft` needs no new mode in this step. Its devices work at an
+  instruction count, and the core stops at that count, as in
+  `make diag-core`. So a request changes only at a stop, and both take the
+  interrupt at the same instruction. The mode for events from outside comes
+  with step P6.
+- **[estimate]** Part 4 takes about 90 s for the boot in one process: 19
+  million instructions, at the 0.2 million in each second of
+  `make diag-core`. The idle loop runs on `ks10-core-soft` alone. If this is
+  too slow, segments from checkpoints run in parallel.
+- **The risk is the timing.** The slack at 100 MHz is 0.21 ns, and part 2 adds
+  the page table to A and to the fetch. The experiment had both, with 9.61 ns
+  in A and 9.85 ns at the fetch. So part 2 starts with a build of the table
+  alone. If it does not meet 10 ns, the first change is a register between X
+  and the fetch, which costs one clock for each wrong fetch.
+
+### Points to decide
+
+1. The division between the logic and the PS, as in "Logic or PS". The main
+   point: page fails, one-proceed and interrupts with a vector run on the PS.
+2. A refill is alone, and does not write an age bit that is 0 already.
+3. Serial instructions wait for an empty pipeline. XCTR is one of them.
+4. An interrupt does not divide a BLT before step P6.
+5. The I/O instructions use the full stop in step P4, and the short stop from
+   step P6.
+6. The four parts, in this order.
 
 ## Points decided
 
