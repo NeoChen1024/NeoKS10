@@ -228,7 +228,9 @@ later value on its way to X:
 
 **The fetch at a jump.** A skip and a conditional jump continue with PC+1. If
 X finds that they go to another address, the instructions after them do not
-end, and the next instruction comes 5 clocks after. A jump to Y of its word,
+end, and the next instruction comes 5 clocks after. If a skip skips and M has
+the only pass of the next instruction, only this pass goes away. Then the
+instruction at PC+2 comes 2 clocks after the skip. A jump to Y of its word,
 without an index register, changes the fetch in D and costs 1 clock more than
 another instruction. At each other jump, the fetch waits for X.
 
@@ -479,22 +481,22 @@ for each period:
 
 | Period | Setup slack | Longest path |
 |---|---|---|
-| 10 ns | +0.09 ns | The PC of the fetch to the address of the next fetch, 9.13 ns to the block RAM |
-| 8 ns | −1.59 ns | X to the address of the next fetch, 8.88 ns |
+| 10 ns | +0.12 ns | The PC of the fetch to the address of the next fetch, 9.13 ns to the block RAM |
+| 8 ns | −1.47 ns | — |
 
-It uses about 9800 LUTs, 3600 registers and 18 DSP blocks:
+It uses about 9600 LUTs, 3400 registers and 18 DSP blocks:
 
 | Part | LUTs | Registers | DSP blocks |
 |---|---|---|---|
-| The pipeline, with the 8 AC blocks | 3100 | 1600 | 0 |
+| The pipeline, with the 8 AC blocks | 3000 | 1600 | 0 |
 | The page table | 900 | 100 | 0 |
 | The executive state | 1300 | 300 | 0 |
-| The floating point unit | 3300 | 1200 | 12 |
+| The floating point unit | 3200 | 1000 | 12 |
 | The unit of the long functions | 1200 | 400 | 6 |
 
 The build has no tags, so the complete core needs more time in F and M. One
-build is not exact: with the same logic, the placement options of the tools
-gave −0.11 ns (default) and +0.09 ns (those of `fpga/core/build.tcl`). About
+build is not exact: with the same logic before the last change, the placement options of the
+tools gave −0.11 ns (default) and +0.09 ns (those of `fpga/core/build.tcl`). About
 85 % of the delay of the longest paths is in the wires. Each step of the core
 repeats the build.
 
@@ -686,15 +688,14 @@ Each part has its comparison, its mutants and a build for the timing.
   `make diag-core`. So a request changes only at a stop, and both take the
   interrupt at the same instruction. The mode for events from outside comes
   with step P6.
-- **The risk is the timing.** The slack at 100 MHz is 0.09 ns at the end of the
-  step. If a later step does not meet 10 ns, the first change
+- **The risk is the timing.** The slack at 100 MHz is 0.12 ns now. If a later step does not meet 10 ns, the first change
   is a register between X and the fetch, which costs one clock for each wrong
   fetch.
 
 ## Step P5
 
-This section is a proposal of 2026-12-25. Step P5 adds the memory bridge: the
-cache, the write queue and the AXI master to the PS memory. "Memory" and
+Decided on 2026-12-25 ("Points decided", 13 to 18). Step P5 adds the memory
+bridge: the cache, the write queue and the AXI master to the PS memory. "Memory" and
 [`mem-path-experiment.md`](mem-path-experiment.md), "Decisions", give what is
 decided already.
 
@@ -746,40 +747,23 @@ The values are clocks for each instruction, added to 2.8 to 3.0.
 | 2 | ECC, and the clear of lines by the PS | Random errors in the memory. Random writes of the PS |
 | 3 | A proof of the order, and the timing | SymbiYosys: a read gives the last word written; each write goes out one time. `make synth-core` with the bridge and the port HP0 |
 
-- **The risk is the timing again.** The slack is 0.09 ns without the tags.
+- **The risk is the timing again.** The slack is 0.12 ns without the tags.
   The compare of the tags comes into F and M. The experiment met 100 MHz with
   them, with 9.85 ns at the fetch, but its pipeline had less logic.
 
 ### The speed of the core now
 
-**[measured]** 2026-12-25, `make its-boot-core`: 2.9 to 3.3 clocks for each
-instruction in 5 of the 8 parts, and 3.5 to 4.5 in the others, without
-misses. **[estimate]** The model
-gives 3.04 with misses for the core as it is, in the boot and in MIDAS:
+**[measured]** 2026-12-25, `make its-boot-core`, without misses: 3.0 to 3.2
+clocks for each instruction in the parts with the login and MIDAS, 2.2 to
+3.3 in the parts of the boot with little I/O.
 
-| Form, 6 stages | Boot | MIDAS |
-|---|---|---|
-| The core now: each skip that skips starts the fetch again | 3.04 | 3.04 |
-| Candidate c: the skip only removes the next instruction, and PC+2 is already in the pipeline | 2.79 | 2.82 |
-| With the table of targets (form 4) | 2.09 | 2.14 |
-
-The design of form 2 is candidate c, so the first row is an error of the
-implementation: it has the right results, but it is 8 % slower than the
-design.
-
-### Points to decide
-
-1. A miss waits for all writes ("The design"). The other choice is a compare
-   with the 16 addresses in the queue. It saves 0.5 to 0.8 % of the clocks,
-   but needs a proof of the compare.
-2. The queue has 16 words.
-3. The core goes on at the first word of a line.
-4. The cache stays at 16 Ki words. With 32 Ki words, the core is 2 to 3 %
-   faster. But the cache then uses about half of the block RAM of the chip, and the
-   wires of the longest path are longer.
-5. A word with an ECC error is for the PS.
-6. The order of the work: first the skip of candidate c, then step P5, then
-   step P6, and forms 3 and 4 after ITS runs on the board.
+- A skip that skips removes the next instruction, and costs 1 clock. If the
+  next instruction is a jump or has more than one pass, or if D waited, the
+  fetch starts again, which costs 4 clocks.
+- In MIDAS, 17 % of the instructions are skips that skip. The word after the
+  skip is a jump in more than half of them. Form 3 is for this case.
+- **[estimate]** The model gives 2.09 clocks for the boot and 2.14 for MIDAS
+  with the table of targets (form 4), with the misses.
 
 ## Points decided
 
@@ -809,3 +793,14 @@ Design decisions of 2026-12-25:
 11. The I/O instructions use the full stop in step P4, and the short stop from
     step P6.
 12. Step P4 has four parts, in the order of "Step P4".
+13. A cache miss waits until the write queue is empty and each write has its
+    answer. Reason: it costs 0.5 to 0.8 % of the clocks **[estimate]**, and
+    the order of a read after a write needs no compare of addresses.
+14. The write queue has 16 words.
+15. After a miss, the core goes on at the first word of the line.
+16. The cache stays at 16 Ki words. Reason: 32 Ki words make the core 2 to 3 %
+    faster **[estimate]**, but take about half of the block RAM of the chip and
+    make the wires of the longest path longer.
+17. The PS does an instruction that reads a word with an ECC error.
+18. Forms 3 and 4 of "Waits and bypasses" come after ITS runs on the board
+    (step P6). Reason: they change only the time.

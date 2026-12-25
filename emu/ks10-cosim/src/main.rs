@@ -967,9 +967,9 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
             &[NEXT, NEXT],
         ),
         (
-            "a skip that skips the first CAI: CAIE 1,0",
-            &[0o302040_000000, NOP],
-            &[AFTER_X],
+            "a skip that skips the first CAI, which only takes its clock: CAIE 1,0",
+            &[0o302040_000000, NOP, NOP],
+            &[NEXT + 1, NEXT],
         ),
         (
             "a load after a store of the same word: MOVEM 1,2005 / MOVE 2,2005",

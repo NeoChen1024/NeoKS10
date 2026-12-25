@@ -112,6 +112,9 @@ module pdp10_core
 
   logic w_restart, x_restart, kill;
   assign kill = w_restart || x_restart;
+  // X has a skip that skips, and M has the only pass of the next instruction:
+  // this pass goes away, and the instructions after it are the right ones.
+  logic x_void;
 
   // ------------------------------------------------- the executive state
   logic [2:0] block, prev_block, irq_n, ev_n;
@@ -397,7 +400,7 @@ module pdp10_core
   logic  f_look;   // the page table gives the address now
   logic  f_bad;    // it did not have the page
   word_t f_word;
-  logic  x_take, x_changes, x_may_jump;
+  logic  x_take, x_changes, x_may_jump, x_single;
   half_t x_next, x_goto, x_pc1;
   assign f_ac = f_pc[17:4] == 0;
   assign f_look = f_valid && !f_known && !f_ac && !f_bad;
@@ -442,7 +445,7 @@ module pdp10_core
   // uses the word. `x_restart` is the last signal of the clock, so the memory
   // has its own copy of it.
   (* keep = "true" *) logic x_restart_im;
-  assign x_restart_im = x_may_jump && x_go && !w_restart && (!AHEAD || x_take);
+  assign x_restart_im = x_may_jump && x_go && !w_restart && (!AHEAD || x_take && !x_single);
   assign im_en = x_restart_im || f_again || w_restart || f_go || d_turn || f_look;
   assign im_a  = f_next_pa;
 
@@ -590,6 +593,7 @@ module pdp10_core
   // The instruction in M needs what the one in X, before it, writes:
   // its result, at the end of X, or its word for E, in W (`m_late`).
   logic m_from_a, m_from_b;
+  logic m_single;  // the pass in M is the last one and is not a jump
   logic a_after, m_store;
   word_t m_b, x_b, x_ptr, m_a_now, m_b_now;
   logic m_have;  // `m_b` has the word of a store, which the read did not see
@@ -612,6 +616,7 @@ module pdp10_core
       m_u <= a_u;
       m_u.a <= a_now;
       m_ad <= a_ad;
+      m_single <= a_u.c.last && !a_u.c.jump;
       m_miss <= (a_u.c.rd_e || a_u.c.wr_e || a_u.c.may_wr) && !a_ad.e_ac && !a_u.c.phys && !a_page_ok;
       m_b <= a_u.c.rd_e ? newest(a_ad.prev, a_ad.e[3:0], ac_e[{a_ad.prev ? prev_block : block, a_ad.e[3:0]}])
           : a_u.c.sys != SYS_NONE ? a_sys : {18'd0, a_ad.e};
@@ -636,7 +641,7 @@ module pdp10_core
       m_u.c.wr_ac <= m_u.c.block;
       m_b <= m_u.c.adr == AD_SRC ? {m_ad.e, m_ad.e + distance} : {m_ad.e - distance, m_ad.e};
     end
-    if (rst || kill) m_u.valid <= 1'b0;
+    if (rst || kill || x_void && !a_go) m_u.valid <= 1'b0;
   end
   // The older store can be to the same word. The page is not known yet.
   logic near;
@@ -722,8 +727,9 @@ module pdp10_core
   always_ff @(posedge clk) begin
     if (x_go) begin
       x_u <= m_u;
-      x_u.a <= m_from_a ? x_res : m_a_now;
-      x_u.valid <= m_u.valid && !m_hold;
+      // X is empty if a skip removed the instruction with the result.
+      x_u.a <= m_from_a && x_u.valid ? x_res : m_a_now;
+      x_u.valid <= m_u.valid && !m_hold && !x_void;
       x_ad <= m_ad;
       // An interrupt saves the PC of the instruction that waits, and this
       // instruction is the next one after a trap.
@@ -743,7 +749,7 @@ module pdp10_core
           B_HI: x_b <= unit_hi;
           B_LO: x_b <= unit_lo;
           B_BLT: x_b <= {src + words + 18'd1, dst + words + 18'd1};
-          default: x_b <= m_from_b ? x_res : m_b_now;
+          default: x_b <= m_from_b && x_u.valid ? x_res : m_b_now;
         endcase
       end
     end
@@ -786,7 +792,9 @@ module pdp10_core
   assign x_next = x_changes && x_take ? x_target : x_pc1;
   // The fetch went another way.
   assign x_may_jump = x_u.valid && x_changes && !(AHEAD && x_u.c.direct);
-  assign x_restart = x_may_jump && x_go && !w_restart && (!AHEAD || x_take);
+  assign x_single = AHEAD && x_u.c.skip && m_u.valid && m_single;
+  assign x_restart = x_may_jump && x_go && !w_restart && (!AHEAD || x_take && !x_single);
+  assign x_void = x_single && x_ends && x_take;
   assign x_goto = AHEAD ? x_target : x_next;
   assign x_ends = x_u.valid && x_go && !w_restart;
 

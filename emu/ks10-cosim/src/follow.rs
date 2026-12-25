@@ -147,8 +147,8 @@ const AGE: u64 = 1 << 31 | 1 << 13;
 ///   which can be an operand of the instruction that the PS does.
 /// - An LUUO stores at 40 again. This matters only if the instruction at 41
 ///   changed the word at 40 before its page fail.
-/// - A BLT can change its own word, or the AC of its address, before a page
-///   fail. Then the PS does the new instruction, as each processor does when
+/// - A BLT can change its own word, the AC of its address, or the page tables
+///   that it uses, before a page fail. Then the PS does the new instruction, as each processor does when
 ///   the program continues.
 pub fn hand_over(
     m: &mut Machine,
@@ -173,7 +173,12 @@ pub fn hand_over(
     core.put(m);
     (m.count, m.oneproc) = before;
     // The BLT writes its own AC two times: at the start and at the page fail.
-    let blt = word.field(0, 8) == 0o251 && (r.acs.len() > 2 || !r.previous.is_empty());
+    let table = |a: &u32| {
+        let start = |d: &W36| d.get() as u32 & 0o3_777777;
+        m.dbr.iter().any(|d| (start(d)..start(d) + 64).contains(a))
+    };
+    let blt = word.field(0, 8) == 0o251
+        && (r.acs.len() > 2 || !r.previous.is_empty() || left.keys().any(table));
     let dmovnm = word.field(0, 8) == 0o125 && !(r.acs.is_empty() && r.previous.is_empty());
     let other = blt || dmovnm || instruction(m) != word;
     let again = alone(m)?;
