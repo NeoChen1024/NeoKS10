@@ -1056,9 +1056,61 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
             &[NEXT, NEXT],
         ),
         (
-            "PUSH 17,2000 two times: the second one waits for the pointer",
+            "PUSH 17,2000 two times: the second one has the pointer of the first one from A",
             &[NOP, 0o261740_002000, 0o261740_002000],
-            &[NEXT + 1, TO_ADDRESS],
+            &[NEXT + 1, NEXT + 1],
+        ),
+        (
+            "the count of AOJ 1, for MOVE 2,2000(1)",
+            &[0o340040_000000, 0o200101_002000],
+            &[NEXT],
+        ),
+        (
+            "of AOBJN 1,0, with a CAI between them",
+            &[0o253040_000000, NOP, 0o200101_002000],
+            &[NEXT, NEXT],
+        ),
+        (
+            "of SOJ 10, two times for MOVE 2,2000(10)",
+            &[0o360400_000000, 0o360400_000000, 0o200110_002000],
+            &[NEXT, NEXT],
+        ),
+        (
+            "of POP 17,2003 for MOVE 2,(17)",
+            &[NOP, 0o262740_002003, 0o200117_000000],
+            &[NEXT + 1, NEXT],
+        ),
+        (
+            "not of an AOJ 1, that CAIE 1,1 before it can skip",
+            &[0o302040_000001, 0o340040_000000, 0o200101_002000],
+            &[NEXT, TO_ADDRESS],
+        ),
+        (
+            "a store far from the ACs: MOVEM 1,2003(3) / MOVE 2,2000(5)",
+            &[0o202043_002003, 0o200105_002000],
+            &[NEXT],
+        ),
+        (
+            "a store near them, at AC 3: MOVEM 1,3(3) / MOVE 2,2000(5)",
+            &[0o202043_000003, 0o200105_002000],
+            &[NEXT + 1],
+        ),
+        (
+            "the same with a negative Y, at AC 4: MOVEM 1,-20(10)",
+            &[0o202050_777760, 0o200105_002000],
+            &[NEXT + 1],
+        ),
+        (
+            "with a negative index, at AC 10: MOVNI 3,10 / 3 times CAI / MOVEM 1,20(3)",
+            &[
+                0o211140_000010,
+                NOP,
+                NOP,
+                NOP,
+                0o202043_000020,
+                0o200105_002000,
+            ],
+            &[NEXT, NEXT, NEXT, NEXT, NEXT + 1],
         ),
         (
             "a flag, and an instruction that reads it: ADDI 1,1 / JFCL 17,",
@@ -1341,6 +1393,24 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
                 NOP,
             ],
             clocks: &[],
+            paging: false,
+        },
+        Learned {
+            // Each word of the DMOVE has its own pass. AC 3 gets 1002 from 2011.
+            name: "AOJ 1, / DMOVE 2,2007(1) / JRST 2(3)",
+            before: &[],
+            program: &[0o340040_000000, 0o120101_002007, 0o254003_000002, 0, NOP],
+            trace: &[0o340040_000000, 0o120101_002007, 0o254003_000002, NOP],
+            clocks: &[],
+            paging: false,
+        },
+        Learned {
+            // If the CAIE skips, the fetch after the AOJA is wrong too.
+            name: "CAIE 1,1 / AOJA 1,1003 / MOVE 2,2000(1) there",
+            before: &[],
+            program: &[0o302040_000001, 0o344040_001003, 0, 0o200101_002000],
+            trace: &[0o302040_000001, 0o344040_001003, 0o200101_002000],
+            clocks: &[NEXT, NEXT],
             paging: false,
         },
         Learned {

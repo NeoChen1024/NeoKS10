@@ -185,7 +185,7 @@ module pdp10_core
   logic  m_loads, m_gives, x_next_y, x_ptr_next;
   guess_t f_guess, ir_guess;
   logic  w_again, w_there_ok;
-  logic  d_return;
+  logic  d_return, x_single;
   half_t d_back, a_back, m_back_pc, x_back;
   phys_t w_there_pa;
 
@@ -404,6 +404,33 @@ module pdp10_core
         || m_u.valid && (by_result(m_u, k) || by_e(m_u, m_ad, k))
         || x_u.valid && (by_result(x_u, k) && late(x_u) || by_e(x_u, x_ad, k));
   endfunction
+  // An instruction that counts an AC up or down gives the address adder its
+  // right half before X: from its own `a_xv`, which has the AC if E needs no other
+  // one. If a skip before it can remove only this instruction (`x_void`), nothing
+  // takes the number.
+  logic  a_counts, m_counts;
+  logic  m_single;  // the pass in M is the last one and is not a jump
+  half_t a_count, m_count;
+  assign a_count = a_xv + (a_u.c.down ? '1 : 18'd1);
+  logic a_single, a_gives, m_count_ok;
+  assign a_single = a_u.c.last && !a_u.c.jump && !a_u.guess.jumps;
+  assign a_gives = a_counts && !(m_u.valid && m_u.c.skip && !m_u.guess.jumps && a_single);
+  assign m_count_ok = m_counts && !x_single;
+  // With an index register or a stack pointer, E is mostly far from the ACs. This
+  // is easy to see before the adder: two numbers below 400000, or a small one.
+  logic a_far;
+  assign a_far = a_used && !a_plus[1] && (
+      !a_y[17] && !a_xv[17] && (a_y[17:4] != 0 || a_xv[17:4] != 0)
+      || a_y[17:5] == '1 && a_xv[17:6] != 0
+      || a_y[17:4] != 0 && a_y[17:9] != '1 && a_xv[17:9] == 0
+      || a_xv[17:4] != 0 && a_xv[17:9] != '1 && a_y[17:9] == 0);
+  // The address adder in A cannot have AC k at the next clock.
+  function automatic logic unknown(input logic [3:0] k);
+    return a_u.valid && a_u.c.wr_e && (a_used || a_plus != 0 ? !a_far : a_y[17:4] == 0 && a_y[3:0] == k)
+        || m_u.valid && by_e(m_u, m_ad, k)
+        || x_u.valid && by_e(x_u, x_ad, k)
+        || (a_u.valid && by_result(a_u, k) ? !a_gives : m_u.valid && by_result(m_u, k) && !m_count_ok);
+  endfunction
   // It is not in the AC file at the next clock.
   function automatic logic busy(input logic [3:0] k);
     return soon(k) || x_u.valid && by_result(x_u, k);
@@ -466,8 +493,8 @@ module pdp10_core
   logic d_np;              // the first is one of the previous block
   assign d_index = (d_c.adr == AD_E || d_c.adr == AD_E1 || d_c.adr == AD_E2) && d_xr != 0;
   assign d_stack = d_c.adr == AD_SP || d_c.adr == AD_SP1;
-  assign d_xn = d_stack ? d_ac : d_xr;
-  assign d_np = !d_stack && d_xp;
+  assign d_xn = d_index ? d_xr : d_ac;
+  assign d_np = d_index && d_xp;
   assign d_an = d_c.rd_x ? d_xr : d_c.rd_next ? d_next : d_ac;
   assign d_irq = irq && ev == EV_NONE && step == 0;
   assign d_trap = paging && (flags & TRAPS) != 0 && ev == EV_NONE && step == 0;
@@ -484,14 +511,14 @@ module pdp10_core
   // first pass wrote: the first pass waits for the AC file.
   assign d_strict = !BYPASS || d_c.both;
   // The compares do not wait for the decoder.
-  logic soon_x, soon_ac, busy_x, busy_ac, busy_next;
-  assign soon_x = soon(d_xr);
-  assign soon_ac = soon(d_ac);
+  logic unknown_x, unknown_ac, busy_x, busy_ac, busy_next;
+  assign unknown_x = unknown(d_xr);
+  assign unknown_ac = unknown(d_ac);
   assign busy_x = busy(d_xr);
   assign busy_ac = busy(d_ac);
   assign busy_next = busy(d_next);
   assign d_wait = d_slow || d_c.alone && behind || !d_c.free
-      && (d_index && (soon_x || d_strict && busy_x) || d_stack && (soon_ac || d_strict && busy_ac)
+      && (d_index && (unknown_x || d_strict && busy_x) || d_stack && (unknown_ac || d_strict && busy_ac)
           || d_strict && (d_c.rd_ac && (d_c.rd_x ? busy_x : d_c.rd_next ? busy_next : busy_ac)
                           || d_c.both && (busy_ac || busy_next)));
   // `w_restart` is late. So the signals of D and F do not have it, and only the
@@ -511,7 +538,7 @@ module pdp10_core
   logic  f_look;   // the page table gives the address now
   logic  f_bad;    // it did not have the page
   word_t f_word;
-  logic  x_take, x_changes, x_may_jump, x_single, x_wrong_if;
+  logic  x_take, x_changes, x_may_jump, x_wrong_if;
   half_t x_next, x_pc1;
   assign f_ac = f_pc[17:4] == 0;
   assign f_look = f_valid && !f_known && !f_ac && !f_bad;
@@ -712,8 +739,17 @@ module pdp10_core
       // `ir` has the byte pointer of M, and X finds now that it goes to the next word.
       a_plus <= {d_c.adr == AD_E2, d_c.adr == AD_E1 || d_c.adr == AD_SP1 || x_next_y};
       a_pa <= d_pa;
-      a_xv <= !d_c.free && x_u.valid && by_result(x_u, d_xn) ? x_res[17:0]
-          : 18'(newest(d_np, d_xn, ac_x[{d_np ? prev_block : block, d_xn}]));
+      a_counts <= BYPASS && d_c.count && !d_index && !unknown_ac;
+      m_counts <= a_counts;
+      m_count <= a_count;
+      // A later pass keeps the number of the first one. The AC file can have an older
+      // one, or what the instruction wrote.
+      if (!d_c.free) begin
+        if (a_u.valid && by_result(a_u, d_xn)) a_xv <= a_count;
+        else if (m_u.valid && by_result(m_u, d_xn)) a_xv <= m_count;
+        else if (x_u.valid && by_result(x_u, d_xn)) a_xv <= x_res[17:0];
+        else a_xv <= 18'(newest(d_np, d_xn, ac_x[{d_np ? prev_block : block, d_xn}]));
+      end
       unique case (d_c.adr)
         AD_SP, AD_SP1: a_y <= '0;
         AD_SRC: a_y <= src;
@@ -751,7 +787,6 @@ module pdp10_core
   // The instruction in M needs what the one in X, before it, writes:
   // its result, at the end of X, or its word for E, in W (`m_late`).
   logic m_from_a, m_from_b;
-  logic m_single;  // the pass in M is the last one and is not a jump
   logic a_after, m_store;
   word_t m_b, m_a_now;
   logic m_have;  // `m_b` has the word of a store, which the read did not see
@@ -778,7 +813,7 @@ module pdp10_core
       m_u.a <= a_now;
       m_ad <= a_ad;
       m_back_pc <= a_back;
-      m_single <= a_u.c.last && !a_u.c.jump && !a_u.guess.jumps;
+      m_single <= a_single;
       m_miss <= (a_u.c.rd_e || a_u.c.wr_e || a_u.c.may_wr) && !a_ad.e_ac && !a_u.c.phys && !a_page_ok;
       m_b <= a_u.c.rd_e ? newest(a_ad.prev, a_ad.e[3:0], ac_e[{a_ad.prev ? prev_block : block, a_ad.e[3:0]}])
           : a_u.c.sys != SYS_NONE ? a_sys : {18'd0, a_ad.e};

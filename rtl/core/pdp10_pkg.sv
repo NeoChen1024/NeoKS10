@@ -189,6 +189,8 @@ package pdp10_pkg;
     logic       negate;    // the adder gives 0 minus the operand
     logic       chain;     // the carry comes from the pass before
     logic       quiet;     // no flags
+    logic       count;     // the right half of the result is that of the AC plus 1
+    logic       down;      // or minus 1
     logic       to_t;
     logic       sign_0;    // bit 0 of the result is 0
     logic       sign_hi;   // bit 0 of the result is that of the pass before

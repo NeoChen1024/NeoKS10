@@ -234,7 +234,7 @@ const AGE: u64 = 1 << 31 | 1 << 13;
 /// - DMOVNM writes E+1 before the page fail at E. If E is 777777, E+1 is AC 0,
 ///   which can be an operand of the instruction that the PS does.
 /// - An LUUO stores at 40 again. This matters only if the instruction at 41
-///   changed the word at 40 before its page fail.
+///   changed the word at 40 before its page fail, for example as its byte pointer.
 /// - A byte instruction can have its pointer in its index register, so its first
 ///   pass changes its address.
 /// - A BLT can change its own word, the AC of its address, or the page tables
@@ -271,7 +271,12 @@ pub fn hand_over(
     let blt = word.field(0, 8) == 0o251
         && (r.acs.len() > 2 || !r.previous.is_empty() || left.keys().any(table));
     let dmovnm = word.field(0, 8) == 0o125 && !(r.acs.is_empty() && r.previous.is_empty());
-    let other = blt || dmovnm || with_address(m) != (word, e);
+    // The instruction at 41 used the word that the LUUO stored at 40, and changed it.
+    let at_40 = word_at(m, Half::wrap(0o40));
+    let luuo = (1..0o40).contains(&word.field(0, 8))
+        && left.values().any(|&w| w == at_40)
+        && at_40 != W36::from_halves(Half::wrap(word.lh().get() & 0o777740), e);
+    let other = blt || dmovnm || luuo || with_address(m) != (word, e);
     let again = alone(m)?;
     if other {
         changed.extend(left);

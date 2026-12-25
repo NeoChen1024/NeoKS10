@@ -314,6 +314,7 @@ module pdp10_decode
           c.v = V_PC;
           c.fn = FN_AOB;
           c.sub = AOB_PUSH;
+          c.count = 1'b1;
           c.rd_ac = 1'b1;
           c.wr_ac = 1'b1;
           c.call = 1'b1;
@@ -332,6 +333,8 @@ module pdp10_decode
           c.v = V_B;
           c.fn = FN_AOB;
           c.sub = op[0] ? AOB_PUSH : AOB_POP;
+          c.count = 1'b1;
+          c.down = !op[0];
           c.wr_ac = 1'b1;
         end
       end
@@ -341,6 +344,8 @@ module pdp10_decode
         c.wr_e = 1'b0;
         c.fn = FN_AOB;
         c.sub = AOB_POP;
+        c.count = 1'b1;
+        c.down = 1'b1;
         c.rd_ac = 1'b1;
         c.wr_ac = 1'b1;
         c.jump = 1'b1;
@@ -382,6 +387,7 @@ module pdp10_decode
       end
       9'o252, 9'o253: begin  // AOBJP, AOBJN
         c.fn = FN_AOB;
+        c.count = 1'b1;
         c.rd_ac = 1'b1;
         c.wr_ac = 1'b1;
         c.cond = 1'b1;
@@ -570,6 +576,8 @@ module pdp10_decode
       9'o34?, 9'o36?: begin  // AOJ, SOJ
         c.fn = FN_ADD;
         c.minus = op[4];
+        c.count = 1'b1;
+        c.down = op[4];
         c.one = 1'b1;
         c.src_ac = 1'b1;
         c.rd_ac = 1'b1;

@@ -2,7 +2,7 @@
 
 The plan for the pipelined core ([`core.md`](core.md)) to start two instructions in one
 clock. "Points decided" has the decisions of 2026-12-25. Step 1 is complete ("The timing
-experiment"). Its result opens a point again ("Open point").
+experiment"). The other steps wait ("Points decided", 5).
 
 ## Terms
 
@@ -144,21 +144,19 @@ instruction after a predicted jump can be in a pair with it.
 
 ## What a single lane can still gain
 
-**[measured]**, the same work:
+**[measured]** 2026-12-25, the same work after "The words for D" and "The counts for an
+address" ([`core.md`](core.md)), 2.41 clocks for each instruction:
 
 | Cause | Clocks for each instruction |
 |---|---|
-| An operand that is not in the cache | 0.19 |
-| D waits for the AC of an address | 0.18 |
-| Bytes: ILDB, LDB, IDPB, DPB, IBP | 0.16 |
-| XCT | 0.11 |
+| An operand that is not in the cache | 0.21 |
+| Bytes: ILDB, LDB, IDPB, DPB, IBP | 0.13 |
 | BLT | 0.11 |
+| XCT | 0.09 |
+| D waits for the AC of an address | 0.04 |
 
-- After its first pass, an XCT waits about 3 clocks in D for the word from the memory:
-  0.078 clocks for each instruction, for 0.025 later passes.
-- An instruction with more than one pass is in no pair. If an XCT or a byte instruction
-  gets one pass, more pairs are possible.
-- The work for them changes D and the units, and not the fetch.
+An instruction with more than one pass is in no pair. If an XCT or a byte instruction
+gets one pass, more pairs are possible.
 
 ## Steps
 
@@ -171,19 +169,6 @@ instruction after a predicted jump can be in a pair with it.
 | 5 | A measurement decides about a lane with results | |
 
 If step 1 does not meet 10 ns, the work for a single lane comes in its place.
-
-## Open point
-
-Does step 2 follow? The prototype gives 1 % for the lane that was decided first, and the
-steps for a single lane give more:
-
-- The words for D ([`core.md`](core.md), "The words for D") give 2.4 %. They are done.
-- Early results give 2 to 6 % in the model, for the work without FORTRAN.
-
-Proposal: early results come next, and the second lane waits. After that, a new estimate
-decides between no second lane and a lane for each instruction with one reference in a
-pair. The model gives that lane 3 to 16 %, and it has the cost of the column "One of the two
-has no memory reference" of "What a second lane needs".
 
 ## Points decided
 
@@ -198,3 +183,9 @@ Decided on 2026-12-25.
 3. **Pairs over a skip.** After the simple pairs, as step 4.
 4. **The clock.** 100 MHz stays the limit of each step. A lane that needs a
    slower clock must gain more than it loses.
+5. **The steps after the experiment wait.** Reason: the lane for tests gives 1 %. The
+   steps for a single lane give more ([`core.md`](core.md)): "The words for D" 2.4 %, and
+   "The counts for an address" 5 %. A new estimate decides between no second
+   lane and a lane for each instruction with one reference in a pair. The model gives that
+   lane 3 to 16 % **[estimate]**. It has the cost of the column "One of the two has no
+   memory reference".

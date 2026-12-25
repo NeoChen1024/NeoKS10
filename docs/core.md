@@ -222,12 +222,13 @@ later value on its way to X:
 | The value comes from | It goes to | Wait |
 |---|---|---|
 | The result at the end of X | The operands of the next instruction, and the address adder of the instruction in D | 0 clocks for an operand, 2 for an address |
+| The right half of a count at the end of A ("The counts for an address") | The address adder of the instruction in D | 0 clocks |
 | The word that W writes to an AC | The instructions in D, A and M | 0 |
 | The word that W stores | The instruction in M that reads the same address | 0 |
 
 - An AC of an address must have its value before A, so D waits for it. An
-  indexed store in A can write each AC. So D waits one clock if it needs an
-  AC for an address.
+  indexed store in A can write an AC. If its E is not surely in the memory, D waits one
+  clock ("The counts for an address").
 - Three results are complete only in W: the word of a store, the low word of
   a product or a double word, and an AC that a store writes. The next
   instruction waits one clock in M for them.
@@ -992,16 +993,42 @@ pass started 4 clocks after the first one: X gave the word to D.
 - **[measured]** 2026-12-25, the work of "What the numbers say": 2.59 clocks for each
   instruction become 2.53.
 
-### The speed on the board with the tables
+### The counts for an address
+
+**[measured]** 2026-12-25, the work of "What the numbers say": D waited 0.177 clocks for each
+instruction for an index register or a stack pointer.
+
+| D waited for | Clocks for each instruction |
+|---|---|
+| A count: AOBJN, AOJx, SOJx, PUSH, POP, PUSHJ, POPJ | 0.11 |
+| A store with an index register: its E can be an AC | 0.03 |
+| MOVE, HRRx, HLRx | 0.01 |
+| Other results, for example of ILDB and ADDB | 0.03 |
+
+- The right half of a count is that of the AC plus or minus 1. A has this AC in the
+  register of its address adder, if E needs no other AC. So the next instruction gets the number at the
+  end of A and does not wait.
+- If a skip before the count can remove only the count, D waits as before.
+- A later pass of an instruction keeps the number that its first pass had in A. The AC file can still
+  have the old one.
+- A store with an index register does not stop D if E is far from the ACs. A few bits of Y and
+  the index register show this before the adder: both are below 400000, or one of them is
+  small. The compare is safe: if it is not sure, D waits one clock.
+- 2.53 clocks for each instruction become 2.41.
+- A word that MOVE, HRRx or HLRx reads could go to the address adder at the end of M. This
+  gave 2.40 in a prototype. It needs a repair after a miss of the cache, so it is not in the core.
+
+### The speed on the board in step P7
 
 **[measured]** 2026-12-25 on the PYNQ-Z2, the loop of MacLisp of "The speed on the
 board" in step P6:
 
-| | Step P6 | The table of targets, commit 3290837 | And the return addresses, commit 5ce91b4 |
+| Bitstream | Clocks for each instruction | Rate in the logic | Rate with the time of the PS |
 |---|---|---|---|
-| Clocks for each instruction | 2.96 | 2.70 | 2.67 |
-| Rate in the logic | 33.8 MIPS | 37.0 MIPS | 37.5 MIPS |
-| Rate with the time of the PS | 30.9 MIPS | 33.3 MIPS | 33.8 MIPS |
+| Step P6 | 2.96 | 33.8 MIPS | 30.9 MIPS |
+| 3290837: the table of targets | 2.70 | 37.0 MIPS | 33.3 MIPS |
+| 5ce91b4: the return addresses | 2.67 | 37.5 MIPS | 33.8 MIPS |
+| 92ef7bb: the words for D | 2.64 | 37.9 MIPS | 34.2 MIPS |
 
 - The loop has much floating point and few jumps, so it gets less than the work of
   "What the numbers say".

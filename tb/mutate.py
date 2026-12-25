@@ -15,6 +15,8 @@ Usage: mutate.py --module NAME [--count N] [--seed S] [--jobs J] [--match REGEX]
   for the histogram modules, then tb_core; seeds 1 to 3) and the task
   "prove_region" (else "prove") of tb/memprobe/NAME.sby if it exists.
 
+The module without a change must pass the same tests first.
+
 Exit status: 0 if at least one mutant is killed, 1 if none, 2 on an error.
 A surviving mutant needs a look: it is a gap in the tests, or a change that
 has no effect.
@@ -241,12 +243,21 @@ def main(argv=None):
     print(f"{args.module}: {len(cands)} possible mutants{where}, testing {len(chosen)} "
           f"(seed {args.seed}; {tests})")
 
-    def one(c):
-        mtext, line = apply(text, c)
+    def test(mtext):
         with tempfile.TemporaryDirectory(prefix="mutant-") as d:
             if core:
-                return c, line, test_core_mutant(args.module, mtext, d)
-            return c, line, test_mutant(args.module, mtext, sby, d)
+                return test_core_mutant(args.module, mtext, d)
+            return test_mutant(args.module, mtext, sby, d)
+
+    def one(c):
+        mtext, line = apply(text, c)
+        return c, line, test(mtext)
+
+    # If the module itself fails, each mutant looks killed.
+    result = test(text)
+    if not result.startswith("survived"):
+        print(f"{args.module}: the tests fail without a change: {result}", file=sys.stderr)
+        return 2
 
     killed = survived = invalid = 0
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as ex:
