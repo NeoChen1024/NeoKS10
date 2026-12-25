@@ -1,7 +1,8 @@
 # Two instructions in each clock
 
 The plan for the pipelined core ([`core.md`](core.md)) to start two instructions in one
-clock. "Points decided" has the decisions of 2026-12-25. No step is complete.
+clock. "Points decided" has the decisions of 2026-12-25. Step 1 is complete ("The timing
+experiment"). Its result opens a point again ("Open point").
 
 ## Terms
 
@@ -44,6 +45,43 @@ Why an instruction is not the second one of a pair, any two and over a skip:
   **[estimate]**. The programs of FORTRAN are at 1.07 to 1.14.
 - Pairs do not change the clocks of the other causes: the later passes, the misses,
   the waits. These are more than half of the clocks.
+
+## The timing experiment
+
+**[measured]** 2026-12-25: a prototype of step 1, in simulation and as routed designs
+for 10 ns. It has the fetch of two words, a queue of 4 instructions, and a lane for a
+test instruction that comes after the instruction in the other lane. It agrees with
+`ks10-core-soft` on the random programs and on the ITS boot. It is not in the tree.
+
+| Core | Clocks for each instruction | Slack at 10 ns | LUTs |
+|---|---|---|---|
+| One lane, step P7 with the return addresses | 2.590 | +0.15 ns | 11100 |
+| The fetch of two words and the queue, one lane | 2.600 | −0.19 ns | 11900 |
+| And the lane for tests | 2.570 | −0.09 ns | 12100 |
+
+- **The timing is near the goal, but does not meet it.** The first limit was the path from
+  the table of targets to the next address. With a tag of 6 bits in place of 10, the limit
+  is the compare of a store with each instruction in the queue and the lanes. The slack of the second
+  row is for the tag of 10 bits.
+- **The gain is small.** 9.0 % of the instructions are in the second lane, but each one
+  saves about a third of a saves about a third of a clock, not a clock. The estimate of "What the numbers say" is
+  too high.
+- The cause: the next instruction starts earlier, but then waits for the same word or
+  for the fetch. The instructions of a wrong fetch also use the clocks.
+
+The model of [`perf-model.md`](perf-model.md) has the same rules in its candidates
+"core" **[estimate]**. It has no limit for the words of the fetch, so its numbers are also too high:
+
+| Speed against one lane | Boot | MIDAS | MacLisp | FORTRAN, four programs |
+|---|---|---|---|---|
+| The second one is a test | 1.04 | 1.03 | 1.02 | 1.00 to 1.01 |
+| One of the two is a test, also over a skip | 1.10 | 1.06 | 1.05 | 1.01 to 1.02 |
+| Any two, one reference, also over a skip | 1.16 | 1.09 | 1.10 | 1.03 to 1.07 |
+| Any two, also over a skip | 1.19 | 1.12 | 1.12 | 1.05 to 1.09 |
+| One lane, with early results | 1.02 | 1.05 | 1.06 | 1.00 to 1.03 |
+
+"Early results" is in one lane: a word that MOVE reads goes to a later address adder at the
+end of M, before X.
 
 ## What a second lane needs
 
@@ -133,6 +171,19 @@ instruction after a predicted jump can be in a pair with it.
 | 5 | A measurement decides about a lane with results | |
 
 If step 1 does not meet 10 ns, the work for a single lane comes in its place.
+
+## Open point
+
+Does step 2 follow? The prototype gives 1 % for the lane that was decided first, and the
+steps for a single lane give more:
+
+- The words for D ([`core.md`](core.md), "The words for D") give 2.4 %. They are done.
+- Early results give 2 to 6 % in the model, for the work without FORTRAN.
+
+Proposal: early results come next, and the second lane waits. After that, a new estimate
+decides between no second lane and a lane for each instruction with one reference in a
+pair. The model gives that lane 3 to 16 %, and it has the cost of the column "One of the two
+has no memory reference" of "What a second lane needs".
 
 ## Points decided
 

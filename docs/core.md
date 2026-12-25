@@ -117,7 +117,7 @@ one address for the memory, one result for E and one for an AC.
 | Group | Passes |
 |---|---|
 | Moves, halfwords, Boolean, tests, compares, skips, ADD, SUB, jumps, POPJ | 1 |
-| Each level of an indirect address; XCT, XCTR | 1 more. D waits for the word |
+| Each level of an indirect address; XCT, XCTR | 1 more. D waits for the word ("The words for D") |
 | PUSHJ | 1, or 2 with an index register |
 | PUSH, POP | 2: the read, then the write with the change of the AC |
 | IBP | 1 |
@@ -977,6 +977,20 @@ run of Vivado 2025.2.1.
 B uses 180 LUTs and one RAMB36 more than the core of step P6. A has the logic of
 both ways to start again, so its numbers are those of a prototype. "The timing
 experiment" has the complete design of B.
+
+### The words for D
+
+An indirect address, an XCT and a byte instruction read a word that D needs. The next
+pass started 4 clocks after the first one: X gave the word to D.
+
+- X does nothing with the word. So D takes it at the end of M, and the next pass starts 3
+  clocks after the first one. If the cache does not have the word, X gives it.
+- The word goes through X in three cases: an older instruction in X makes it, XCTR
+  reads it, or it is in a process table.
+- ILDB and IDPB can go to the next word. X finds this one clock later, when the address
+  is already on its way. The address adder in A then adds 1, as for the second word of a double word.
+- **[measured]** 2026-12-25, the work of "What the numbers say": 2.59 clocks for each
+  instruction become 2.53.
 
 ### The speed on the board with the tables
 
