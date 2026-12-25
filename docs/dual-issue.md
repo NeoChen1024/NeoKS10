@@ -1,7 +1,7 @@
 # Two instructions in each clock
 
-A proposal of 2026-12-25 for the pipelined core ([`core.md`](core.md)). No point of it
-is decided. "Points to decide" has the list.
+The plan for the pipelined core ([`core.md`](core.md)) to start two instructions in one
+clock. "Points decided" has the decisions of 2026-12-25. No step is complete.
 
 ## Terms
 
@@ -10,6 +10,7 @@ is decided. "Points to decide" has the list.
 | Pair | Two instructions, one after the other in the program, that D starts in the same clock |
 | Lane | The part of the stages A, M, X and W for one of the two instructions |
 | Test instruction | An instruction that does not refer to the memory and writes no AC: JRST to Y, JUMPx, CAIx, TRNx, TLNx, TDNx with an AC as its operand |
+| Queue | The instructions between F and D, in the order that the fetch predicts |
 | Over a skip | A pair of a skip that skips and the instruction at PC+2 |
 
 ## What the numbers say
@@ -76,6 +77,21 @@ lane gives about half of the possible gain.
   not fit, it needs a stage. Then each wrong fetch costs one clock more, about 0.05
   clocks for each instruction.
 
+### Pairs from the queue
+
+**[measured]** 2026-12-25, the same work. Here the test instruction has no index register
+and no operand at E. The queue has the instructions in the predicted order, so the
+instruction after a predicted jump can be in a pair with it.
+
+| Which pairs | Not after a taken jump | From the queue |
+|---|---|---|
+| The second one is a test instruction | 9.4 % | 13.9 % |
+| One of the two is a test instruction | 13.3 % | 20.3 % |
+| The same, also with an AC as the operand at E | 15.7 % | 23.1 % |
+
+- The queue gives the pairs over a skip without a third word from the fetch.
+- 4 of the 6 % between the first two rows have a skip as the first instruction.
+
 ### The order and the events
 
 - The two instructions of a pair end in the same clock in W. Their record has the
@@ -106,7 +122,7 @@ lane gives about half of the possible gain.
   gets one pass, more pairs are possible.
 - The work for them changes D and the units, and not the fetch.
 
-## Proposed steps
+## Steps
 
 | Step | Contents | Check |
 |---|---|---|
@@ -118,15 +134,16 @@ lane gives about half of the possible gain.
 
 If step 1 does not meet 10 ns, the work for a single lane comes in its place.
 
-## Points to decide
+## Points decided
 
-1. **The kind of the second lane.** Proposal: only test instructions first. Reason: it
+Decided on 2026-12-25.
+
+1. **The kind of the second lane.** Only test instructions first. Reason: it
    gives about half of the gain, without a change of the bypass and the write
    ports. The other kinds stay possible.
-2. **The order.** Proposal: XCT and the bytes before step 2, and the timing experiment
-   now. Reason: XCT and the bytes help each program at once, and the experiment
-   tells if the rest is possible.
-3. **Pairs over a skip.** Proposal: after the simple pairs, as step 4. They need three
-   words from the fetch.
-4. **The clock.** Proposal: 100 MHz stays the limit of each step. A lane that needs a
+2. **The order.** The timing experiment first, then XCT and the bytes, then
+   step 2. Reason: XCT and the bytes help each program at once, and the experiment tells
+   if the rest is possible.
+3. **Pairs over a skip.** After the simple pairs, as step 4.
+4. **The clock.** 100 MHz stays the limit of each step. A lane that needs a
    slower clock must gain more than it loses.

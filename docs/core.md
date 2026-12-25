@@ -978,16 +978,16 @@ B uses 180 LUTs and one RAMB36 more than the core of step P6. A has the logic of
 both ways to start again, so its numbers are those of a prototype. "The timing
 experiment" has the complete design of B.
 
-### The speed on the board with the table
+### The speed on the board with the tables
 
-**[measured]** 2026-12-25 on the PYNQ-Z2, the bitstream of commit 3290837, the loop
-of MacLisp of "The speed on the board" in step P6:
+**[measured]** 2026-12-25 on the PYNQ-Z2, the loop of MacLisp of "The speed on the
+board" in step P6:
 
-| | Step P6 | Step P7 |
-|---|---|---|
-| Clocks for each instruction | 2.96 | 2.70 |
-| Rate in the logic | 33.8 MIPS | 37.0 MIPS |
-| Rate with the time of the PS | 30.9 MIPS | 33.3 MIPS |
+| | Step P6 | The table of targets, commit 3290837 | And the return addresses, commit 5ce91b4 |
+|---|---|---|---|
+| Clocks for each instruction | 2.96 | 2.70 | 2.67 |
+| Rate in the logic | 33.8 MIPS | 37.0 MIPS | 37.5 MIPS |
+| Rate with the time of the PS | 30.9 MIPS | 33.3 MIPS | 33.8 MIPS |
 
 - The loop has much floating point and few jumps, so it gets less than the work of
   "What the numbers say".
