@@ -961,6 +961,23 @@ B uses 180 LUTs and one RAMB36 more than the core of step P6. A has the logic of
 both ways to start again, so its numbers are those of a prototype. "The timing
 experiment" has the complete design of B.
 
+### The speed on the board with the table
+
+**[measured]** 2026-12-25 on the PYNQ-Z2, the bitstream of commit 3290837, the loop
+of MacLisp of "The speed on the board" in step P6:
+
+| | Step P6 | Step P7 |
+|---|---|---|
+| Clocks for each instruction | 2.96 | 2.70 |
+| Rate in the logic | 33.8 MIPS | 37.0 MIPS |
+| Rate with the time of the PS | 30.9 MIPS | 33.3 MIPS |
+
+- The loop has much floating point and few jumps, so it gets less than the work of
+  "What the numbers say".
+- An instruction in the ACs has no entry. A jump there costs 6 clocks, 5 before. The
+  idle loop of ITS is such a jump. So the boot, the login and MIDAS take 5.9 s with
+  `--pace fast`, 5.7 s before: most of the time of this work is the idle loop.
+
 ## Points decided
 
 Design decisions of 2026-12-25:
