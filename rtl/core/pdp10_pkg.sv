@@ -19,6 +19,7 @@ package pdp10_pkg;
   localparam int FL_TRAP1 = 7;
   localparam int FL_FXU = 6;
   localparam int FL_NODIV = 5;
+  localparam flags_t TRAPS = 13'd1 << (FL_TRAP2 - 5) | 13'd1 << (FL_TRAP1 - 5);
 
   typedef enum logic [3:0] {
     FN_MOVE,   // sub: the operand, swapped, negated, its magnitude
@@ -140,6 +141,7 @@ package pdp10_pkg;
     SYS_PCST,
     SYS_QUANTUM,
     SYS_LPMR,
+    SYS_CLRPT,     // one entry of the page table
     SYS_DISMISS,   // the end of an interrupt
     SYS_INTERRUPT  // its start
   } sys_e;
@@ -159,6 +161,7 @@ package pdp10_pkg;
   localparam logic [3:0] ST_PCST = 4'd10;
   localparam logic [3:0] ST_QUANTUM = 4'd11;
   localparam logic [3:0] ST_BUS = 4'd12;   // the requests of the devices
+  localparam logic [3:0] ST_SWEEP = 4'd13; // a write clears the page table
 
   // What the decoder gives for one pass.
   typedef struct packed {
@@ -172,6 +175,7 @@ package pdp10_pkg;
     ld_e        ld;
     logic       rd_e;      // the operand is C(E), else 0,,E
     logic       wr_e;
+    logic       may_wr;    // a later pass writes E: a page without this access fails now
     logic       rd_ac;
     logic       wr_ac;
     logic       rd_next;   // the AC that it reads is AC+1
@@ -208,6 +212,8 @@ package pdp10_pkg;
     logic       serial;    // the next instruction starts again after W
     logic       alone;     // D waits until all instructions before it are done
     logic       clr_all;   // the flags are 0 after it
+    logic       block;     // a word of a BLT
+    logic       quit;      // the instruction gives up
     logic [2:0] when_;     // the condition: the low bits of the opcode
   } ctl_t;
 
@@ -215,7 +221,7 @@ package pdp10_pkg;
   // (docs/core.md, "The comparison").
   typedef struct packed {
     logic       last;      // the instruction is complete
-    logic       ev;        // an interrupt, in place of the instruction
+    logic       ev;        // an interrupt or a trap, in place of the instruction
     half_t      pc;
     word_t      word;
     half_t      next;

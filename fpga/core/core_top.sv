@@ -1,6 +1,6 @@
 // A top for the timing of the pipelined core alone (rtl/core): the core with
 // a block RAM of 16 Ki words for each read port, in place of the cache. The
-// tags, the page table and the memory bridge do not exist yet, so the paths
+// tags and the memory bridge do not exist yet, so the paths
 // of the fetch and of the data are shorter than in the complete core. FCLK0
 // of the PS7 cell is the clock, and EMIO GPIO gives and takes the rest. The
 // design has no I/O pin and no bitstream.
@@ -27,9 +27,10 @@ module core_top
   end
 
   logic im_en, dm_en, wm_en, im_ok, dm_ok, rec_valid, stopped, stop_instr;
-  half_t im_a, dm_a, wm_a;
+  phys_t im_a, dm_a, wm_a;
   word_t im_d, dm_d, wm_d, st_q;
   record_t rec;
+  logic [11:0] pages;
   core_ram im (
       .clk(clk),
       .we(wm_en),
@@ -51,6 +52,7 @@ module core_top
   always_ff @(posedge clk) begin
     im_ok <= in[62];
     dm_ok <= in[61];
+    pages <= in[47:36];
   end
 
   pdp10_core core (
@@ -61,15 +63,16 @@ module core_top
       .stopped(stopped),
       .stop_instr(stop_instr),
       .st_we(in[58]),
-      .st_a(in[57:53]),
+      .st_a(in[57:50]),
       .st_d(in[35:0]),
+      .mem_pages(pages),
       .*
   );
   // One register before the reduction: these paths are not the core.
   record_t rec_q;
   always_ff @(posedge clk) begin
     rec_q <= rec;
-    out <= {stopped, stop_instr, rec_valid, 25'd0, st_q} ^ {rec_q[181:118]} ^ {rec_q[117:54]} ^ {9'd0, rec_q[182], rec_q[53:0]};
+    out <= {stopped, stop_instr, rec_valid, 25'd0, st_q} ^ {rec_q[181:118]} ^ {rec_q[117:54]} ^ {6'd0, rec_q[185:182], rec_q[53:0]};
   end
 endmodule
 

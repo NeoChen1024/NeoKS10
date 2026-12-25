@@ -23,6 +23,7 @@ cd "$out"
     "$root/rtl/core/pdp10_decode.sv" "$root/rtl/core/pdp10_alu.sv" \
     "$root/rtl/core/pdp10_divide.sv" "$root/rtl/core/pdp10_long.sv" \
     "$root/rtl/core/pdp10_float.sv" "$root/rtl/core/pdp10_sys.sv" \
+    "$root/rtl/core/pdp10_page.sv" \
     "$root/rtl/core/pdp10_core.sv" "$here/core_top.sv" \
     >build.out 2>&1 </dev/null || true
 if grep -q '^ERROR' build.log; then

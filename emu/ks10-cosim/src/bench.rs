@@ -4,6 +4,7 @@ use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use ks10_core_soft::Machine;
+use ks10_core_soft::apr::{Apr, Pi};
 use ks10_core_soft::flags::Flags;
 use ks10_core_soft::machine::context_word;
 use pdp10::{Half, W36};
@@ -12,7 +13,7 @@ use pdp10::{Half, W36};
 /// rtl/core/pdp10_pkg.sv) together.
 #[derive(Clone, Debug, Default)]
 pub struct Record {
-    /// An interrupt, in place of the instruction.
+    /// An interrupt or a trap, in place of the instruction.
     pub event: bool,
     pub pc: Half,
     pub word: W36,
@@ -31,7 +32,7 @@ pub struct Record {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cause {
     /// The logic does not have the instruction at the PC, or the interrupt
-    /// before it.
+    /// before it, or it has a page fail.
     Instruction,
     Request,
     /// The core did not stop, and had a reset.
@@ -43,8 +44,9 @@ pub enum Cause {
 pub struct Run {
     pub records: Vec<Record>,
     pub clocks: u64,
-    /// The passes of an instruction that a reset divided, or that has a part
-    /// (the instruction of an LUUO) that the logic does not have.
+    /// The passes of an instruction that a reset divided, or that does not
+    /// end in the logic: a page fail, or an LUUO with an instruction for the
+    /// PS.
     pub divided: Option<Record>,
 }
 
@@ -84,6 +86,34 @@ impl State {
                 bus,
             ],
         }
+    }
+
+    /// Give a processor this state: what the PS does at a stop. The page table
+    /// is empty after it.
+    pub fn put(&self, m: &mut Machine) {
+        let word = |k: usize| self.sys[k];
+        (m.ubr, m.ebr) = (word(0), word(1));
+        m.cur_block = m.ubr.field(6, 8) as u8;
+        m.blocks = self.acs;
+        m.ac = self.acs[usize::from(m.cur_block)];
+        m.pc = self.pc;
+        m.flags = Flags(self.flags);
+        m.paging = m.ebr.bit(13);
+        m.dbr.copy_from_slice(&self.sys[2..6]);
+        m.apr = Apr {
+            enabled: word(6).field(6, 13) as u8,
+            flags: word(6).field(24, 31) as u8,
+            level: word(6).field(33, 35) as u8,
+        };
+        m.pi = Pi {
+            on: word(7).bit(28),
+            active: word(7).field(29, 35) as u8,
+            requested: word(7).field(11, 17) as u8,
+            in_progress: word(7).field(21, 27) as u8,
+        };
+        m.pcst = word(8);
+        m.timer.quan = word(9);
+        m.pager.clear_all();
     }
 
     /// Each value with its number in the testbench.
@@ -169,6 +199,17 @@ impl Bench {
         writeln!(self.input, "m {a:x} {:x}", w.get()).map_err(text)
     }
 
+    pub fn read(&mut self, a: u32) -> R<W36> {
+        writeln!(self.input, "r {a:x}").map_err(text)?;
+        self.input.flush().map_err(text)?;
+        Ok(W36::wrap(numbers(self.answer()?)?[0]))
+    }
+
+    /// Clear the page table of the core.
+    pub fn sweep(&mut self) -> R<()> {
+        writeln!(self.input, "s 8d 0").map_err(text)
+    }
+
     /// Give the core the state `s`.
     pub fn load(&mut self, s: &State) -> R<()> {
         let old: Vec<_> = self.known.iter().flat_map(State::words).collect();
@@ -225,14 +266,6 @@ impl Bench {
                     "r" => Cause::Request,
                     _ => Cause::Time,
                 };
-                // Before the instruction at 41, an LUUO changed only the
-                // word at 40, and the next start does this again.
-                if let Some(r) = &now
-                    && cause != Cause::Time
-                    && !(r.acs.is_empty() && r.mem.iter().all(|w| w.0 == 0o40))
-                {
-                    return Err(format!("a stop inside an instruction: {r:?}"));
-                }
                 out.divided = now;
                 return Ok(cause);
             } else {

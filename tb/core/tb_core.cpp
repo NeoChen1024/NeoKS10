@@ -1,11 +1,12 @@
 // The testbench of the pipelined core (rtl/core/pdp10_core.sv): a memory of
-// 1 Mi words with random latency. emu/ks10-cosim runs it as a child
+// 1 Mi words with random latency; the core knows that it has only 512 Ki. emu/ks10-cosim runs it as a child
 // process, gives it the programs, and compares its records with
 // ks10-core-soft.
 //
 // The protocol is lines of text; each number is hexadecimal:
 //
 //   m ADDR WORD    write a word of the memory
+//   r ADDR         the answer is one line with a word of the memory
 //   s K WORD       write the state K: 0 to 7F the ACs of the 8 blocks, 80 and
 //                  up the ST_* of rtl/core/pdp10_pkg.sv
 //   g N PF PD MAX  run until N records are done, then stop at the next
@@ -24,7 +25,7 @@
 // ACN ACVAL CLOCK. CLOCK is the clock of W, from the start of the run. KINDS
 // has bit 0 for a write of the memory at E, bit 1 for a write of the AC at E,
 // bit 2 for a write of an AC, bit 3 for the last pass, bit 4 for an interrupt
-// in place of the instruction. E is a physical address. A pass before the last
+// or a trap in place of the instruction. E is a physical address. A pass before the last
 // one has a record only if it changes something.
 #include <cstdint>
 #include <cstdio>
@@ -49,6 +50,9 @@ struct Port {
 class Bench {
 public:
     explicit Bench(uint64_t seed) : rng_(seed), mem_(1u << 20) {
+        // The core must not use the words that the memory does not have.
+        for (size_t a = 1u << 19; a < mem_.size(); a++) mem_[a] = garbage();
+        top_.mem_pages = 1024;
         top_.rst = 1;
         clock();
         clock();
@@ -168,6 +172,9 @@ int main(int argc, char** argv) {
         int n = std::sscanf(line + 1, "%lx %lx %lx %lx", &p, &q, &r, &s);
         if (line[0] == 'm' && n == 2) {
             b.memory()[p & 0xFFFFF] = q;
+        } else if (line[0] == 'r' && n == 1) {
+            std::printf("%lx\n", static_cast<unsigned long>(b.memory()[p & 0xFFFFF]));
+            std::fflush(stdout);
         } else if (line[0] == 's' && n == 2) {
             b.state(p, q);
         } else if (line[0] == 'g' && n == 4) {

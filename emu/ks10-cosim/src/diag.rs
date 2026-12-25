@@ -86,7 +86,10 @@ fn one(tb: &str, name: &str, how: &How, rh: &str, passes: u64) -> Result<String,
         script.tick(m.count, &mut m.console);
         let limit = script.due(&m.console).unwrap_or(u64::MAX);
         let n = follow::most(&m).min(limit.saturating_sub(m.count)).min(200);
-        if n > 0 {
+        let mut core = State::of(&m);
+        if n == 0 {
+            out = Run::default();
+        } else {
             b.load(&State::of(&m))?;
             let cause = b.go(n, (0, 0), 1_000_000, &mut out)?;
             let bus = m.io.requests();
@@ -96,16 +99,19 @@ fn one(tb: &str, name: &str, how: &How, rh: &str, passes: u64) -> Result<String,
                     past_end = true;
                     break;
                 }
-                follow::follow(&mut m, r, bus).map_err(|e| fail(&m, e))?;
+                follow::follow(&mut m, r, bus).map_err(|e| fail(&m, format!("{e:?}")))?;
             }
             if past_end {
                 break true;
             }
             logic += out.records.len() as u64;
             clocks += out.clocks;
-            follow::inside(&m, &mut b, &out)?;
-            let (core, here) = (b.state()?, State::of(&m));
-            if cause != Cause::Time && core != here {
+            core = b.state()?;
+            let here = State::of(&m);
+            if cause == Cause::Request {
+                follow::inside(&mut m, &out)?;
+            }
+            if cause != Cause::Time && out.divided.is_none() && core != here {
                 let e = format!("the core, here: {}", core.differences(&here));
                 return Err(fail(&m, e));
             }
@@ -116,9 +122,11 @@ fn one(tb: &str, name: &str, how: &How, rh: &str, passes: u64) -> Result<String,
             }
             // The next event can be at this instruction.
         }
-        for (a, w) in follow::alone(&mut m).map_err(|e| fail(&m, format!("{e:?}")))? {
+        let step = follow::hand_over(&mut m, &mut b, &core, &out);
+        for (a, w) in step.map_err(|e| fail(&m, format!("{e:?}")))? {
             b.memory(a, w)?;
         }
+        b.sweep()?;
     };
     if text(&m).contains("ERROR") {
         return Err(fail(&m, "an error message".into()));

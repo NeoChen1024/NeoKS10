@@ -57,14 +57,13 @@ instructions, with indirect addresses:
 - the floating point: FAD, FSB, FMP, FDV with their modes, DFAD, DFSB, DFMP,
   DFDV, FSC, FIX, FIXR, FLTR;
 - BLT, XCT, JSR, JSP, JSA, JRA, JFCL, and JRST except HALT and XPCW;
-- LUUO, MUUO, and the functions of 700 to 702 in "Step P4", "Logic or PS",
-  except WREBR and the clear of the page table;
-- the interrupts without a vector.
+- LUUO, MUUO, and the functions of 700 to 702 in "Step P4", "Logic or PS";
+- the page table with its refill, the interrupts without a vector, and the
+  overflow traps.
 
-At another instruction, or an interrupt with a vector, the core stops before
-it with an empty pipeline. If XCT gives the instruction, the core stops before
-the XCT. There is no paging, trap or cache. A virtual address is a physical
-address.
+At another instruction, an interrupt with a vector, or a page fail, the core
+stops before it with an empty pipeline. If XCT gives the instruction, the core
+stops before the XCT. There is no cache.
 
 | File | Contents |
 |---|---|
@@ -74,6 +73,7 @@ address.
 | `pdp10_long.sv` | The unit of the long functions: IMUL, MUL, IDIV, DIV, ASHC, CIRC |
 | `pdp10_float.sv` | The floating point unit |
 | `pdp10_divide.sv` | The divider of both units |
+| `pdp10_page.sv` | The page table and its refill in the form of ITS |
 | `pdp10_sys.sv` | The executive state in the form of ITS: the process tables, the AC blocks, the page table pointers, the APR and the PI system |
 | `pdp10_core.sv` | The stages, the waits, the passes, the ACs, the start and the stop |
 
@@ -131,8 +131,7 @@ one address for the memory, one result for E and one for an AC.
 
 - **D waits** until the pass that gives it something has left X: 4 clocks
   for the pass.
-- **No write before the last read.** So a page fail, which comes with step
-  P4, leaves nothing. Two exceptions are those of the KS10: a byte
+- **No write before the last read.** So a page fail leaves nothing. Two exceptions are those of the KS10: a byte
   instruction writes the pointer and sets the flag First Part Done, and BLT
   writes the AC first ([`emulator.md`](emulator.md), "Processor model").
   DMOVEM and DMOVNM have no read in a pass. They write E+1 before E, as
@@ -287,14 +286,13 @@ another instruction. At each other jump, the fetch waits for X.
 An event takes the place of the next instruction, at the boundary that
 `ks10-core-soft` uses:
 
-1. A page fail in F, A or M goes with the instruction to W.
+1. A page fail in F, A or M: the instruction gives up in W, and the PS does
+   it.
 2. The trap flags and one-proceed: tested before each instruction.
 3. An interrupt request: tested before each instruction.
 
-The sequences of the events have a small state machine that uses the paths
-of the pipeline: the writes of the PC word and the page fail word, and the
-read of the new PC. It is the only part that knows the addresses of the
-process tables.
+The sequences of the events are passes in D. They are the only part that knows
+the addresses of the process tables.
 
 ## The stop for the PS
 
@@ -375,6 +373,11 @@ core gives a record for each completed instruction:
   result into the core. The testbench makes the memory wait at random.
 - The core gives a record for each pass. The follower compares the sum of the
   records of an instruction.
+- If the core stops before the end of an instruction, for example at a page
+  fail, the comparison has two results: `ks10-core-soft` from the state before
+  the instruction, and `ks10-core-soft` from the state and the memory that the
+  core left. The second one is what the PS does on the board. The two must
+  agree.
 - Some programs end with a reset at a random clock. If it divides an
   instruction, the follower takes the passes that are done.
 - One seed runs on form 1 of the core.
@@ -471,20 +474,20 @@ for each period:
 
 | Period | Setup slack | Longest path |
 |---|---|---|
-| 10 ns | +0.12 ns | X to the address of the next fetch, 9.36 ns to the block RAM |
-| 8 ns | −1.40 ns | The same, 8.66 ns |
+| 10 ns | +0.13 ns | X to the address of the next fetch, 9.10 ns to the block RAM |
+| 8 ns | −1.52 ns | The same, 8.97 ns |
 
-It uses about 8300 LUTs, 3200 registers and 18 DSP blocks:
+It uses about 9700 LUTs, 3400 registers and 18 DSP blocks:
 
 | Part | LUTs | Registers | DSP blocks |
 |---|---|---|---|
-| The pipeline, with the 8 AC blocks | 3000 | 1400 | 0 |
-| The executive state | 700 | 300 | 0 |
+| The pipeline, with the 8 AC blocks | 2700 | 1600 | 0 |
+| The page table | 1300 | 100 | 0 |
+| The executive state | 1200 | 300 | 0 |
 | The floating point unit | 3300 | 1000 | 12 |
 | The unit of the long functions | 1200 | 400 | 6 |
 
-The build has no tags, no page table and no traps, so the complete core needs
-more time in F, A and M. One build is not exact: two builds with nearly
+The build has no tags, so the complete core needs more time in F and M. One build is not exact: two builds with nearly
 the same logic gave 0.30 ns and 0.12 ns. Each step of the core repeats it.
 
 If the core does not meet 100 MHz, the first path to change is the one from
@@ -506,8 +509,8 @@ Step P3 has four parts, each with its comparison:
 
 ## Step P4
 
-Decided on 2026-12-25 ("Points decided", 7 to 12). Part 1 is done, parts 2 to
-4 are not.
+Decided on 2026-12-25 ("Points decided", 7 to 12). Parts 1 and 2 are done,
+parts 3 and 4 are not.
 
 Step P4 adds paging, the executive functions, traps and interrupts, up to the
 ITS boot in simulation.
@@ -587,17 +590,23 @@ stop is a function of the register block, so it comes with step P6.
   register.
 - **The fetch** uses the page of the last fetch until the end of the page. A
   jump in D reads the copy of the fetch with Y. The other jumps take the
-  physical address that A made from E. After a POPJ, and at the start of a
-  new page, the fetch needs one more clock for the table.
+  physical address that A made from E. After a POPJ, after a serial
+  instruction and at the start of a new page, the fetch needs one more clock
+  for the table.
+- **A fetch without an entry** gives D an instruction without a word. D starts
+  the refill when it knows that no interrupt and no trap comes first, and then
+  the fetch starts again.
+- **The PS** changes the page tables and has its own copy of the table. So it
+  clears the table of the core after an instruction that it did.
 - **A refill is alone.** It waits until all older instructions are complete.
   Then the instruction that needs it certainly runs, so a wrong fetch changes
   neither the table nor the age bits. The order of the refills is that of
   `ks10-core-soft`, and the comparison is exact.
 - The refill writes the word back only if the age bit is 1. The memory is the
   same in both cases.
-- **[estimate]** A refill takes about 8 clocks: up to 3 for the older
-  instructions, 2 for the read, 2 for the two entries, 1 for the second try.
-  [`perf-model.md`](perf-model.md) assumes 10.
+- A refill takes 5 clocks and the read of the word, after the older
+  instructions, which take up to 2 clocks. [`perf-model.md`](perf-model.md)
+  assumes 10.
 
 ### Serial instructions
 
@@ -623,23 +632,28 @@ the state. An instruction that only reads this state is not serial.
   only part that knows the places of ITS.
 - **An interrupt or a trap** is found between two instructions. The passes of
   the event follow the older instructions, as those of the instruction in D
-  would do.
+  would do. If an instruction sets a trap flag, the fetch starts again after
+  its W, and D finds the flag.
 - **An interrupt does not divide a BLT** in step P4. `ks10-core-soft` does not
   divide it either. A BLT of one ITS page takes about 20 µs, and one of 256 Ki
   words 5 ms. When the requests come at any time (step P6), an interrupt can
   end a BLT with the function that a page fail needs, below.
 - **A long indirect address or a chain of XCT** ends for an interrupt, because
   it has changed nothing.
-- **A page fail** goes with its pass to W. The older instructions and the
-  older passes are complete. The core puts the page fail word in a register
-  and stops. For a BLT, it first writes the addresses of the word that failed
-  into the AC, as `ks10-core-soft` does, so the BLT can continue there. The PS
-  does the rest of the event.
+- **A page fail** has no page fail word in the core. The pass gives up (next
+  point) and the core stops before the instruction. The PS does the
+  instruction again with `ks10-core-soft`, which finds the page fail and does
+  the complete event. This is correct because each instruction can start again
+  after a page fail: a byte instruction has the flag First Part Done, and the
+  other stores before the page fail give the same words again. Only a BLT
+  needs more: the core first writes the addresses of the word that failed into
+  the AC, as `ks10-core-soft` does.
 - **Give up.** An instruction that has changed nothing can go through W without
   a write, and start again in D as an instruction for the PS. These forms use
-  it: a JRSTF that starts one-proceed, a trap with an UUO, a WRAPR that
-  interrupts the 8080, and a WRPI with a bit that must be 0. An interrupt
-  without a JSR stops in D in the same way. So a rare form needs no logic.
+  it: a JRSTF that starts one-proceed, a WRAPR that interrupts the 8080, a WRPI
+  with a bit that must be 0, a process table that is not in the memory, and a
+  trap whose instruction has more than one pass. An interrupt without a JSR
+  stops in D in the same way. So a rare form needs no logic.
 - **An LUUO** stores at 40 before the instruction at 41. If that one is for the
   PS, the PS does the LUUO again from its start, with the same result.
 
@@ -650,7 +664,7 @@ Each part has its comparison, its mutants and a build for the timing.
 | Part | Contents | Check |
 |---|---|---|
 | 1, done | The state, the 8 AC blocks, serial instructions, 700 to 702, JRST, LUUO, MUUO, interrupts | Random programs with these instructions in both modes. `make diag-core` has fewer stops |
-| 2 | The page table, the refill, page fails, traps | Random programs with random page tables |
+| 2, done | The page table, the refill, page fails, traps | Random programs with random page tables |
 | 3 | XCTR, UMOVE | Random programs with each value of the bits |
 | 4 | The ITS boot and MIDAS on the core in simulation | Each instruction against `ks10-core-soft` |
 
@@ -663,11 +677,10 @@ Each part has its comparison, its mutants and a build for the timing.
   million instructions, at the 0.2 million in each second of
   `make diag-core`. The idle loop runs on `ks10-core-soft` alone. If this is
   too slow, segments from checkpoints run in parallel.
-- **The risk is the timing.** The slack at 100 MHz is 0.12 ns after part 1,
-  and part 2 adds the page table to A and to the fetch. The experiment had both, with 9.61 ns
-  in A and 9.85 ns at the fetch. So part 2 starts with a build of the table
-  alone. If it does not meet 10 ns, the first change is a register between X
-  and the fetch, which costs one clock for each wrong fetch.
+- **The risk is the timing.** The slack at 100 MHz is 0.13 ns after part 2,
+  with the page table. If a later part does not meet 10 ns, the first change
+  is a register between X and the fetch, which costs one clock for each wrong
+  fetch.
 
 ## Points decided
 

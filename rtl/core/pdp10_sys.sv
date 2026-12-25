@@ -33,6 +33,9 @@ module pdp10_sys
     output word_t      st_q,
 
     output logic [2:0] block,  // the current AC block
+    output logic       paging, // the page table and the traps are on
+    output word_t      dbr[4],
+    output logic       sweep,  // W changes the page tables
     output phys_t      ept,    // the process tables
     output phys_t      upt,
 
@@ -42,7 +45,6 @@ module pdp10_sys
     output logic [2:0] irq_n
 );
   word_t ubr, ebr, pcst, quantum;
-  word_t dbr[4];
   // The levels 1 to 7 are the bits 6 to 0.
   logic [7:0] apr_enabled, apr_flags;
   logic [2:0] apr_level;
@@ -50,6 +52,8 @@ module pdp10_sys
   logic [6:0] pi_active, pi_requested, pi_progress, bus;
 
   assign block = ubr[29:27];
+  assign paging = ebr[22];
+  assign sweep = we && wr inside {SYS_UBR, SYS_EBR, SYS_DBR, SYS_LPMR};
   assign ept = ebr[19:0];
   assign upt = ubr[19:0];
 
@@ -103,6 +107,8 @@ module pdp10_sys
           if (e[12]) pi_progress <= '0;
         end
         SYS_UBR: ubr <= new_ubr(ubr, word);
+        // E bit 22 turns the page table and the traps on.
+        SYS_EBR: ebr <= {e[14], 8'd0, e, 9'd0};
         SYS_PCST: pcst <= word;
         SYS_DBR: dbr[wr_n] <= {18'd0, e};
         SYS_LPMR: begin

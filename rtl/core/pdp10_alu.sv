@@ -147,7 +147,6 @@ module pdp10_alu
 
   assign later = c.fn == FN_SHIFT ? turned : c.fn == FN_ADD ? sum : s;
 
-  localparam flags_t TRAPS = 13'd1 << (FL_TRAP2 - 5) | 13'd1 << (FL_TRAP1 - 5);
   word_t pc_word;
   assign pc_word = {flags, 5'd0, pc1};
   always_comb begin
@@ -188,11 +187,26 @@ module pdp10_alu
   // operand, or the operand plus or minus 1, with 0. The sign after the
   // count does not need the adder: it changes if the carry or the borrow
   // goes through all the other bits.
+  // Each compare has its own gates, and the choice between them is the last
+  // step: this is the longest path of the core.
   logic two, less, equal, sign_1;
+  logic a_0, a_1, a_m1, b_0, b_1, b_m1, a_b;
+  assign a_0 = a == '0;
+  assign a_1 = a == 36'd1;
+  assign a_m1 = a == '1;
+  assign b_0 = b == '0;
+  assign b_1 = b == 36'd1;
+  assign b_m1 = b == '1;
+  assign a_b = a == b;
   assign sign_1 = s[35] ^ (c.minus ? s[34:0] == '0 : s[34:0] == '1);
   assign two = c.skip && c.rd_ac;
   assign less = two ? $signed(a) < $signed(b) : c.one ? sign_1 : s[35];
-  assign equal = (two ? a : s) == (two ? b : !c.one ? 36'd0 : c.minus ? 36'd1 : '1);
+  always_comb begin
+    if (two) equal = a_b;
+    else if (!c.one) equal = c.src_ac ? a_0 : b_0;
+    else if (c.minus) equal = c.src_ac ? a_1 : b_1;
+    else equal = c.src_ac ? a_m1 : b_m1;
+  end
 
   flags_t chosen;  // JFCL
   always_comb begin

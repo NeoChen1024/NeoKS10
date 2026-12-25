@@ -37,7 +37,9 @@ module pdp10_decode
     unique casez ({code[1:0], n})
       {2'd0, 4'o04}: return SYS_APR;
       {2'd0, 4'o14}: return SYS_PI;
+      {2'd1, 4'o02}: return SYS_CLRPT;
       {2'd1, 4'o03}: return SYS_UBR;
+      {2'd1, 4'o04}: return SYS_EBR;
       {2'd1, 4'o13}: return SYS_PCST;
       {2'd2, 4'b10??}: return SYS_DBR;
       default: return SYS_NONE;
@@ -107,6 +109,7 @@ module pdp10_decode
         c.last = step[0];
         c.wr_e = 1'b0;
         if (!step[0]) begin
+          c.may_wr = mode[1];
           c.rd_ac = 1'b1;
           c.first = 1'b1;
           c.fp = 1'b1;
@@ -191,6 +194,7 @@ module pdp10_decode
         c.wr_e = 1'b0;
         c.last = 1'b0;
         if (step == 2'd0) begin
+          c.may_wr = mode[1];
           c.rd_ac = 1'b1;
           c.first = 1'b1;
           c.sub = {2'b0, op[3:2]};
@@ -265,9 +269,11 @@ module pdp10_decode
           2'd2: begin
             c.adr = AD_SRC;
             c.rd_e = 1'b1;
+            c.block = 1'b1;
           end
           2'd3: begin
             c.adr = AD_DST;
+            c.block = 1'b1;
             c.b = B_KEEP;
             c.v = V_B;
             c.wr_e = 1'b1;
@@ -448,6 +454,7 @@ module pdp10_decode
         c.rd_e = 1'b0;
         c.wr_e = 1'b0;
         c.known = io_legal;
+        c.may_wr = op[1];  // 702 tests E for a write, also if E is not an address
         if (reads(op, ac) != SYS_NONE) begin
           c.sys = reads(op, ac);
           c.wr_e = 1'b1;
@@ -455,7 +462,7 @@ module pdp10_decode
           c.sys = writes(op, ac);
           c.sys_wr = 1'b1;
           c.serial = 1'b1;
-          c.rd_e = op[0];
+          c.rd_e = op[0] && ac[0];  // WRUBR and WRPCST
         end else
           unique casez ({op[1:0], ac})
             {2'd0, 4'b?11?}: begin  // CONSZ and CONSO of the APR and of the PI system
@@ -464,7 +471,7 @@ module pdp10_decode
               c.sub[0] = ac[0];
               c.skip = 1'b1;
             end
-            {2'd1, 4'o00}, {2'd1, 4'o02}: ;  // CLRCSH, CLRPT: no cache of the KS10, no page table yet
+            {2'd1, 4'o00}: ;  // CLRCSH: there is no cache of the KS10
             {2'd2, 4'o07}: begin  // SPM
               c.last = step[1];
               c.adr = step[1] ? AD_E2 : step[0] ? AD_E1 : AD_E;

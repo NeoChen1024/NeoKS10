@@ -22,11 +22,11 @@ use ks10_core_soft::apr::{Apr, Pi, flag};
 use ks10_core_soft::flags::Flags;
 use ks10_core_soft::machine::OneProc;
 use ks10_core_soft::{Machine, Stop};
-use ks10_machine::memory::Memory;
 use pdp10::instructions as ins;
 use pdp10::{Half, W36};
 
 use bench::{Bench, Cause, Run, State};
+use follow::Failure;
 
 /// splitmix64, so that a seed gives the same case on each host.
 struct Rng(u64);
@@ -50,6 +50,8 @@ impl Rng {
             0..=4 => self.below(16),
             5..=9 => u64::from(at) + self.below(17) + (1 << 18) - 8,
             10..=13 => WINDOW + self.below(16),
+            // The end of a DEC page, and that of an ITS page.
+            14 => WINDOW + [0o776, 0o1776][self.below(2) as usize] + self.below(4),
             _ => self.next(),
         }
     }
@@ -90,12 +92,11 @@ impl Rng {
             47 => [0, 0o40 + self.below(0o40)][self.below(2) as usize],
             _ => FLOAT[self.below(FLOAT.len() as u64) as usize],
         };
-        // IBP with an AC field is ADJBP, for the PS. WREBR can start the page
-        // table, which the core does not have.
+        // IBP with an AC field is ADJBP, for the PS.
         let ac = match op {
             0o133 if self.below(4) != 0 => 0,
             0o254 => [0, 2, 5, 6, 8, 10, 12, self.below(16)][self.below(8) as usize],
-            0o701 => [0, 1, 2, 3, 3, 5, 9, 11][self.below(8) as usize],
+            0o701 => [0, 1, 2, 3, 4, 5, 9, 11][self.below(8) as usize],
             0o700 | 0o702 => self.below(16),
             _ => self.few(),
         };
@@ -108,6 +109,9 @@ impl Rng {
             // The functions of WRPI and WRAPR, seldom with the bits that WRPI
             // does not have.
             self.next() & 0o37777
+        } else if op == 0o701 && ac == 4 {
+            // WREBR: the page table on or off, and a table in low memory.
+            self.below(2) << 13 | self.below(0o20)
         } else {
             self.address(at)
         };
@@ -164,6 +168,7 @@ struct Counts {
     resets: u64,
     endless: u64,
     events: u64,
+    fails: u64,
     opcodes: BTreeMap<u64, u64>,
 }
 
@@ -193,8 +198,31 @@ fn system(rng: &mut Rng, m: &mut Machine, b: &mut Bench, pc: u32) -> Result<(), 
             W36::wrap(rng.next() << 18 | rng.address(pc) & 0o777777),
         )?;
     }
+    // The instructions of the traps: often a CAI, as in ITS, or a JSR.
+    for table in [ept, upt] {
+        for k in 1..4 {
+            let w = match rng.below(4) {
+                0 => match rng.below(2) {
+                    0 => rng.instruction(pc),
+                    // A byte instruction, whose first pass writes the pointer.
+                    _ => W36::wrap((0o134 + 2 * rng.below(2)) << 27 | (WINDOW + rng.below(16))),
+                },
+                1 => W36::wrap(0o264 << 27 | rng.address(pc) & 0o777777),
+                _ => W36::wrap(0o300 << 27),
+            };
+            put(table + 0o420 + k, w)?;
+        }
+    }
+    // The page fails go to random places.
+    for k in 0..8 {
+        put(
+            ept + 0o442 + 3 * k,
+            W36::wrap(rng.next() << 18 | rng.address(pc) & 0o777777),
+        )?;
+    }
     put(0o41, rng.instruction(pc))?;
-    m.ebr = W36::wrap(ept);
+    m.paging = rng.below(2) == 0;
+    m.ebr = W36::wrap(ept | u64::from(m.paging) << 22);
     m.ubr = W36::wrap(rng.next() & 0o507700_000000 | upt);
     m.cur_block = m.ubr.field(6, 8) as u8;
     let quiet = rng.below(2) == 0;
@@ -210,8 +238,37 @@ fn system(rng: &mut Rng, m: &mut Machine, b: &mut Bench, pc: u32) -> Result<(), 
         flags: rng.next() as u8 & rng.next() as u8 & !flag::KS_TO_8080,
         level: rng.below(8) as u8,
     };
-    for w in m.dbr.iter_mut().chain([&mut m.pcst, &mut m.timer.quan]) {
+    for w in [&mut m.pcst, &mut m.timer.quan] {
         *w = W36::wrap(rng.next());
+    }
+    // The page tables. Most pages have the same number in the memory, and
+    // most of them, with the page of the PC, permit each access.
+    for k in 0..4 {
+        let table = TABLES + 0o4000 + 0o100 * k;
+        m.dbr[k as usize] = W36::wrap(table);
+        let high = if k == 1 || k == 2 { 128 } else { 0 };
+        for x in 0..64 {
+            let mut half = |page: u64| {
+                let at = match rng.below(32) {
+                    0..=23 => page,
+                    24 => rng.below(1024),
+                    _ => rng.below(256),
+                };
+                let access = match rng.below(16) {
+                    a @ 0..=2 if page != u64::from(pc >> 10) || rng.below(8) == 0 => a,
+                    _ => 3,
+                };
+                Half::wrap(access << 16 | rng.next() & 0o176000 | at)
+            };
+            let page = high + 2 * x;
+            let w = W36::from_halves(half(page), half(page + 1));
+            m.mem.set((table + x) as usize, w);
+            b.memory((table + x) as u32, w)?;
+        }
+    }
+    // A page table that is not in the memory.
+    if rng.below(16) == 0 {
+        m.dbr[rng.below(4) as usize] = W36::wrap(rng.next());
     }
     for block in &mut m.blocks {
         for w in block {
@@ -246,18 +303,74 @@ fn new_case(rng: &mut Rng, m: &mut Machine, b: &mut Bench) -> Result<(), String>
             0 => block(rng, m, b, pc as u32)?,
             1 => numbers(rng, m, b, pc as u32)?,
             2 | 3 => floats(rng, m, b, pc as u32)?,
+            4 if m.paging => remap(rng, m, b, pc as u32)?,
             _ => {}
         }
     }
     m.pc = Half::wrap(pc);
     m.oneproc = OneProc::Off;
     m.hsb = W36::wrap(0o500);
-    m.paging = false;
+    m.pager.clear_all();
+    b.sweep()?;
     m.flags = Flags(rng.next() as u32 & Flags::ALL);
     if rng.below(2) == 0 {
         m.flags.clear(Flags::USER);
     }
     b.load(&State::of(m))
+}
+
+/// Use a page, change its entry in the page table, clear the entry in one of
+/// the ways that ITS has, and use the page again. The program is in executive
+/// mode, and the pages of the program and of the page tables permit it.
+fn remap(rng: &mut Rng, m: &mut Machine, b: &mut Bench, pc: u32) -> Result<(), String> {
+    let mut put = |a: u64, w: u64| {
+        m.mem.set(a as usize, W36::wrap(w));
+        b.memory(a as u32, W36::wrap(w))
+    };
+    // DBR3 and DBR4 are the tables of the executive addresses.
+    let entry = |page: u64| {
+        TABLES + 0o4000 + if page & 128 != 0 { 0o200 } else { 0o300 } + ((page & 127) >> 1)
+    };
+    let both = |x: u64| (3 << 16 | x) << 18 | 3 << 16 | x;
+    let pair = |page: u64| (3 << 16 | page & !1) << 18 | 3 << 16 | page | 1;
+    let x = 0o100000 + rng.below(0o4000);
+    for page in [
+        u64::from(pc) >> 10,
+        TABLES >> 10,
+        (TABLES + 0o4000) >> 10,
+        x >> 10,
+    ] {
+        put(entry(page), pair(page))?;
+    }
+    // The new page of the memory has other words; the old one can have the
+    // word 0, with which a division has no result.
+    let other = 64 + rng.below(64);
+    let access = 1 + rng.below(3);
+    let new = both(other) & !(3 << 34 | 3 << 16) | access << 34 | access << 16;
+    put(x, rng.below(2))?;
+    put(other << 10 | x & 0o1777, rng.below(2) * rng.next())?;
+    let way = match rng.below(5) {
+        0 => 0o701100_000000 | x,                       // CLRPT
+        1 => 0o701140_000000 | (TABLES + 0o3000),       // WRUBR
+        2 => 0o701200_020000 | m.ebr.get() >> 9 & 0o17, // WREBR
+        3 => 0o702500_000000 | m.dbr[2].get(),          // LDBR3
+        _ => 0o702540_000000 | m.dbr[3].get(),          // LDBR4
+    };
+    put(TABLES + 0o3000, m.ubr.get() | 5 << 33)?;
+    let ops = [0o202, 0o222, 0o236, 0o237, 0o172, 0o350, 0o136, 0o200];
+    let last = ops[rng.below(8) as usize];
+    let program = [
+        0o200 << 27 | 1 << 23 | x,
+        0o202 << 27 | 2 << 23 | entry(x >> 10),
+        way,
+        0o200 << 27 | 3 << 23 | x,
+        last << 27 | 4 << 23 | x,
+    ];
+    for (k, w) in program.into_iter().enumerate() {
+        put(u64::from(pc) + k as u64, w)?;
+    }
+    m.ac[2] = W36::wrap(new);
+    Ok(())
 }
 
 /// Make the first instruction a BLT of a short block: often from the word
@@ -376,15 +489,51 @@ fn numbers(rng: &mut Rng, m: &mut Machine, b: &mut Bench, pc: u32) -> Result<(),
     b.memory(pc, w)
 }
 
+/// After a clear of the page table, the core does not use an old entry, also
+/// if the numbers of the clears start again (rtl/core/pdp10_page.sv). For each
+/// number of clears: a program and its operand in one page of the memory, then
+/// both in another page. An instruction in an AC needs the table only for its
+/// operand.
+fn clears(b: &mut Bench) -> Result<(), String> {
+    const TABLE: u32 = 0o12000;
+    const X: u64 = 0o100000;
+    const PC: u64 = 0o104000;
+    let mut state = State::of(&Machine::new());
+    state.sys[1] = W36::wrap(1 << 22); // EBR: the page table is on
+    state.sys[5] = W36::wrap(u64::from(TABLE)); // DBR4
+    for (n, pc) in (1..=64).flat_map(|n| [(n, PC), (n, 5)]) {
+        state.pc = Half::wrap(pc);
+        for (ac, page) in [(1u64, 64u64), (2, 68)] {
+            let entry = |at: u64| W36::wrap((3 << 16 | at) << 18 | 3 << 16 | (at + 1));
+            b.memory(TABLE + (X >> 11) as u32, entry(page))?;
+            b.memory(TABLE + (PC >> 11) as u32, entry(page + 2))?;
+            b.memory((page << 10) as u32, W36::wrap(ac))?;
+            let load = W36::wrap(0o200 << 27 | ac << 23 | X);
+            b.memory(((page + 2) << 10) as u32, load)?;
+            state.acs[0][1..3].fill(W36::ZERO);
+            state.acs[0][5] = load;
+            b.load(&state)?;
+            for _ in 0..n {
+                b.sweep()?;
+            }
+            b.go(1, (0, 0), 2000, &mut Run::default())?;
+            let end = b.state()?;
+            if end.acs[0][ac as usize].get() != ac {
+                return Err(format!("an old page after {n} clears, PC {pc:o}"));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn run(tb: &str, seed: u64, records: u64, form_1: bool) -> Result<Counts, String> {
     let mut rng = Rng(seed);
     let mut b = Bench::new(tb, seed)?;
     if !form_1 {
         clocks(&mut b)?;
     }
+    clears(&mut b)?;
     let mut m = Machine::new();
-    // Each physical address has a word: the core has no page fail yet.
-    m.mem = Memory::new(1 << 20);
     m.debug.log_refs(true);
     m.debug.log_phys(true);
     m.mem.log_device_writes(true);
@@ -433,16 +582,33 @@ fn case(
         _ => 0,
     };
     let mut left = 200;
-    while left > 0 && !m.paging {
+    while left > 0 {
         let most = follow::most(m).min(left);
-        if most > 0 {
+        let mut core = State::of(m);
+        if most == 0 {
+            *out = Run::default();
+        } else {
             let mut state = State::of(m);
             state.sys[10] = W36::wrap(u64::from(bus));
             b.load(&state)?;
             let max = if reset { 1 + rng.below(300) } else { 1_000_000 };
             let cause = b.go(1 + rng.below(most), wait, max, out)?;
-            for r in &out.records {
-                follow::follow(m, r, bus)?;
+            for (k, r) in out.records.iter().enumerate() {
+                match follow::follow(m, r, bus) {
+                    Ok(()) => {}
+                    Err(Failure::Text(e)) => return Err(e),
+                    // The MUUO of the KL10 after a random WREBR: the core has
+                    // that of the KS10.
+                    Err(Failure::Stop(Stop::Unimplemented { .. })) if m.ebr.bit(0) => {
+                        follow::abandon(m, b, &Run::default())?;
+                        let rest = out.records[k..].iter().chain(&out.divided);
+                        for (a, w) in rest.flat_map(|r| &r.mem) {
+                            m.mem.set(*a as usize, *w);
+                        }
+                        return Ok(());
+                    }
+                    Err(e) => return Err(format!("{e:?}")),
+                }
                 n.records += 1;
                 n.events += u64::from(r.event);
                 *n.opcodes.entry(r.word.field(0, 8)).or_default() += 1;
@@ -463,11 +629,14 @@ fn case(
             {
                 follow::divided(m, r);
             }
-            let (core, mut here) = (b.state()?, State::of(m));
+            core = b.state()?;
+            let mut here = State::of(m);
             here.sys[10] = state.sys[10];
             match cause {
                 Cause::Time if reset => {
                     n.resets += 1;
+                    // The reset clears the page table of the core.
+                    m.pager.clear_all();
                     // Go on at once, so that what the reset leaves in a unit
                     // can reach the next instructions. A reset can come
                     // between the two AC writes of one instruction.
@@ -481,7 +650,7 @@ fn case(
                 }
                 Cause::Time => {
                     n.endless += 1;
-                    if follow::interrupt(m, bus).is_some() {
+                    if follow::event(m, bus).is_some() {
                         return Ok(());
                     }
                     for (a, w) in follow::endless(m, out.divided.take())? {
@@ -489,9 +658,10 @@ fn case(
                     }
                     return Ok(());
                 }
-                _ => follow::inside(m, b, out)?,
+                Cause::Request => follow::inside(m, out)?,
+                Cause::Instruction => {}
             }
-            if core != here {
+            if core != here && (cause != Cause::Instruction || out.divided.is_none()) {
                 return Err(format!("the core, here: {}", core.differences(&here)));
             }
             if cause != Cause::Instruction {
@@ -503,13 +673,20 @@ fn case(
         bus = 0;
         n.on_the_ps += 1;
         left = left.saturating_sub(1);
-        match follow::alone(m) {
+        match follow::hand_over(m, b, &core, out) {
             Ok(mem) => {
                 for (a, w) in mem {
                     b.memory(a, w)?;
                 }
+                b.sweep()?;
+                // A random I/O instruction can make the memory store wrong
+                // check bits. The core has no memory controller yet.
+                m.mem.write_status(0);
+                n.fails += u64::from(follow::had_page_fail(m));
             }
-            Err(Stop::Halt { .. }) => {
+            Err(Failure::Text(e)) => return Err(e),
+            Err(Failure::Stop(Stop::Halt { .. })) => {
+                follow::abandon(m, b, out)?;
                 let block = m.hsb.get() as u32;
                 for a in (0..2).chain((0..17).map(|k| block.wrapping_add(k))) {
                     if (a as usize) < m.mem.len() {
@@ -519,7 +696,7 @@ fn case(
                 return Ok(());
             }
             // ADJBP and others are not complete in `ks10-core-soft` either.
-            Err(_) => return Ok(()),
+            Err(Failure::Stop(_)) => return follow::abandon(m, b, out),
         }
     }
     Ok(())
@@ -543,8 +720,10 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
     const AFTER_X: u64 = 5;
     /// F after D of the jump.
     const AFTER_D: u64 = 2;
+    /// The fetch looks in the page table: the address was not known before.
+    const LOOK: u64 = 1;
     /// F after W of an instruction that changes the executive state, then D.
-    const AFTER_SERIAL: u64 = 6;
+    const AFTER_SERIAL: u64 = 6 + LOOK;
     /// D after X of a pass that gives D something.
     const PASS: u64 = 4;
     const NOP: u64 = 0o300000_000000; // CAI
@@ -615,7 +794,7 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
         (
             "two double words need the AC file: MOVEI 1,5 / DMOVEM 1,2004",
             &[0o201040_000005, 0o124040_002004],
-            &[AFTER_W + 1],
+            &[AFTER_W],
         ),
         (
             "a jump to Y: JRST 1001",
@@ -728,7 +907,11 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
             &[NOP, 0o260741_001002, NOP],
             &[NEXT + 1, AFTER_X],
         ),
-        ("POPJ 17,", &[NOP, 0o263740_000000, NOP], &[NEXT, AFTER_X]),
+        (
+            "POPJ 17,",
+            &[NOP, 0o263740_000000, NOP],
+            &[NEXT, AFTER_X + LOOK],
+        ),
         (
             "JRA 1,1002",
             &[NOP, 0o267040_001002, NOP],
@@ -881,10 +1064,11 @@ fn main() -> Result<(), String> {
         .map(|op| ins::OPS[op as usize].name)
         .collect();
     println!(
-        "seed {seed}: {} records in {} cases, {} interrupts, {} steps on the PS, {} resets, {} without an end; {:.2} clocks for each record, {:.2} without waits",
+        "seed {seed}: {} records in {} cases, {} interrupts and traps, {} page fails, {} steps on the PS, {} resets, {} without an end; {:.2} clocks for each record, {:.2} without waits",
         n.records,
         n.cases,
         n.events,
+        n.fails,
         n.on_the_ps,
         n.resets,
         n.endless,

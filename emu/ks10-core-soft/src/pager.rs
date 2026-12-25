@@ -167,9 +167,12 @@ fn refill(m: &mut Machine, a: Half, user: bool, write: bool) -> Result<(), Fault
     if write && !writable {
         return Err(Fault::PageFail(fail_word(a, user, write, extra)));
     }
-    // Write the word back with the age bit (2.5) of this entry cleared.
+    // Write the word back with the age bit (2.5) of this entry cleared. The
+    // microcode also writes a word that does not change.
     let age = if odd { 1u64 << 13 } else { 1u64 << 31 };
-    m.phys_write(ptw_addr, W36::wrap(ptw.get() & !age))?;
+    if ptw.get() & age != 0 {
+        m.phys_write(ptw_addr, W36::wrap(ptw.get() & !age))?;
+    }
     m.pager.refills += 1;
     let its_page = (h & 0o1777) as u32;
     let even = (v >> 9) as usize & !1;

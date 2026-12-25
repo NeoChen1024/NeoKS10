@@ -1,14 +1,33 @@
 //! `ks10-core-soft` follows the core: it does the instruction of each
 //! record and compares the result (docs/core.md, "The comparison").
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use ks10_core_soft::apr::Pi;
 use ks10_core_soft::flags::Flags;
+use ks10_core_soft::pager;
 use ks10_core_soft::{Machine, Stop};
 use pdp10::{Half, W36};
 
-use crate::bench::{Bench, Record, Run};
+use crate::bench::{Bench, Record, Run, State};
+
+/// The writes of memory of the last step, also if it did not end.
+fn writes(m: &Machine) -> Vec<u32> {
+    let refs = m.debug.refs.iter().flatten();
+    let refs = refs.filter(|r| r.1).map(|r| r.0);
+    refs.chain(m.debug.phys.iter().flatten().copied()).collect()
+}
+
+/// The last step did not end, and the case ends here: the core gets the memory.
+pub fn abandon(m: &mut Machine, b: &mut Bench, out: &Run) -> Result<(), String> {
+    let left = out.divided.iter().flat_map(|r| &r.mem).map(|w| w.0);
+    for a in writes(m).into_iter().chain(left) {
+        if let Some(w) = m.mem.get(a as usize) {
+            b.memory(a, w)?;
+        }
+    }
+    Ok(())
+}
 
 /// The writes of memory of one step.
 fn step(m: &mut Machine) -> Result<Vec<u32>, Stop> {
@@ -18,11 +37,8 @@ fn step(m: &mut Machine) -> Result<Vec<u32>, Stop> {
     if let Some(r) = &mut m.debug.phys {
         r.clear();
     }
-    let end = m.step();
-    let refs = m.debug.refs.as_deref().unwrap_or_default();
-    let mut writes: Vec<u32> = refs.iter().filter(|r| r.1).map(|r| r.0).collect();
-    writes.extend(m.debug.phys.iter().flatten());
-    end.map(|()| writes)
+    m.step()?;
+    Ok(writes(m))
 }
 
 /// The most instructions that the core can do before `ks10-core-soft` must do
@@ -38,54 +54,173 @@ fn stops(s: Stop) -> String {
     format!("ks10-core-soft stops: {s:?}")
 }
 
-pub fn word_at(m: &Machine, a: Half) -> W36 {
-    let a = a.get() as usize;
-    if a < 16 { m.ac[a] } else { m.mem[a] }
+/// The word at a virtual address, or 0 if there is no access.
+fn word_at(m: &Machine, a: Half) -> W36 {
+    let k = a.get() as usize;
+    if k < 16 {
+        return m.ac[k];
+    }
+    // The entry of the table can be older than the page table in memory.
+    let user = m.flags.is_user();
+    let entry = m.pager.table[k >> 9];
+    let p = if m.paging && entry.valid && entry.user == user {
+        Some(entry.page << 9 | k as u32 & 0o777)
+    } else {
+        pager::peek(m, a, user)
+    };
+    p.and_then(|p| m.mem.get(p as usize)).unwrap_or(W36::ZERO)
 }
 
-/// The interrupt before the next instruction: its level, and true if one of
-/// the requests `bus` of the devices has this level.
-pub fn interrupt(m: &Machine, bus: u8) -> Option<bool> {
+/// The interrupt or the trap before the next instruction, and true if it is an
+/// interrupt with the level of one of the requests `bus` of the devices.
+pub fn event(m: &Machine, bus: u8) -> Option<bool> {
     let apr = if m.apr.requesting() && m.apr.level != 0 {
         Pi::level_bit(m.apr.level)
     } else {
         0
     };
-    let n = m.pi.accept(apr | bus)?;
-    Some(bus & Pi::level_bit(n) != 0)
+    match m.pi.accept(apr | bus) {
+        Some(n) => Some(bus & Pi::level_bit(n) != 0),
+        None if m.paging && m.flags.has(Flags::TRAP1 | Flags::TRAP2) => Some(false),
+        None => None,
+    }
 }
 
 /// Do the instruction of the record and compare all that it changed. The core
 /// has the requests `bus`.
-pub fn follow(m: &mut Machine, r: &Record, bus: u8) -> Result<(), String> {
+pub fn follow(m: &mut Machine, r: &Record, bus: u8) -> Result<(), Failure> {
     let word = word_at(m, m.pc);
     let old = (m.cur_block, m.ac);
-    let event = interrupt(m, bus);
+    let event = event(m, bus);
     if event == Some(true) || event.is_some() != r.event {
-        return Err(format!(
-            "{}: interrupt {} in the core, {event:?} here",
-            r.pc, r.event
-        ));
+        return Err(format!("{}: event {} in the core, {event:?} here", r.pc, r.event).into());
     }
-    if (m.pc, word) != (r.pc, r.word) {
+    // An event can come before the core has the word.
+    if m.pc != r.pc || word != r.word && !r.event {
         return Err(format!(
             "{} {} in the core, {} {} here",
             r.pc,
             r.word.halves_text(),
             m.pc,
             word.halves_text()
-        ));
+        )
+        .into());
     }
-    let writes = step(m).map_err(stops)?;
-    compare(m, old, &writes, r)
+    let writes = step(m)?;
+    Ok(compare(m, old, &writes, r)?)
 }
 
-/// The core stopped inside an LUUO, before the instruction at 41: take back
-/// its store at 40. The next start does the LUUO again.
-pub fn inside(m: &Machine, b: &mut Bench, out: &Run) -> Result<(), String> {
-    match out.divided {
-        Some(_) => b.memory(0o40, m.mem[0o40]),
+/// The core stopped by a request, and the next instruction has done something
+/// already: a refill, or an LUUO its store at 40. The next start does the
+/// instruction again, with the same result.
+pub fn inside(m: &mut Machine, out: &Run) -> Result<(), String> {
+    match &out.divided {
+        Some(r) if !r.acs.is_empty() => Err(format!("a stop inside an instruction: {r:?}")),
+        Some(r) => {
+            divided(m, r);
+            Ok(())
+        }
         None => Ok(()),
+    }
+}
+
+/// The bits of an ITS page table word that a refill clears.
+const AGE: u64 = 1 << 31 | 1 << 13;
+
+/// The core stopped before the end of the instruction, or before an event. Do
+/// it here in two ways: from the state before the instruction, and as the PS
+/// does it, from the state `core` and the memory that the core left. The two
+/// must agree. Returns the words of memory that changed.
+///
+/// These differences are correct:
+///
+/// - A refill clears an age bit also if the instruction then has a page fail at
+///   another address, which the PS finds first.
+/// - DMOVNM writes E+1 before the page fail at E.
+/// - An LUUO stores at 40 again. This matters only if the instruction at 41
+///   changed the word at 40 before its page fail.
+/// - A BLT can change its own word before a page fail. Then the PS does the new
+///   instruction, as each processor does when the program continues.
+pub fn hand_over(
+    m: &mut Machine,
+    b: &mut Bench,
+    core: &State,
+    out: &Run,
+) -> Result<Vec<(u32, W36)>, Failure> {
+    let Some(r) = &out.divided else {
+        return Ok(alone(m)?);
+    };
+    let before = (m.count, m.oneproc);
+    let word = instruction(m);
+    let here = alone(m)?;
+    let want = State::of(m);
+    let mut changed: BTreeMap<u32, W36> = here.into_iter().collect();
+    let left: BTreeMap<u32, W36> = r.mem.iter().copied().collect();
+    // The memory of the core.
+    for &a in changed.keys().chain(left.keys()) {
+        let w = b.read(a)?;
+        m.mem.set(a as usize, w);
+    }
+    core.put(m);
+    (m.count, m.oneproc) = before;
+    let other = instruction(m) != word;
+    let again = alone(m)?;
+    if other {
+        changed.extend(left);
+        changed.extend(again);
+        return Ok(changed.keys().map(|&a| (a, m.mem[a as usize])).collect());
+    }
+    let got = State::of(m);
+    if got != want {
+        return Err(format!("the PS, here: {}", got.differences(&want)).into());
+    }
+    for a in left.keys() {
+        changed.entry(*a).or_insert(left[a]);
+    }
+    for (&a, w) in &mut changed {
+        let now = m.mem[a as usize];
+        let op = word.field(0, 8);
+        let partial = left.contains_key(&a) && (op == 0o125 || (1..0o40).contains(&op));
+        // The refill that cleared the age bit found an access.
+        let access = |half: u64| half >> 16 != 0;
+        let aged = (now.get() ^ w.get()) & AGE;
+        let odd = aged & 1 << 13 != 0 && !access(now.rh().get())
+            || aged & 1 << 31 != 0 && !access(now.lh().get());
+        if ((now.get() ^ w.get()) & !AGE != 0 || odd) && !partial {
+            return Err(format!(
+                "the PS has {} at {a:o}, not {}",
+                now.halves_text(),
+                w.halves_text()
+            )
+            .into());
+        }
+        *w = now;
+    }
+    Ok(changed.into_iter().collect())
+}
+
+/// The last step wrote a page fail word.
+pub fn had_page_fail(m: &Machine) -> bool {
+    let words = m.ept_addr(0o440)..m.ept_addr(0o470);
+    m.debug.phys.iter().flatten().any(|a| words.contains(a))
+}
+
+/// Why a step on `ks10-core-soft` did not end.
+#[derive(Debug)]
+pub enum Failure {
+    Stop(Stop),
+    Text(String),
+}
+
+impl From<Stop> for Failure {
+    fn from(s: Stop) -> Self {
+        Failure::Stop(s)
+    }
+}
+
+impl From<String> for Failure {
+    fn from(s: String) -> Self {
+        Failure::Text(s)
     }
 }
 
@@ -122,12 +257,12 @@ fn compare(
             ));
         }
     }
-    let here: Vec<_> = writes.iter().map(|&a| (a, m.mem[a as usize])).collect();
-    // The last word of each address: IDPB can write one address twice.
-    let end: HashMap<u32, W36> = r.mem.iter().copied().collect();
-    let core: Vec<_> = r.mem.iter().map(|w| (w.0, end[&w.0])).collect();
+    // The last word of each address. The refills and the process tables are in
+    // another order here.
+    let here: BTreeMap<u32, W36> = writes.iter().map(|&a| (a, m.mem[a as usize])).collect();
+    let core: BTreeMap<u32, W36> = r.mem.iter().copied().collect();
     if core != here {
-        let text = |v: &[(u32, W36)]| {
+        let text = |v: &BTreeMap<u32, W36>| {
             v.iter()
                 .map(|(a, w)| format!("{a:o}/{}", w.halves_text()))
                 .collect::<Vec<_>>()
@@ -164,16 +299,16 @@ pub fn endless(m: &mut Machine, r: Option<Record>) -> Result<Vec<(u32, W36)>, St
     let writes = step(m).map_err(stops)?;
     if m.pc == pc {
         r.next = pc;
-        // An LUUO whose instruction is an LUUO.
-        if r.mem.iter().all(|w| w.0 == 0o40) && writes.iter().all(|&a| a == 0o40) {
-            r.mem = vec![(0o40, m.mem[0o40]); writes.len()];
+        // An LUUO whose instruction is an LUUO: the two stopped at different
+        // ones.
+        if i.field(0, 8) < 0o40 {
+            r.mem = writes.iter().map(|&a| (a, m.mem[a as usize])).collect();
         }
         compare(m, old, &writes, &r)?;
-        // The two stopped at different LUUOs.
-        return Ok(vec![(0o40, m.mem[0o40])]);
+        return Ok(r.mem);
     }
     let all: Vec<_> = writes.iter().map(|&a| (a, m.mem[a as usize])).collect();
-    if i.field(0, 8) != 0o251 || !r.mem.iter().zip(&writes).all(|(x, y)| x.0 == *y) {
+    if i.field(0, 8) != 0o251 || !r.mem.iter().all(|w| writes.contains(&w.0)) {
         return Err(format!("{pc} {}: no end", i.halves_text()));
     }
     Ok(all)
@@ -190,16 +325,26 @@ pub fn divided(m: &mut Machine, r: &Record) {
     m.flags = Flags(r.flags);
 }
 
-/// The instruction at the PC, or the one that XCT gives.
-fn instruction(m: &mut Machine) -> W36 {
+/// The instruction at the PC, or the one that XCT gives. This changes nothing:
+/// `Machine::ea` can do a refill.
+fn instruction(m: &Machine) -> W36 {
     let mut w = word_at(m, m.pc);
     for _ in 0..100 {
-        if w.field(0, 8) != 0o256 {
+        let index = w.field(14, 17) as usize;
+        let base = if index == 0 {
+            0
+        } else {
+            m.ac[index].rh().get()
+        };
+        let e = Half::wrap(w.field(18, 35) + base);
+        if w.bit(13) {
+            // An indirect word: the operation stays.
+            let next = word_at(m, e).get() & 0o37_777777;
+            w = W36::wrap(w.get() & !0o37_777777 | next);
+        } else if w.field(0, 8) == 0o256 {
+            w = word_at(m, e);
+        } else {
             break;
-        }
-        match m.ea(w) {
-            Ok(Some((e, _))) => w = word_at(m, e),
-            _ => break,
         }
     }
     w
@@ -210,6 +355,8 @@ fn instruction(m: &mut Machine) -> W36 {
 pub fn alone(m: &mut Machine) -> Result<Vec<(u32, W36)>, Stop> {
     let mut writes = step(m)?;
     writes.extend(m.mem.take_device_log());
+    // The PS clears the page table of the core after its step.
+    m.pager.clear_all();
     Ok(writes
         .iter()
         .filter(|a| (**a as usize) < m.mem.len())

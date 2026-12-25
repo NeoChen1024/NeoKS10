@@ -1,0 +1,155 @@
+// The page table of the core, and its refill in the form of ITS
+// (docs/core.md, "The page table"; the rules are those of pager.rs of
+// ks10-core-soft).
+//
+// The table has 512 entries, one for each DEC page (512 words) of the virtual
+// addresses, in two copies: one for the fetch and one for the address in A.
+// An entry is valid if its number is the number of the last clear. The number
+// 0 is never the current one.
+//
+// The core starts a refill only when all older instructions are complete. So
+// each refill is that of an instruction that certainly runs, and the memory
+// has all stores before it.
+//
+// The core needs a reset before the first instruction: it gives a number that
+// is not 0.
+module pdp10_page
+  import pdp10_pkg::*;
+(
+    input logic clk,
+    input logic rst,
+
+    input logic        paging,
+    input word_t       dbr[4],
+    input logic [11:0] mem_pages,  // the DEC pages of the memory
+
+    // The fetch.
+    input  half_t f_va,
+    input  logic  f_user,
+    output phys_t f_pa,
+    output logic  f_ok,
+
+    // The address in A.
+    input  half_t a_va,
+    input  logic  a_user,
+    input  logic  a_write,
+    output phys_t a_pa,
+    output logic  a_ok,
+
+    // The refill: `want` stays until `done` or `fault`, each for one clock.
+    // At `done`, `r_pa` is the physical address. At `fault`, there is no
+    // access, or the memory does not have the word.
+    input  logic  want,
+    input  half_t r_va,
+    input  logic  r_user,
+    input  logic  r_write,
+    output logic  done,
+    output logic  fault,
+    output phys_t r_pa,
+
+    output logic  rd_en,
+    output phys_t rd_a,
+    input  logic  rd_ok,
+    input  word_t rd_d,
+    output logic  wr_en,  // the word of the ITS page table without the age bit
+    output word_t wr_d,
+
+    input logic  sweep,    // clear the table
+    input logic  clear,    // clear the entry of `clear_va`
+    input half_t clear_va
+);
+  typedef struct packed {
+    logic [5:0]  number;
+    logic        user;
+    logic        write;
+    logic [10:0] page;
+  } entry_t;
+  (* ram_style = "distributed" *) entry_t table_f[512];
+  (* ram_style = "distributed" *) entry_t table_a[512];
+  logic [5:0] number;
+  // After the last number, a counter clears each entry. Meanwhile no entry is
+  // valid, and a refill only gives the address.
+  logic [8:0] old;
+  logic       clearing;
+
+  initial begin
+    for (int k = 0; k < 512; k++) begin
+      table_f[k] = '0;
+      table_a[k] = '0;
+    end
+  end
+
+  entry_t fe, ae;
+  assign fe = table_f[f_va[17:9]];
+  assign ae = table_a[a_va[17:9]];
+  assign f_ok = !paging || !clearing && fe.number == number && fe.user == f_user;
+  assign a_ok = !paging || !clearing && ae.number == number && ae.user == a_user && (ae.write || !a_write);
+  assign f_pa = paging ? {fe.page, f_va[8:0]} : {2'b0, f_va};
+  assign a_pa = paging ? {ae.page, a_va[8:0]} : {2'b0, a_va};
+
+  enum logic [2:0] {
+    IDLE,
+    READ,
+    WAIT,
+    CHECK,
+    SECOND
+  } state;
+  word_t word;
+  half_t half;  // the entry of the ITS page
+  logic allowed;
+  assign half = r_va[10] ? word[17:0] : word[35:18];
+  // The access: 0 none, 3 read and write, else read only.
+  assign allowed = (r_write ? half[17:16] == 2'd3 : half[17:16] != 2'd0) && {1'b0, half[9:0], 1'b0} < mem_pages;
+  assign rd_en = state == READ;
+  assign r_pa = {half[9:0], r_va[9:0]};
+  assign done = state == SECOND;
+  assign fault = state == READ && {1'b0, rd_a[19:9]} >= mem_pages || state == CHECK && !allowed;
+  // The age bit is bit 4 of the half word.
+  assign wr_en = state == CHECK && allowed && half[13];
+  assign wr_d = r_va[10] ? word & ~(36'd1 << 13) : word & ~(36'd1 << 31);
+
+  logic we;
+  logic [8:0] wa;
+  entry_t wd;
+  always_comb begin
+    wd = {number, r_user, half[17:16] == 2'd3, half[9:0], state == SECOND};
+    wa = {r_va[17:10], state == SECOND};
+    we = state == CHECK && allowed || state == SECOND;
+    if (clear) {we, wa, wd} = {1'b1, clear_va[17:9], 19'd0};
+    else if (clearing) {we, wa, wd} = {1'b1, old, 19'd0};
+  end
+  always_ff @(posedge clk)
+    if (we) begin
+      table_f[wa] <= wd;
+      table_a[wa] <= wd;
+    end
+
+  always_ff @(posedge clk) begin
+    unique case (state)
+      IDLE:
+      if (want) begin
+        rd_a <= dbr[{!r_user, r_user ^ !r_va[17]}][19:0] + 20'(r_va[16:11]);
+        state <= READ;
+      end
+      READ: state <= fault ? IDLE : WAIT;
+      WAIT:
+      if (rd_ok) begin
+        word <= rd_d;
+        state <= CHECK;
+      end
+      CHECK: state <= allowed ? SECOND : IDLE;
+      default: state <= IDLE;
+    endcase
+    if (clearing && !clear) begin
+      old <= old - 9'd1;
+      if (old == '0) clearing <= 1'b0;
+    end
+    if ((sweep || rst) && !clearing) begin
+      number <= number == '1 ? 6'd1 : number + 6'd1;
+      if (number == '1) {clearing, old} <= {1'b1, 9'd511};
+    end
+    if (rst) begin
+      state <= IDLE;
+    end
+  end
+endmodule
