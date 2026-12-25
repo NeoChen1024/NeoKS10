@@ -61,7 +61,8 @@ HIST_RTL = ["rtl/memprobe/memprobe_hist_bank.sv", "rtl/memprobe/memprobe_hist.sv
 CORE_RTL = ["rtl/core/pdp10_pkg.sv", "rtl/gen/pdp10_ops_pkg.sv", "rtl/core/pdp10_decode.sv",
             "rtl/core/pdp10_alu.sv", "rtl/core/pdp10_divide.sv", "rtl/core/pdp10_long.sv",
             "rtl/core/pdp10_float.sv", "rtl/core/pdp10_sys.sv", "rtl/core/pdp10_page.sv",
-            "rtl/core/pdp10_core.sv"]
+            "rtl/core/pdp10_core.sv", "rtl/gen/ks10_ecc_pkg.sv", "rtl/core/pdp10_ram.sv", "rtl/core/pdp10_mem.sv",
+            "rtl/core/pdp10_cpu.sv"]
 COSIM = ROOT / "emu/target/release/ks10-cosim"
 COSIM_SEEDS = (1, 2, 3)
 
@@ -114,13 +115,15 @@ def test_core_mutant(module, text, workdir):
         (tree / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / rel, tree / rel)
     (tree / f"rtl/core/{module}.sv").write_text(text)
-    rc, out = run(["nice", "-n", "19", "verilator", "--cc", "--exe", "--build", "-j", "2", "-Wno-fatal", "--assert",
-                   "--top-module", "pdp10_core", "-Mdir", "obj", "-o", "../tb_core", "-CFLAGS", "-O1",
+    # Lines come and go often in the small cache. The test of the clocks needs the complete one.
+    small = module == "pdp10_mem"
+    rc, out = run(["nice", "-n", "19", "verilator", "--cc", "--exe", "--build", "-j", "2", "-Wno-fatal", "--assert"]
+                  + ["-GSET_BITS=2"] * small + ["--top-module", "pdp10_cpu", "-Mdir", "obj", "-o", "../tb_core", "-CFLAGS", "-O1",
                    "-CFLAGS", "-std=c++17"] + CORE_RTL + ["tb/core/tb_core.cpp"], tree, 600)
     if rc != 0:
         return "invalid: does not compile"
     for s in COSIM_SEEDS:
-        rc, out = run([str(COSIM), "./tb_core", "--seed", str(s)], tree, 120)
+        rc, out = run([str(COSIM), "./tb_core", "--seed", str(s)] + ["--no-clocks"] * small, tree, 120)
         if rc != 0:
             return f"killed: cosim seed {s}: {out.strip()[-160:]}" if rc is not None else "killed: cosim timeout"
     return "survived"

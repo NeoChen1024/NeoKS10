@@ -24,7 +24,9 @@ cd "$out"
     "$root/rtl/core/pdp10_divide.sv" "$root/rtl/core/pdp10_long.sv" \
     "$root/rtl/core/pdp10_float.sv" "$root/rtl/core/pdp10_sys.sv" \
     "$root/rtl/core/pdp10_page.sv" \
-    "$root/rtl/core/pdp10_core.sv" "$here/core_top.sv" \
+    "$root/rtl/core/pdp10_core.sv" "$root/rtl/gen/ks10_ecc_pkg.sv" \
+    "$root/rtl/core/pdp10_ram.sv" "$root/rtl/core/pdp10_mem.sv" \
+    "$root/rtl/core/pdp10_cpu.sv" "$here/core_top.sv" \
     >build.out 2>&1 </dev/null || true
 if grep -q '^ERROR' build.log; then
     echo "Vivado failed; see $out/build.log" >&2

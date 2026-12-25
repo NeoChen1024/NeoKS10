@@ -1,9 +1,9 @@
 //! `ks10-cosim`: random programs on the pipelined core in Verilator, with
 //! `ks10-core-soft` as the reference (docs/core.md, "The comparison").
 //!
-//! Usage: `ks10-cosim TB_CORE [--seed S] [--records N] [--form-1]`. With
-//! --form-1, TB_CORE has the core without the bypass and without the fetch of
-//! PC+1 at a jump, and the test of the clocks does not run. `ks10-cosim
+//! Usage: `ks10-cosim TB_CORE [--seed S] [--records N] [--no-clocks]`. With
+//! --no-clocks, the test of the clocks does not run: it is for the core with the
+//! bypass, the fetch of PC+1 at a jump, and the complete cache. `ks10-cosim
 //! TB_CORE --diag PASSES` runs the DEC diagnostics (diag.rs), and `ks10-cosim
 //! TB_CORE --its DISK DIRECTORY PARTS` the boot of ITS (its.rs).
 //!
@@ -322,8 +322,33 @@ fn new_case(rng: &mut Rng, m: &mut Machine, b: &mut Bench) -> Result<(), String>
     m.oneproc = OneProc::Off;
     m.hsb = W36::wrap(0o500);
     m.pager.clear_all();
+    if rng.below(4) == 0 {
+        for _ in 0..=rng.below(4) {
+            wrong_bits(rng, m, b, pc)?;
+        }
+    }
     b.sweep()?;
     b.load(&State::of(m))
+}
+
+/// Change one or two bits of a word in the memory, or of its check bits. The
+/// memory controller corrects one wrong bit, and two give a bad data error.
+fn wrong_bits(rng: &mut Rng, m: &mut Machine, b: &mut Bench, pc: u64) -> Result<(), String> {
+    let a = match rng.below(8) {
+        0 | 1 => WINDOW + rng.below(16),
+        2 | 3 => pc + rng.below(16),
+        4 | 5 => TABLES + 0o4000 + rng.below(0o400),
+        6 => m.ept_addr(0o420).into(),
+        _ => rng.below(1 << 18),
+    };
+    let mut bits = 1 << rng.below(43);
+    if rng.below(2) == 0 {
+        bits |= 1 << rng.below(43);
+    }
+    let a = a.max(16) as usize;
+    m.mem
+        .inject(a, W36::wrap(bits & W36::MASK), (bits >> 36) as u8);
+    b.store(a as u32, m.mem.stored(a))
 }
 
 /// The words of the page tables that give the ITS page `page` and its neighbour
@@ -617,10 +642,10 @@ fn clears(b: &mut Bench) -> Result<(), String> {
     Ok(())
 }
 
-fn run(tb: &str, seed: u64, records: u64, form_1: bool) -> Result<Counts, String> {
+fn run(tb: &str, seed: u64, records: u64, no_clocks: bool) -> Result<Counts, String> {
     let mut rng = Rng(seed);
     let mut b = Bench::new(tb, seed)?;
-    if !form_1 {
+    if !no_clocks {
         clocks(&mut b)?;
     }
     clears(&mut b)?;
@@ -643,11 +668,7 @@ fn run(tb: &str, seed: u64, records: u64, form_1: bool) -> Result<Counts, String
         case(&mut rng, &mut m, &mut b, &mut n, &mut out)
             .map_err(|e| format!("case {}, record {} of it: {e}", n.cases, n.records - first))?;
     }
-    for (a, w) in b.dump(m.mem.len())?.into_iter().enumerate() {
-        if w != m.mem[a] {
-            return Err(format!("the word at {a:o} differs at the end"));
-        }
-    }
+    pair::same_memory(&m, &b.dump(m.mem.len())?)?;
     Ok(n)
 }
 
@@ -744,8 +765,8 @@ fn case(
                     if follow::event(m, bus).is_some() {
                         return Ok(());
                     }
-                    for (a, w) in follow::endless(m, out.divided.take())? {
-                        b.memory(a, w)?;
+                    for (a, _) in follow::endless(m, out.divided.take())? {
+                        b.copy(m, a)?;
                     }
                     return Ok(());
                 }
@@ -766,8 +787,8 @@ fn case(
         left = left.saturating_sub(1);
         match follow::hand_over(m, b, &core, out) {
             Ok(mem) => {
-                for (a, w) in mem {
-                    b.memory(a, w)?;
+                for (a, _) in mem {
+                    b.copy(m, a)?;
                 }
                 b.sweep()?;
                 // A random I/O instruction can make the memory store wrong
@@ -781,7 +802,7 @@ fn case(
                 let block = m.hsb.get() as u32;
                 for a in (0..2).chain((0..17).map(|k| block.wrapping_add(k))) {
                     if (a as usize) < m.mem.len() {
-                        b.memory(a, m.mem[a as usize])?;
+                        b.copy(m, a)?;
                     }
                 }
                 return Ok(());
@@ -1115,6 +1136,18 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
         ),
     ];
     let mut out = Run::default();
+    // A program that brings the lines of the test into the cache.
+    const LOADER: u32 = 0o3100;
+    let lines: Vec<u64> = data.iter().map(|d| u64::from(d.0)).collect();
+    let lines: Vec<u64> = lines
+        .into_iter()
+        .chain((0o1000..0o1030).step_by(8))
+        .collect();
+    let more = (0o2010..0o2120).step_by(8).chain([0o3000]);
+    let lines: Vec<u64> = lines.into_iter().chain(more).collect();
+    for (k, a) in lines.iter().enumerate() {
+        b.memory(LOADER + k as u32, W36::wrap(0o200 << 27 | a))?;
+    }
     let all = programs.iter().map(|p| (p, false));
     for (&(name, program, want), paging) in all.chain(paged.iter().map(|p| (p, true))) {
         for (k, &w) in program.iter().enumerate() {
@@ -1133,6 +1166,10 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
             state.sys[1] = W36::wrap(1 << 22 | 0o5000);
             state.sys[5] = W36::wrap(0o7000);
         }
+        let mut first = State::of(&Machine::new());
+        first.pc = Half::wrap(u64::from(LOADER));
+        b.load(&first)?;
+        b.go(lines.len() as u64, (0, 0), 10_000, &mut out)?;
         b.sweep()?;
         b.load(&state)?;
         b.go(program.len() as u64, (0, 0), 1000, &mut out)?;
@@ -1163,9 +1200,9 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
 
 fn main() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
-    let usage = "usage: ks10-cosim TB_CORE [--seed S] [--records N] [--form-1], ks10-cosim TB_CORE --diag PASSES, or ks10-cosim TB_CORE --its DISK DIRECTORY PARTS";
+    let usage = "usage: ks10-cosim TB_CORE [--seed S] [--records N] [--no-clocks], ks10-cosim TB_CORE --diag PASSES, or ks10-cosim TB_CORE --its DISK DIRECTORY PARTS";
     let tb = args.next().ok_or(usage)?;
-    let (mut seed, mut records, mut form_1) = (1, 200_000, false);
+    let (mut seed, mut records, mut no_clocks) = (1, 200_000, false);
     while let Some(a) = args.next() {
         if a == "--diag" {
             let passes = args.next().and_then(|v| v.parse().ok()).ok_or(usage)?;
@@ -1176,8 +1213,8 @@ fn main() -> Result<(), String> {
             let parts = args.next().and_then(|v| v.parse().ok()).ok_or(usage)?;
             return its::all(&tb, disk.as_ref(), dir.as_ref(), parts);
         }
-        if a == "--form-1" {
-            form_1 = true;
+        if a == "--no-clocks" {
+            no_clocks = true;
             continue;
         }
         let v = args.next().and_then(|v| v.parse().ok()).ok_or(usage)?;
@@ -1187,7 +1224,7 @@ fn main() -> Result<(), String> {
             _ => return Err(usage.into()),
         }
     }
-    let n = run(&tb, seed, records, form_1).map_err(|e| format!("FAIL, seed {seed}: {e}"))?;
+    let n = run(&tb, seed, records, no_clocks).map_err(|e| format!("FAIL, seed {seed}: {e}"))?;
     let missing: Vec<_> = (0..0o1000u64)
         .filter(|&op| in_logic(op) && !n.opcodes.contains_key(&op))
         .map(|op| ins::OPS[op as usize].name)

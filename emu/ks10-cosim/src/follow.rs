@@ -22,8 +22,8 @@ fn writes(m: &Machine) -> Vec<u32> {
 pub fn abandon(m: &mut Machine, b: &mut Bench, out: &Run) -> Result<(), String> {
     let left = out.divided.iter().flat_map(|r| &r.mem).map(|w| w.0);
     for a in writes(m).into_iter().chain(left) {
-        if let Some(w) = m.mem.get(a as usize) {
-            b.memory(a, w)?;
+        if (a as usize) < m.mem.len() {
+            b.copy(m, a)?;
         }
     }
     Ok(())
@@ -147,6 +147,8 @@ const AGE: u64 = 1 << 31 | 1 << 13;
 ///   which can be an operand of the instruction that the PS does.
 /// - An LUUO stores at 40 again. This matters only if the instruction at 41
 ///   changed the word at 40 before its page fail.
+/// - A byte instruction can have its pointer in its index register, so its first
+///   pass changes its address.
 /// - A BLT can change its own word, the AC of its address, or the page tables
 ///   that it uses, before a page fail. Then the PS does the new instruction, as each processor does when
 ///   the program continues.
@@ -160,7 +162,7 @@ pub fn hand_over(
         return Ok(alone(m)?);
     };
     let before = (m.count, m.oneproc);
-    let word = instruction(m);
+    let (word, e) = with_address(m);
     let here = alone(m)?;
     let want = State::of(m);
     let mut changed: BTreeMap<u32, W36> = here.into_iter().collect();
@@ -168,7 +170,8 @@ pub fn hand_over(
     // The memory of the core.
     for &a in changed.keys().chain(left.keys()) {
         let w = b.read(a)?;
-        m.mem.set(a as usize, w);
+        m.mem.set(a as usize, w.data);
+        m.mem.inject(a as usize, W36::ZERO, w.code());
     }
     core.put(m);
     (m.count, m.oneproc) = before;
@@ -180,7 +183,7 @@ pub fn hand_over(
     let blt = word.field(0, 8) == 0o251
         && (r.acs.len() > 2 || !r.previous.is_empty() || left.keys().any(table));
     let dmovnm = word.field(0, 8) == 0o125 && !(r.acs.is_empty() && r.previous.is_empty());
-    let other = blt || dmovnm || instruction(m) != word;
+    let other = blt || dmovnm || with_address(m) != (word, e);
     let again = alone(m)?;
     if other {
         changed.extend(left);
@@ -359,7 +362,13 @@ pub fn divided(m: &mut Machine, r: &Record) {
 /// The instruction at the PC, or the one that XCT or XCTR gives. This changes
 /// nothing: `Machine::ea` can do a refill.
 pub fn instruction(m: &Machine) -> W36 {
+    with_address(m).0
+}
+
+/// The same, with its effective address.
+fn with_address(m: &Machine) -> (W36, Half) {
     let mut w = word_at(m, m.pc);
+    let mut e = Half::ZERO;
     for _ in 0..100 {
         let index = w.field(14, 17) as usize;
         let base = if index == 0 {
@@ -367,7 +376,7 @@ pub fn instruction(m: &Machine) -> W36 {
         } else {
             m.ac[index].rh().get()
         };
-        let e = Half::wrap(w.field(18, 35) + base);
+        e = Half::wrap(w.field(18, 35) + base);
         if w.bit(13) {
             // An indirect word: the operation stays.
             let next = word_at(m, e).get() & 0o37_777777;
@@ -378,7 +387,7 @@ pub fn instruction(m: &Machine) -> W36 {
             break;
         }
     }
-    w
+    (w, e)
 }
 
 /// Do a step with the devices, for the core. Returns the words of memory that

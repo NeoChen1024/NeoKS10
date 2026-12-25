@@ -45,9 +45,9 @@ console are software on the ARM cores of the same chip.
   each instruction.
   It runs the DEC diagnostics that need no paging without an error; the
   emulator does the rare instructions and the devices.
-  It has no cache yet. A performance model estimates 19 to
-  47 MIPS at 100 MHz for the candidate pipelines
-  ([`docs/perf-model.md`](docs/perf-model.md)).
+  It has its cache and its port to the memory of the PS, but it does not run on
+  the board yet. In the simulation of the ITS boot, it needs 3.66 clocks for each
+  instruction ([`docs/core.md`](docs/core.md), "Step P5").
 
 The parts, the plan and the state of each step are in
 [`docs/architecture.md`](docs/architecture.md).

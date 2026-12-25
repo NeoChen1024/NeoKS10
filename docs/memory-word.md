@@ -251,10 +251,10 @@ An error must not stay silent. Each event goes to three places:
 - The delay of the data cycle is a wait for memory. It adds clocks and no
   microcycle ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 3), so the model does
   not count it.
-- The memory status register is in the PL, because the processor reads
-  in the PL set its error fields. The PS reads and writes it through the
-  register block. A read or a write of the PS memory by the PS updates it
-  through the same registers.
+- The memory status register is on the PS, in the memory controller of
+  `ks10-machine`. If a word has an error, the core does not complete the
+  instruction. The PS does it, and its read sets the error fields
+  ([`core.md`](core.md), "Points decided", 17).
 
 ## Watch registers
 

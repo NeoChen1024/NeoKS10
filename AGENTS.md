@@ -192,17 +192,17 @@ fails.
   cosim-core` compares the pipelined core with `ks10-core-soft` on random
   programs (`CORE_RECORDS` instructions for each seed of `COSIM_SEEDS`).
   `make cosim-memprobe` runs the testbenches of `tb/memprobe/`.
-- `make formal MODULE=<name>` runs `tb/memprobe/<name>.sby`, for example
-  `gen` or `regs`. `make mutate MODULE=<file>` mutates
+- `make formal MODULE=<name>` runs `tb/*/<name>.sby`, for example `gen`,
+  `regs` or `pdp10_mem`. `make mutate MODULE=<file>` mutates
   `rtl/memprobe/<file>.sv` or `rtl/core/<file>.sv`, for example
-  `pdp10_core`. `rtl/core/` has no proof yet.
+  `pdp10_core`. Of `rtl/core/`, only `pdp10_mem` has a proof.
 - `make synth` builds `fpga/memprobe`. Read `timing.rpt` of the build.
 - `make synth-core-path` builds the timing experiment of the pipelined core
   (`docs/core.md`) for each number of stages in `CORE_STAGES` and each
   period in `CORE_PERIODS`, to the routed design. Read `groups.rpt` and
   `timing.rpt` in `build/fpga/core-path-<stages>-1-<period>/`.
-- `make synth-core` builds `rtl/core/` alone, with block RAM in place of the
-  cache, for each period in `CORE_PERIODS`. Read `groups.rpt`.
+- `make synth-core` builds `rtl/core/` alone, with its memory bridge on the
+  port HP0, for each period in `CORE_PERIODS`. Read `groups.rpt`.
 - Run heavy jobs (synthesis, formal proofs, the ITS build) with `nice -n 19`.
 - Do not change a file that a test or a synthesis in progress reads.
 - State in the commit message which rows you ran. Do not state a result that

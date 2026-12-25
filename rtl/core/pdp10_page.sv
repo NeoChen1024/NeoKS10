@@ -49,8 +49,18 @@ module pdp10_page
 
     output logic  rd_en,
     output phys_t rd_a,
-    input  logic  rd_ok,
+    input  logic  rd_hit,  // at the clock after `rd_en`
+    input  logic  rd_way,
     input  word_t rd_d,
+    // If the cache does not have the word: `miss` stays until `miss_done`.
+    output logic  miss,
+    input  logic  miss_done,
+    input  logic  miss_bad,
+    input  logic  miss_way,
+    input  word_t miss_d,
+    input  logic  wr_ok,
+    output logic  wr_hit,
+    output logic  wr_way,
     output logic  wr_en,  // the word of the ITS page table without the age bit
     output word_t wr_d,
 
@@ -91,8 +101,11 @@ module pdp10_page
     IDLE,
     READ,
     WAIT,
+    MISS,
     CHECK,
-    SECOND
+    WRITE,   // the age bit was 1, which is rare
+    SECOND,
+    BAD
   } state;
   word_t word;
   half_t half;  // the entry of the ITS page
@@ -103,9 +116,10 @@ module pdp10_page
   assign rd_en = state == READ;
   assign r_pa = {half[9:0], r_va[9:0]};
   assign done = state == SECOND;
-  assign fault = state == READ && {1'b0, rd_a[19:9]} >= mem_pages || state == CHECK && !allowed;
+  assign fault = state == READ && {1'b0, rd_a[19:9]} >= mem_pages || state == CHECK && !allowed || state == BAD;
+  assign miss = state == MISS;
   // The age bit is bit 4 of the half word.
-  assign wr_en = state == CHECK && allowed && half[13];
+  assign wr_en = state == WRITE && wr_ok && !rst;
   assign wr_d = r_va[10] ? word & ~(36'd1 << 13) : word & ~(36'd1 << 31);
 
   logic we;
@@ -132,12 +146,20 @@ module pdp10_page
         state <= READ;
       end
       READ: state <= fault ? IDLE : WAIT;
-      WAIT:
-      if (rd_ok) begin
+      WAIT: begin
         word <= rd_d;
-        state <= CHECK;
+        {wr_hit, wr_way} <= {rd_hit, rd_way};
+        state <= rd_hit ? CHECK : MISS;
       end
-      CHECK: state <= allowed ? SECOND : IDLE;
+      MISS:
+      if (miss_done) begin
+        word <= miss_d;
+        {wr_hit, wr_way} <= {1'b1, miss_way};
+        state <= miss_bad ? BAD : CHECK;
+      end
+      CHECK: state <= !allowed ? IDLE : half[13] ? WRITE : SECOND;
+      // The write waits for the end of the fill.
+      WRITE: if (wr_ok) state <= SECOND;
       default: state <= IDLE;
     endcase
     if (clearing && !clear) begin

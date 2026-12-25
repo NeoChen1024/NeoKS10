@@ -33,7 +33,7 @@ foreach g $groups {
     lassign $g name pats
     set cells {}
     foreach p $pats {
-        set cells [concat $cells [get_cells -quiet -hierarchical -filter "IS_SEQUENTIAL && NAME =~ core/*$p*"]]
+        set cells [concat $cells [get_cells -quiet -hierarchical -filter "IS_SEQUENTIAL && NAME =~ *core/*$p*"]]
     }
     if {[llength $cells] == 0} { puts $f "$name: no cells"; continue }
     set path [get_timing_paths -quiet -to $cells -max_paths 1 -nworst 1]

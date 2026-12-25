@@ -42,17 +42,36 @@ module pdp10_core
     input  word_t      st_d,
     output word_t      st_q,
 
+    // The memory bridge (pdp10_mem.sv).
     output logic  im_en,
     output phys_t im_a,
-    input  logic  im_ok,
+    input  logic  im_hit,
     input  word_t im_d,
     output logic  dm_en,
     output phys_t dm_a,
-    input  logic  dm_ok,
+    input  logic  dm_hit,
+    input  logic  dm_way,
     input  word_t dm_d,
+    output logic  i_req,
+    output logic  i_first,
+    output phys_t i_a,
+    input  logic  i_done,
+    input  logic  i_bad,
+    input  word_t i_word,
+    output logic  d_req,
+    output logic  d_store,
+    output phys_t d_a,
+    input  logic  d_done,
+    input  logic  d_bad,
+    input  word_t d_word,
+    input  logic  d_way,
+    input  logic  filling,
     output logic  wm_en,
     output phys_t wm_a,
     output word_t wm_d,
+    output logic  wm_hit,
+    output logic  wm_way,
+    input  logic  wm_ok,
     input  logic [11:0] mem_pages,  // the size of the memory, in pages of 512 words
 
     output logic    rec_valid,
@@ -100,14 +119,23 @@ module pdp10_core
   logic        w_v_other, w_sign_0, w_sign_hi;
   flags_t      w_set, w_clr, w_flags;
   logic        w_second;  // the second clock of a W that writes two ACs
+  logic        w_hit, w_way;
 
   // The stages move if no stage after them must hold.
   logic w_hold, m_hold, x_go, a_go;
-  assign w_hold = w_valid && w.e_ac && w.ac && !w_second;
+  assign w_hold = w_valid && (w.e_ac && w.ac && !w_second || w.mem && !wm_ok);
   logic m_late;  // the instruction in X has the operand of M in W, not in X
   logic m_miss;  // the page table does not have the page of E
-  assign m_hold = m_u.valid && (m_miss || m_u.c.rd_e && !m_ad.e_ac && !dm_ok || m_late);
-  assign x_go = !w_hold;
+  // A store must know if the cache has its line. The answer is old if there was
+  // a fill at the look or after it. No fill starts while a store comes into M.
+  logic m_stores, m_old, m_again;
+  assign m_stores = m_u.valid && m_u.c.wr_e && !m_ad.e_ac;
+  assign m_again = m_stores && !m_miss && m_old;
+  assign m_hold = m_u.valid && (m_miss || m_late) || m_stores && m_old;
+  // The cache did not have the operand. The hit comes at the end of M, too late
+  // to hold the stages, so the instruction waits in X.
+  logic x_wait, x_hit, x_way;
+  assign x_go = !w_hold && !x_wait;
   assign a_go = x_go && !m_hold;
 
   logic w_restart, x_restart, kill;
@@ -158,6 +186,7 @@ module pdp10_core
   phys_t f_page_pa, a_page_pa, r_pa, r_rd_a;
   logic f_page_ok, a_page_ok, r_done, r_fault, r_rd_en, r_wr_en;
   logic m_want, d_want;  // M or D waits for a refill
+  logic r_miss, r_hit, r_way;
   word_t r_wr_d;
   assign m_want = m_u.valid && m_miss && !x_u.valid && !w_valid;
   assign r_va = m_want ? m_ad.e : ir_pc;
@@ -185,8 +214,17 @@ module pdp10_core
       .r_pa(r_pa),
       .rd_en(r_rd_en),
       .rd_a(r_rd_a),
-      .rd_ok(dm_ok),
+      .rd_hit(dm_hit),
+      .rd_way(dm_way),
       .rd_d(dm_d),
+      .miss(r_miss),
+      .miss_done(d_done),
+      .miss_bad(d_bad),
+      .miss_way(d_way),
+      .miss_d(d_word),
+      .wr_ok(wm_ok && !filling),
+      .wr_hit(r_hit),
+      .wr_way(r_way),
       .wr_en(r_wr_en),
       .wr_d(r_wr_d),
       .sweep(sweep || stopped && st_we && st_a == {4'b1000, ST_SWEEP}),
@@ -233,6 +271,7 @@ module pdp10_core
   logic [10:0] ir_page;
   logic       ir_valid;
   logic       ir_bad;   // no word: the page table does not have the page
+  logic       ir_miss;  // no word: the cache did not have it
   logic [1:0] step;     // the number of the pass
   logic       hold;     // D waits for a pass that gives it something
   logic       kept;     // the word of the last load of `ir` is still the operand
@@ -335,7 +374,7 @@ module pdp10_core
   assign behind = a_u.valid || m_u.valid || x_u.valid || w_valid;
   // After the first pass, the instruction ends in the logic: a stop would
   // divide it.
-  logic d_can, d_wait, d_strict, d_go, d_done, d_stops, d_turn;
+  logic d_can, d_wait, d_strict, d_go, d_ends, d_stops, d_turn;
   // The context of each reference: that of the program, or for an instruction
   // of XCTR the previous one if its bit is 1 (the AC field of XCTR: 10 the
   // address, 4 its operand, 2 the address of a byte pointer, 1 the byte, the
@@ -366,9 +405,15 @@ module pdp10_core
   assign d_an = d_c.rd_x ? d_xr : d_c.rd_next ? d_next : d_ac;
   assign d_irq = irq && ev == EV_NONE && step == 0;
   assign d_trap = paging && (flags & TRAPS) != 0 && ev == EV_NONE && step == 0;
-  assign d_can = d_c.known && (run || step != 0) && !d_irq && !d_trap && !ir_bad && !ps_next;
+  assign d_can = d_c.known && (run || step != 0) && !d_irq && !d_trap && !ir_bad && !ir_miss && !ps_next;
   // The refill for the fetch. Then the fetch starts again.
-  assign d_want = ir_valid && ir_bad && !behind && run && !d_irq && !d_trap && !ps_next;
+  logic d_need;
+  assign d_need = ir_valid && run && !d_irq && !d_trap && !ps_next;
+  assign d_want = d_need && ir_bad && !behind;
+  // The word of the instruction after a miss.
+  assign i_req = d_need && ir_miss;
+  assign i_first = !behind;
+  assign i_a = {ir_page, ir_pc[8:0]};
   // Later passes with `free` read the ACs again, and must not see what the
   // first pass wrote: the first pass waits for the AC file.
   assign d_strict = !BYPASS || d_c.both;
@@ -386,7 +431,7 @@ module pdp10_core
   // `kill` is late. So the signals of D and F do not have it, and only the
   // `valid` bits and the address of the fetch do.
   assign d_go = ir_valid && !hold && d_can && !d_wait && a_go;
-  assign d_done = d_go && d_c.last;
+  assign d_ends = d_go && d_c.last;
   // A jump to Y of the word changes the fetch at once. At another jump, the
   // fetch waits for X.
   assign d_turn = AHEAD && ir_valid && !hold && d_can && d_c.direct && !turned;
@@ -405,15 +450,27 @@ module pdp10_core
   assign f_ac = f_pc[17:4] == 0;
   assign f_look = f_valid && !f_known && !f_ac && !f_bad;
   assign f_va = f_look ? f_pc : d_y;
-  assign f_ok = f_ac || f_bad || f_known && im_ok;
+  assign f_ok = f_ac || f_bad || f_known;
+  // The memory read the word at the clock of a store to it: the word is old.
+  logic  last_valid;
+  phys_t last_e;
+  word_t last_d;
+  logic f_last, f_old;
+  assign f_last = last_valid && last_e == f_pa;
+  always_ff @(posedge clk) begin
+    last_valid <= wm_en;
+    last_e <= wm_a;
+    last_d <= wm_d;
+    f_old <= !im_en && (f_old || f_last);
+  end
   word_t f_acv;
   assign f_acv = ac_f[stopped ? st_a[6:0] : {block, f_pc[3:0]}];
   assign f_word = f_ac ? f_acv : im_d;
-  assign f_go = f_valid && f_ok && (!ir_valid || d_done) && !d_stops && !d_turn;
+  assign f_go = f_valid && f_ok && (!ir_valid || d_ends) && !d_stops && !d_turn;
   // The interrupt or the trap starts, or the core stops before the
   // instruction.
   assign d_take = ir_valid && !hold && (d_irq ? !irq_ps : d_trap);
-  assign d_stop = ir_valid && !d_can && !behind && !d_take && !d_want;
+  assign d_stop = ir_valid && !d_can && !behind && !d_take && !d_want && !i_req;
 
   // The next address of the fetch, with its physical address if it is known:
   // the next word of the page, a target that A or D found in the page table.
@@ -443,11 +500,12 @@ module pdp10_core
   end
   // The memory can also read at an address that is not the right one; nothing
   // uses the word. `x_restart` is the last signal of the clock, so the memory
-  // has its own copy of it.
+  // has its own copy of it, which only selects between two addresses. If the
+  // address of the next fetch is not known, this one has no meaning.
   (* keep = "true" *) logic x_restart_im;
   assign x_restart_im = x_may_jump && x_go && !w_restart && (!AHEAD || x_take && !x_single);
   assign im_en = x_restart_im || f_again || w_restart || f_go || d_turn || f_look;
-  assign im_a  = f_next_pa;
+  assign im_a = x_restart_im ? x_there_pa : d_turn || f_look ? f_page_pa : {f_pa[19:9], f_pa[8:0] + 9'd1};
 
   always_ff @(posedge clk) begin
     if (f_new) {f_pc, f_pa, f_known} <= {f_next, f_next_pa, f_next_known};
@@ -455,7 +513,7 @@ module pdp10_core
     if (f_new) f_bad <= 1'b0;
     if (f_new) f_valid <= 1'b1;
     else if (d_stops || d_stop) f_valid <= 1'b0;
-    turned <= (d_turn || turned) && !d_done && !d_stop && !kill && !rst;
+    turned <= (d_turn || turned) && !d_ends && !d_stop && !kill && !rst;
     if (x_gives) begin
       unique case (x_u.c.ld)
         LD_EA: ir[22:0] <= x_b[22:0];
@@ -473,9 +531,10 @@ module pdp10_core
       ir_pc <= f_pc;
       ir_page <= f_pa[19:9];
       ir_bad <= f_bad;
+      ir_miss <= !f_ac && !f_bad && (!im_hit || f_last || f_old);
       ir_valid <= 1'b1;
       {kept, pxct} <= '0;
-    end else if (d_done || d_stop) ir_valid <= 1'b0;
+    end else if (d_ends || d_stop) ir_valid <= 1'b0;
     if (d_go) begin
       hold <= d_c.ld != LD_NONE;
       if (d_c.last || d_c.ld == LD_XCT) step <= '0;
@@ -485,11 +544,17 @@ module pdp10_core
     if (d_take) begin
       {ev, ev_trap, ev_n} <= {EV_READ, !d_irq, irq_n};
       ir <= {9'o256, 27'd0};
-      {ir_bad, pxct} <= '0;
+      {ir_bad, ir_miss, pxct} <= '0;
     end else if (x_gives && x_u.ev && x_u.c.ld == LD_XCT && ev == EV_READ) begin
       // An interrupt with another instruction than JSR is for the PS.
       ev <= EV_RUN;
       ps_next <= !ev_trap && x_b[35:27] != 9'o264;
+    end
+    if (i_done && i_req) begin
+      ir <= i_word;
+      ir_word <= i_word;
+      ir_miss <= 1'b0;
+      ps_next <= i_bad;
     end
     if (r_done && d_want) ir_valid <= 1'b0;
     if (r_fault && d_want) ps_next <= 1'b1;
@@ -586,8 +651,8 @@ module pdp10_core
     a_ad.ok = a_page_ok && !a_u.other;
   end
   // The refill reads while A waits for M. At its end, M reads its operand.
-  assign dm_en = a_go && a_u.valid && a_u.c.rd_e && !a_ad.e_ac || r_rd_en || r_done;
-  assign dm_a  = r_rd_en ? r_rd_a : r_done ? r_pa : a_ad.pa;
+  assign dm_en = a_go && a_u.valid && (a_u.c.rd_e || a_u.c.wr_e) && !a_ad.e_ac || r_rd_en || r_done || m_again;
+  assign dm_a  = r_rd_en ? r_rd_a : r_done ? r_pa : m_again ? m_ad.pa : a_ad.pa;
 
   // ------------------------------------------------------------------- M
   // The instruction in M needs what the one in X, before it, writes:
@@ -601,16 +666,19 @@ module pdp10_core
   assign m_a_now = m_u.c.free ? m_u.a : newest(1'b0, m_u.a_n, m_u.a);
   // A store in W to the word that M read. Before a refill, `m_ad.pa` is not the
   // address, and M reads after all stores.
+  logic m_last;  // the same for the store before, at the clock of the read
   assign m_store = w_valid && w.mem && m_u.c.rd_e && !m_miss && w.e == m_ad.pa;
+  assign m_last  = last_valid && m_u.c.rd_e && !m_miss && last_e == m_ad.pa;
   always_comb begin
     if (!m_u.c.rd_e) m_b_now = m_b;
     else if (m_ad.e_ac) m_b_now = newest(m_ad.prev, m_ad.e[3:0], m_b);
-    else m_b_now = m_store ? w_e_val : m_have ? m_b : dm_d;
+    else m_b_now = m_store ? w_e_val : m_have ? m_b : m_last ? last_d : dm_d;
   end
   always_ff @(posedge clk) begin
     m_u.a <= m_a_now;
-    if (m_ad.e_ac || m_store) m_b <= m_b_now;
-    if (m_store) m_have <= 1'b1;
+    if (m_ad.e_ac || m_store || m_last) m_b <= m_b_now;
+    if (m_store || m_last) m_have <= 1'b1;
+    m_old <= filling;  // M looks again in each clock until the end of the fill
     if (x_go) {m_late, m_from_a, m_from_b} <= '0;
     if (a_go) begin
       m_u <= a_u;
@@ -731,6 +799,10 @@ module pdp10_core
       x_u.a <= m_from_a && x_u.valid ? x_res : m_a_now;
       x_u.valid <= m_u.valid && !m_hold && !x_void;
       x_ad <= m_ad;
+      x_hit <= dm_hit;
+      x_way <= dm_way;
+      x_wait <= m_u.valid && !m_hold && !x_void && m_u.c.rd_e && !m_ad.e_ac && m_u.c.b == B_E
+          && !(dm_hit || m_store || m_have || m_last);
       // An interrupt saves the PC of the instruction that waits, and this
       // instruction is the next one after a trap.
       x_pc1 <= m_u.pc + 18'(!m_u.ev);
@@ -753,7 +825,19 @@ module pdp10_core
         endcase
       end
     end
-    if (rst || kill) x_u.valid <= 1'b0;
+    if (x_wait && d_done) begin
+      x_wait <= 1'b0;
+      x_b <= d_word;
+      if (x_u.c.wr_e) {x_hit, x_way} <= {1'b1, d_way};
+      if (d_bad) begin
+        // As a page fail in M.
+        x_u.c <= '0;
+        x_u.c.quit <= 1'b1;
+        x_u.c.wr_ac <= x_u.c.block;
+        x_b <= {x_ad.e, x_ad.e + distance};
+      end
+    end
+    if (rst || kill) {x_u.valid, x_wait} <= '0;
   end
   word_t  x_later, x_other;
   flags_t x_set, x_clr, unit_set, flags_now;
@@ -818,6 +902,11 @@ module pdp10_core
     if (x_u.c.fn == FN_FLAGS && x_u.c.sub == LF_B) x_rare = x_b[18+FL_ONEPROC];
   end
   assign x_gives = x_ends && x_u.c.ld != LD_NONE && !x_rare;
+
+  // One of them waits for the memory.
+  assign d_req   = x_wait || r_miss;
+  assign d_store = x_wait && x_u.c.wr_e;
+  assign d_a     = x_wait ? x_ad.pa : r_rd_a;
 
   // What a later pass of the instruction uses.
   always_ff @(posedge clk) begin
@@ -891,7 +980,7 @@ module pdp10_core
   assign w_done = w_valid && !w_hold && !rst;
   always_ff @(posedge clk) begin
     w_second <= w_hold;
-    if (x_go) begin
+    if (!w_hold) begin
       w_valid <= x_ends;
       w <= '0;
       w.last <= x_u.c.last && !x_rare;
@@ -906,6 +995,8 @@ module pdp10_core
       w.prev <= x_ad.prev;
       w.e <= x_ad.pa;
       w_e <= x_ad.e;
+      w_hit <= x_hit;
+      w_way <= x_way;
       w_sys <= x_u.c.sys;
       w_sys_wr <= x_u.c.sys_wr;
       w_sys_n <= x_u.ac[1:0];
@@ -955,6 +1046,8 @@ module pdp10_core
   // A page fail of a BLT writes its AC.
   assign rec_valid = w_done && (!w_quit || w.ac) || r_wr_en;
   assign wm_en = w_done && w.mem || r_wr_en;
+  assign wm_hit = r_wr_en ? r_hit : w_hit;
+  assign wm_way = r_wr_en ? r_way : w_way;
   assign wm_a = r_wr_en ? r_rd_a : w.e;
   assign wm_d = r_wr_en ? r_wr_d : w_e_val;
 

@@ -7,6 +7,8 @@ use ks10_core_soft::Machine;
 use ks10_core_soft::apr::{Apr, Pi};
 use ks10_core_soft::flags::Flags;
 use ks10_core_soft::machine::context_word;
+use ks10_machine::ecc::check_bits;
+use ks10_machine::memory::Stored;
 use pdp10::{Half, W36};
 
 /// A completed instruction: the records of its passes (`record_t` of
@@ -170,6 +172,18 @@ fn numbers(s: &str) -> R<Vec<u64>> {
         .collect()
 }
 
+/// The 64-bit word of the memory (docs/memory-word.md).
+fn word(line: &str) -> R<Stored> {
+    let v = numbers(line)?[0];
+    if v >> 43 != 0 {
+        return Err(format!("not a word: {v:x}"));
+    }
+    Ok(Stored {
+        data: W36::wrap(v & W36::MASK),
+        check: (v >> 36) as u8,
+    })
+}
+
 impl Bench {
     pub fn new(program: &str, seed: u64) -> R<Self> {
         let mut child = Command::new(program)
@@ -197,14 +211,27 @@ impl Bench {
         }
     }
 
+    /// Write a word with correct check bits.
     pub fn memory(&mut self, a: u32, w: W36) -> R<()> {
-        writeln!(self.input, "m {a:x} {:x}", w.get()).map_err(text)
+        let check = check_bits(w);
+        self.store(a, Stored { data: w, check })
     }
 
-    pub fn read(&mut self, a: u32) -> R<W36> {
+    /// Write a word as it is.
+    pub fn store(&mut self, a: u32, w: Stored) -> R<()> {
+        let v = u64::from(w.check) << 36 | w.data.get();
+        writeln!(self.input, "m {a:x} {v:x}").map_err(text)
+    }
+
+    /// Give the core the word `a` of `m`, also with wrong check bits.
+    pub fn copy(&mut self, m: &Machine, a: u32) -> R<()> {
+        self.store(a, m.mem.stored(a as usize))
+    }
+
+    pub fn read(&mut self, a: u32) -> R<Stored> {
         writeln!(self.input, "r {a:x}").map_err(text)?;
         self.input.flush().map_err(text)?;
-        Ok(W36::wrap(numbers(self.answer()?)?[0]))
+        word(self.answer()?)
     }
 
     /// Clear the page table of the core.
@@ -225,7 +252,8 @@ impl Bench {
     }
 
     /// Run until `n` instructions are done, or for `max` clocks. `wait` is
-    /// the chance of 256 that a fetch and a read of data wait.
+    /// the chance of 256 that the memory makes a read and a write wait. If both
+    /// are 0, the times are those of the board.
     pub fn go(&mut self, n: u64, wait: (u32, u32), max: u64, out: &mut Run) -> R<Cause> {
         *out = Run::default();
         self.known = None;
@@ -299,12 +327,10 @@ impl Bench {
     }
 
     /// The first `n` words of the memory.
-    pub fn dump(&mut self, n: usize) -> R<Vec<W36>> {
+    pub fn dump(&mut self, n: usize) -> R<Vec<Stored>> {
         writeln!(self.input, "d {n:x}").map_err(text)?;
         self.input.flush().map_err(text)?;
-        (0..n)
-            .map(|_| Ok(W36::wrap(numbers(self.answer()?)?[0])))
-            .collect()
+        (0..n).map(|_| word(self.answer()?)).collect()
     }
 }
 

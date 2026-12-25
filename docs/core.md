@@ -64,7 +64,7 @@ instructions, with indirect addresses:
 
 At another instruction, an interrupt with a vector, or a page fail, the core
 stops before it with an empty pipeline. If XCT or XCTR gives the instruction,
-the core stops before the XCT. There is no cache.
+the core stops before the XCT.
 
 | File | Contents |
 |---|---|
@@ -77,6 +77,9 @@ the core stops before the XCT. There is no cache.
 | `pdp10_page.sv` | The page table and its refill in the form of ITS |
 | `pdp10_sys.sv` | The executive state in the form of ITS: the process tables, the AC blocks, the page table pointers, the APR and the PI system |
 | `pdp10_core.sv` | The stages, the waits, the passes, the ACs, the start and the stop |
+| `pdp10_mem.sv` | The memory bridge: the cache, the write queue, the fill, the AXI port |
+| `pdp10_ram.sv` | One block RAM of the cache |
+| `pdp10_cpu.sv` | The core with the bridge |
 
 ## Work in the stages
 
@@ -276,8 +279,7 @@ another instruction. At each other jump, the fetch waits for X.
   453 519 refills. Only 1076 refills (0.2 %) come from an entry that the
   other mode had replaced. So a table for each mode gives no speed. A fast
   refill does.
-- **The write queue** and the order of the reads after the writes come with
-  step P5.
+- **The write queue** and the order of the reads after the writes: "Step P5".
 - **ECC**: the memory bridge checks and corrects a word when it loads a
   line ([`memory-word.md`](memory-word.md)). A line with bad data is not
   valid in the cache; the read of the word gives the page fail.
@@ -475,30 +477,33 @@ Limits of the experiment:
   it.
 - One build for each cell. The place and route differs from build to build.
 
-**The core of "What is built"**, alone, with block RAM in place of the cache
+**The core of "What is built"** with its memory bridge on the port HP0
 (`make synth-core`). **[measured]** 2026-12-25, Vivado 2025.2.1, one build
 for each period:
 
 | Period | Setup slack | Longest path |
 |---|---|---|
-| 10 ns | +0.12 ns | The PC of the fetch to the address of the next fetch, 9.13 ns to the block RAM |
-| 8 ns | −1.47 ns | — |
+| 10 ns | +0.01 ns | X to the address of the next fetch, 9.20 ns to the block RAM |
+| 8 ns | −1.14 ns | The same, 8.44 ns |
 
-It uses about 9600 LUTs, 3400 registers and 18 DSP blocks:
+It uses about 10400 LUTs, 3900 registers, 18 DSP blocks and 38 RAMB36:
 
 | Part | LUTs | Registers | DSP blocks |
 |---|---|---|---|
-| The pipeline, with the 8 AC blocks | 3000 | 1600 | 0 |
+| The pipeline, with the 8 AC blocks | 3200 | 1600 | 0 |
 | The page table | 900 | 100 | 0 |
 | The executive state | 1300 | 300 | 0 |
-| The floating point unit | 3200 | 1000 | 12 |
+| The floating point unit | 3300 | 1200 | 12 |
 | The unit of the long functions | 1200 | 400 | 6 |
+| The memory bridge | 500 | 300 | 0 |
 
-The build has no tags, so the complete core needs more time in F and M. One
-build is not exact: with the same logic before the last change, the placement options of the
-tools gave −0.11 ns (default) and +0.09 ns (those of `fpga/core/build.tcl`). About
-85 % of the delay of the longest paths is in the wires. Each step of the core
-repeats the build.
+The tools stop when the period is met. With 8 ns to reach, they got to 9.14 ns,
+so the slack at 10 ns does not show the limit.
+
+One build is not exact. With the same logic, before the bridge, the default
+options of the tools gave −0.11 ns, and those of `fpga/core/build.tcl` gave
++0.09 ns. 70 to 85 % of the delay of the longest paths is in the wires. Each
+step of the core repeats the build.
 
 If the core does not meet 100 MHz, the first path to change is the one from
 X to the fetch: a register between them costs one clock for each wrong
@@ -688,20 +693,23 @@ Each part has its comparison, its mutants and a build for the timing.
   `make diag-core`. So a request changes only at a stop, and both take the
   interrupt at the same instruction. The mode for events from outside comes
   with step P6.
-- **The risk is the timing.** The slack at 100 MHz is 0.12 ns now. If a later step does not meet 10 ns, the first change
-  is a register between X and the fetch, which costs one clock for each wrong
-  fetch.
+- **The risk is the timing.** The slack at 100 MHz is 0.01 ns with the memory
+  bridge, and a build for 8 ns gets to 9.14 ns ("The timing experiment"). If a
+  later step does not meet 10 ns, the
+  first change is a register between X and the fetch, which costs one clock for
+  each wrong fetch.
 
 ## Step P5
 
-Decided on 2026-12-25 ("Points decided", 13 to 18). Step P5 adds the memory
-bridge: the cache, the write queue and the AXI master to the PS memory. "Memory" and
+Decided on 2026-12-25 ("Points decided", 13 to 18), and done. Step P5 adds the
+memory bridge: the cache, the write queue and the AXI master to the PS memory.
+"Memory" and
 [`mem-path-experiment.md`](mem-path-experiment.md), "Decisions", give what is
 decided already.
 
 ### What the numbers say
 
-**[estimate]** 2026-12-25: `ks10-perf` with a temporary change for each row.
+**[estimate]** 2026-12-25, before the bridge: `ks10-perf` with a temporary change for each row.
 The values are clocks for each instruction, added to 2.8 to 3.0.
 
 | Change | Boot | MIDAS | MacLisp |
@@ -716,46 +724,72 @@ The values are clocks for each instruction, added to 2.8 to 3.0.
 
 ### The design
 
+`rtl/core/pdp10_mem.sv` is the memory bridge. `rtl/core/pdp10_cpu.sv` is the
+core with the bridge.
+
 - **One content in two copies.** The fetch and the data read their own copy.
-  A store and a refill write both, so one lookup of a store is enough. The
-  tags are in block RAM too. The two copies use 36 RAMB36 of the 140.
+  A store and a fill write both, so one look of a store is enough. The words
+  and the tags are in block RAM.
+- **A miss does not stop the stages at once.** The hit comes at the end of the
+  clock, so it only goes into a register. An instruction without its operand
+  goes to X and waits there. An instruction without its own word goes to D and
+  waits there. Thus the compare of the tags is not in the paths that hold the
+  stages, and a hit costs no clock.
 - **A store** looks for its line in M, as a read does. In W, it writes the
-  word to the cache if the line is there, and always to the write queue.
-- **The write queue** has 16 words. If it is full, W waits.
-- **A miss** waits until the queue is empty and each write has its answer.
-  Then a read cannot pass a write to the same address, and no compare of
-  addresses is necessary.
-- **The refill** is one burst of 8 words that starts with the word of the
-  core. The core goes on at the first word. Until the end of the burst, a
-  store, a second miss and a read of the same line wait. The line is valid
-  after its last word.
-- **ECC.** The queue adds the check bits, and the refill checks them
-  ([`memory-word.md`](memory-word.md)). If a word has an error, the line does
-  not become valid. The instruction gives up, and the PS does it with
-  `ks10-core-soft`, which has the memory controller with its status register.
+  word to the cache if the line is there, and always to the write queue. If
+  the queue of 16 words is full, W waits.
+- **After a miss**, the bridge looks in the cache again, because a fill can
+  have brought the line. Then it waits until no older instruction can store,
+  the queue is empty and each write has its answer. So a read never passes a
+  write, and no compare of addresses is necessary.
+- **The fill** is one burst of 8 words that starts with the word of the core.
+  A buffer gives the core each word of the line as soon as it is there. A store
+  and a miss of another line wait for the end. The line is valid after its last
+  word.
+- **The way** for a new line is an empty one, or the one that was not the last
+  to give a hit.
+- **ECC.** The queue adds the check bits, and the fill checks them
+  ([`memory-word.md`](memory-word.md)). If a word has an error, or if the port
+  gives an error, the line does not become valid. The instruction that needs
+  the word gives up, and the PS does it with `ks10-core-soft`, which has the
+  memory controller with its status register.
 - **The PS** reads and writes the memory only while the core is stopped and
-  the queue is empty. After its writes, it clears these lines through a
-  register. A second register clears the complete cache, in 1024 clocks.
-- **The board** gives the address of the guest memory and its size in two
-  registers.
+  the bridge has no work. After its writes, it gives the bridge the first line
+  and the number of lines. The bridge clears each of these lines that is in the
+  cache, in 2 clocks for each. 1024 lines are the complete cache.
+- **The board** gives the address of the guest memory and its size.
 
-### The parts
+The bridge does not know the force check bits and ECC OFF of the memory status
+register. While the guest has set one of them, the core cannot run. Step P6
+must do this.
 
-| Part | Contents | Check |
-|---|---|---|
-| 1 | The cache, the queue and the AXI master in simulation | `make cosim-core`, `make diag-core` and `make its-boot-core` with an AXI model of random latency. At each stop, the memory of the model must be that of `ks10-core-soft` |
-| 2 | ECC, and the clear of lines by the PS | Random errors in the memory. Random writes of the PS |
-| 3 | A proof of the order, and the timing | SymbiYosys: a read gives the last word written; each write goes out one time. `make synth-core` with the bridge and the port HP0 |
+### The checks
 
-- **The risk is the timing again.** The slack is 0.12 ns without the tags.
-  The compare of the tags comes into F and M. The experiment met 100 MHz with
-  them, with 9.85 ns at the fetch, but its pipeline had less logic.
+- **The cosimulation** has the bridge and a model of the AXI port. The model
+  gives the worst order that AXI permits: a read takes its words when the port
+  accepts the address, and a write changes the memory only at its answer. The
+  times are random, or those of the board
+  ([`mem-path-experiment.md`](mem-path-experiment.md), B1, B2, M2b).
+- `make cosim-core` runs three designs: the complete core, the core with a cache
+  of 64 words, and form 1. The small cache replaces its lines often.
+- A part of the random programs has words with one or two wrong bits. The port
+  also gives errors.
+- **The proof** (`make formal MODULE=pdp10_mem`) has a cache of 2 sets. Without
+  a bound: a read address goes out only if each store has its answer, and each
+  store goes out one time, in order, with its check bits. With a bound of 20
+  clocks: each word that the bridge gives is the last one stored. One complete
+  fill needs 14 of these clocks.
 
 ### The speed of the core now
 
-**[measured]** 2026-12-25, `make its-boot-core`, without misses: 3.0 to 3.2
-clocks for each instruction in the parts with the login and MIDAS, 2.2 to
-3.3 in the parts of the boot with little I/O.
+**[measured]** 2026-12-25, `make its-boot-core`, with the times of the memory of
+the board: 3.66 clocks for each instruction in the logic. A memory without a
+wait gave 3.39 before the bridge. The difference agrees with the estimate of
+the model, 0.25 to 0.31 clocks for the misses and the queue. At 100 MHz, this is
+27 million instructions in each second, without the time of the PS.
+
+- An operand that is not in the cache costs 24 to 33 clocks on average in the 8
+  parts, and a word of the program 27 to 30.
 
 - A skip that skips removes the next instruction, and costs 1 clock. If the
   next instruction is a jump or has more than one pass, or if D waited, the

@@ -24,8 +24,9 @@ MEMPROBE_TOP = rtl/memprobe/memprobe_top.sv
 CORE_RTL = rtl/core/pdp10_pkg.sv rtl/gen/pdp10_ops_pkg.sv rtl/core/pdp10_decode.sv \
            rtl/core/pdp10_alu.sv rtl/core/pdp10_divide.sv rtl/core/pdp10_long.sv \
            rtl/core/pdp10_float.sv rtl/core/pdp10_sys.sv \
-           rtl/core/pdp10_page.sv rtl/core/pdp10_core.sv
-COSIM_SEEDS ?= 1 2 3 4 5 6
+           rtl/core/pdp10_page.sv rtl/core/pdp10_core.sv rtl/gen/ks10_ecc_pkg.sv \
+           rtl/core/pdp10_ram.sv rtl/core/pdp10_mem.sv rtl/core/pdp10_cpu.sv
+COSIM_SEEDS ?= 1 2 3 4
 
 # Write the files that come from spec/.
 gen:
@@ -85,7 +86,7 @@ check-rtl:
 	    tb/memprobe/lint_stubs.sv $(MEMPROBE_RTL) $(MEMPROBE_TOP)
 	for n in 5 6 7; do $(VERILATOR) --lint-only -Wall -Wno-UNUSEDSIGNAL -GSTAGES=$$n \
 	    --top-module core_path rtl/core-path/core_path.sv || exit 1; done
-	$(VERILATOR) --lint-only -Wall -Wno-UNUSEDSIGNAL --top-module pdp10_core $(CORE_RTL)
+	$(VERILATOR) --lint-only -Wall -Wno-UNUSEDSIGNAL --top-module pdp10_cpu $(CORE_RTL)
 
 # The cache model of Part A of docs/mem-path-experiment.md and its tests.
 CACHESIM = $(BUILD_DIR)/tb/cachesim/cachesim
@@ -149,7 +150,15 @@ CORE_RECORDS ?= 300000
 $(TB_PDP10): $(CORE_RTL) tb/core/tb_core.cpp
 	mkdir -p $(BUILD_DIR)/tb/core/obj
 	$(NICE) $(VERILATOR) --cc --exe --build -j 0 -Wall -Wno-UNUSEDSIGNAL --assert \
-	    --top-module pdp10_core -Mdir $(BUILD_DIR)/tb/core/obj -o ../tb_core \
+	    --top-module pdp10_cpu -Mdir $(BUILD_DIR)/tb/core/obj -o ../tb_core \
+	    -CFLAGS -O2 -CFLAGS -std=c++17 $(CORE_RTL) tb/core/tb_core.cpp
+
+# The same core with a cache of 64 words, so that lines go and come often.
+TB_PDP10_SMALL = $(BUILD_DIR)/tb/core/tb_small
+$(TB_PDP10_SMALL): $(CORE_RTL) tb/core/tb_core.cpp
+	mkdir -p $(BUILD_DIR)/tb/core/obj2
+	$(NICE) $(VERILATOR) --cc --exe --build -j 0 -Wall -Wno-UNUSEDSIGNAL --assert \
+	    -GSET_BITS=2 --top-module pdp10_cpu -Mdir $(BUILD_DIR)/tb/core/obj2 -o ../tb_small \
 	    -CFLAGS -O2 -CFLAGS -std=c++17 $(CORE_RTL) tb/core/tb_core.cpp
 
 # The same core with form 1 of the waits (docs/core.md, "Waits and bypasses").
@@ -157,17 +166,18 @@ TB_PDP10_FORM1 = $(BUILD_DIR)/tb/core/tb_form1
 $(TB_PDP10_FORM1): $(CORE_RTL) tb/core/tb_core.cpp
 	mkdir -p $(BUILD_DIR)/tb/core/obj1
 	$(NICE) $(VERILATOR) --cc --exe --build -j 0 -Wall -Wno-UNUSEDSIGNAL --assert \
-	    -GBYPASS=0 -GAHEAD=0 --top-module pdp10_core -Mdir $(BUILD_DIR)/tb/core/obj1 -o ../tb_form1 \
+	    -GBYPASS=0 -GAHEAD=0 -GSET_BITS=2 --top-module pdp10_cpu -Mdir $(BUILD_DIR)/tb/core/obj1 -o ../tb_form1 \
 	    -CFLAGS -O2 -CFLAGS -std=c++17 $(CORE_RTL) tb/core/tb_core.cpp
 
 ks10-cosim:
 	cd emu && $(NICE) $(CARGO) build --locked --release -p ks10-cosim
 
-cosim-core: $(TB_PDP10) $(TB_PDP10_FORM1) ks10-cosim
+cosim-core: $(TB_PDP10) $(TB_PDP10_SMALL) $(TB_PDP10_FORM1) ks10-cosim
 	@pids=; for s in $(COSIM_SEEDS); do \
 	    $(NICE) emu/target/release/ks10-cosim $(TB_PDP10) --seed $$s --records $(CORE_RECORDS) & pids="$$pids $$!"; \
+	    $(NICE) emu/target/release/ks10-cosim $(TB_PDP10_SMALL) --no-clocks --seed 1$$s --records $(CORE_RECORDS) & pids="$$pids $$!"; \
 	done; \
-	$(NICE) emu/target/release/ks10-cosim $(TB_PDP10_FORM1) --form-1 --records $(CORE_RECORDS) & pids="$$pids $$!"; \
+	$(NICE) emu/target/release/ks10-cosim $(TB_PDP10_FORM1) --no-clocks --records $(CORE_RECORDS) & pids="$$pids $$!"; \
 	fail=0; for p in $$pids; do wait $$p || fail=1; done; exit $$fail
 
 # The testbenches of rtl/memprobe with each seed.
@@ -184,12 +194,12 @@ cosim-memprobe: $(TB_CORE) $(TB_HIST4) $(TB_HIST1)
 # run; the exit status is 1 if a task of any module did not pass.
 # MODULE selects one of: gen regs. Without MODULE, all run. The file is
 # tb/memprobe/<MODULE>.sby.
-FORMAL_MODULES = gen regs
+FORMAL_MODULES = gen regs pdp10_mem
 formal:
 	@mkdir -p $(CURDIR)/$(BUILD_DIR)/formal
 	@fail=0; for m in $(or $(MODULE),$(FORMAL_MODULES)); do \
 	    log=$(CURDIR)/$(BUILD_DIR)/formal/$$m.log; \
-	    (cd tb/memprobe && $(NICE) sby -f --prefix $(CURDIR)/$(BUILD_DIR)/formal/$$m $$m.sby) \
+	    (cd $$(dirname tb/*/$$m.sby) && $(NICE) sby -f --prefix $(CURDIR)/$(BUILD_DIR)/formal/$$m $$m.sby) \
 	        > $$log 2>&1; rc=$$?; \
 	    grep -E "DONE \(" $$log | sed "s/^/$$m: /"; \
 	    if [ $$rc -ne 0 ]; then echo "$$m: sby exit status $$rc, see $$log"; fail=1; fi; \

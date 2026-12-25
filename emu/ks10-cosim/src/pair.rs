@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 
 use ks10_core_soft::Machine;
+use ks10_machine::memory::Stored;
 use pdp10::W36;
 
 use crate::bench::{Bench, Cause, Run, State};
@@ -115,16 +116,21 @@ impl Pair {
         &mut self,
         step: impl FnOnce(&mut Machine) -> Result<Vec<(u32, W36)>, String>,
     ) -> Result<(), String> {
-        for (a, w) in step(&mut self.m)? {
-            self.b.memory(a, w)?;
+        for (a, _) in step(&mut self.m)? {
+            self.b.copy(&self.m, a)?;
         }
         self.b.sweep()
     }
 }
 
-/// Compare the memory of the core with that of `ks10-core-soft`.
-pub fn same_memory(m: &Machine, core: &[W36]) -> Result<(), String> {
-    match core.iter().enumerate().find(|(a, w)| m.mem[*a] != **w) {
+/// Compare the memory of the core with that of `ks10-core-soft`, with the check
+/// bits.
+pub fn same_memory(m: &Machine, core: &[Stored]) -> Result<(), String> {
+    match core
+        .iter()
+        .enumerate()
+        .find(|(a, w)| m.mem.stored(*a) != **w)
+    {
         Some((a, _)) => Err(format!("the word at {a:o} differs at the end")),
         None => Ok(()),
     }

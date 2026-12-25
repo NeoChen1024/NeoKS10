@@ -143,7 +143,7 @@ PS to the region").
 | Pipelined core | `rtl/core/` | The core of step P3 ([`core.md`](core.md)) |
 | Comparison of the core | `emu/ks10-cosim`, `tb/core/` | Random programs on the core in Verilator, with `ks10-core-soft` as the reference |
 | Emulator program | `emu/neoks10` | Configuration, operator console, control socket, scripts, the host side of the devices and the creation of new images ([`emulator.md`](emulator.md)) |
-| Memory bridge | Not built | In SystemVerilog: the cache, the write queue and the AXI master to the PS memory |
+| Memory bridge | Built, in simulation (`rtl/core/pdp10_mem.sv`) | In SystemVerilog: the cache, the write queue and the AXI master to the PS memory |
 | Panel | Not built | In SystemVerilog: the lamp brightness and the HDMI signal |
 | Pipelined core | Not built | In SystemVerilog: a PDP-10 of its own design that runs ITS. It follows levels A and B of [`conformance.md`](conformance.md), not the microcode steps |
 | Microcode core | `archive/ucode-core/` | The archived core with the KS10 data path, without maintenance ([`README.md`](../archive/ucode-core/README.md)) |
@@ -201,7 +201,7 @@ test runs.
 | 3 | Measurements of the PS/PL memory path | Part B is measured, and Part A for the ITS boot. The PL cache is decided. Part C is open ([`mem-path-experiment.md`](mem-path-experiment.md)) |
 | 4a | The microcode-level model | Done. It boots ITS to a login. With the DEC microcode, it boots TOPS-10 7.04 to "Why reload:" ([`microcode-model.md`](microcode-model.md)) |
 | 4b | The core with the KS10 data path, which agrees with the model in co-simulation | Ended at step R2f and archived ("Design decisions", decision 3). It passes its co-simulation, and the DEC diagnostics of its board sessions |
-| 5 | The pipelined core runs ITS on the board, with the devices on the PS ("Steps of the pipelined core") | Steps P1 to P4 are done ([`core.md`](core.md)). Step P5 is next |
+| 5 | The pipelined core runs ITS on the board, with the devices on the PS ("Steps of the pipelined core") | Steps P1 to P5 are done ([`core.md`](core.md)). Step P6 is next |
 | 6 | Front panel on HDMI, Chaosnet, IMP interface | The CH11 and IMP registers are modelled with no network. The rest is not started |
 
 Goals for the speed (not measurements):
@@ -227,7 +227,7 @@ Goals for the speed (not measurements):
 | P2 | Done, except the register block ([`core.md`](core.md)). The design document: the pipeline, the instruction record, the stop for the PS (decision 5), the register block, the boundary of the DEC form (decision 4), and the time | The open cases of [`impldef.md`](impldef.md) have a choice for this core |
 | P3 | Done ([`core.md`](core.md), "What is built"). The integer and floating point instructions on a memory of the testbench, without paging | The record of each instruction against `ks10-core-soft`; the first DEC diagnostics |
 | P4 | Done ([`core.md`](core.md), "Step P4"). Paging, traps, interrupts and the I/O instructions with the devices on the PS | The same comparison in the ITS boot; the DEC diagnostics |
-| P5 | The memory bridge: the cache, the write queue and the AXI master | Co-simulation with an AXI model of random latency; a proof of the order; the timing report |
+| P5 | Done ([`core.md`](core.md), "Step P5"). The memory bridge: the cache, the write queue and the AXI master | Co-simulation with an AXI model of random latency; a proof of the order; the timing report |
 | P6 | `neoks10` with the core in the PL | The ITS boot on the board; a replay on `ks10-core-soft` |
 | P7 | More instructions in logic, and fewer stalls | The goal for the speed |
 
