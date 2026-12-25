@@ -202,7 +202,7 @@ test runs.
 | 4a | The microcode-level model | Done. It boots ITS to a login. With the DEC microcode, it boots TOPS-10 7.04 to "Why reload:" ([`microcode-model.md`](microcode-model.md)) |
 | 4b | The core with the KS10 data path, which agrees with the model in co-simulation | Ended at step R2f and archived ("Design decisions", decision 3). It passes its co-simulation, and the DEC diagnostics of its board sessions |
 | 5 | The pipelined core runs ITS on the board, with the devices on the PS ("Steps of the pipelined core") | Done with step P6 ([`core.md`](core.md)). Step P7 is in progress |
-| 6 | Chaosnet, then the IMP interface with TCP/IP, then the front panel on HDMI | Chaosnet works ([`emulator.md`](emulator.md), "Chaosnet"). The IMP has its registers, with no network. The rest is not started |
+| 6 | Chaosnet, then the IMP interface with TCP/IP, then the front panel on HDMI | Chaosnet and TCP/IP work ([`emulator.md`](emulator.md), "Chaosnet", "TCP/IP"). The front panel is not started |
 
 Goals for the speed (not measurements):
 

@@ -2,8 +2,8 @@
 
 State (2026-12-26): `neoks10` boots ITS on `ks10-core-soft`, on
 `ks10-core-uop` and on the core in the PL, and builds ITS from source on
-`ks10-core-soft`. The CH11 has a connection to other hosts ("Chaosnet"). The
-host side of the IMP is not built.
+`ks10-core-soft`. The CH11 has a connection to other hosts ("Chaosnet"), and the IMP
+interface has TCP/IP ("TCP/IP").
 `ks10-core-soft` is the reference of the pipelined core
 ([`architecture.md`](architecture.md), "Design decisions", decision 6).
 
@@ -952,6 +952,49 @@ of `neoks10`.
 - SIMH takes messages only if the socket of the other side is open before it
   attaches its interface.
 
+### TCP/IP
+
+The IMP of `neoks10` is the `SSIMP` of the `DB` configuration: it moves IP datagrams.
+A NAT (`emu/neoks10/src/nat.rs`) connects them to the sockets of the host, as the
+user-mode network of QEMU does. It needs no privilege and no device of the host.
+
+- `[imp]` in the configuration connects the IMP. Without it, the interface reports
+  "IMP not ready".
+- `[imp] address = "A.B.C.D/N"` is the address of ITS. ITS takes it from the IMP at its
+  start **[its]** (`imp.369`, `IMPIN`). The default is 192.168.1.100/24, which is
+  `DB-ITS` in the host table of the ITS build.
+- ITS can connect to each address that the host can reach. The host 2 of the network
+  (192.168.1.2) is the host itself: its loopback interface.
+- The host dials before ITS gets the answer to its SYN. So ITS sees a refused
+  connection as refused.
+- `[imp.forward]` has the listeners for connections to ITS: `10023 = 23` connects port
+  10023 of the host to port 23 of ITS. The listener is on the loopback interface. For another
+  interface, the key is `"HOST:PORT"`.
+- UDP works for flows that ITS starts. A flow ends after 60 s without an answer.
+- The gateway answers an ICMP echo request. A request to another host gets no
+  answer.
+- `imp show` gives the addresses, the listeners and the counts.
+- A datagram for ITS is an input of the host layer (`ip` in a record). So a replay
+  repeats it, and opens no socket.
+- As for the Chaosnet, use `--pace normal`. A run with `[imp]` ends only with `quit`.
+
+The ITS side **[measured]** 2026-12-26, `make its-tcp` and by hand:
+
+- **The Chaosnet interface takes the traffic to other networks.** The build of ITS computes the
+  network mask of this interface with the macro `IPMASK` (`config.202`, `NM%CHA`), and
+  the result is 0. So each address outside the network of the IMP belongs to the Chaosnet
+  for ITS. At the prompt of DDT after `its`, type `NIFIPM+1/`, `37777,,600000` and RETURN, then
+  `NIFIPN+1/`, `20007,,600000` and RETURN, before ESC G. These are 255.255.0.0 and 128.31.0.0.
+  Connections to ITS do not need this.
+- **FTP and mail need the date.** The server (`ftps.336`) ends at once if ITS does not know the
+  date. `:PDSET` sets it.
+- FTP has no PASV: the server opens the data connection. This works for a client on
+  the host, which gives 127.0.0.1 as its address. The FTP client of ITS does not work
+  with a server outside.
+- ITS takes about 3 KB in each second. Its window has 2680 bytes, and it acknowledges a
+  full window only at its clock, after up to 1 s.
+- The port of `:TELNET` is octal and comes before the host: `:TELNET 17141,192.168.1.2`.
+
 ### Configuration file
 
 The configuration file names the machine and the attachments. An example
@@ -983,6 +1026,12 @@ listen = "127.0.0.1:42042"
 
 [chaosnet.hosts]
 177001 = "127.0.0.1:42043"
+
+[imp]
+address = "192.168.1.100/24"
+
+[imp.forward]
+10023 = 23
 
 [control]
 socket = "neoks10.sock"
@@ -1188,13 +1237,14 @@ measurements in [`impldef.md`](impldef.md).
     the sockets of the host, with the crate `smoltcp` for the TCP side of ITS.
     Reason: it needs no TUN device, no privilege and no second program. ITS
     can connect to each host, and the listeners for connections to ITS are on the
-    loopback address by default. The FTP programs of ITS need a data connection in the
-    opposite direction (no PASV). The first version does not have this.
+    loopback address by default.
 
 ## Open items
 
-- Step 6 of the plan ([`architecture.md`](architecture.md), "Plan"): the
-  host side of the IMP (decision 31).
+- The network mask of the Chaosnet interface in the ITS build ("TCP/IP"). A correct
+  build of ITS makes the two words at the DDT prompt unnecessary.
+- The date of ITS at the start. ITS asks for it on the Chaosnet and wants 3 hosts that
+  agree **[its]** (`netime.128`, `minq`). A time service in `neoks10` can answer.
 - The timing of the devices in `--pace normal`. The seek and transfer
   times of the RH11/RP06, the tape motion of the TM03 and the character
   time of the DZ11 are in instructions. Because the guest works at full

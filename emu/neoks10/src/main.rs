@@ -9,6 +9,7 @@ mod cpu;
 mod dz;
 mod engine;
 mod image;
+mod nat;
 mod script;
 mod term;
 
@@ -274,7 +275,7 @@ fn run(args: &[String]) -> Result<i32, String> {
         Some(p) => p,
         None if a.script.is_none()
             && a.replay.is_none()
-            && (interactive || !a.no_control || cfg.dz11.is_some() || cfg.chaosnet.is_some()) =>
+            && (interactive || !a.no_control || cfg.has_connections()) =>
         {
             // A record must be repeatable, and `normal` is not: the
             // choice of the other two is for the user.
@@ -321,6 +322,9 @@ fn run(args: &[String]) -> Result<i32, String> {
         }
         if let Some(address) = cfg.chaosnet.as_ref().and_then(|c| c.address) {
             e.input(Input::ChaosAddress(address))?;
+        }
+        if let Some(c) = &cfg.imp {
+            e.input(Input::ImpAddress(c.address()?))?;
         }
         let microcode = a
             .microcode
@@ -369,10 +373,9 @@ fn run(args: &[String]) -> Result<i32, String> {
         e.set_script(script::Script::load(p)?, true);
     }
     let (tx, rx) = channel::<Request>();
-    // The DZ11 listeners and the Chaosnet send their requests through `tx`. A run that
+    // The DZ11 listeners, the Chaosnet and the IMP send their requests through `tx`. A run that
     // takes requests ends only with `quit`.
-    let takes_requests =
-        interactive || !a.no_control || cfg.dz11.is_some() || cfg.chaosnet.is_some();
+    let takes_requests = interactive || !a.no_control || cfg.has_connections();
     if takes_requests && !e.replaying() {
         e.set_requests(tx.clone());
         if let Some(d) = &cfg.dz11 {
@@ -382,6 +385,9 @@ fn run(args: &[String]) -> Result<i32, String> {
         }
         if let Some(c) = &cfg.chaosnet {
             eprintln!("neoks10: {}", e.chaos_open(&c.listen, &c.hosts()?)?);
+        }
+        if let Some(c) = &cfg.imp {
+            eprintln!("neoks10: {}", e.imp_open(&c.forwards())?);
         }
     }
     // Set when the machine thread ends (a quit from the socket or a

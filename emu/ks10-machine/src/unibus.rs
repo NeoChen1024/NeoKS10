@@ -129,6 +129,10 @@ pub enum Event {
     Dz,
     /// The CH11 transmission ends.
     Chaos,
+    /// A transfer of the IMP interface ends, if the interface had no reset
+    /// after this number.
+    ImpInput(u32),
+    ImpOutput(u32),
     /// The tape formatter finishes the command with this number.
     Tape(u32),
     /// Tape transport `n` finishes the rewind with this number.
@@ -404,7 +408,8 @@ impl Io {
             return true;
         }
         if let Some(off) = self.imp.offset(a, ub) {
-            self.imp.write(off, value as u16, mask);
+            self.imp
+                .write(off, value as u16, mask, now, &mut self.events);
             return true;
         }
         self.uba[a as usize].status |= uba::sta::NXD;
@@ -501,6 +506,11 @@ impl Io {
         self.dz.poll(now, &mut self.events);
     }
 
+    /// An IP datagram for ITS comes from the IMP ([`Imp::arrive`]).
+    pub fn imp_arrive(&mut self, datagram: &[u8]) {
+        self.imp.arrive(datagram, &mut self.events);
+    }
+
     /// Run the events that are due at `now`.
     pub fn run_events(&mut self, mem: &mut Memory, now: u64) {
         while let Some(k) = self.events.iter().position(|e| e.0 <= now) {
@@ -514,6 +524,20 @@ impl Io {
                 }
                 Event::Dz => self.dz.tick(now, &mut self.events),
                 Event::Chaos => self.chaos.done(),
+                Event::ImpInput(serial) => {
+                    let Io { uba, imp, .. } = self;
+                    let a = imp.inst.adapter as usize;
+                    imp.finish_input(serial, &uba[a], mem);
+                    self.note_bad_data(a, mem);
+                }
+                Event::ImpOutput(serial) => {
+                    let Io {
+                        uba, imp, events, ..
+                    } = self;
+                    let a = imp.inst.adapter as usize;
+                    imp.finish_output(serial, &uba[a], mem, now, events);
+                    self.note_bad_data(a, mem);
+                }
                 Event::Tape(serial) => {
                     let Io { uba, tape, .. } = self;
                     let a = tape.inst.adapter as usize;

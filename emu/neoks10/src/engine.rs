@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Write};
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -26,8 +26,10 @@ use crate::checkpoint;
 use crate::cmd::{Command, Space, Units};
 use crate::cpu::{self, Cpu};
 use crate::dz;
+use crate::nat::Nat;
 use crate::script::Script;
 use ks10_machine::debug::{Break, Mode, Watch};
+use ks10_machine::imp::Address;
 use ks10_machine::time::Increment;
 
 /// The instructions between two looks at the requests.
@@ -125,6 +127,11 @@ pub enum Input {
     /// A message for the CH11, with its 3 last words: destination, source,
     /// check word.
     Chaos(Vec<u16>),
+    /// The IP address that the IMP gives to ITS (`[imp] address`), before the
+    /// boot. Without it, no IMP is connected.
+    ImpAddress(Address),
+    /// An IP datagram for ITS.
+    Ip(Vec<u8>),
     /// The end of the run (`quit`); a replay ends here.
     Quit,
     /// The processor of the run (`[machine] cpu`, `run --cpu`), before
@@ -244,6 +251,8 @@ pub enum Request {
     },
     /// A message from a host of the Chaosnet (`chaos.rs`).
     Chaos(Vec<u16>),
+    /// An IP datagram for ITS (`nat.rs`).
+    Ip(Vec<u8>),
 }
 
 /// The host side of one DZ11 line.
@@ -363,6 +372,7 @@ pub struct Engine {
     ticks: u64,
     dz: [DzLine; 8],
     chaos: Option<chaos::Net>,
+    nat: Option<Nat>,
     dz_next: u64,
     /// A sender for the DZ11 listeners, if the run takes requests.
     requests: Option<Sender<Request>>,
@@ -458,6 +468,7 @@ impl Engine {
             ticks: 0,
             dz: Default::default(),
             chaos: None,
+            nat: None,
             dz_next: 0,
             requests: None,
             script: None,
@@ -798,6 +809,15 @@ impl Engine {
             }
             Input::Chaos(msg) => {
                 self.m.io().chaos.arrive(msg);
+                Ok(String::new())
+            }
+            Input::ImpAddress(a) => {
+                self.m.io().imp.address = Some(a);
+                let ip = Ipv4Addr::from(a.ip);
+                Ok(format!("imp: address {ip}/{}", a.prefix))
+            }
+            Input::Ip(d) => {
+                self.m.io().imp_arrive(&d);
                 Ok(String::new())
             }
             Input::Quit => {
@@ -1187,6 +1207,7 @@ impl Engine {
             }
             Command::ShowDevices => self.show_devices(),
             Command::ChaosShow => self.chaos_show(),
+            Command::ImpShow => self.imp_show(),
             Command::DzShow => self.dz_show(),
             Command::DzListen(l, a) => r(self.dz_listen(l, &a)),
             Command::DzClose(l) => match self.dz[l].listener.take() {
@@ -1458,6 +1479,11 @@ impl Engine {
                 net.send(&msg);
             }
         }
+        for d in std::mem::take(&mut self.m.io().imp.output) {
+            if let Some(nat) = &self.nat {
+                nat.send(d);
+            }
+        }
         let out = &self.m.console().output;
         if out.len() > self.sent {
             let b = out[self.sent..].to_vec();
@@ -1525,6 +1551,11 @@ impl Engine {
             Request::Chaos(msg) => {
                 if !self.replaying() {
                     let _ = self.input(Input::Chaos(msg));
+                }
+            }
+            Request::Ip(d) => {
+                if !self.replaying() {
+                    let _ = self.input(Input::Ip(d));
                 }
             }
         }
@@ -1596,6 +1627,62 @@ impl Engine {
                 "not_sent": n(&c.not_sent),
                 "received": n(&c.received),
                 "refused": n(&c.refused),
+            }),
+        )
+    }
+
+    /// Connect the IMP to the sockets of the host. A replay has no connection:
+    /// its record has the datagrams.
+    pub fn imp_open(&mut self, forwards: &[(String, u16)]) -> Result<String, String> {
+        let tx = self.requests.clone().ok_or("this run takes no requests")?;
+        let address = self.m.io_ref().imp.address.ok_or("imp: no address")?;
+        let nat = Nat::open(address, forwards, tx)?;
+        let mut t = format!("imp: ITS is {}", Ipv4Addr::from(address.ip));
+        for (a, port) in &nat.forwards {
+            t += &format!(", {a} is its port {port}");
+        }
+        self.nat = Some(nat);
+        Ok(t)
+    }
+
+    fn imp_show(&self) -> Reply {
+        let Some(address) = self.m.io_ref().imp.address else {
+            return Reply::ok("imp: not connected\n", Value::Null);
+        };
+        let (ip, gateway) = (
+            Ipv4Addr::from(address.ip),
+            Ipv4Addr::from(address.gateway()),
+        );
+        let mut text = format!(
+            "imp: address {ip}/{}, the host is {gateway}\n",
+            address.prefix
+        );
+        let Some(nat) = &self.nat else {
+            text += "no connection\n";
+            return Reply::ok(text, json!({"address": ip, "gateway": gateway}));
+        };
+        for (a, port) in &nat.forwards {
+            text += &format!("{a}: port {port} of ITS\n");
+        }
+        let n = |c: &AtomicU64| c.load(Ordering::SeqCst);
+        let c = &nat.counts;
+        let connections = c.connections.load(Ordering::SeqCst);
+        text += &format!(
+            "datagrams: {} from ITS, {} refused, {} to ITS; {connections} TCP connections\n",
+            n(&c.from_its),
+            n(&c.refused),
+            n(&c.to_its)
+        );
+        Reply::ok(
+            text,
+            json!({
+                "address": ip,
+                "gateway": gateway,
+                "forwards": nat.forwards,
+                "from_its": n(&c.from_its),
+                "refused": n(&c.refused),
+                "to_its": n(&c.to_its),
+                "connections": connections,
             }),
         )
     }
@@ -2123,6 +2210,7 @@ fn changes_guest(c: &Command) -> bool {
             | Command::ShowDevices
             | Command::ScriptShow
             | Command::ChaosShow
+            | Command::ImpShow
             | Command::DzShow
             | Command::DzListen(..)
             | Command::DzClose(_)
@@ -3707,6 +3795,58 @@ mod tests {
         let end = |e: &mut Engine| (e.m.soft().count, e.m.soft().ac[3].get());
         let want = end(&mut e);
         assert_eq!(want.1, 0o4321);
+        drop(e);
+        let mut b = Engine::new(options(None, Some(rec))).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<Request>();
+        drop(tx);
+        b.serve(&rx);
+        assert_eq!(end(&mut b), want);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // The address of the IMP and the datagrams are in the record: the replay
+    // gives the same input to the interface, and opens no socket.
+    #[test]
+    fn a_datagram_replays() {
+        use ks10_machine::devregs::lhdh as l;
+        let dir = test_dir("imp");
+        let rec = dir.join("run.rec");
+        let mut e = Engine::new(options(Some(rec.clone()), None)).unwrap();
+        assert_eq!(cmd(&mut e, "imp show").text, "imp: not connected\n");
+        let (ip, prefix) = ([10, 0, 2, 15], 24);
+        e.input(Input::ImpAddress(Address { ip, prefix })).unwrap();
+        // The guest closes the relay and starts an input of 4 words to 400.
+        let go = l::ics::HRC | l::ics::SE | l::ics::GO;
+        let program = [
+            0o201040_040000,      // MOVEI 1,40000: the page 0, valid
+            0o714040_763000,      // IOWRI 1,763000
+            0o201040_177770,      // MOVEI 1,-10
+            0o714040_767606,      // IOWRI 1,%LHIWC
+            0o201040_002000,      // MOVEI 1,4*400
+            0o714040_767604,      // IOWRI 1,%LHICA
+            0o201040_000000 | go, // MOVEI 1,HRC+SE+GO
+            0o714040_767600,      // IOWRI 1,%LHICS
+            0o254000_001010,      // JRST .
+        ];
+        for (addr, word) in (0o1000..).zip(program) {
+            let space = Space::Phys;
+            e.input(Input::Deposit { space, addr, word }).unwrap();
+        }
+        let (space, addr) = (Space::Phys, 0o1000);
+        e.input(Input::Start { space, addr }).unwrap();
+        for _ in 0..50 {
+            e.m.step().unwrap();
+        }
+        e.request(Request::Ip(vec![0x45, 1, 2, 3]));
+        for _ in 0..50 {
+            e.m.step().unwrap();
+        }
+        let r = cmd(&mut e, "imp show");
+        assert!(r.text.contains("the host is 10.0.2.2"), "{}", r.text);
+        e.input(Input::Halt).unwrap();
+        let end = |e: &mut Engine| (e.m.soft().count, e.m.soft().mem[0o403].get());
+        let want = end(&mut e);
+        assert_eq!(want.1, 0x4501_0203 << 4);
         drop(e);
         let mut b = Engine::new(options(None, Some(rec))).unwrap();
         let (tx, rx) = std::sync::mpsc::channel::<Request>();

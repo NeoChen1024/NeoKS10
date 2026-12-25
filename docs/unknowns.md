@@ -33,10 +33,11 @@ one of these kinds:
   the words only. ITS does not use Read Reverse **[its]** (`nmtape.30`).
 - **Answer not found.** The serial number of the TM03 and the TM03 check character. `emu/ks10-machine`
   gives 0.
-- **Answer not found.** The parity bits of the UBA paging RAM as read (%UPPAR, %UPPVL), the
-  serial number of the RP06, and how the IMP
-  interface counts its address register in 32-bit mode. `emu/ks10-machine` gives
-  0 or leaves the register as it is.
+- **Answer not found.** The parity bits of the UBA paging RAM as read (%UPPAR, %UPPVL), and the
+  serial number of the RP06. `emu/ks10-machine` gives 0.
+- **Answer not found.** The time of a transfer of the IMP interface (`imp.rs`, `IMP_TIME`), and its
+  address register after an output without an IMP. The first is an **[estimate]**, and the
+  register stays as it is.
 - **Answer not found.** The polynomial of the CRC in the check word of the CH11.
   `emu/ks10-machine` gives the Internet checksum, which CHUDP has in its place.
   ITS does not compare the word, except in a build for KLH10, which expects
