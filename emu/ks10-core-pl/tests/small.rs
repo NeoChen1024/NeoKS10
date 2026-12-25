@@ -1,6 +1,9 @@
 //! Short programs on the Verilator model of the logic (`KS10_PL_MODEL`), with
 //! `ks10-core-soft` as the reference: the parts of the driver that the ITS boot
 //! seldom or never uses.
+//!
+//! With `KS10_PL_MODEL=board`, they run on the board: then the tests must run one
+//! after the other (`--test-threads=1`).
 
 use std::path::Path;
 
@@ -20,7 +23,10 @@ fn both(program: &[u64], words: &[(usize, u64)], acs: &[u64]) -> Option<(Soft, M
         return None;
     };
     let mut a = Soft::new();
-    let mut b = Machine::on_model(Path::new(&model)).unwrap();
+    let mut b = match model.as_str() {
+        "board" => Machine::on_board().unwrap(),
+        _ => Machine::on_model(Path::new(&model)).unwrap(),
+    };
     b.sync();
     let set = |m: &mut Soft| {
         for k in 0..64 {
@@ -216,4 +222,28 @@ fn changes_at_a_stop() {
     }
     same(&mut a, &mut b, 25);
     assert_eq!(b.mem.get(0o3001), Some(W36::wrap(0o123456_654321)));
+}
+
+/// The PS writes a word that the core has in its cache. The core must see the new
+/// word at the next start, in each way of the cache and with each tag.
+#[test]
+fn writes_of_the_ps() {
+    for at in [0o3000, 0o23000, 0o5000, 0o43000] {
+        let program = [
+            0o200040_000000 | at, // MOVE 1,at
+            0o254000_001000,      // JRST 1000
+        ];
+        let Some((_, mut b)) = both(&program, &[(at as _, 5)], &[]) else {
+            return;
+        };
+        for n in 100..120 {
+            b.sync();
+            b.pc = Half::wrap(0o1000);
+            b.mem.set(at as usize, W36::wrap(n));
+            let c = b.count;
+            b.step_idle(c + 2).unwrap();
+            b.sync();
+            assert_eq!(b.ac[1].get(), n, "the word at {at:o}");
+        }
+    }
 }

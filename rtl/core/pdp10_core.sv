@@ -165,6 +165,15 @@ module pdp10_core
   // this pass goes away, and the instructions after it are the right ones.
   logic x_void;
 
+  // Names that a stage before their own part uses. A declaration must come before
+  // the first use: if a port connection comes first, Vivado makes another net of
+  // the same name, without a driver (fpga/core/build.sh).
+  half_t ir_pc;
+  logic  d_stack, f_go, unit_ready, near;
+  logic  x_gives, x_there_ok, w_done, w_quit;
+  phys_t x_there_pa;
+  word_t x_b, x_ptr;
+
   // ------------------------------------------------- the executive state
   logic [2:0] block, prev_block, irq_n, ev_n;
   logic split;  // the previous AC block is not the current one
@@ -288,7 +297,6 @@ module pdp10_core
   // ------------------------------------------------------------------- D
   word_t      ir;       // the instruction, then with the last indirect word
   word_t      ir_word;  // the word at the PC
-  half_t      ir_pc;
   logic [10:0] ir_page;
   logic       ir_valid;
   logic       ir_bad;   // no word: the page table does not have the page
@@ -436,7 +444,7 @@ module pdp10_core
   logic d_irq;  // an interrupt takes the place of the instruction
   logic d_trap; // a trap does
   logic turned;  // the fetch is at the target of the jump in D
-  logic d_index, d_stack;
+  logic d_index;
   logic [3:0] d_xn, d_an;  // the ACs of the address and of the operand
   logic d_np;              // the first is one of the previous block
   assign d_index = (d_c.adr == AD_E || d_c.adr == AD_E1 || d_c.adr == AD_E2) && d_xr != 0;
@@ -479,7 +487,7 @@ module pdp10_core
   assign d_stops = d_go && (AHEAD ? d_c.jump && !d_c.direct : d_c.skip || d_c.cond || d_c.jump);
 
   // ------------------------------------------------------------------- F
-  logic  f_valid, f_ac, f_ok, f_go, d_stop, d_take;
+  logic  f_valid, f_ac, f_ok, d_stop, d_take;
   half_t f_pc;
   phys_t f_pa;
   logic  f_known;  // `f_pa` is the address of the PC, and the memory reads it
@@ -702,7 +710,7 @@ module pdp10_core
   logic m_from_a, m_from_b;
   logic m_single;  // the pass in M is the last one and is not a jump
   logic a_after, m_store;
-  word_t m_b, x_b, x_ptr, m_a_now, m_b_now;
+  word_t m_b, m_a_now, m_b_now;
   logic m_have;  // `m_b` has the word of a store, which the read did not see
   assign a_after = m_u.valid && a_u.valid;
   assign m_a_now = m_u.c.free ? m_u.a : newest(1'b0, m_u.a_n, m_u.a);
@@ -754,7 +762,6 @@ module pdp10_core
     if (rst || kill || x_void && !a_go) m_u.valid <= 1'b0;
   end
   // The older store can be to the same word. The page is not known yet.
-  logic near;
   assign near = a_ad.e_ac == m_ad.e_ac && a_ad.pa[8:0] == m_ad.pa[8:0];
 
   // The rotation and the two masks. The shift count has 9 bits, -256 to 255
@@ -827,8 +834,6 @@ module pdp10_core
 
   // ------------------------------------------------------------------- X
   half_t x_there;  // the next PC if the condition is true
-  phys_t x_there_pa;
-  logic  x_there_ok;
   half_t m_skip, m_past;
   assign m_skip = m_u.pc + (m_u.ev ? 18'd1 : 18'd2);
   assign m_past = m_ad.e + 18'd1;
@@ -922,7 +927,7 @@ module pdp10_core
       .fl_set(x_set),
       .fl_clr(x_clr)
   );
-  logic x_ends, x_gives;
+  logic x_ends;
   half_t x_target;
   assign x_changes = x_u.c.skip || x_u.c.cond || x_u.c.jump;
   assign x_target = x_u.c.to_b ? x_b[17:0] : x_there;
@@ -989,7 +994,7 @@ module pdp10_core
   end
 
   // The units beside the pipeline. One of them works at a time.
-  logic long_ready, float_ready, unit_ready, floats, long_none, float_none;
+  logic long_ready, float_ready, floats, long_none, float_none;
   word_t long_hi, long_lo, float_hi, float_lo;
   flags_t long_set, float_set;
   always_ff @(posedge clk) if (x_gives && x_u.c.ld == LD_LONG) floats <= x_u.c.fp;
@@ -1036,7 +1041,7 @@ module pdp10_core
   );
 
   // ------------------------------------------------------------------- W
-  logic w_done, w_fetch, w_quit;
+  logic w_fetch;
   logic stale;  // a pass before the last one changed a word of the fetch
   assign w_done = w_valid && !w_hold && !rst;
   always_ff @(posedge clk) begin

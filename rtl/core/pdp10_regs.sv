@@ -188,6 +188,7 @@ module pdp10_regs #(
   logic [31:0] last;
   (* ram_style = "block" *) logic [31:0] trace[1<<TRACE_LOG2];
   logic [31:0] trace_q;
+  logic [19:0] ra;  // of a read
   always_ff @(posedge clk) begin
     if (state == RUNS) clocks <= clocks + 64'd1;
     if (waits) io_clocks <= io_clocks + 64'd1;
@@ -208,7 +209,6 @@ module pdp10_regs #(
     R_WAIT,
     R_DATA
   } rs;
-  logic [19:0] ra;
   logic [ 3:0] left;
   logic [31:0] own;
   logic r_state, r_trace;

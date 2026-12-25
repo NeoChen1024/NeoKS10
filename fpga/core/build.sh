@@ -38,6 +38,12 @@ if grep -q '^ERROR' build.log; then
     grep -E '^ERROR' build.log | head -5 >&2
     exit 1
 fi
+# If a name is used before its declaration, Vivado can make a second net without a
+# driver, and only an INFO tells it. Verilator takes both as one net.
+if grep -E 'Synth 8-(11241|8895|6901)\]' build.log >&2; then
+    echo "a name is used before its declaration" >&2
+    exit 1
+fi
 awk -v p="$period" '/WNS\(ns\) +TNS\(ns\)/ { getline; getline; printf "%s ns: setup slack %s ns, hold slack %s ns\n", p, $1, $5; exit }' timing.rpt
 cat groups.rpt
 if [ "$period" != 10 ]; then exit 0; fi
