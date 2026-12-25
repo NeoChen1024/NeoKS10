@@ -211,7 +211,7 @@ also theirs. The core has form 4. Form 3 is not built ("Step P7").
 | 1 | D waits until each AC that the instruction reads is in the AC file. The fetch waits at each instruction that can change the PC | a |
 | 2 | The bypass to X and to the address adder. The fetch goes on with PC+1 | c |
 | 3 | The fetch goes past a jump after a skip. A stack of return addresses | d, e |
-| 4 | A table of targets, without the stack | h |
+| 4 | A table of targets, and a table of return addresses | h |
 
 The parameter `TARGETS` = 0 of the logic gives form 2. `BYPASS` = 0 and `AHEAD` = 0
 give form 1. So a fault can be tested against the form before it.
@@ -239,7 +239,8 @@ jumps or skips, and to which word of its page.
   each other instruction.
 - If the table has no entry, the fetch goes on with PC+1. A jump to Y of its word,
   without an index register, changes the fetch in D and costs 1 clock more than
-  another instruction. At each other jump, the fetch waits.
+  another instruction. POPJ changes the fetch in D too, and costs 2 clocks more. At
+  each other jump, the fetch waits.
 - If the fetch is wrong, the instructions after the jump do not end, and W starts the
   fetch again. The next instruction comes 6 clocks after the jump, or 7 if the
   page table must give the address.
@@ -438,15 +439,9 @@ mask.
 
 ## Two instructions in each clock
 
-The long-term goal under consideration ([`perf-model.md`](perf-model.md),
-"Two instructions in each clock"). It has no logic now. These points of the
-design keep it possible:
-
-- the buffer of the fetch with a segment of 4 words;
-- the two copies of the cache, of which the second read port of each block
-  RAM is free;
-- the class of each instruction in `spec/instructions.toml`;
-- the count in the interface of the records.
+The long-term goal under consideration. It has no logic now.
+[`dual-issue.md`](dual-issue.md) has the measurements, the cost and the points to decide.
+The interface of the records permits two in one clock.
 
 ## The timing experiment
 
@@ -490,14 +485,14 @@ the port HP0 and its registers on GP0. **[measured]** 2026-12-25, Vivado
 
 | Period | Setup slack | Longest path |
 |---|---|---|
-| 10 ns | +0.23 ns | The address adder in A and the page table to the address of the block RAM, 9.12 ns |
-| 8 ns | −1.13 ns | The same, 8.59 ns |
+| 10 ns | +0.10 ns | X to the alignment of the floating point unit, 9.73 ns |
+| 8 ns, without the return addresses | −1.13 ns | The address adder in A and the page table to the address of the block RAM, 8.59 ns |
 
-It uses about 10900 LUTs, 4400 registers, 18 DSP blocks and 39.5 RAMB36:
+It uses about 11100 LUTs, 4800 registers, 18 DSP blocks and 39.5 RAMB36:
 
 | Part | LUTs | Registers | DSP blocks |
 |---|---|---|---|
-| The pipeline, with the 8 AC blocks and the table of targets | 3300 | 1600 | 0 |
+| The pipeline, with the 8 AC blocks and the two tables of the fetch | 3400 | 2000 | 0 |
 | The page table | 1000 | 100 | 0 |
 | The executive state | 1100 | 300 | 0 |
 | The floating point unit | 3300 | 1000 | 12 |
@@ -697,7 +692,7 @@ Each part has its comparison, its mutants and a build for the timing.
   `make diag-core`. So a request changes only at a stop, and both take the
   interrupt at the same instruction. The mode for events from outside comes
   with step P6.
-- **The risk is the timing.** The slack at 100 MHz is 0.23 ns, and a build for 8 ns
+- **The risk is the timing.** The slack at 100 MHz is 0.10 ns, and a build for 8 ns
   gets to 9.13 ns ("The timing experiment").
 
 ## Step P5
@@ -905,8 +900,8 @@ the board. `its_boot` compares the state with `ks10-core-soft` each
 
 ## Step P7
 
-Decided on 2026-12-25 ("Points decided", 23 and 24). A table of targets, and a wrong
-fetch that starts again from W.
+Decided on 2026-12-25 ("Points decided", 23 to 25). A table of targets, a wrong fetch
+that starts again from W, and a table of return addresses.
 
 ### What the numbers say
 
@@ -941,14 +936,36 @@ instructions:
   which the fetch used it, also if the word is not a jump any more.
 - X writes the table. The counter goes up at a jump and down at an instruction that
   does not jump. An instruction in the ACs, an interrupt and a jump to a word
-  from the memory (POPJ) have no entry.
+  from the memory have no entry.
 - At a wrong fetch, W starts the fetch again, not X. This costs one clock more, but
   the longest path of the core goes away: from the condition in X to the address of
   the cache in the same clock.
 
+### The return addresses
+
+**[measured]**, the same work: 1.4 % of the instructions are POPJ. Each one cost 7 clocks
+to its target.
+
+| What predicts the target | Right |
+|---|---|
+| A stack of 16 return addresses that PUSHJ and POPJ count | 60 % |
+| 16 return addresses, with the low 4 bits of the stack address, from PUSHJ | 78 % |
+| The same, also from AOS | 86 % |
+
+- Programs change the stack pointer themselves, for example to drop a return
+  address. Then a stack that counts is wrong until it is empty. The low bits of the
+  stack address have no such error.
+- A subroutine uses AOS to return to the word after the next one.
+- W writes the table, in the order of the program. So a wrong fetch does not change it.
+- D reads it with the low bits of the AC of the POPJ. X compares the guess with the
+  word from the stack. The page table gives the page, so the target comes 3
+  clocks after the POPJ.
+- In the core, 2.62 clocks for each instruction become 2.59. The table does not see an
+  AOS or a PUSHJ that is less than 5 clocks before.
+
 ### The candidates
 
-**[measured]** 2026-12-25. The clocks are those of the work above. Each build is one
+**[measured]** 2026-12-25. The clocks are those of the work above, without the return addresses. Each build is one
 run of Vivado 2025.2.1.
 
 | Candidate | Clocks for each instruction | Slack at 10 ns | Shortest period with 8 ns to reach |
@@ -1033,3 +1050,6 @@ Design decisions of 2026-12-25:
     with a target in their page.
 24. A wrong fetch starts again from W. Reason: it costs 2 % of the clocks, and the
     longest path of the core goes away.
+25. POPJ takes its target from a table with the low bits of the stack address, not from
+    a stack that counts. Reason: it is right more often, and a wrong fetch does not
+    damage it.

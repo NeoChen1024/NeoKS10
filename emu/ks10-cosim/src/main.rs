@@ -899,7 +899,8 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
     // 200000,,0, AC 10 is 24, and the other ACs are 0.
     // EBR and UBR are 5000: the words 41, 5056 and 5430 are for the UUOs and
     // the interrupt.
-    let data: [(u32, u64); 13] = [
+    let data: [(u32, u64); 14] = [
+        (0o2105, 0o1001),
         (0o2011, 0o1002),
         (0o5056, 0o264000_001002),
         (0o41, NOP),
@@ -1222,6 +1223,10 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
     };
     const JRST: u64 = 0o254000_001003;
     const CAIE: u64 = 0o302400_000024;
+    const PUSHJ: u64 = 0o260740_001003;
+    const AOS: u64 = 0o350017_000000;
+    const POPJ: u64 = 0o263740_000000;
+    const TO_17: u64 = 0o202040_000017;
     let learned = [
         Learned {
             name: "a jump to Y: JRST 1001",
@@ -1264,10 +1269,96 @@ fn clocks(b: &mut Bench) -> Result<(), String> {
             paging: false,
         },
         Learned {
-            name: "POPJ 17, has no entry",
+            // D knows the return address, but not the page.
+            name: "PUSHJ 17,1003, 4 times CAI, and POPJ 17,",
             before: &[],
-            program: &[0o263740_000000, 0, NOP],
-            trace: &[0o263740_000000, NOP],
+            program: &[PUSHJ, NOP, 0, NOP, NOP, NOP, NOP, POPJ],
+            trace: &[PUSHJ, NOP, NOP, NOP, NOP, POPJ, NOP],
+            clocks: &[NEXT, NEXT, NEXT, NEXT, NEXT, AFTER_D + LOOK],
+            paging: false,
+        },
+        Learned {
+            name: "the same with AOS (17), which returns to the word after the next one",
+            before: &[],
+            program: &[
+                PUSHJ, 0, NOP, NOP, NOP, NOP, NOP, AOS, NOP, NOP, NOP, NOP, POPJ,
+            ],
+            trace: &[
+                PUSHJ, NOP, NOP, NOP, NOP, AOS, NOP, NOP, NOP, NOP, POPJ, NOP,
+            ],
+            clocks: &[
+                NEXT,
+                NEXT,
+                NEXT,
+                NEXT,
+                NEXT,
+                NEXT,
+                NEXT,
+                NEXT,
+                NEXT,
+                NEXT,
+                AFTER_D + LOOK,
+            ],
+            paging: false,
+        },
+        Learned {
+            // The fetch is at 1001, from the old pointer. When D knows the new one,
+            // the stack has the right address for it, but the fetch is not there.
+            name: "PUSHJ 17,1003, AOS 2105, MOVEM 1,17 with 2105 in AC 1, POPJ 17,",
+            before: &[],
+            program: &[
+                PUSHJ,
+                0,
+                NOP,
+                0o350000_002105,
+                0o201040_002105,
+                NOP,
+                NOP,
+                NOP,
+                NOP,
+                TO_17,
+                POPJ,
+            ],
+            trace: &[
+                PUSHJ,
+                0o350000_002105,
+                0o201040_002105,
+                NOP,
+                NOP,
+                NOP,
+                NOP,
+                TO_17,
+                POPJ,
+                NOP,
+            ],
+            clocks: &[],
+            paging: false,
+        },
+        Learned {
+            name: "JRST 1012 in place of a CAI, then POPJ 17, there",
+            before: &[
+                PUSHJ,
+                NOP,
+                0,
+                NOP,
+                NOP,
+                NOP,
+                NOP,
+                NOP,
+                0o254000_001012,
+                0,
+                NOP,
+            ],
+            program: &[PUSHJ, NOP, 0, NOP, NOP, NOP, NOP, NOP, POPJ, 0, 0],
+            trace: &[PUSHJ, NOP, NOP, NOP, NOP, NOP, POPJ, NOP],
+            clocks: &[NEXT, NEXT, NEXT, NEXT, NEXT, NEXT, WRONG + LOOK],
+            paging: false,
+        },
+        Learned {
+            name: "POPJ 17, without a PUSHJ before it",
+            before: &[],
+            program: &[POPJ, 0, NOP],
+            trace: &[POPJ, NOP],
             clocks: &[WRONG + LOOK],
             paging: false,
         },

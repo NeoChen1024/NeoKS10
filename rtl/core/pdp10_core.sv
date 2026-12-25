@@ -105,6 +105,7 @@ module pdp10_core
     logic       jumps;   // the fetch went to `to`, in the page of the instruction
     logic [1:0] n;       // 2 or 3: it jumped the last times
     logic [8:0] to;
+    logic       back;    // the fetch went to a return address, `x_back`
   } guess_t;
   // An instruction after D.
   typedef struct packed {
@@ -183,6 +184,8 @@ module pdp10_core
   word_t x_b, x_ptr;
   guess_t f_guess, ir_guess;
   logic  w_again, w_there_ok;
+  logic  d_return;
+  half_t d_back, a_back, m_back_pc, x_back;
   phys_t w_there_pa;
 
   // ------------------------------------------------- the executive state
@@ -280,6 +283,7 @@ module pdp10_core
   (* ram_style = "distributed" *) word_t ac_a[128];
   (* ram_style = "distributed" *) word_t ac_e[128];
   (* ram_style = "distributed" *) word_t ac_f[128];
+  (* ram_style = "distributed" *) logic [3:0] ac_s[128];  // the low bits, for `returns`
   logic       ac_we, ac_wp;
   logic [2:0] ac_wb;
   logic [3:0] ac_wa;
@@ -300,6 +304,7 @@ module pdp10_core
   always_ff @(posedge clk)
     if (ac_we) begin
       ac_x[{ac_wb, ac_wa}] <= ac_wd;
+      ac_s[{ac_wb, ac_wa}] <= ac_wd[3:0];
       ac_a[{ac_wb, ac_wa}] <= ac_wd;
       ac_e[{ac_wb, ac_wa}] <= ac_wd;
       ac_f[{ac_wb, ac_wa}] <= ac_wd;
@@ -494,8 +499,8 @@ module pdp10_core
   assign d_ends = d_go && d_c.last;
   // A jump to Y of the word changes the fetch at once. At another jump, the
   // fetch waits for X.
-  assign d_turn = AHEAD && ir_valid && !hold && d_can && d_c.direct && !turned && !ir_guess.jumps;
-  assign d_stops = d_go && (AHEAD ? d_c.jump && !d_c.direct && !ir_guess.jumps : d_c.skip || d_c.cond || d_c.jump);
+  assign d_turn = AHEAD && ir_valid && !hold && d_can && (d_c.direct || d_return) && !turned && !ir_guess.jumps;
+  assign d_stops = d_go && (AHEAD ? d_c.jump && !d_c.direct && !d_return && !ir_guess.jumps : d_c.skip || d_c.cond || d_c.jump);
 
   // ------------------------------------------------------------------- F
   logic  f_valid, f_ac, f_ok, d_stop, d_take;
@@ -551,9 +556,9 @@ module pdp10_core
       f_next_known = w_again && w_there_ok;
     end else if (f_again) f_next = pc;
     else if (d_turn) begin
-      f_next = d_y;
+      f_next = d_return ? d_back : d_y;
       f_next_pa = f_page_pa;
-      f_next_known = !f_look && f_page_ok;
+      f_next_known = !f_look && f_page_ok && !d_return;
     end else begin
       f_next = f_guess.jumps ? {f_pc[17:9], f_guess.to} : f_pc + 18'd1;
       f_next_pa = {f_pa[19:9], f_low};
@@ -657,6 +662,19 @@ module pdp10_core
   endfunction
   word_t x_res;
 
+  // The return address of POPJ, from the last PUSHJ or AOS that stored to a stack
+  // address with these low bits. As the table of targets, it is only a guess.
+  (* ram_style = "distributed" *) half_t returns[16];
+  initial for (int k = 0; k < 16; k++) returns[k] = '0;
+  half_t back;
+  assign d_return = TARGETS && AHEAD && d_c.to_b && d_c.adr == AD_SP;
+  // The AC of the word, not of the decoder: this is a long path to the fetch.
+  assign d_back = turned ? back : returns[ac_s[{block, ir[26:23]}]];
+  always_ff @(posedge clk) begin
+    back <= d_back;
+    if (w_done && w.mem && (w.word[35:27] == 9'o260 || w.word[35:27] == 9'o350)) returns[w_e[3:0]] <= w_e_val[17:0];
+  end
+
   // ------------------------------------------------------------------- A
   word_t a_now;
   assign a_now = a_u.c.free ? a_u.a : newest(1'b0, a_u.a_n, a_u.a);
@@ -677,6 +695,8 @@ module pdp10_core
       a_u.other <= d_other;
       a_u.page <= ir_page;
       a_u.guess <= ir_guess;
+      a_u.guess.back <= d_return && !ir_guess.jumps;
+      a_back <= d_back;
       a_u.a_n <= d_an;
       a_u.a <= newest(d_c.rd_x && d_xp, d_an, ac_a[{d_c.rd_x && d_xp ? prev_block : block, d_an}]);
       a_used <= d_index || d_stack;
@@ -747,6 +767,7 @@ module pdp10_core
       m_u <= a_u;
       m_u.a <= a_now;
       m_ad <= a_ad;
+      m_back_pc <= a_back;
       m_single <= a_u.c.last && !a_u.c.jump && !a_u.guess.jumps;
       m_miss <= (a_u.c.rd_e || a_u.c.wr_e || a_u.c.may_wr) && !a_ad.e_ac && !a_u.c.phys && !a_page_ok;
       m_b <= a_u.c.rd_e ? newest(a_ad.prev, a_ad.e[3:0], ac_e[{a_ad.prev ? prev_block : block, a_ad.e[3:0]}])
@@ -880,6 +901,7 @@ module pdp10_core
       x_pc1 <= m_u.pc + 18'(!m_u.ev);
       x_there <= m_there;
       x_right <= m_right;
+      x_back <= m_back_pc;
       if (m_back) begin
         x_there_pa <= {m_u.page, m_u.pc[8:0] + 9'd1};
         x_there_ok <= m_u.pc[17:4] != 0 && m_u.pc[8:0] != '1;
@@ -964,7 +986,7 @@ module pdp10_core
   // The fetch went another way: it starts again from W.
   assign x_may_jump = x_u.valid && (x_changes && !(AHEAD && x_u.c.direct) || x_u.guess.jumps && x_u.c.last);
   assign x_single = AHEAD && x_u.c.skip && m_u.valid && m_single && !x_u.guess.jumps;
-  assign x_wrong_if = x_u.guess.jumps ? !x_right : !x_single;  // the fetch is wrong if it jumps
+  assign x_wrong_if = x_u.guess.back ? x_b[17:0] != x_back : x_u.guess.jumps ? !x_right : !x_single;  // the fetch is wrong if it jumps
   logic x_wrong;
   assign x_wrong = x_may_jump && (!AHEAD || (x_take ? x_wrong_if : x_u.guess.jumps));
   assign x_void = x_single && x_ends && x_take;
@@ -1093,6 +1115,7 @@ module pdp10_core
       f_guess.jumps = f_guess.hit && q.n[1];
       f_guess.n = q.n;
       f_guess.to = q.to;
+      f_guess.back = 1'b0;
     end
     assign jumped = x_changes && x_take;
     always_ff @(posedge clk) begin

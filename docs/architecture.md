@@ -214,10 +214,9 @@ Goals for the speed (not measurements):
   for the Foonly F1 (revision 1373290044, read 2026-11-28). The article
   names no benchmark.
 - Under consideration as the long-term goal: an in-order core that starts
-  two instructions in each clock. [`perf-model.md`](perf-model.md), "Two
-  instructions in each clock", estimates 11 to 20 % more speed than the
-  same core with one instruction. It comes after step P7, because the
-  functions of that step help both cores.
+  two instructions in each clock. [`dual-issue.md`](dual-issue.md) gives 6 to
+  15 % more speed than the same core with one instruction, for the kind of the
+  second lane **[estimate]**.
 
 ### Steps of the pipelined core
 
@@ -247,7 +246,7 @@ decisions.
 | [`emulator.md`](emulator.md) | The program `neoks10` and the Rust workspace: time, the operator console, the control RAM, debug stops, checkpoints, scripts, the DZ11 lines |
 | [`machine.md`](machine.md) | The machine around the processor (`emu/ks10-machine`): the configuration, the Unibus devices, the 8080 console, the device model, the image formats |
 | [`microcode-model.md`](microcode-model.md) | The microcode-level model `ks10-core-uop`: the microcode of the ITS build, the DEC microcodes, the model and its tests |
-| [`core.md`](core.md) | The pipelined core: the proposal of its design, and the timing experiment |
+| [`core.md`](core.md) | The pipelined core: its design, the steps and their results |
 | [`perf-model.md`](perf-model.md) | The performance model of the pipelined core: the method, the instruction mix and the candidates |
 | [`memory-word.md`](memory-word.md) | The storage word in the PS memory, the ECC of the KS10 and the watch registers |
 | [`checkpoint.md`](checkpoint.md) | Checkpoints: contents, loading, test items |
@@ -259,6 +258,7 @@ decisions.
 | Document | Contents |
 |---|---|
 | [`time.md`](time.md) | One time base in nanoseconds for all the cores |
+| [`dual-issue.md`](dual-issue.md) | Two instructions in each clock in the pipelined core: the measurements, the cost, the steps and the points to decide |
 | [`unified-core.md`](unified-core.md) | One processor in software: the microcode-level model with a fast path. Set aside on 2026-12-24 |
 
 **Reference and record.**

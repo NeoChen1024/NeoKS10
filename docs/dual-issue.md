@@ -1,0 +1,132 @@
+# Two instructions in each clock
+
+A proposal of 2026-12-25 for the pipelined core ([`core.md`](core.md)). No point of it
+is decided. "Points to decide" has the list.
+
+## Terms
+
+| Term | Meaning |
+|---|---|
+| Pair | Two instructions, one after the other in the program, that D starts in the same clock |
+| Lane | The part of the stages A, M, X and W for one of the two instructions |
+| Test instruction | An instruction that does not refer to the memory and writes no AC: JRST to Y, JUMPx, CAIx, TRNx, TLNx, TDNx with an AC as its operand |
+| Over a skip | A pair of a skip that skips and the instruction at PC+2 |
+
+## What the numbers say
+
+**[measured]** 2026-12-25, in simulation, the work of `make its-boot-core` without the
+idle loop of ITS: 21 million instructions, 2.59 clocks for each one. 90 % of the
+instructions have one pass and are not serial. The number of pairs is a count in the order of the program.
+The clocks and the speed are an **[estimate]** from it: each pair saves one clock.
+
+| Which pairs | Instructions that are the second one of a pair | Clocks for each instruction | Speed |
+|---|---|---|---|
+| The second one is a test instruction | 9.9 % | 2.49 | 1.04 |
+| **One of the two is a test instruction** | 15.8 % | 2.43 | 1.065 |
+| The same, also over a skip | 20.4 % | 2.38 | 1.086 |
+| One of the two does not refer to the memory | 22.6 % | 2.36 | 1.096 |
+| The same, also over a skip | 28.8 % | 2.30 | 1.125 |
+| The same, and two results go to an even and an odd AC | 24.4 % | 2.35 | 1.104 |
+| Any two, also over a skip | 33.9 % | 2.25 | 1.151 |
+
+Why an instruction is not the second one of a pair, any two and over a skip:
+
+| Reason | Instructions |
+|---|---|
+| The first one jumps | 19.5 % |
+| The second one needs the result of the first one | 16.2 % |
+| The first one has more work than one pass, or is serial | 9.9 % |
+| The second one has | 7.7 % |
+
+- **The limit is 1.15**, with each kind of pair and two references in each clock. The
+  model of [`perf-model.md`](perf-model.md) gives 1.07 to 1.26 for its seven programs
+  **[estimate]**. The programs of FORTRAN are at 1.07 to 1.14.
+- Pairs do not change the clocks of the other causes: the later passes, the misses,
+  the waits. These are more than half of the clocks.
+
+## What a second lane needs
+
+The core of step P7 uses about one fifth of the LUTs and less than one third of the
+block RAM of the chip. So the place is not the limit. The limit is the time: the slack
+at 100 MHz is 0.1 to 0.2 ns, and 65 to 85 % of the longest paths is in the wires.
+
+| Part | One of the two is a test instruction | One of the two has no memory reference | Any two |
+|---|---|---|---|
+| Fetch: two words in each clock, and a buffer | Yes | Yes | Yes |
+| D: a second decoder, and the compare of the ACs of the two | A small one | Yes | Yes |
+| Read ports of the ACs, now 4 copies | 1 more | 2 more | 3 more |
+| A second write port of the ACs | No | Yes | Yes |
+| More sources of the bypass, to each operand and address | None | 1 more, from X and from W | 2 more |
+| A second page table read and a second port of the data cache | No | No | Yes |
+| A second record in one clock | Yes | Yes | Yes |
+
+The second column is the important one. A test instruction has no result. So the bypass
+and the write of the ACs, which are the long paths of the core, do not change. This
+lane gives about half of the possible gain.
+
+### The fetch
+
+- The copy of the cache for the instructions gets two halves, for the even and the odd
+  words. The two halves give the words at PC and PC+1 in the same clock, also
+  if PC is odd. The number of block RAMs stays the same.
+- The table of targets gets the same two halves.
+- A buffer between F and D keeps the words that D did not take. Without it, only pairs
+  at an even address are possible: 14 % in place of 22.6 %, with one reference.
+- The risk: the choice of the words for D is new logic before the decoder. If it does
+  not fit, it needs a stage. Then each wrong fetch costs one clock more, about 0.05
+  clocks for each instruction.
+
+### The order and the events
+
+- The two instructions of a pair end in the same clock in W. Their record has the
+  count 2, which the interface already permits.
+- Only the first one can be in place of an interrupt or a trap, or stop for the PS. If
+  the second one has an event, D starts it alone.
+- A page fail of the first one removes the second one. A test instruction has no page
+  fail.
+- Near the limit of the instruction count, D starts one instruction at a time, as now.
+- `ks10-core-soft` does not change. The comparison checks the two instructions one
+  after the other.
+
+## What a single lane can still gain
+
+**[measured]**, the same work:
+
+| Cause | Clocks for each instruction |
+|---|---|
+| An operand that is not in the cache | 0.19 |
+| D waits for the AC of an address | 0.18 |
+| Bytes: ILDB, LDB, IDPB, DPB, IBP | 0.16 |
+| XCT | 0.11 |
+| BLT | 0.11 |
+
+- After its first pass, an XCT waits about 3 clocks in D for the word from the memory:
+  0.078 clocks for each instruction, for 0.025 later passes.
+- An instruction with more than one pass is in no pair. If an XCT or a byte instruction
+  gets one pass, more pairs are possible.
+- The work for them changes D and the units, and not the fetch.
+
+## Proposed steps
+
+| Step | Contents | Check |
+|---|---|---|
+| 1 | The timing experiment: the fetch of two words with its buffer, and a lane for test instructions, in the core with a parameter | The slack at 10 ns, the shortest period with 8 ns to reach |
+| 2 | The fetch of two words, still one instruction in each clock | The comparisons, the clocks |
+| 3 | The lane for test instructions | The same, and a table of the clocks of pairs |
+| 4 | Pairs over a skip | The same |
+| 5 | A measurement decides about a lane with results | |
+
+If step 1 does not meet 10 ns, the work for a single lane comes in its place.
+
+## Points to decide
+
+1. **The kind of the second lane.** Proposal: only test instructions first. Reason: it
+   gives about half of the gain, without a change of the bypass and the write
+   ports. The other kinds stay possible.
+2. **The order.** Proposal: XCT and the bytes before step 2, and the timing experiment
+   now. Reason: XCT and the bytes help each program at once, and the experiment
+   tells if the rest is possible.
+3. **Pairs over a skip.** Proposal: after the simple pairs, as step 4. They need three
+   words from the fetch.
+4. **The clock.** Proposal: 100 MHz stays the limit of each step. A lane that needs a
+   slower clock must gain more than it loses.

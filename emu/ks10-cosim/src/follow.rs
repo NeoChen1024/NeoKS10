@@ -406,11 +406,16 @@ fn compare(
 }
 
 /// The core had no stop in many clocks. That is correct only for an address
-/// or an XCT without an end, or for a long BLT. `r` has the passes that are
-/// done. Returns the words of memory that the core did not write.
+/// or an XCT without an end, or for a long BLT, also as the instruction of an
+/// LUUO. `r` has the passes that are done. Returns the words of memory that the
+/// core did not write.
 pub fn endless(m: &mut Machine, r: Option<Record>) -> Result<Vec<(u32, W36)>, String> {
     let (pc, old) = (m.pc, (m.cur_block, m.ac));
     let i = instruction(m);
+    let runs = match i.field(0, 8) {
+        1..0o40 => address_of(m, word_at(m, Half::wrap(0o41))).0,
+        _ => i,
+    };
     let mut r = r.unwrap_or(Record {
         flags: m.flags.0 & Flags::ALL,
         ..Record::default()
@@ -427,7 +432,7 @@ pub fn endless(m: &mut Machine, r: Option<Record>) -> Result<Vec<(u32, W36)>, St
         return Ok(r.mem);
     }
     let all: Vec<_> = writes.iter().map(|&a| (a, m.mem[a as usize])).collect();
-    if i.field(0, 8) != 0o251 || !r.mem.iter().all(|w| writes.contains(&w.0)) {
+    if runs.field(0, 8) != 0o251 || !r.mem.iter().all(|w| writes.contains(&w.0)) {
         return Err(format!("{pc} {}: no end", i.halves_text()));
     }
     Ok(all)
@@ -455,7 +460,10 @@ pub fn instruction(m: &Machine) -> W36 {
 
 /// The same, with its effective address.
 fn with_address(m: &Machine) -> (W36, Half) {
-    let mut w = word_at(m, m.pc);
+    address_of(m, word_at(m, m.pc))
+}
+
+fn address_of(m: &Machine, mut w: W36) -> (W36, Half) {
     let mut e = Half::ZERO;
     for _ in 0..100 {
         let index = w.field(14, 17) as usize;
