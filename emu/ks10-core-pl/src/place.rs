@@ -1,6 +1,6 @@
 //! Where the core is: the board, or a Verilator model as a child process.
 
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::path::Path;
 
 use ks10_machine::memory::Region;
@@ -18,20 +18,38 @@ pub struct Place {
 }
 
 /// The guest memory in a mapping: 8 bytes for each word (docs/memory-word.md).
-struct Mapped(Mapping);
+struct Mapped {
+    map: Mapping,
+    /// The lock of the PL ([`lock`]), on the board.
+    _lock: Option<File>,
+}
+
+/// Take the PL for this program. Two programs that use the core at the same
+/// time write each other's guest memory and registers. The lock is that of
+/// `flock` on `/dev/mem`, so it ends with the program.
+fn lock() -> Result<File, String> {
+    let e = |e: std::io::Error| format!("/dev/mem: {e}");
+    let f = File::open("/dev/mem").map_err(e)?;
+    match f.try_lock() {
+        Ok(()) => Ok(f),
+        Err(TryLockError::WouldBlock) => Err("another neoks10 uses the core in the PL".into()),
+        Err(TryLockError::Error(x)) => Err(e(x)),
+    }
+}
 
 impl Region for Mapped {
     fn read(&self, a: usize) -> u64 {
-        self.0.read64(8 * a)
+        self.map.read64(8 * a)
     }
     fn write(&mut self, a: usize, w: u64) {
-        self.0.write64(8 * a, w);
+        self.map.write64(8 * a, w);
     }
 }
 
 /// The board. The guest memory is the start of the reserved region.
 pub fn on_board(words: usize) -> Result<Place, String> {
     let e = |e: board::BoardError| e.to_string();
+    let lock = lock()?;
     board::check_pl_ready().map_err(e)?;
     // With 32-bit data on the port, the 64-bit writes of the core can stop the PS
     // (docs/unknowns.md). `plio::afi::plan` tells why this program cannot change it.
@@ -45,7 +63,10 @@ pub fn on_board(words: usize) -> Result<Place, String> {
         .map_err(e)?;
     Ok(Place {
         regs: Box::new(regs),
-        region: Box::new(Mapped(region.into_mapping())),
+        region: Box::new(Mapped {
+            map: region.into_mapping(),
+            _lock: Some(lock),
+        }),
     })
 }
 
@@ -74,7 +95,10 @@ pub fn on_model(program: &Path, words: usize) -> Result<Place, String> {
             Some(f) => Err(format!("{p}: {f}")),
             None => Ok(Place {
                 regs: Box::new(regs),
-                region: Box::new(Mapped(region)),
+                region: Box::new(Mapped {
+                    map: region,
+                    _lock: None,
+                }),
             }),
         }
     })();
