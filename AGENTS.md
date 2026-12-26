@@ -342,5 +342,8 @@ voice of the author of the project.
   not the person who decided.
 - Do not repeat a rule of this file in a document. If a document needs
   the rule, link to this file.
-- `README.md` is for visitors. Keep it short: the goal, the state, a quick
-  start, and links. Details go to `docs/`.
+- `README.md` is for visitors. Keep it short: a picture, what is in the
+  repository, a quick start, how it is tested, some numbers, and links.
+  Details go to `docs/`. Its voice is informal and in the first person: the
+  rules of "Document language" do not apply to it. Its numbers are
+  measurements.
