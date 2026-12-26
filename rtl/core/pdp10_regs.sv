@@ -71,7 +71,13 @@ module pdp10_regs #(
     output logic        io_bad,
     output pdp10_pkg::word_t       io_word,
     input  logic        rec_valid,
-    input  pdp10_pkg::record_t     rec
+    input  pdp10_pkg::record_t     rec,
+
+    // The front panel: the lamps of the PS, and the brightness of lamp
+    // `lamp_a`, one clock later.
+    output logic [31:0] panel,
+    output logic [ 7:0] lamp_a,
+    input  logic [ 7:0] lamp_q
 `ifdef FORMAL
     ,
     // For the invariants of tb/core/pdp10_regs_formal.sv.
@@ -165,6 +171,7 @@ module pdp10_regs #(
         GUEST_BASE_OFFSET: if (halted) base <= s_wdata;
         GUEST_PAGES_OFFSET: if (halted) mem_pages <= s_wdata[11:0];
         IRQ_EN_OFFSET: irq_en <= s_wdata[0];
+        PANEL_OFFSET: panel <= s_wdata & PANEL_MASK;
         default: ;
       endcase
       if (w_state) begin
@@ -176,7 +183,7 @@ module pdp10_regs #(
     if (rst) begin
       ws <= W_ADDR;
       {io_done, clears, clr, irq_en, run, irq} <= '0;
-      {limit, base, mem_pages, hi} <= '0;
+      {limit, base, mem_pages, hi, panel} <= '0;
     end
   end
 
@@ -211,9 +218,11 @@ module pdp10_regs #(
   } rs;
   logic [ 3:0] left;
   logic [31:0] own;
-  logic r_state, r_trace;
+  logic r_state, r_trace, r_lamps;
   assign r_state = 32'(ra) >= STATE_OFFSET && 32'(ra) < STATE_OFFSET + 4 * STATE_DEPTH;
   assign r_trace = 32'(ra) >= TRACE_OFFSET && 32'(ra) < TRACE_OFFSET + 4 * TRACE_DEPTH;
+  assign r_lamps = 32'(ra) >= PANEL_LAMPS_OFFSET && 32'(ra) < PANEL_LAMPS_OFFSET + 4 * PANEL_LAMPS_DEPTH;
+  assign lamp_a = ra[9:2];
   assign s_arready = rs == R_ADDR;
   assign s_rvalid = rs == R_DATA;
   assign s_rlast = left == 0;
@@ -241,6 +250,7 @@ module pdp10_regs #(
       CLOCKS_HI_OFFSET: own = clocks_hi;
       IO_CLOCKS_LO_OFFSET: own = io_clocks[31:0];
       IO_CLOCKS_HI_OFFSET: own = io_clocks_hi;
+      PANEL_OFFSET: own = panel;
       default: own = '0;
     endcase
   end
@@ -257,11 +267,11 @@ module pdp10_regs #(
         s_rdata <= own;
         if (32'(ra) == CLOCKS_LO_OFFSET) clocks_hi <= clocks[63:32];
         if (32'(ra) == IO_CLOCKS_LO_OFFSET) io_clocks_hi <= io_clocks[63:32];
-        rs <= r_state || r_trace ? R_WAIT : R_DATA;
+        rs <= r_state || r_trace || r_lamps ? R_WAIT : R_DATA;
       end
       R_WAIT:
       if (!st_we) begin
-        s_rdata <= r_trace ? trace_q : ra[2] ? 32'(st_q[35:32]) : st_q[31:0];
+        s_rdata <= r_trace ? trace_q : r_lamps ? 32'(lamp_q) : ra[2] ? 32'(st_q[35:32]) : st_q[31:0];
         rs <= R_DATA;
       end
       default:

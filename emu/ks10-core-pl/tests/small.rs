@@ -55,6 +55,126 @@ fn both(program: &[u64], words: &[(usize, u64)], acs: &[u64]) -> Option<(Soft, M
     Some((a, b))
 }
 
+/// The machine of [`both`] for a test of the panel. On the board, the lamps of the
+/// test before it need the time to go out: 10 time constants.
+fn with_dark_lamps(program: &[u64], words: &[(usize, u64)], acs: &[u64]) -> Option<Machine> {
+    let (_, b) = both(program, words, acs)?;
+    if std::env::var("KS10_PL_MODEL").is_ok_and(|m| m == "board") {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    Some(b)
+}
+
+/// Run the program at 1000 for `count` instructions from the state of `set`, and
+/// give the brightness of the lamps of the front panel. The time constant of the
+/// filter is 3 million clocks, so the lamps are not at their end.
+fn lamps_after(
+    b: &mut Machine,
+    count: u64,
+    set: impl Fn(&mut Machine),
+) -> [u8; ks10_panel::table::LAMPS] {
+    set(b);
+    let end = b.count + count;
+    while b.count < end {
+        b.step_idle(end).unwrap();
+    }
+    let mut lamps = [0; ks10_panel::table::LAMPS];
+    b.brightness(&mut lamps);
+    lamps
+}
+
+/// The lamps of a signal that are on for at least a third of the time of RUN.
+fn on(lamps: &[u8], s: ks10_panel::Signal) -> u64 {
+    let least = lamps[ks10_panel::table::RUN.first] / 3;
+    assert!(least > 5, "{lamps:?}");
+    lamps[s.first..s.first + s.count]
+        .iter()
+        .fold(0, |v, &l| v << 1 | u64::from(l > least))
+}
+
+// The front panel. The values are those of the program and of the state, worked out
+// by hand.
+#[test]
+fn the_lamps_of_the_panel() {
+    use ks10_panel::table::*;
+    use plio::regmap::core::panel;
+    // MOVE 3,@100(2) and JRST 1000: C(105) is 200.
+    let program = [0o200162_000100, 0o254000_001000];
+    let words = [(0o105, 0o200), (0o200, 0o123456_765432)];
+    let Some(mut b) = with_dark_lamps(&program, &words, &[0, 5]) else {
+        return;
+    };
+    let ps = [
+        (RUN, panel::RUN, 1),
+        (DISK, panel::DISK, 0x81),
+        (TAPE, panel::TAPE, 2),
+        (LINES, panel::LINES, 0o403),
+        (CHAOS, panel::CHAOS, 1),
+        (IMP, panel::IMP, 2),
+        (STOP, panel::STOP, 1),
+    ];
+    let v = ps.iter().fold(0, |v, &(_, f, x)| v | x << f.lsb);
+    let first = lamps_after(&mut b, 1_000_000, |b| {
+        b.set_panel(v);
+        b.flags = Flags(Flags::CRY0 | Flags::FXU | Flags::USERIO | Flags::USER);
+        // Flag 30 is that of the interval timer, which comes on by itself.
+        b.apr.flags = 0o203;
+        b.pi.active = 0o123;
+        b.pi.requested = 0o41;
+    });
+    for (s, _, x) in ps {
+        assert_eq!(on(&first, s), u64::from(x));
+    }
+    // OV CRY0 CRY1 FOV FXU DCK FPD UIO TR2 TR1
+    assert_eq!(on(&first, FLAGS), 0b01_0010_0100);
+    let got = [MODE, APR_FLAGS, AC_BLOCK, PAGING, POWER].map(|s| on(&first, s));
+    assert_eq!(got, [0b01, 0o203, 0, 0, 1]);
+    let pi = [PI_ACTIVE, PI_IN_PROGRESS, PI_ON, PI_REQUEST, BUS_PI_REQUEST];
+    assert_eq!(pi.map(|s| on(&first, s)), [0o123, 0, 0, 0o41, 0]);
+    assert!(!pi_ok(&first));
+    // The MOVE has two references of the memory, so it has most of the time of the core.
+    // While the PS works, the lamps show the last one of the two.
+    let got = [PC, ACCUMULATOR, INDIRECT, INDEX].map(|s| on(&first, s));
+    assert_eq!(got, [0o1000, 3, 1, 2]);
+    assert_eq!(on(&first, INSTRUCTION) & !0o254, 0);
+    assert_eq!(on(&first, MEMORY_DATA), 0o123456_765432);
+    // Bit 3 is only in the JRST. The address has 1000 of the JRST and 200 of the MOVE.
+    let (both, jrst) = (first[INSTRUCTION.first + 1], first[INSTRUCTION.first + 3]);
+    assert!(0 < jrst && jrst < both, "JRST {jrst}, both {both}");
+    let e = |k| first[ADDRESS.first + k - 18];
+    assert!(e(26) > 0 && e(28) > 0 && e(18) == 0, "the address");
+    // The lamps go out slowly.
+    let later = lamps_after(&mut b, 500_000, |b| b.set_panel(0));
+    assert!(later[RUN.first] < first[RUN.first] && later[RUN.first] > 0);
+    assert!(later[POWER.first] >= first[POWER.first]);
+}
+
+/// PI OK is on since the reset, as POWER.
+fn pi_ok(lamps: &[u8]) -> bool {
+    use ks10_panel::table::{PI_OK, POWER};
+    lamps[PI_OK.first] >= lamps[POWER.first].saturating_sub(1)
+}
+
+// PI OK needs no level in progress and no request, and the block is that of UBR.
+#[test]
+fn the_pi_lamps_of_the_panel() {
+    use ks10_panel::table::*;
+    use plio::regmap::core::panel;
+    for (in_progress, block) in [(0o24, 0), (0, 5)] {
+        let Some(mut b) = with_dark_lamps(&[0o254000_001000], &[], &[]) else {
+            return;
+        };
+        let lamps = lamps_after(&mut b, 1_000_000, |b| {
+            b.set_panel(panel::RUN.mask());
+            b.pi.in_progress = in_progress;
+            b.ubr = W36::wrap(block << 27);
+        });
+        let got = [PI_IN_PROGRESS, AC_BLOCK, MODE].map(|s| on(&lamps, s));
+        assert_eq!(got, [u64::from(in_progress), block, 0b10]);
+        assert_eq!(pi_ok(&lamps), in_progress == 0);
+    }
+}
+
 fn same(a: &mut Soft, b: &mut Machine, count: u64) {
     while b.count < count {
         b.step_idle(count).unwrap();

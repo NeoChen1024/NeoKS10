@@ -376,7 +376,7 @@ endpackage : memprobe_regmap_pkg
 package core_regmap_pkg;
   localparam [31:0] WINDOW_BYTES = 32'h00100000;
   localparam [31:0] ID_VALUE = 32'h50445058;
-  localparam [31:0] VERSION_VALUE = 32'h00000001;
+  localparam [31:0] VERSION_VALUE = 32'h00000002;
   // The reserved region of the board interface: docs/pl-interface.md of https://github.com/NeoChen1024/PYNQ-Z2, tag pl-interface-v1. A word of the guest memory has 8 bytes (docs/memory-word.md).
   localparam [31:0] HP_BASE = 32'h1F000000;
   localparam [31:0] HP_SIZE = 32'h01000000;
@@ -389,7 +389,7 @@ package core_regmap_pkg;
 
   // VERSION (ro): Version of this register map.
   localparam [31:0] VERSION_OFFSET = 32'h00000004;
-  localparam [31:0] VERSION_RESET = 32'h00000001;
+  localparam [31:0] VERSION_RESET = 32'h00000002;
   localparam [31:0] VERSION_MASK = 32'hFFFFFFFF;
 
   // BUILD (ro): The first 32 bits of the git commit of the build. The Vivado script sets it.
@@ -562,6 +562,32 @@ package core_regmap_pkg;
   localparam [31:0] IO_CLOCKS_HI_RESET = 32'h00000000;
   localparam [31:0] IO_CLOCKS_HI_MASK = 32'hFFFFFFFF;
 
+  // PANEL (rw): The lamps of the front panel that the PS knows (docs/front-panel.md). In each field, the most significant bit is the left lamp of the signal in spec/panel.toml.
+  localparam [31:0] PANEL_OFFSET = 32'h00000058;
+  localparam [31:0] PANEL_RESET = 32'h00000000;
+  localparam [31:0] PANEL_MASK = 32'h03FFFFFF;
+  localparam [31:0] PANEL_IMP_LSB = 32'd0;
+  localparam [31:0] PANEL_IMP_WIDTH = 32'd2;
+  localparam [31:0] PANEL_IMP_MASK = 32'h00000003;
+  localparam [31:0] PANEL_CHAOS_LSB = 32'd2;
+  localparam [31:0] PANEL_CHAOS_WIDTH = 32'd2;
+  localparam [31:0] PANEL_CHAOS_MASK = 32'h0000000C;
+  localparam [31:0] PANEL_LINES_LSB = 32'd4;
+  localparam [31:0] PANEL_LINES_WIDTH = 32'd9;
+  localparam [31:0] PANEL_LINES_MASK = 32'h00001FF0;
+  localparam [31:0] PANEL_TAPE_LSB = 32'd13;
+  localparam [31:0] PANEL_TAPE_WIDTH = 32'd2;
+  localparam [31:0] PANEL_TAPE_MASK = 32'h00006000;
+  localparam [31:0] PANEL_DISK_LSB = 32'd15;
+  localparam [31:0] PANEL_DISK_WIDTH = 32'd8;
+  localparam [31:0] PANEL_DISK_MASK = 32'h007F8000;
+  localparam [31:0] PANEL_STOP_LSB = 32'd23;
+  localparam [31:0] PANEL_STOP_WIDTH = 32'd2;
+  localparam [31:0] PANEL_STOP_MASK = 32'h01800000;
+  localparam [31:0] PANEL_RUN_LSB = 32'd25;
+  localparam [31:0] PANEL_RUN_WIDTH = 32'd1;
+  localparam [31:0] PANEL_RUN_MASK = 32'h02000000;
+
   // STATE (rw): The state of the core, while it is stopped. Word k has its bits 31:0 at 2k and its bits 35:32 at 2k+1. The words 0 to 177 (octal) are the 8 AC blocks. Word 200 plus n is ST_n of rtl/core/pdp10_pkg.sv. A write at 2k writes the word, with WORD_HI. ST_BUS, the requests of the devices, can also change while STATE is IO.
   localparam [31:0] STATE_OFFSET = 32'h00000800;
   localparam [31:0] STATE_DEPTH = 32'd512;
@@ -571,4 +597,9 @@ package core_regmap_pkg;
   localparam [31:0] TRACE_OFFSET = 32'h00001000;
   localparam [31:0] TRACE_DEPTH = 32'd512;
   localparam [31:0] TRACE_WIDTH = 32'd32;
+
+  // PANEL_LAMPS (ro): The brightness of the lamps of the front panel, from 0 to 255: word n is lamp n of spec/panel.toml.
+  localparam [31:0] PANEL_LAMPS_OFFSET = 32'h00001800;
+  localparam [31:0] PANEL_LAMPS_DEPTH = 32'd256;
+  localparam [31:0] PANEL_LAMPS_WIDTH = 32'd32;
 endpackage : core_regmap_pkg

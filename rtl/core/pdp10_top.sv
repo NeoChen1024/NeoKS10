@@ -2,10 +2,16 @@
 // board interface (docs/pl-interface.md of the board repository, tag
 // pl-interface-v1): the PS7 cell is here, FCLK0 (100 MHz) is the only clock, the
 // registers are on M_AXI_GP0, the memory port is S_AXI_HP0 with 64 bits, and the
-// interrupt is IRQF2P[0]. The design has no I/O pin.
+// interrupt is IRQF2P[0]. The only pins are those of the HDMI output, for the
+// front panel (docs/front-panel.md).
 module pdp10_top #(
     parameter logic [31:0] BUILD = 32'h0
-) ();
+) (
+    output logic       hdmi_tx_clk_p,
+    output logic       hdmi_tx_clk_n,
+    output logic [2:0] hdmi_tx_d_p,
+    output logic [2:0] hdmi_tx_d_n
+);
   logic [3:0] fclk, fclk_resetn;
   logic clk;
   BUFG fclk0_bufg (
@@ -65,5 +71,8 @@ module pdp10_top #(
       .SAXIHP0RDISSUECAP1EN(1'b0), .SAXIHP0WRISSUECAP1EN(1'b0)
   );
 
+  logic pix_clk, pix_blank;
+  logic [7:0] pix_a, pix_q;
   pdp10_pl #(.BUILD(BUILD)) pl (.*);
+  panel_hdmi hdmi (.clk_100(clk), .*);
 endmodule

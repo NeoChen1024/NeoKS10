@@ -152,14 +152,14 @@ Test design for the memory path between the PL and the PS DDR (docs/mem-path-exp
 
 The pipelined core with its memory bridge (docs/core.md, "Step P6"). The PS gives it the state and a limit, does the I/O instructions, and does the instructions that the logic does not have.
 
-- ID: 0x50445058. Version: 1.
+- ID: 0x50445058. Version: 2.
 - Window: 0x100000 bytes.
 - HP memory: 0x1F000000, 0x1000000 bytes. The reserved region of the board interface: docs/pl-interface.md of https://github.com/NeoChen1024/PYNQ-Z2, tag pl-interface-v1. A word of the guest memory has 8 bytes (docs/memory-word.md).
 
 | Offset | Name | Access | Reset | Description |
 |---|---|---|---|---|
 | 0x000 | ID | ro | 0x50445058 | Constant. Identifies the design. Read it before any other register. |
-| 0x004 | VERSION | ro | 0x00000001 | Version of this register map. |
+| 0x004 | VERSION | ro | 0x00000002 | Version of this register map. |
 | 0x008 | BUILD | ro | 0x00000000 | The first 32 bits of the git commit of the build. The Vivado script sets it. |
 | 0x00C | CAPS | ro | 0x00000000 | The sizes of this bitstream. |
 | 0x010 | CTRL | wo | 0x00000000 | Commands. A write with more than one bit is not permitted. |
@@ -180,8 +180,10 @@ The pipelined core with its memory bridge (docs/core.md, "Step P6"). The PS give
 | 0x04C | CLOCKS_HI | ro | 0x00000000 | Bits 63:32 of the same number. |
 | 0x050 | IO_CLOCKS_LO | ro | 0x00000000 | The part of CLOCKS in which an I/O instruction waited for the PS, bits 31:0. A read keeps IO_CLOCKS_HI. |
 | 0x054 | IO_CLOCKS_HI | ro | 0x00000000 | Bits 63:32 of the same number. |
+| 0x058 | PANEL | rw | 0x00000000 | The lamps of the front panel that the PS knows (docs/front-panel.md). In each field, the most significant bit is the left lamp of the signal in spec/panel.toml. |
 | 0x800 | STATE | rw | | 512 words of 32 bits. The state of the core, while it is stopped. Word k has its bits 31:0 at 2k and its bits 35:32 at 2k+1. The words 0 to 177 (octal) are the 8 AC blocks. Word 200 plus n is ST_n of rtl/core/pdp10_pkg.sv. A write at 2k writes the word, with WORD_HI. ST_BUS, the requests of the devices, can also change while STATE is IO. |
 | 0x1000 | TRACE | ro | | 512 words of 32 bits. The last instructions, in a ring: the PC word after each one. Bits 17:0 are the PC, bits 30:18 the flags, and bit 31 is 1 for an interrupt or a trap. |
+| 0x1800 | PANEL_LAMPS | ro | | 256 words of 32 bits. The brightness of the lamps of the front panel, from 0 to 255: word n is lamp n of spec/panel.toml. |
 
 ### CAPS
 
@@ -249,3 +251,15 @@ The pipelined core with its memory bridge (docs/core.md, "Step P6"). The PS give
 | Bits | Name | Access | Description |
 |---|---|---|---|
 | 0 | STOPPED | rw | 1: the interrupt is 1 while STATE is not RUNS. |
+
+### PANEL
+
+| Bits | Name | Access | Description |
+|---|---|---|---|
+| 1:0 | IMP | rw | The signal imp. |
+| 3:2 | CHAOS | rw | The signal chaos. |
+| 12:4 | LINES | rw | The signal lines. |
+| 14:13 | TAPE | rw | The signal tape. |
+| 22:15 | DISK | rw | The signal disk. |
+| 24:23 | STOP | rw | The signal stop. |
+| 25 | RUN | rw | The signal run. |

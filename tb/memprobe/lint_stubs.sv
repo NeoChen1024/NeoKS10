@@ -17,9 +17,13 @@ module MMCME2_BASE #(
     parameter real CLKIN1_PERIOD = 0.0,
     parameter DIVCLK_DIVIDE = 1,
     parameter real CLKFBOUT_MULT_F = 5.0,
-    parameter real CLKOUT0_DIVIDE_F = 1.0
+    parameter real CLKOUT0_DIVIDE_F = 1.0,
+    parameter CLKOUT1_DIVIDE = 1
 ) (
     input  logic CLKIN1, CLKFBIN, RST, PWRDWN,
+`ifdef PANEL_STUBS
+    output logic CLKOUT1,
+`endif
     output logic CLKFBOUT, CLKOUT0, LOCKED     // the outputs that memprobe_top uses
 );
 endmodule
@@ -113,3 +117,19 @@ module PS7 (
     output logic [63:0] SAXIHP3RDATA
 );
 endmodule
+
+// For rtl/panel/panel_hdmi.sv.
+`ifdef PANEL_STUBS
+module OSERDESE2 #(
+    parameter DATA_RATE_OQ = "DDR", DATA_RATE_TQ = "DDR", SERDES_MODE = "MASTER",
+    parameter DATA_WIDTH = 4, TRISTATE_WIDTH = 4
+) (
+    input  logic CLK, CLKDIV, RST, OCE, TCE, D1, D2, D3, D4, D5, D6, D7, D8,
+    input  logic SHIFTIN1, SHIFTIN2, TBYTEIN, T1, T2, T3, T4,
+    output logic OQ, OFB, TQ, TFB, TBYTEOUT, SHIFTOUT1, SHIFTOUT2
+);
+endmodule
+
+module OBUFDS #(parameter IOSTANDARD = "DEFAULT") (input logic I, output logic O, OB);
+endmodule
+`endif

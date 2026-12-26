@@ -49,8 +49,8 @@ console are software on the ARM cores of the same chip.
   the same state from the record of the run. A loop with floating point runs at
   35.4 million instructions in each second.
 - A front panel with lamps in the style of the KI10 shows a running
-  `neoks10` in a window ([`docs/front-panel.md`](docs/front-panel.md)). The
-  same panel on the HDMI output of the board is not built yet.
+  `neoks10` in a window. The logic makes the same panel on the HDMI output of
+  the board ([`docs/front-panel.md`](docs/front-panel.md)).
 
 The parts, the plan and the state of each step are in
 [`docs/architecture.md`](docs/architecture.md).

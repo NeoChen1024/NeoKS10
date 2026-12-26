@@ -602,7 +602,7 @@ pub mod core {
     /// Value of the ID register.
     pub const ID_VALUE: u32 = 0x5044_5058;
     /// Version of the register map.
-    pub const VERSION_VALUE: u32 = 1;
+    pub const VERSION_VALUE: u32 = 2;
     /// Bus address of the HP memory. The reserved region of the board interface: docs/pl-interface.md of https://github.com/NeoChen1024/PYNQ-Z2, tag pl-interface-v1. A word of the guest memory has 8 bytes (docs/memory-word.md).
     pub const HP_BASE: u32 = 0x1f00_0000;
     /// Size of the HP memory in bytes.
@@ -617,7 +617,7 @@ pub mod core {
     /// Version of this register map. Access: ro.
     pub const VERSION: Reg = Reg {
         offset: 0x004,
-        reset: 0x0000_0001,
+        reset: 0x0000_0002,
     };
 
     /// The first 32 bits of the git commit of the build. The Vivado script sets it. Access: ro.
@@ -737,6 +737,12 @@ pub mod core {
     /// Bits 63:32 of the same number. Access: ro.
     pub const IO_CLOCKS_HI: Reg = Reg {
         offset: 0x054,
+        reset: 0x0000_0000,
+    };
+
+    /// The lamps of the front panel that the PS knows (docs/front-panel.md). In each field, the most significant bit is the left lamp of the signal in spec/panel.toml. Access: rw.
+    pub const PANEL: Reg = Reg {
+        offset: 0x058,
         reset: 0x0000_0000,
     };
 
@@ -925,6 +931,53 @@ pub mod core {
         };
     }
 
+    /// Fields of [`PANEL`].
+    pub mod panel {
+        use super::Field;
+
+        /// The signal imp. Access: rw.
+        pub const IMP: Field = Field {
+            lsb: 0,
+            width: 2,
+        };
+
+        /// The signal chaos. Access: rw.
+        pub const CHAOS: Field = Field {
+            lsb: 2,
+            width: 2,
+        };
+
+        /// The signal lines. Access: rw.
+        pub const LINES: Field = Field {
+            lsb: 4,
+            width: 9,
+        };
+
+        /// The signal tape. Access: rw.
+        pub const TAPE: Field = Field {
+            lsb: 13,
+            width: 2,
+        };
+
+        /// The signal disk. Access: rw.
+        pub const DISK: Field = Field {
+            lsb: 15,
+            width: 8,
+        };
+
+        /// The signal stop. Access: rw.
+        pub const STOP: Field = Field {
+            lsb: 23,
+            width: 2,
+        };
+
+        /// The signal run. Access: rw.
+        pub const RUN: Field = Field {
+            lsb: 25,
+            width: 1,
+        };
+    }
+
     /// The state of the core, while it is stopped. Word k has its bits 31:0 at 2k and its bits 35:32 at 2k+1. The words 0 to 177 (octal) are the 8 AC blocks. Word 200 plus n is ST_n of rtl/core/pdp10_pkg.sv. A write at 2k writes the word, with WORD_HI. ST_BUS, the requests of the devices, can also change while STATE is IO. Access: rw.
     pub const STATE: Mem = Mem {
         offset: 0x0800,
@@ -935,5 +988,11 @@ pub mod core {
     pub const TRACE: Mem = Mem {
         offset: 0x1000,
         depth: 512,
+    };
+
+    /// The brightness of the lamps of the front panel, from 0 to 255: word n is lamp n of spec/panel.toml. Access: ro.
+    pub const PANEL_LAMPS: Mem = Mem {
+        offset: 0x1800,
+        depth: 256,
     };
 }

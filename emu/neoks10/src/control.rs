@@ -115,10 +115,14 @@ fn serve(s: UnixStream, tx: Sender<Request>) {
 /// hexadecimal digits for the share of time of each lamp.
 fn panel(mut w: UnixStream, tx: &Sender<Request>) {
     let (ftx, frames) = sync_channel(4);
-    let r = if tx.send(Request::Panel(ftx)).is_ok() {
-        Reply::ok("", serde_json::json!({ "signals": ks10_panel::signals() }))
-    } else {
-        Reply::err("the machine has stopped")
+    let (rtx, filtered) = channel();
+    let sent = tx.send(Request::Panel(ftx, rtx)).is_ok();
+    let r = match filtered.recv() {
+        Ok(filtered) if sent => Reply::ok(
+            "",
+            serde_json::json!({ "signals": ks10_panel::signals(), "filtered": filtered }),
+        ),
+        _ => Reply::err("the machine has stopped"),
     };
     let mut line = r.json().to_string();
     loop {

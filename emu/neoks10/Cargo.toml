@@ -17,6 +17,7 @@ ks10-core-uop = { path = "../ks10-core-uop" }
 ks10-machine = { path = "../ks10-machine" }
 ks10-panel = { path = "../ks10-panel" }
 pdp10 = { path = "../pdp10" }
+plio = { path = "../plio" }
 crossterm = { version = "0.29.0", default-features = false, features = ["events"] }
 reedline = "0.53.0"
 # The TCP side of ITS (src/nat.rs).

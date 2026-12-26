@@ -106,8 +106,9 @@ fn shell(command: &str) -> std::io::Result<Box<dyn Read + Send>> {
     Ok(Box::new(c.stdout.take().expect("a pipe")))
 }
 
-/// Connect to `neoks10`. A thread keeps the last frame.
-fn connect(o: &Options) -> Result<Last, String> {
+/// Connect to `neoks10`. A thread keeps the last frame. The result has the
+/// time constant of the brightness: 0 if the frames have the filter already.
+fn connect(o: &Options) -> Result<(Last, Duration), String> {
     let (name, from) = match &o.command {
         Some(c) => (c.clone(), shell(c)),
         None => (o.control.display().to_string(), socket(&o.control)),
@@ -136,20 +137,21 @@ fn connect(o: &Options) -> Result<Last, String> {
         }
         to.set(None);
     });
-    Ok(last)
+    let filtered = v["result"]["filtered"].as_bool() == Some(true);
+    Ok((last, if filtered { Duration::ZERO } else { o.tau }))
 }
 
 fn run(o: &Options) -> Result<(), String> {
-    let last = connect(o)?;
+    let (last, tau) = connect(o)?;
     match &o.picture {
-        Some(p) => write_picture(&last, o, p),
-        None => window::run(last, o.tau, o.scale),
+        Some(p) => write_picture(&last, tau, o.after, p),
+        None => window::run(last, tau, o.scale),
     }
 }
 
 /// Write the picture after the time `after`.
-fn write_picture(last: &Last, o: &Options, file: &Path) -> Result<(), String> {
-    let mut lamps = Brightness::new(o.tau);
+fn write_picture(last: &Last, tau: Duration, after: Duration, file: &Path) -> Result<(), String> {
+    let mut lamps = Brightness::new(tau);
     let mut picture = Picture::new();
     let start = Instant::now();
     let mut then = start;
@@ -157,7 +159,7 @@ fn write_picture(last: &Last, o: &Options, file: &Path) -> Result<(), String> {
         let now = Instant::now();
         lamps.step(&f, now - then);
         then = now;
-        if now - start >= o.after {
+        if now - start >= after {
             picture.show(&lamps.get());
             return std::fs::write(file, picture.ppm())
                 .map_err(|e| format!("{}: {e}", file.display()));

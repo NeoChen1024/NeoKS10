@@ -1,6 +1,7 @@
 // The logic of step P6 (docs/core.md) without the cells of the FPGA: the core
-// with its bridge, and its registers. tb/core/tb_pl.cpp and
+// with its bridge, its registers, and the lamps of the front panel. tb/core/tb_pl.cpp and
 // rtl/core/pdp10_top.sv use it.
+/* verilator lint_off ASCRANGE */  // lamp 0 is the first one
 module pdp10_pl
   import pdp10_pkg::*;
 #(
@@ -48,7 +49,13 @@ module pdp10_pl
     input  logic        wready,
     output logic [63:0] wdata,
     input  logic        bvalid,
-    input  logic [ 1:0] bresp
+    input  logic [ 1:0] bresp,
+
+    // The brightness of the lamps, for the picture (panel_lamps.sv).
+    input  logic       pix_clk,
+    input  logic       pix_blank,
+    input  logic [7:0] pix_a,
+    output logic [7:0] pix_q
 );
   logic bus_error;
   always_ff @(posedge clk) bus_error <= !rst && (bus_error || bvalid && bresp != 0);
@@ -64,6 +71,12 @@ module pdp10_pl
   logic io_req, io_write, io_byte, io_done, io_bad, rec_valid;
   logic [21:0] io_a;
   record_t rec;
+  view_t view;
+  logic [31:0] panel;
+  logic [7:0] lamp_a, lamp_q;
+  logic [0:panel_pkg::LAMPS-1] lamps;
+  panel_signals signals (.ps(panel), .*);
+  panel_lamps brightness (.a(lamp_a), .q(lamp_q), .*);
   // Two ways of 8 words for each number of a set.
   pdp10_regs #(.BUILD(BUILD), .CLK_MHZ(CLK_MHZ), .CACHE_LOG2(SET_BITS + 4)) regs (.*);
   pdp10_cpu #(.SET_BITS(SET_BITS)) cpu (.rst(rst_core), .rst_mem(rst), .*);

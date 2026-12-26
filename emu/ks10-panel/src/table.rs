@@ -13,6 +13,8 @@ pub const COLS: usize = 160;
 pub const ROWS: usize = 45;
 /// The time constant of the brightness, in milliseconds.
 pub const TAU_MS: u32 = 30;
+/// The clocks between two looks of the PL at a lamp.
+pub const SWEEP: usize = 181;
 /// The number of lamps.
 pub const LAMPS: usize = 171;
 /// The number of tiles.

@@ -17,6 +17,8 @@ out="${OUT:-$root/build/fpga/core-$period}"
 rm -rf "$out"
 mkdir -p "$out"
 cd "$out"
+# The design reads the files of the front panel from this directory.
+cp "$root/rtl/gen/panel_map.hex" "$root/rtl/gen/panel_tiles.hex" .
 build="$(git -C "$root" rev-parse --short=8 HEAD)"
 if [ -n "$(git -C "$root" status --porcelain -- rtl fpga)" ]; then
     echo "warning: rtl/ or fpga/ has changes that are not committed; BUILD $build does not identify the design" >&2
@@ -31,6 +33,9 @@ fi
     "$root/rtl/core/pdp10_core.sv" "$root/rtl/gen/ks10_ecc_pkg.sv" \
     "$root/rtl/core/pdp10_ram.sv" "$root/rtl/core/pdp10_mem.sv" \
     "$root/rtl/core/pdp10_cpu.sv" "$root/rtl/gen/regmap_pkg.sv" \
+    "$root/rtl/gen/panel_pkg.sv" "$root/rtl/panel/panel_signals.sv" "$root/rtl/panel/panel_lamps.sv" \
+    "$root/rtl/panel/panel_video.sv" "$root/rtl/panel/panel_tmds.sv" "$root/rtl/panel/panel_dvi.sv" \
+    "$root/rtl/panel/panel_hdmi.sv" \
     "$root/rtl/core/pdp10_regs.sv" "$root/rtl/core/pdp10_pl.sv" "$root/rtl/core/pdp10_top.sv" \
     >build.out 2>&1 </dev/null || true
 if grep -q '^ERROR' build.log; then

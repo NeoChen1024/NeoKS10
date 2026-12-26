@@ -685,6 +685,7 @@ version = "0.1.0"
 dependencies = [
  "ks10-core-soft",
  "ks10-machine",
+ "ks10-panel",
  "pdp10",
  "plio",
 ]
@@ -892,6 +893,7 @@ dependencies = [
  "ks10-machine",
  "ks10-panel",
  "pdp10",
+ "plio",
  "reedline",
  "serde",
  "serde_json",

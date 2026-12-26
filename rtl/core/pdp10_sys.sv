@@ -41,6 +41,11 @@ module pdp10_sys
     output phys_t      ept,    // the process tables
     output phys_t      upt,
 
+    // For the front panel: as RDAPR and RDPI, and the requests of the devices.
+    output word_t      apr_word,
+    output word_t      pi_word,
+    output logic [6:0] bus,
+
     // An interrupt that the next instruction must wait for.
     output logic       irq,
     output logic       irq_ps,  // of a device of the PS, which has its vector
@@ -51,7 +56,7 @@ module pdp10_sys
   logic [7:0] apr_enabled, apr_flags;
   logic [2:0] apr_level;
   logic pi_on;
-  logic [6:0] pi_active, pi_requested, pi_progress, bus;
+  logic [6:0] pi_active, pi_requested, pi_progress;
 
   assign block = ubr[29:27];
   assign prev_block = ubr[26:24];
@@ -67,7 +72,6 @@ module pdp10_sys
   assign ept = ebr[19:0];
   assign upt = ubr[19:0];
 
-  word_t apr_word, pi_word;
   assign apr_word = {4'd0, 2'd0, apr_enabled, 4'd0, 6'd0, apr_flags, (apr_enabled & apr_flags) != 0, apr_level};
   assign pi_word = {11'd0, pi_requested, 3'd0, pi_progress, pi_on, pi_active};
   always_comb begin

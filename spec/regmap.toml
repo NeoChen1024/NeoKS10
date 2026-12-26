@@ -684,7 +684,7 @@ The pipelined core with its memory bridge (docs/core.md, "Step P6"). The PS \
 gives it the state and a limit, does the I/O instructions, and does the \
 instructions that the logic does not have."""
 id = 0x5044_5058       # "PDPX"
-version = 1
+version = 2
 window_bytes = 0x10_0000
 
 [block.hp]
@@ -706,7 +706,7 @@ description = "Constant. Identifies the design. Read it before any other registe
 name = "VERSION"
 offset = 0x004
 access = "ro"
-reset = 1
+reset = 2
 description = "Version of this register map."
 
 [[block.register]]
@@ -982,6 +982,55 @@ access = "ro"
 reset = 0
 description = "Bits 63:32 of the same number."
 
+[[block.register]]
+name = "PANEL"
+offset = 0x058
+access = "rw"
+reset = 0
+description = "The lamps of the front panel that the PS knows (docs/front-panel.md). In each field, the most significant bit is the left lamp of the signal in spec/panel.toml."
+
+[[block.register.field]]
+name = "RUN"
+lsb = 25
+width = 1
+description = "The signal run."
+
+[[block.register.field]]
+name = "STOP"
+lsb = 23
+width = 2
+description = "The signal stop."
+
+[[block.register.field]]
+name = "DISK"
+lsb = 15
+width = 8
+description = "The signal disk."
+
+[[block.register.field]]
+name = "TAPE"
+lsb = 13
+width = 2
+description = "The signal tape."
+
+[[block.register.field]]
+name = "LINES"
+lsb = 4
+width = 9
+description = "The signal lines."
+
+[[block.register.field]]
+name = "CHAOS"
+lsb = 2
+width = 2
+description = "The signal chaos."
+
+[[block.register.field]]
+name = "IMP"
+lsb = 0
+width = 2
+description = "The signal imp."
+
 [[block.memory]]
 name = "STATE"
 offset = 0x0800
@@ -997,3 +1046,11 @@ depth = 512
 width = 32
 access = "ro"
 description = "The last instructions, in a ring: the PC word after each one. Bits 17:0 are the PC, bits 30:18 the flags, and bit 31 is 1 for an interrupt or a trap."
+
+[[block.memory]]
+name = "PANEL_LAMPS"
+offset = 0x1800
+depth = 256
+width = 32
+access = "ro"
+description = "The brightness of the lamps of the front panel, from 0 to 255: word n is lamp n of spec/panel.toml."

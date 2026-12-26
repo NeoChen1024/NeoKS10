@@ -242,4 +242,20 @@ package pdp10_pkg;
     logic [3:0] ac_n;
     word_t      ac_val;
   } record_t;
+
+  // What the front panel shows of the core, with the flags and the PC
+  // (docs/front-panel.md).
+  typedef struct packed {
+    word_t      word;          // the instruction in progress, or the last one
+    half_t      e;             // its address, or that of an indirect word
+    word_t      data;          // the last word that an instruction read or wrote at its address
+    logic [7:0] apr_flags;
+    logic [6:0] pi_requested;
+    logic [6:0] pi_progress;
+    logic       pi_on;
+    logic [6:0] pi_active;
+    logic [6:0] bus;           // the requests of the devices
+    logic [2:0] block;
+    logic       paging;
+  } view_t;
 endpackage

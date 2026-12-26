@@ -37,6 +37,12 @@ module pdp10_regs_formal (
   (* anyconst *) logic [7:0] k;
   (* anyconst *) pdp10_pkg::word_t v;
   assign st_q = st_a == k ? v : other;
+  // One lamp of the front panel. Its brightness comes one clock after the number.
+  logic [31:0] panel;
+  logic [7:0] lamp_a, lamp_q;
+  (* anyconst *) logic [7:0] lamp_n, lamp_v;
+  (* anyseq *) logic [7:0] lamp_other;
+  always_ff @(posedge clk) lamp_q <= lamp_a == lamp_n ? lamp_v : lamp_other;
 
   logic [1:0] f_state;  // 0 halted, 1 starts, 2 runs
   logic f_clears;
@@ -82,6 +88,16 @@ module pdp10_regs_formal (
   always_comb
     if (!init && !rst && s_rvalid && ra_n[19:11] == STATE_OFFSET[19:11] && ra_n[10:3] == k)
       assert (s_rdata == (ra_n[2] ? 32'(v[35:32]) : v[31:0]));
+  // The same for the brightness of a lamp.
+  always_comb
+    if (!init && !rst && s_rvalid && ra_n[19:10] == PANEL_LAMPS_OFFSET[19:10] && ra_n[9:2] == lamp_n)
+      assert (s_rdata == 32'(lamp_v));
+  // The lamps of the PS change only with a write of PANEL, to the word of it.
+  always_ff @(posedge clk)
+    if (!init && !$past(rst) && !rst) begin
+      if ($past(s_wvalid && s_wready && f_wa == PANEL_OFFSET[19:0])) assert (panel == ($past(s_wdata) & PANEL_MASK));
+      else assert ($stable(panel));
+    end
 
   // ------------------------------------------------------------- the core
   logic writes;  // between the address and the answer of a write

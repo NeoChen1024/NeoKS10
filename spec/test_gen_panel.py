@@ -73,6 +73,16 @@ class TestPanel(unittest.TestCase):
         self.data["area"][0]["size"] = [161, 45]
         self.fails("outside")
 
+    def test_the_filter_of_the_pl(self):
+        lamps = len(gp.build(self.data, FONTS)["lamps"])
+        for tau in (15, 30, 60, 100):
+            sweep, shift = gp.pl_filter(tau, lamps)
+            self.assertGreaterEqual(sweep, lamps + gp.SWEEP_MORE)
+            self.assertFalse(any(sweep % k == 0 for k in range(2, 20)), "no short loop runs in step")
+            self.assertAlmostEqual(sweep * 2**shift * 10e-6, tau, delta=0.04 * tau)
+        with self.assertRaises(gp.PanelError):
+            gp.pl_filter(0.001, lamps)
+
     def test_the_levels_are_those_of_srgb(self):
         # IEC 61966-2-1: linear 0.5 is 188 of 255, linear 0.2140 is 128.
         v = gp.levels()

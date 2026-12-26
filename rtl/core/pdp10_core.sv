@@ -100,7 +100,8 @@ module pdp10_core
     input  word_t       io_word,
 
     output logic    rec_valid,
-    output record_t rec
+    output record_t rec,
+    output view_t   view
 );
   // What the table of targets said about an instruction. It is only a guess: X
   // compares it with the next PC of each instruction for which the fetch used it.
@@ -151,6 +152,8 @@ module pdp10_core
   logic        w_sys_wr, w_serial;
   logic [1:0]  w_sys_n;
   word_t       w_res, w_other;
+  word_t       w_b;       // the operand, for the front panel
+  logic        w_rd_e;
   logic        w_v_other, w_sign_0, w_sign_hi;
   flags_t      w_set, w_clr, w_flags;
   logic        w_second;  // the second clock of a W that writes two ACs
@@ -202,6 +205,12 @@ module pdp10_core
   word_t dbr[4];
   phys_t ept, upt;
   word_t a_sys, st_sys, x_t, x_t_1;
+  word_t sys_apr, sys_pi;
+  assign view.apr_flags = sys_apr[11:4];
+  assign view.pi_requested = sys_pi[24:18];
+  assign {view.pi_progress, view.pi_on, view.pi_active} = sys_pi[14:0];
+  assign view.block = block;
+  assign view.paging = paging;
   pdp10_sys sys (
       .clk(clk),
       .rd(a_u.c.sys),
@@ -227,6 +236,9 @@ module pdp10_core
       .moved(moved),
       .ept(ept),
       .upt(upt),
+      .apr_word(sys_apr),
+      .pi_word(sys_pi),
+      .bus(view.bus),
       .irq(irq),
       .irq_ps(irq_ps),
       .irq_n(irq_n)
@@ -1233,6 +1245,8 @@ module pdp10_core
       w.ac_n <= x_u.dst;
       w_res <= x_res;
       w_other <= x_other;
+      w_b <= x_b;
+      w_rd_e <= x_u.c.rd_e;
       w_v_other <= x_u.c.v != V_RES;
       w_sign_0 <= x_u.c.sign_0;
       w_sign_hi <= x_u.c.sign_hi;
@@ -1245,6 +1259,18 @@ module pdp10_core
   assign w_flags = (flags & ~w_clr) | w_set;
   // The flags before the instruction in X.
   assign flags_now = w_valid ? w_flags : flags;
+  // For the front panel. An instruction that waits in X, or that comes there more
+  // than one time, shows for all its time.
+  always_ff @(posedge clk) begin
+    if (x_u.valid && !x_u.ev) begin
+      view.word <= x_u.word;
+      view.e <= x_ad.e;
+    end
+    if (w_done && w.last && !w.ev) begin
+      if (w.mem || w.e_ac) view.data <= w_e_val;
+      else if (w_rd_e) view.data <= w_b;
+    end
+  end
   logic hi_sign;  // bit 0 of the high result of a double word
   always_ff @(posedge clk) if (w_done) hi_sign <= w_res[35];
 

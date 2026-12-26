@@ -12,7 +12,8 @@ The system gets a front panel with lamps, in two forms:
 | The samples in `neoks10` (`emu/neoks10/src/panel.rs`) | Built |
 | The picture (`emu/ks10-panel`) | Built |
 | The host program (`emu/neoks10-panel`) | Built |
-| HDMI | Not built |
+| The lamps in the PL (`rtl/panel/panel_signals.sv`, `panel_lamps.sv`) | Built |
+| The picture on HDMI (`rtl/panel/panel_video.sv`, `panel_tmds.sv`, `panel_hdmi.sv`) | Built |
 
 ## Decisions
 
@@ -64,6 +65,7 @@ The differences from the KI10:
 
 `spec/panel.toml` has each lamp, with what it shows. The lamps of the
 instruction show the instruction at the PC, before the processor does it.
+In the PL, they show the instruction in progress.
 
 ## One definition
 
@@ -74,6 +76,7 @@ fonts. `make gen` writes from them:
 | File | Contents |
 |---|---|
 | `emu/ks10-panel/src/table.rs` | The signals, the colours, the shape of a lamp |
+| `rtl/gen/panel_pkg.sv` | The same for the PL, with the numbers of its filter |
 | `rtl/gen/panel_map.hex` | One word for each cell of the picture |
 | `rtl/gen/panel_tiles.hex` | The patterns of the cells |
 
@@ -94,8 +97,8 @@ So the picture is a grid of 160 × 45 cells of 8 × 16 pixels:
 - Two lamp cells show one lamp: a fixed shape of 16 × 16 pixels, with a
   brightness.
 
-**[estimate]** The PL needs 4 block RAMs of 36 Kibit for the map (7200
-words of 16 bits) and 2 for the tiles (at most 512, of 16 bytes).
+The PL has the map (7200 words of 16 bits) and the tiles (at most 512, of 16
+bytes) in block RAM.
 
 The host program draws with this model only. A layout that the host can
 draw is then a layout that the PL can draw.
@@ -128,21 +131,37 @@ screen follows the share of time.
 - 60 times in each second, `neoks10` sends the share of time of each lamp.
   The host program computes the exponential moving average.
 
-With `--cpu pl`, a sample reads the state of the core at the end of a
-batch, through the registers of the PL.
-
 ### In the PL
 
-This part is a plan.
+`rtl/panel/panel_lamps.sv` computes the brightness from the clock of the
+core:
 
-- A counter for each lamp counts the clock cycles in which the signal is
-  1, for one picture.
-- A filter then gives the lamp its lag, with the time constant of the
-  table.
+- In each sweep of 181 clocks, the logic looks at each lamp once. 181 is a
+  prime number, so a loop of a program does not run in step with it.
+- At each look, the brightness moves by 1/16384 of its distance to 0 or to
+  the full brightness. This is an exponential moving average with a time
+  constant of 29.66 ms. The generator computes both numbers from the time
+  constant of the table.
+- At the first blank line of the picture, the logic copies the brightness of
+  all lamps in one sweep. All lamps of a picture are thus of one time.
 
-The PL counts each cycle. The host has about 17 samples for each picture.
-A lamp that is on for a small share of the time has more noise on the
-host.
+The PL looks at each lamp about 9200 times for each picture, and the host
+about 17 times. A lamp that is on for a small share of the time has more
+noise on the host.
+
+The lamps get their signals from these places:
+
+| Signals | Source |
+|---|---|
+| PC, flags, PI system, APR flags, AC block, paging | The registers of the core |
+| Instruction, address | The instruction in the stage X of the core. An indirect word shows its own address |
+| Memory data | The last word that an instruction read or wrote at its address |
+| Run, stop, devices | The register `PANEL`, which `neoks10` writes |
+
+With `--cpu pl`, `neoks10` takes no samples. It writes `PANEL` when one of
+these lamps changes, and the clients of the control socket get the
+brightness that the PL computed (`PANEL_LAMPS`). `neoks10` turns off the
+lamps of `PANEL` at its end.
 
 ## Rules of the host panel
 
@@ -194,9 +213,30 @@ the connection is one frame: two hexadecimal digits for each lamp, from
 connection that is too slow loses frames; the machine does not wait for
 it.
 
+## The picture on HDMI
+
+The video mode is 1280 × 720 at 60 Hz, progressive (CEA-861, video code 4),
+with a pixel clock of 74.25 MHz. An MMCM makes it from the 100 MHz of the
+core: 100 MHz × 37.125 / 5 / 10. The serial clock has 371.25 MHz, with a bit
+at each edge.
+
+The signal is that of DVI 1.0: it has no sound, no data between the lines
+and no information about the colours. A screen decides itself if the colours
+use the full range (0 to 255) or the limited range (16 to 235). With the
+limited range, the black of the panel is darker.
+
+The picture is always on the output, also without `neoks10` and without a
+screen. The logic does not read the EDID or the hot plug signal of the
+screen.
+
+The panel uses about 700 LUTs, 560 registers and 8 block RAMs of 36 Kibit.
+
+`make cosim-panel` runs the logic without the core and without the cells of
+the FPGA (`tb/panel/`). The testbench decodes the TMDS characters, checks
+them and the video mode, and the test compares each pixel with the picture
+of `emu/ks10-panel`. `make cosim-pl` checks the signals with short programs.
+
 ## Open items
 
 1. **The time constant.** The table has 30 ms, which has no source. A test
-   by eye on the host can find a better value.
-2. **The video mode of HDMI**: the clocks for 1280 × 720 at 60 Hz, and the
-   serializers of the PL at that rate.
+   by eye can find a better value.

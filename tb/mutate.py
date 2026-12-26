@@ -7,7 +7,7 @@ the formal tasks of the module if they exist. A mutant is killed if a test
 fails. A mutant that does not compile is not counted.
 
 Usage: mutate.py --module NAME [--count N] [--seed S] [--jobs J] [--match REGEX]
-  NAME is a file rtl/memprobe/NAME.sv or rtl/core/NAME.sv. With --match,
+  NAME is a file rtl/memprobe/NAME.sv, rtl/core/NAME.sv or rtl/panel/NAME.sv. With --match,
   only the lines whose code matches REGEX get mutants (for the code of a new
   behaviour).
   For rtl/core, the test is ks10-cosim with tb/core (seeds 1 to 3); `make
@@ -65,7 +65,10 @@ CORE_RTL = ["rtl/core/pdp10_pkg.sv", "rtl/gen/pdp10_ops_pkg.sv", "rtl/core/pdp10
             "rtl/core/pdp10_float.sv", "rtl/core/pdp10_sys.sv", "rtl/core/pdp10_page.sv",
             "rtl/core/pdp10_core.sv", "rtl/gen/ks10_ecc_pkg.sv", "rtl/core/pdp10_ram.sv", "rtl/core/pdp10_mem.sv",
             "rtl/core/pdp10_cpu.sv"]
-PL_RTL = CORE_RTL + ["rtl/gen/regmap_pkg.sv", "rtl/core/pdp10_regs.sv", "rtl/core/pdp10_pl.sv"]
+PL_RTL = CORE_RTL + ["rtl/gen/regmap_pkg.sv", "rtl/gen/panel_pkg.sv", "rtl/panel/panel_signals.sv",
+                     "rtl/panel/panel_lamps.sv", "rtl/core/pdp10_regs.sv", "rtl/core/pdp10_pl.sv"]
+PANEL_RTL = ["rtl/gen/panel_pkg.sv", "rtl/panel/panel_video.sv", "rtl/panel/panel_tmds.sv", "rtl/panel/panel_dvi.sv",
+             "rtl/panel/panel_lamps.sv", "tb/panel/panel_sim.sv"]
 COSIM = ROOT / "emu/target/release/ks10-cosim"
 COSIM_SEEDS = (1, 2, 3)
 
@@ -111,14 +114,42 @@ def run(cmd, cwd, timeout):
         return None, "timeout"
 
 
-def test_regs_mutant(text, workdir):
-    """As test_mutant, for the registers of the core: the proof, then the driver of the PS with short programs."""
+def test_panel_mutant(module, text, workdir):
+    """As test_mutant, for a module of rtl/panel: the picture against that of emu/ks10-panel."""
+    tree = Path(workdir)
+    for rel in PANEL_RTL + ["tb/panel/tb_panel.cpp", "rtl/gen/panel_map.hex", "rtl/gen/panel_tiles.hex"]:
+        (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / rel, tree / rel)
+    (tree / f"rtl/panel/{module}.sv").write_text(text)
+    rc, out = run(["nice", "-n", "19", "verilator", "--cc", "--exe", "--build", "-j", "2", "-O3", "-Wno-fatal", "--top-module",
+                   "panel_sim", f'-GMAP_FILE="{tree}/rtl/gen/panel_map.hex"', f'-GTILES_FILE="{tree}/rtl/gen/panel_tiles.hex"',
+                   "-Mdir", "obj", "-o", "../tb_panel", "-CFLAGS", "-O2", "-CFLAGS", "-std=c++17"] + PANEL_RTL
+                  + ["tb/panel/tb_panel.cpp"], tree, 600)
+    if rc != 0:
+        return "invalid: does not compile"
+    return driver_test("ks10-panel", "pl", {"KS10_PANEL_MODEL": f"{tree}/tb_panel"})
+
+
+def driver_test(package, name, env):
+    """Run an integration test of emu/ with a model."""
+    rc, out = run(["env"] + [f"{k}={v}" for k, v in env.items()] + ["nice", "-n", "19", "cargo", "test", "-q", "--locked",
+                   "--release", "-p", package, "--test", name], ROOT / "emu", 120)
+    if rc != 0:
+        lines = out.splitlines()
+        first = next((" ".join(lines[k:k + 2]) for k, l in enumerate(lines) if "panicked" in l), out[-160:])
+        return f"killed: {name}.rs: {first.strip()}" if rc is not None else f"killed: {name}.rs timeout"
+    return "survived"
+
+
+def test_regs_mutant(text, workdir, module="rtl/core/pdp10_regs"):
+    """As test_mutant, for the registers of the core and the signals of the panel: the proof of the registers, then the
+    driver of the PS with short programs."""
     tree = Path(workdir)
     for rel in PL_RTL + ["tb/core/tb_pl.cpp", "tb/core/axi_memory.h", "tb/gen/regmap.h", "tb/core/pdp10_regs.sby",
                          "tb/core/pdp10_regs_formal.sv"]:
         (tree / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / rel, tree / rel)
-    (tree / "rtl/core/pdp10_regs.sv").write_text(text)
+    (tree / f"{module}.sv").write_text(text)
     rc, out = run(["nice", "-n", "19", "verilator", "--cc", "--exe", "--build", "-j", "2", "-Wno-fatal", "--assert",
                    "--top-module", "pdp10_pl", "-Mdir", "obj", "-o", "../tb_pl", "-CFLAGS", "-O1", "-CFLAGS", "-std=c++17",
                    "-CFLAGS", f"-I{tree}/tb/gen", "-CFLAGS", f"-I{tree}/tb/core"] + PL_RTL + ["tb/core/tb_pl.cpp"], tree, 600)
@@ -127,12 +158,7 @@ def test_regs_mutant(text, workdir):
     rc, out = run(["nice", "-n", "19", "sby", "-f", "-d", "formal", "pdp10_regs.sby", "prove"], tree / "tb/core", 600)
     if rc is not None and rc != 0:
         return "killed: formal" if "failed assertion" in out else "invalid: formal tools fail"
-    rc, out = run(["env", f"KS10_PL_MODEL={tree}/tb_pl", "nice", "-n", "19", "cargo", "test", "-q", "--locked", "--release",
-                   "-p", "ks10-core-pl", "--test", "small"], ROOT / "emu", 120)
-    if rc != 0:
-        first = next((l for l in out.splitlines() if "panicked" in l), out[-160:])
-        return f"killed: small.rs: {first.strip()}" if rc is not None else "killed: small.rs timeout"
-    return "survived"
+    return driver_test("ks10-core-pl", "small", {"KS10_PL_MODEL": f"{tree}/tb_pl"})
 
 
 def test_core_mutant(module, text, workdir):
@@ -214,7 +240,7 @@ def test_mutant(module, text, sby, workdir):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Mutation test of a module of rtl/memprobe or rtl/core.")
+    ap = argparse.ArgumentParser(description="Mutation test of a module of rtl/memprobe, rtl/core or rtl/panel.")
     ap.add_argument("--module", required=True)
     ap.add_argument("--count", type=int, default=20)
     ap.add_argument("--seed", type=int, default=1)
@@ -222,8 +248,8 @@ def main(argv=None):
     ap.add_argument("--match", help="mutate only the lines whose code matches this regular expression")
     args = ap.parse_args(argv)
 
-    core = (ROOT / f"rtl/core/{args.module}.sv").exists()
-    src = ROOT / f"rtl/{'core' if core else 'memprobe'}/{args.module}.sv"
+    part = next((d for d in ("core", "panel") if (ROOT / f"rtl/{d}/{args.module}.sv").exists()), "memprobe")
+    src = ROOT / f"rtl/{part}/{args.module}.sv"
     if not src.exists():
         print(f"no file {src}", file=sys.stderr)
         return 2
@@ -236,8 +262,10 @@ def main(argv=None):
     rng = random.Random(args.seed)
     chosen = rng.sample(cands, min(args.count, len(cands)))
     where = f" in lines that match {args.match!r}" if args.match else ""
-    if args.module == "pdp10_regs":
+    if args.module in ("pdp10_regs", "panel_signals"):
         tests = "emu/ks10-core-pl/tests/small.rs; formal yes"
+    elif part == "panel":
+        tests = "emu/ks10-panel/tests/pl.rs; formal no"
     else:
         tests = f"cosim seeds {COSIM_SEEDS}; formal {'yes' if sby else 'no'}"
     print(f"{args.module}: {len(cands)} possible mutants{where}, testing {len(chosen)} "
@@ -245,7 +273,11 @@ def main(argv=None):
 
     def test(mtext):
         with tempfile.TemporaryDirectory(prefix="mutant-") as d:
-            if core:
+            if args.module == "panel_signals":
+                return test_regs_mutant(mtext, d, "rtl/panel/panel_signals")
+            if part == "panel":
+                return test_panel_mutant(args.module, mtext, d)
+            if part == "core":
                 return test_core_mutant(args.module, mtext, d)
             return test_mutant(args.module, mtext, sby, d)
 

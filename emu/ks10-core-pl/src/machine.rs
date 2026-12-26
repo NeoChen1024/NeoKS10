@@ -87,6 +87,16 @@ pub struct Machine {
     pub patience: u64,
     /// The counters of the clocks before this machine.
     clocks_at_start: (u64, u64),
+    /// The register PANEL.
+    panel: u32,
+}
+
+/// The front panel stays on the screen without this program: its lamps must
+/// not say that the processor runs.
+impl Drop for Machine {
+    fn drop(&mut self) {
+        self.set_panel(0);
+    }
 }
 
 impl Deref for Machine {
@@ -141,12 +151,14 @@ impl Machine {
             counts: Counts::default(),
             patience: 20_000_000,
             clocks_at_start: (0, 0),
+            panel: 0,
         };
         let (stopped, _) = m.wait().map_err(|e| format!("{e:?}"))?;
         if map::status::STATE.get(stopped) == map::status::state::IO {
             return Err("the core does not stop".into());
         }
         m.write(map::IRQ_EN, 1);
+        m.write(map::PANEL, 0);
         m.write(map::GUEST_BASE, map::HP_BASE);
         m.write(map::GUEST_PAGES, (m.m.mem.len() / 512) as u32);
         m.clear(0, LINES);
@@ -275,14 +287,6 @@ impl Machine {
     /// Give `ks10-core-soft` the complete state. The caller can then read and
     /// change the machine, or go on with `ks10-core-soft`.
     pub fn sync(&mut self) {
-        self.look();
-        // The caller can change the page tables in memory.
-        self.sweep = true;
-    }
-
-    /// As [`Machine::sync`], for a caller that only reads: the core keeps its
-    /// page table.
-    pub fn look(&mut self) {
         self.sync_pc();
         self.sync_sys();
         for b in 0..8 {
@@ -292,6 +296,27 @@ impl Machine {
             }
         }
         self.stale &= !BLOCKS;
+        // The caller can change the page tables in memory.
+        self.sweep = true;
+    }
+
+    /// Show the lamps of the front panel that the PS knows. `v` is the register
+    /// PANEL.
+    pub fn set_panel(&mut self, v: u32) {
+        if v != self.panel {
+            self.panel = v;
+            self.write(map::PANEL, v);
+        }
+    }
+
+    /// The brightness of the first lamps of the front panel, from 0 to 255.
+    pub fn brightness(&mut self, lamps: &mut [u8]) {
+        let mut v = [0; map::PANEL_LAMPS.depth];
+        let v = &mut v[..lamps.len()];
+        self.regs.read_many(map::PANEL_LAMPS.offset, v);
+        for (b, v) in lamps.iter_mut().zip(v) {
+            *b = *v as u8;
+        }
     }
 
     /// Give the core what changed since its last stop.

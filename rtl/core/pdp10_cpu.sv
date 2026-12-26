@@ -42,6 +42,7 @@ module pdp10_cpu
 
     output logic    rec_valid,
     output record_t rec,
+    output view_t   view,
 
     output logic        arvalid,
     input  logic        arready,

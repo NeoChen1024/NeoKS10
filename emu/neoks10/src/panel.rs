@@ -5,6 +5,10 @@
 //! of time of each lamp to the connections about 60 times a second. A
 //! connection that is too slow loses frames; the machine does not wait.
 //! Without a connection there are no samples.
+//!
+//! The core in the PL computes the brightness of its lamps for the panel on
+//! HDMI. It gets the lamps that only the PS knows, and the connections get its
+//! brightness.
 
 use std::sync::mpsc::{SyncSender, TrySendError};
 use std::time::{Duration, Instant};
@@ -19,7 +23,7 @@ use ks10_panel::{Meter, Sample, Shares, Signal};
 use pdp10::{Half, W36};
 
 use crate::cpu;
-use crate::engine::Engine;
+use crate::engine::{Engine, Pace};
 
 /// The time between two samples: a random one from the first to the second.
 const SAMPLE_US: (u64, u64) = (700, 1300);
@@ -28,6 +32,8 @@ const FRAME: Duration = Duration::from_nanos(1_000_000_000 / 60);
 /// A lamp of a device is on for this time after its last work, so that one
 /// short command shows.
 const DEVICE_ON: Duration = Duration::from_millis(40);
+/// The batches between two looks at the time, with `--pace fast`.
+const BATCHES: u32 = 8;
 /// The longest chain of indirect words that a sample follows.
 const INDIRECT_WORDS: usize = 8;
 
@@ -39,12 +45,13 @@ pub struct Panel {
     since: Instant,
     next_sample: Instant,
     next_frame: Instant,
+    batches: u32,
     /// The state of the generator of the random times.
     random: u64,
     /// The last work of the device of each lamp.
     work: [Option<Instant>; LAMPS],
     /// The numbers of the last commands: 8 drives, the tape formatter.
-    serials: [u32; 9],
+    serials: Option<[u32; 9]>,
 }
 
 impl Default for Panel {
@@ -57,9 +64,10 @@ impl Default for Panel {
             since: now,
             next_sample: now,
             next_frame: now,
+            batches: 0,
             random: 0x9e37_79b9_7f4a_7c15,
             work: [None; LAMPS],
-            serials: [0; 9],
+            serials: None,
         }
     }
 }
@@ -68,46 +76,34 @@ impl Panel {
     /// Send the frames to `s` from now on.
     pub fn connect(&mut self, s: SyncSender<Shares>) {
         if self.clients.is_empty() {
-            *self = Panel::default();
+            self.meter = Meter::default();
+            (self.last, self.since) = (Sample::default(), Instant::now());
         }
         self.clients.push(s);
     }
 
     /// Lamp `k` of a device signal: the device did something.
     pub fn note(&mut self, s: Signal, k: usize) {
-        if !self.clients.is_empty() {
-            self.work[s.first + k] = Some(Instant::now());
-        }
+        self.work[s.first + k] = Some(Instant::now());
     }
 
-    /// The time to the next sample; the longest time without a connection.
-    pub fn to_sample(&self) -> Duration {
-        if self.clients.is_empty() {
-            return Duration::MAX;
+    /// The lamps of the devices.
+    fn devices(&mut self, s: &mut Sample, io: &Io, now: Instant) {
+        // A command is a new number. The first look has only the numbers.
+        let mut n = [io.tape.serial; 9];
+        for (n, d) in n.iter_mut().zip(&io.disk.drives) {
+            *n = d.as_ref().map_or(0, |d| d.serial);
         }
-        self.next_sample.saturating_duration_since(Instant::now())
-    }
-
-    /// The commands that the drives and the tape did since the last sample.
-    fn note_commands(&mut self, io: &Io) {
-        let drive = |k: usize| io.disk.drives[k].as_ref().map_or(0, |d| d.serial);
-        for k in 0..9 {
-            let n = if k < 8 { drive(k) } else { io.tape.serial };
-            // The first sample has only the numbers.
-            if std::mem::replace(&mut self.serials[k], n) != n && self.last != Sample::default() {
-                match k {
-                    8 => self.note(table::TAPE, 0),
-                    _ => self.note(table::DISK, k),
-                }
+        let old = self.serials.replace(n).unwrap_or(n);
+        for k in (0..9).filter(|&k| n[k] != old[k]) {
+            match k {
+                8 => self.note(table::TAPE, 0),
+                _ => self.note(table::DISK, k),
             }
         }
         if io.tape.slaves.iter().any(|s| s.rewinding) {
             self.note(table::TAPE, 1);
         }
-    }
-
-    /// The lamps have the state `s` from `now` on.
-    fn sample(&mut self, mut s: Sample, now: Instant) {
         for d in [
             table::DISK,
             table::TAPE,
@@ -121,44 +117,78 @@ impl Panel {
             });
             s.set(d, on);
         }
-        self.meter.add(&self.last, now - self.since);
-        (self.last, self.since) = (s, now);
+    }
+
+    /// The time of the next sample.
+    fn plan(&mut self, now: Instant) {
         // xorshift64
         self.random ^= self.random << 13;
         self.random ^= self.random >> 7;
         self.random ^= self.random << 17;
         let (a, b) = SAMPLE_US;
         self.next_sample = now + Duration::from_micros(a + self.random % (b - a + 1));
-        if now >= self.next_frame {
-            self.next_frame = (self.next_frame + FRAME).max(now);
-            let f = self.meter.take();
-            self.clients
-                .retain(|c| !matches!(c.try_send(f), Err(TrySendError::Disconnected(_))));
-        }
     }
+
+    /// It is the time for a frame.
+    fn frame_due(&mut self, now: Instant) -> bool {
+        let due = !self.clients.is_empty() && now >= self.next_frame;
+        if due {
+            self.next_frame = (self.next_frame + FRAME).max(now);
+        }
+        due
+    }
+
+    fn send(&mut self, f: Shares) {
+        self.clients
+            .retain(|c| !matches!(c.try_send(f), Err(TrySendError::Disconnected(_))));
+    }
+}
+
+/// The register PANEL of the core in the PL.
+fn register(s: &Sample) -> u32 {
+    use plio::regmap::core::panel;
+    let fields = [
+        (table::RUN, panel::RUN),
+        (table::STOP, panel::STOP),
+        (table::DISK, panel::DISK),
+        (table::TAPE, panel::TAPE),
+        (table::LINES, panel::LINES),
+        (table::CHAOS, panel::CHAOS),
+        (table::IMP, panel::IMP),
+    ];
+    let bits = fields.map(|(signal, f)| (s.get(signal) as u32) << f.lsb);
+    bits.iter().fold(0, |v, b| v | b)
 }
 
 impl Engine {
     /// Take a sample if it is due, or in any case with `force`.
     pub(crate) fn panel_tick(&mut self, force: bool) {
-        if self.panel.clients.is_empty() {
+        let pl = self.m.pl().is_some();
+        if self.panel.clients.is_empty() && !pl {
+            return;
+        }
+        // Without a wait for the wall clock, there are many batches in a
+        // millisecond, and the time is not free.
+        self.panel.batches = self.panel.batches.wrapping_add(1);
+        let fast = self.running && self.opts.pace == Pace::Fast;
+        if !force && fast && !self.panel.batches.is_multiple_of(BATCHES) {
             return;
         }
         let now = Instant::now();
         if !force && now < self.panel.next_sample {
             return;
         }
-        self.m.look();
+        self.panel.plan(now);
         let mut s = Sample::default();
-        // The model has no complete state between two microinstructions of
-        // an instruction, for example at a stop there: the lamps stay.
-        match self.m.machine_state() {
-            Ok((p, mem, _, io)) => {
-                processor(&mut s, &p, mem, io.requests());
-                self.panel.note_commands(io);
+        if !pl {
+            // The model has no complete state between two microinstructions of
+            // an instruction, for example at a stop there: the lamps stay.
+            match self.m.machine_state() {
+                Ok((p, mem, _, io)) => processor(&mut s, &p, mem, io.requests()),
+                Err(_) => s = self.panel.last,
             }
-            Err(_) => s = self.panel.last,
         }
+        self.panel.devices(&mut s, self.m.io_ref(), now);
         let halt = self.stopped.as_deref().map(cpu::is_halt);
         s.set(
             table::STOP,
@@ -170,7 +200,33 @@ impl Engine {
         );
         s.set(table::RUN, u64::from(self.running));
         s.set(table::POWER, 1);
-        self.panel.sample(s, now);
+        if let Some(m) = self.m.pl() {
+            m.set_panel(register(&s));
+            if self.panel.frame_due(now) {
+                let mut f = [0; LAMPS];
+                m.brightness(&mut f);
+                self.panel.send(f);
+            }
+            return;
+        }
+        // The lamps had the old state until now.
+        let p = &mut self.panel;
+        p.meter.add(&p.last, now - p.since);
+        (p.last, p.since) = (s, now);
+        if p.frame_due(now) {
+            let f = p.meter.take();
+            p.send(f);
+        }
+    }
+
+    /// The most time to the next sample, for the length of a batch.
+    pub(crate) fn panel_wait(&mut self) -> Duration {
+        // The PL needs no sample at a random time.
+        if self.panel.clients.is_empty() || self.m.pl().is_some() {
+            return Duration::MAX;
+        }
+        let next = self.panel.next_sample;
+        next.saturating_duration_since(Instant::now())
     }
 }
 

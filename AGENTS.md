@@ -101,8 +101,8 @@ Each statement about the machine in `docs/` or in a code comment has a mark.
 |---|---|
 | `spec/` | Instruction table, register map (`regmap.toml`), the implementation differences (`impldef.toml`), the processor state of a checkpoint (`state.toml`), the check bits of the memory (`ecc.toml`), the front panel (`panel.toml`, `panel_font.txt`), and their generators. `micro.py` is the microcode assembler |
 | `emu/` | The Rust workspace: emulator, software processor, image tools. `pdp10` has the word type, the instruction tables and the implementation differences from `spec/`. `ks10-machine` is the machine around the processor: the memory size, the Unibus adapters, the devices, the 8080 console and boot commands. `ks10-core-soft` is the software processor. `ks10-core-uop` is the microcode-level model. `ks10-core-pl` is the driver of the pipelined core in the PL, on the board or on its Verilator model. `ks10-perf` is the performance model of the pipelined core. `ks10-cosim` compares that core with `ks10-core-soft`. `ks10-csl` is the CSL board with the DEC 8080 console program, for tests only. `plio` is the access to the PL, with the trait `Regs` for a register window and `plio::sim` for the Verilator model of a design. `memprobe` is the program of the memory path test. `neoks10` is the program `neoks10`: configuration, operator console, control socket, scripts. `ks10-panel` has the lamps and the picture of the front panel, `neoks10-panel` is the program that shows it |
-| `rtl/` | SystemVerilog: core, memory bridge, panel. `rtl/core/` is the pipelined core. `rtl/memprobe/` is the test design of the memory path. `rtl/core-path/` is the timing experiment of the pipelined core. `rtl/gen/` has generated files |
-| `tb/` | Verilator co-simulation, mutation scripts (`mutate.py`), SymbiYosys proofs. `tb/cachesim/` is the cache model of Part A of the memory path experiment. `tb/memprobe/` tests `rtl/memprobe/`, `tb/core/` is the testbench of `rtl/core/` for `ks10-cosim`. `tb/gen/` has generated files |
+| `rtl/` | SystemVerilog: core, memory bridge, panel. `rtl/core/` is the pipelined core. `rtl/panel/` is the front panel on HDMI. `rtl/memprobe/` is the test design of the memory path. `rtl/core-path/` is the timing experiment of the pipelined core. `rtl/gen/` has generated files |
+| `tb/` | Verilator co-simulation, mutation scripts (`mutate.py`), SymbiYosys proofs. `tb/cachesim/` is the cache model of Part A of the memory path experiment. `tb/memprobe/` tests `rtl/memprobe/`, `tb/core/` is the testbench of `rtl/core/` for `ks10-cosim`, `tb/panel/` that of `rtl/panel/`. `tb/gen/` has generated files |
 | `fpga/` | Vivado scripts and constraints for the PYNQ-Z2. `fpga/memprobe/` builds `rtl/memprobe/`, `fpga/core-path/` builds `rtl/core-path/`, `fpga/core/` builds `rtl/core/` |
 | `archive/` | Work that ended. `archive/ucode-core/` is the core with the KS10 data path, its tests, its driver and its documents. Do not maintain it, and do not build on its files in place: copy what a live part needs |
 | `oracle/` | Pinned commits and patch files for the reference emulators |
@@ -127,7 +127,7 @@ from the microcode that `spec/micro.py` assembles. It writes
 `emu/ks10-machine/src/state.rs` and `docs/state.md` from `spec/state.toml`,
 and `emu/ks10-machine/src/ecc.rs` and `rtl/gen/ks10_ecc_pkg.sv` from
 `spec/ecc.toml`, and `emu/ks10-panel/src/table.rs`,
-`rtl/gen/panel_map.hex` and `rtl/gen/panel_tiles.hex` from
+`rtl/gen/panel_pkg.sv`, `rtl/gen/panel_map.hex` and `rtl/gen/panel_tiles.hex` from
 `spec/panel.toml`.
 It also writes `docs/console.md` from the command table
 of `emu/neoks10`. These files are in git, so that a build does not need
@@ -193,7 +193,8 @@ fails.
   the decoder of the model does not agree with the processor.
 - `make cross` builds the programs of `emu/`, without `neoks10-panel`, for the board (armv7, musl,
   static), and runs their lint and unit tests for that target (qemu-arm).
-- `make cosim` runs `make cosim-core`, `make cosim-pl` and `make cosim-memprobe`.
+- `make cosim` runs `make cosim-core`, `make cosim-pl`, `make cosim-panel` and `make cosim-memprobe`.
+  `make cosim-panel` compares the picture of `rtl/panel/` with that of `emu/ks10-panel`.
   `make cosim-pl` runs short programs with the driver of the PS on the Verilator
   model of the core with its registers. `make
   cosim-core` compares the pipelined core with `ks10-core-soft` on random
@@ -201,7 +202,7 @@ fails.
   `make cosim-memprobe` runs the testbenches of `tb/memprobe/`.
 - `make formal MODULE=<name>` runs `tb/*/<name>.sby`, for example `gen`,
   `regs` or `pdp10_mem`. `make mutate MODULE=<file>` mutates
-  `rtl/memprobe/<file>.sv` or `rtl/core/<file>.sv`, for example
+  `rtl/memprobe/<file>.sv`, `rtl/core/<file>.sv` or `rtl/panel/<file>.sv`, for example
   `pdp10_core`. Of `rtl/core/`, `pdp10_mem` and `pdp10_regs` have a proof.
 - `make synth` builds `fpga/memprobe`. Read `timing.rpt` of the build.
 - `make synth-core-path` builds the timing experiment of the pipelined core

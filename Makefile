@@ -6,7 +6,7 @@ CARGO     ?= cargo
 VERILATOR ?= verilator
 NICE      ?= nice -n 19
 
-.PHONY: FORCE gen check check-gen check-py check-rust check-rtl check-cachesim check-oracle mem-trace perf cosim cosim-core cosim-pl cosim-memprobe ks10-cosim formal mutate synth synth-memprobe synth-core-path synth-core cross references its-boot its-boot-soft its-boot-neoks10 its-checkpoint its-chaosnet its-tcp its-boot-core mips its-build microcode microcode-test diag diag-soft diag-uop diag-core csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
+.PHONY: FORCE gen check check-gen check-py check-rust check-rtl check-cachesim check-oracle mem-trace perf cosim cosim-core cosim-pl cosim-panel cosim-memprobe ks10-cosim formal mutate synth synth-memprobe synth-core-path synth-core cross references its-boot its-boot-soft its-boot-neoks10 its-checkpoint its-chaosnet its-tcp its-boot-core mips its-build microcode microcode-test diag diag-soft diag-uop diag-core csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
 
 # The targets that need these give them to cargo themselves. Without this,
 # a variable on the command line reaches every recipe, and `cargo test` of
@@ -26,7 +26,10 @@ CORE_RTL = rtl/core/pdp10_pkg.sv rtl/gen/pdp10_ops_pkg.sv rtl/core/pdp10_decode.
            rtl/core/pdp10_float.sv rtl/core/pdp10_sys.sv \
            rtl/core/pdp10_page.sv rtl/core/pdp10_core.sv rtl/gen/ks10_ecc_pkg.sv \
            rtl/core/pdp10_ram.sv rtl/core/pdp10_mem.sv rtl/core/pdp10_cpu.sv
-CORE_PL_RTL = rtl/gen/regmap_pkg.sv rtl/core/pdp10_regs.sv rtl/core/pdp10_pl.sv
+CORE_PL_RTL = rtl/gen/regmap_pkg.sv rtl/gen/panel_pkg.sv rtl/panel/panel_signals.sv rtl/panel/panel_lamps.sv \
+              rtl/core/pdp10_regs.sv rtl/core/pdp10_pl.sv
+# The picture of the front panel, without and with the cells of the FPGA.
+PANEL_RTL = rtl/gen/panel_pkg.sv rtl/panel/panel_video.sv rtl/panel/panel_tmds.sv rtl/panel/panel_dvi.sv
 COSIM_SEEDS ?= 1 2 3 4
 
 # Write the files that come from spec/.
@@ -90,7 +93,8 @@ check-rtl:
 	for n in 5 6 7; do $(VERILATOR) --lint-only -Wall -Wno-UNUSEDSIGNAL -GSTAGES=$$n \
 	    --top-module core_path rtl/core-path/core_path.sv || exit 1; done
 	$(VERILATOR) --lint-only -Wall -Wno-UNUSEDSIGNAL -Wno-PINMISSING --top-module pdp10_top \
-	    tb/memprobe/lint_stubs.sv $(CORE_RTL) $(CORE_PL_RTL) rtl/core/pdp10_top.sv
+	    +define+PANEL_STUBS tb/memprobe/lint_stubs.sv $(CORE_RTL) $(CORE_PL_RTL) \
+	    $(filter-out rtl/gen/panel_pkg.sv,$(PANEL_RTL)) rtl/panel/panel_hdmi.sv rtl/core/pdp10_top.sv
 
 # The cache model of Part A of docs/mem-path-experiment.md and its tests.
 CACHESIM = $(BUILD_DIR)/tb/cachesim/cachesim
@@ -194,11 +198,24 @@ cosim-core: $(TB_PDP10) $(TB_PDP10_SMALL) $(TB_PDP10_FORM1) ks10-cosim
 	fail=0; for p in $$pids; do wait $$p || fail=1; done; exit $$fail
 
 # The testbenches of rtl/memprobe with each seed.
-cosim: cosim-core cosim-pl cosim-memprobe
+cosim: cosim-core cosim-pl cosim-panel cosim-memprobe
 
 # Short programs through the registers, with the driver of the PS.
 cosim-pl: $(TB_PDP10_PL)
 	cd emu && KS10_PL_MODEL=$(abspath $(TB_PDP10_PL)) $(NICE) $(CARGO) test -q --locked --release -p ks10-core-pl --test small
+
+# The picture of the front panel in the PL, against that of emu/ks10-panel.
+TB_PANEL = $(BUILD_DIR)/tb/panel/tb_panel
+$(TB_PANEL): $(PANEL_RTL) rtl/panel/panel_lamps.sv tb/panel/panel_sim.sv tb/panel/tb_panel.cpp \
+             rtl/gen/panel_map.hex rtl/gen/panel_tiles.hex
+	mkdir -p $(BUILD_DIR)/tb/panel/obj
+	$(NICE) $(VERILATOR) --cc --exe --build -j 0 -O3 -Wall --top-module panel_sim \
+	    -GMAP_FILE='"$(CURDIR)/rtl/gen/panel_map.hex"' -GTILES_FILE='"$(CURDIR)/rtl/gen/panel_tiles.hex"' \
+	    -Mdir $(BUILD_DIR)/tb/panel/obj -o ../tb_panel -CFLAGS -O2 -CFLAGS -std=c++17 \
+	    $(PANEL_RTL) rtl/panel/panel_lamps.sv tb/panel/panel_sim.sv tb/panel/tb_panel.cpp
+
+cosim-panel: $(TB_PANEL)
+	cd emu && KS10_PANEL_MODEL=$(abspath $(TB_PANEL)) $(NICE) $(CARGO) test -q --locked --release -p ks10-panel --test pl
 
 cosim-memprobe: $(TB_CORE) $(TB_HIST4) $(TB_HIST1)
 	for s in $(COSIM_SEEDS); do \
@@ -223,7 +240,7 @@ formal:
 	    if [ $$rc -ne 0 ]; then echo "$$m: sby exit status $$rc, see $$log"; fail=1; fi; \
 	done; exit $$fail
 
-# Mutation test of one module of rtl/memprobe or rtl/core: make mutate
+# Mutation test of one module of rtl/memprobe, rtl/core or rtl/panel: make mutate
 # MODULE=memprobe_gen. MATCH=<regex> mutates only the lines that match it
 # (the code of a new behaviour).
 MUTANTS ?= 20

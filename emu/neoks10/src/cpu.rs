@@ -436,11 +436,11 @@ impl Cpu {
         }
     }
 
-    /// Read what the core in the PL changed, for a caller that only reads
-    /// the state.
-    pub fn look(&mut self) {
-        if let Cpu::Pl(m) = self {
-            m.look();
+    /// The core in the PL, which makes the front panel on HDMI.
+    pub fn pl(&mut self) -> Option<&mut ks10_core_pl::Machine> {
+        match self {
+            Cpu::Pl(m) => Some(m),
+            _ => None,
         }
     }
 

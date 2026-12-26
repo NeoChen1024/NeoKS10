@@ -257,7 +257,9 @@ pub enum Request {
     /// An IP datagram for ITS (`nat.rs`).
     Ip(Vec<u8>),
     /// A front panel (`panel.rs`).
-    Panel(SyncSender<Shares>),
+    /// The reply is true if the frames are the brightness, and false if they are
+    /// the shares of time.
+    Panel(SyncSender<Shares>, Sender<bool>),
 }
 
 /// The host side of one DZ11 line.
@@ -363,7 +365,7 @@ pub struct Engine {
     /// Why the processor stopped last.
     pub(crate) stopped: Option<String>,
     pub(crate) panel: Panel,
-    opts: Options,
+    pub(crate) opts: Options,
     record: Option<BufWriter<File>>,
     replay: VecDeque<Stamped>,
     subscribers: Vec<Sender<Out>>,
@@ -1512,7 +1514,10 @@ impl Engine {
 
     fn request(&mut self, r: Request) {
         match r {
-            Request::Panel(s) => self.panel.connect(s),
+            Request::Panel(s, reply) => {
+                self.panel.connect(s);
+                let _ = reply.send(self.m.pl().is_some());
+            }
             Request::Command { cmd, from, reply } => self.command(cmd, from, reply),
             Request::Keys(k) => {
                 if !self.replaying() {
@@ -2072,7 +2077,7 @@ impl Engine {
                     }
                     // The panel needs its samples at times that do not
                     // follow the ticks.
-                    left = left.min(self.panel.to_sample());
+                    left = left.min(self.panel_wait());
                     let n = instructions_in(left, per_ms);
                     end = end.min(self.m.count() + n.max(1));
                 }
