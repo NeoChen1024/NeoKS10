@@ -17,8 +17,8 @@ height = 720
 left = 8
 
 [lamp]
-# The time constant of the brightness, in milliseconds. A value to try by
-# eye; it has no source.
+# The time constant of the brightness, in milliseconds. A design decision,
+# by eye (docs/front-panel.md); it has no source.
 tau_ms = 30
 # The colours of the four parts of the lamp shape, off and on: outside, rim,
 # body, centre.

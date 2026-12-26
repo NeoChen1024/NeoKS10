@@ -70,7 +70,8 @@ In the PL, they show the instruction in progress.
 ## One definition
 
 `spec/panel.toml` has the lamps, their places and labels, the colours and
-the time constant of the brightness. `spec/panel_font.txt` has two small
+the time constant of the brightness, 30 ms. The time constant is a design
+decision of 2026-12-26, by eye: no source gives it. `spec/panel_font.txt` has two small
 fonts. `make gen` writes from them:
 
 | File | Contents |
@@ -235,8 +236,3 @@ The panel uses about 700 LUTs, 560 registers and 8 block RAMs of 36 Kibit.
 the FPGA (`tb/panel/`). The testbench decodes the TMDS characters, checks
 them and the video mode, and the test compares each pixel with the picture
 of `emu/ks10-panel`. `make cosim-pl` checks the signals with short programs.
-
-## Open items
-
-1. **The time constant.** The table has 30 ms, which has no source. A test
-   by eye can find a better value.
