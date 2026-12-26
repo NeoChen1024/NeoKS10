@@ -1,0 +1,175 @@
+//! The front panel of a running `neoks10` (docs/front-panel.md). It is a
+//! client of the control socket.
+
+mod window;
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use ks10_panel::table::{LAMPS, TAU_MS};
+use ks10_panel::{Brightness, Picture, Shares};
+
+const USAGE: &str = "\
+Usage: neoks10-panel [options]
+
+Show the front panel of a running neoks10 in a window. F11 changes to the
+full screen and back.
+
+  --control PATH   the control socket (default: NEOKS10_CONTROL, else neoks10.sock)
+  --command TEXT   in place of the socket, a shell command that prints what
+                   \"neoks10 ctl panel\" prints, for example through ssh
+  --tau MS         the time constant of the brightness
+  --picture FILE   write one picture as a PPM file, and end
+  --after MS       the time before the picture (default 500)
+";
+
+struct Options {
+    control: PathBuf,
+    command: Option<String>,
+    tau: Duration,
+    picture: Option<PathBuf>,
+    after: Duration,
+}
+
+fn options(args: impl Iterator<Item = String>) -> Result<Options, String> {
+    let mut o = Options {
+        control: std::env::var_os("NEOKS10_CONTROL")
+            .map_or_else(|| "neoks10.sock".into(), PathBuf::from),
+        command: None,
+        tau: Duration::from_millis(TAU_MS.into()),
+        picture: None,
+        after: Duration::from_millis(500),
+    };
+    let mut args = args;
+    while let Some(a) = args.next() {
+        let v = args
+            .next()
+            .ok_or_else(|| format!("{a}: no value, or not an option"))?;
+        let ms = |v: &str| {
+            v.parse()
+                .map(Duration::from_millis)
+                .map_err(|_| format!("{a} {v}: not a number of milliseconds"))
+        };
+        match a.as_str() {
+            "--control" => o.control = v.into(),
+            "--command" => o.command = Some(v),
+            "--tau" => o.tau = ms(&v)?,
+            "--picture" => o.picture = Some(v.into()),
+            "--after" => o.after = ms(&v)?,
+            _ => return Err(format!("{a}: not an option")),
+        }
+    }
+    Ok(o)
+}
+
+/// The last frame of the connection; `None` after its end.
+#[derive(Clone)]
+struct Last(Arc<Mutex<Option<Shares>>>);
+
+impl Last {
+    fn get(&self) -> Option<Shares> {
+        *self.0.lock().unwrap()
+    }
+
+    fn set(&self, f: Option<Shares>) {
+        *self.0.lock().unwrap() = f;
+    }
+}
+
+/// The lines of the control socket at `path` after the command `panel`.
+fn socket(path: &Path) -> std::io::Result<Box<dyn Read + Send>> {
+    let mut s = UnixStream::connect(path)?;
+    s.write_all(b"panel\n")?;
+    Ok(Box::new(s))
+}
+
+/// The output of a command of the shell. The command ends when it writes
+/// after the end of this program.
+fn shell(command: &str) -> std::io::Result<Box<dyn Read + Send>> {
+    let mut c = Command::new("sh")
+        .args(["-c", command])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    Ok(Box::new(c.stdout.take().expect("a pipe")))
+}
+
+/// Connect to `neoks10`. A thread keeps the last frame.
+fn connect(o: &Options) -> Result<Last, String> {
+    let (name, from) = match &o.command {
+        Some(c) => (c.clone(), shell(c)),
+        None => (o.control.display().to_string(), socket(&o.control)),
+    };
+    let at = |e: &dyn std::fmt::Display| format!("{name}: {e}");
+    let mut lines = BufReader::new(from.map_err(|e| at(&e))?).lines();
+    let first = lines
+        .next()
+        .unwrap_or_else(|| Err(std::io::ErrorKind::UnexpectedEof.into()))
+        .map_err(|e| at(&e))?;
+    let v: serde_json::Value = serde_json::from_str(&first).map_err(|e| at(&e))?;
+    if let Some(e) = v["error"].as_str() {
+        return Err(at(&e));
+    }
+    if v["result"]["signals"].as_str() != Some(&ks10_panel::signals()) {
+        return Err(at(
+            &"this neoks10 has other lamps: use programs of the same version",
+        ));
+    }
+    let last = Last(Arc::new(Mutex::new(Some([0; LAMPS]))));
+    let to = last.clone();
+    std::thread::spawn(move || {
+        let frames = lines.map_while(|l| l.ok().and_then(|l| ks10_panel::frame_of(&l)));
+        for f in frames {
+            to.set(Some(f));
+        }
+        to.set(None);
+    });
+    Ok(last)
+}
+
+fn run(o: &Options) -> Result<(), String> {
+    let last = connect(o)?;
+    match &o.picture {
+        Some(p) => write_picture(&last, o, p),
+        None => window::run(last, o.tau),
+    }
+}
+
+/// Write the picture after the time `after`.
+fn write_picture(last: &Last, o: &Options, file: &Path) -> Result<(), String> {
+    let mut lamps = Brightness::new(o.tau);
+    let mut picture = Picture::new();
+    let start = Instant::now();
+    let mut then = start;
+    while let Some(f) = last.get() {
+        let now = Instant::now();
+        lamps.step(&f, now - then);
+        then = now;
+        if now - start >= o.after {
+            picture.show(&lamps.get());
+            return std::fs::write(file, picture.ppm())
+                .map_err(|e| format!("{}: {e}", file.display()));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Err("neoks10 ended".into())
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        print!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    match options(args.into_iter()).and_then(|o| run(&o)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("neoks10-panel: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}

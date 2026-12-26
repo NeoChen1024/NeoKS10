@@ -10,6 +10,7 @@ mod dz;
 mod engine;
 mod image;
 mod nat;
+mod panel;
 mod script;
 mod term;
 

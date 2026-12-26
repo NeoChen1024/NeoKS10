@@ -14,7 +14,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use pdp10::W36;
@@ -27,10 +27,13 @@ use crate::cmd::{Command, Space, Units};
 use crate::cpu::{self, Cpu};
 use crate::dz;
 use crate::nat::Nat;
+use crate::panel::Panel;
 use crate::script::Script;
 use ks10_machine::debug::{Break, Mode, Watch};
 use ks10_machine::imp::Address;
 use ks10_machine::time::Increment;
+use ks10_panel::Shares;
+use ks10_panel::table::{CHAOS, IMP, LINES};
 
 /// The instructions between two looks at the requests.
 const BATCH: u64 = 10_000;
@@ -253,6 +256,8 @@ pub enum Request {
     Chaos(Vec<u16>),
     /// An IP datagram for ITS (`nat.rs`).
     Ip(Vec<u8>),
+    /// A front panel (`panel.rs`).
+    Panel(SyncSender<Shares>),
 }
 
 /// The host side of one DZ11 line.
@@ -353,10 +358,11 @@ pub struct Options {
 }
 
 pub struct Engine {
-    m: Cpu,
-    running: bool,
+    pub(crate) m: Cpu,
+    pub(crate) running: bool,
     /// Why the processor stopped last.
-    stopped: Option<String>,
+    pub(crate) stopped: Option<String>,
+    pub(crate) panel: Panel,
     opts: Options,
     record: Option<BufWriter<File>>,
     replay: VecDeque<Stamped>,
@@ -473,6 +479,7 @@ impl Engine {
             requests: None,
             script: None,
             answers: VecDeque::new(),
+            panel: Panel::default(),
             skipped: 0,
             configured: false,
             started: false,
@@ -602,6 +609,7 @@ impl Engine {
         }
         match i {
             Input::Cty(b) => {
+                self.panel.note(LINES, 0);
                 self.m.console_mut().input.extend(b);
                 Ok(String::new())
             }
@@ -799,6 +807,7 @@ impl Engine {
             },
             Input::DzData { line, data } => match self.m.io().dz.lines.get_mut(line) {
                 Some(l) => {
+                    self.panel.note(LINES, line + 1);
                     l.input.extend(data);
                     Ok(String::new())
                 }
@@ -809,6 +818,7 @@ impl Engine {
                 Ok(format!("chaosnet: address {a:o}"))
             }
             Input::Chaos(msg) => {
+                self.panel.note(CHAOS, 0);
                 self.m.io().chaos.arrive(msg);
                 Ok(String::new())
             }
@@ -818,6 +828,7 @@ impl Engine {
                 Ok(format!("imp: address {ip}/{}", a.prefix))
             }
             Input::Ip(d) => {
+                self.panel.note(IMP, 0);
                 self.m.io().imp_arrive(&d);
                 Ok(String::new())
             }
@@ -1065,6 +1076,7 @@ impl Engine {
         let reply = match cmd {
             Command::Help => Reply::ok(crate::cmd::help(), Value::Null),
             Command::Cty => Reply::ok("", Value::Null),
+            Command::Panel => Reply::err("only on the control socket: start neoks10-panel"),
             Command::Quit => {
                 // A replay ends at its recorded quit, not at a command.
                 self.quit = true;
@@ -1467,6 +1479,7 @@ impl Engine {
                 continue;
             }
             let b = std::mem::take(&mut l.output);
+            self.panel.note(LINES, k + 1);
             if let Some(c) = &self.dz[k].conn {
                 c.pending.fetch_add(b.len(), Ordering::SeqCst);
                 if c.out.send(b).is_err() {
@@ -1476,11 +1489,13 @@ impl Engine {
         }
         self.dz_flow();
         for msg in std::mem::take(&mut self.m.io().chaos.output) {
+            self.panel.note(CHAOS, 1);
             if let Some(answer) = self.chaos.as_ref().and_then(|net| net.send(&msg)) {
                 let _ = self.input(Input::Chaos(answer));
             }
         }
         for d in std::mem::take(&mut self.m.io().imp.output) {
+            self.panel.note(IMP, 1);
             if let Some(nat) = &self.nat {
                 nat.send(d);
             }
@@ -1489,6 +1504,7 @@ impl Engine {
         if out.len() > self.sent {
             let b = out[self.sent..].to_vec();
             self.sent = out.len();
+            self.panel.note(LINES, 0);
             self.subscribers
                 .retain(|s| s.send(Out::Cty(b.clone())).is_ok());
         }
@@ -1496,6 +1512,7 @@ impl Engine {
 
     fn request(&mut self, r: Request) {
         match r {
+            Request::Panel(s) => self.panel.connect(s),
             Request::Command { cmd, from, reply } => self.command(cmd, from, reply),
             Request::Keys(k) => {
                 if !self.replaying() {
@@ -2035,6 +2052,7 @@ impl Engine {
                 }
                 self.distribute();
                 self.check_expects();
+                self.panel_tick(false);
                 continue;
             }
             let mut end = self.batch_end();
@@ -2052,6 +2070,9 @@ impl Engine {
                     if left.is_zero() {
                         left = Duration::from_millis(1);
                     }
+                    // The panel needs its samples at times that do not
+                    // follow the ticks.
+                    left = left.min(self.panel.to_sample());
                     let n = instructions_in(left, per_ms);
                     end = end.min(self.m.count() + n.max(1));
                 }
@@ -2075,6 +2096,7 @@ impl Engine {
             }
             self.distribute();
             self.check_expects();
+            self.panel_tick(false);
             let due = match self.opts.pace {
                 Pace::Fast => continue,
                 Pace::Realtime => {
@@ -2096,6 +2118,8 @@ impl Engine {
                     }
                 }
             };
+            // The panel shows the state of now during the wait.
+            self.panel_tick(true);
             // Wait for the wall clock. Requests come in during the wait.
             while self.running {
                 let now = Instant::now();
@@ -2214,6 +2238,7 @@ fn changes_guest(c: &Command) -> bool {
         c,
         Command::Help
             | Command::Cty
+            | Command::Panel
             | Command::Quit
             | Command::CpuShow
             | Command::MemExamine(..)

@@ -9,7 +9,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Sender, channel, sync_channel};
 
 use reedline::Signal;
 use serde_json::Value;
@@ -80,6 +80,7 @@ fn serve(s: UnixStream, tx: Sender<Request>) {
         let reply = match cmd::parse(&line) {
             Ok(None) => continue,
             Ok(Some(Command::Cty)) => Reply::ok("", Value::Null),
+            Ok(Some(Command::Panel)) => return panel(w, &tx),
             Ok(Some(cmd)) => {
                 let (rtx, rrx) = channel();
                 if tx
@@ -106,6 +107,27 @@ fn serve(s: UnixStream, tx: Sender<Request>) {
         if writeln!(w, "{}", reply.json()).is_err() {
             break;
         }
+    }
+}
+
+/// The connection of a front panel (docs/front-panel.md, "The frames"): the
+/// reply gives the signals, then each line is one frame, with two
+/// hexadecimal digits for the share of time of each lamp.
+fn panel(mut w: UnixStream, tx: &Sender<Request>) {
+    let (ftx, frames) = sync_channel(4);
+    let r = if tx.send(Request::Panel(ftx)).is_ok() {
+        Reply::ok("", serde_json::json!({ "signals": ks10_panel::signals() }))
+    } else {
+        Reply::err("the machine has stopped")
+    };
+    let mut line = r.json().to_string();
+    loop {
+        line.push('\n');
+        if w.write_all(line.as_bytes()).is_err() {
+            return;
+        }
+        let Ok(f) = frames.recv() else { return };
+        line = ks10_panel::frame_text(&f);
     }
 }
 
@@ -186,7 +208,16 @@ pub fn ctl(args: &[String]) -> Result<i32, String> {
         return Err("usage: neoks10 ctl [--control PATH] [--json] COMMAND...".into());
     }
     let mut c = Client::connect(&client_path(path))?;
-    let v = c.send(&absolutize(&words.join(" ")))?;
+    let line = absolutize(&words.join(" "));
+    let v = c.send(&line)?;
+    if v["ok"].as_bool() == Some(true) && cmd::parse(&line) == Ok(Some(Command::Panel)) {
+        // The connection of a panel in another place, for example through
+        // ssh (`neoks10-panel --command`): the lines as they come, until one
+        // of the two ends stops.
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{v}").and_then(|()| std::io::copy(&mut c.r, &mut out));
+        return Ok(0);
+    }
     if raw {
         println!("{v}");
     } else {

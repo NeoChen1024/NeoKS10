@@ -38,6 +38,7 @@ gen:
 	$(PYTHON) spec/gen_impldef.py
 	$(PYTHON) spec/gen_state.py
 	$(PYTHON) spec/gen_ecc.py --its $(ITS_TREE)
+	$(PYTHON) spec/gen_panel.py
 	cd emu && $(CARGO) run -q --locked -p neoks10 -- help --markdown > ../docs/console.md
 
 # Format, lint, unit tests, a check that the generated files are current,
@@ -55,6 +56,7 @@ check-gen:
 	$(PYTHON) spec/gen_impldef.py --check
 	$(PYTHON) spec/gen_state.py --check
 	$(PYTHON) spec/gen_ecc.py --check --its $(ITS_TREE)
+	$(PYTHON) spec/gen_panel.py --check
 	cd emu && $(CARGO) run -q --locked -p neoks10 -- help --markdown | diff -u ../docs/console.md -
 
 check-py:
@@ -264,11 +266,13 @@ synth-core:
 # the tests under qemu-arm (32-bit ABI, code only for ARM).
 CROSS_TARGET = armv7-unknown-linux-musleabihf
 QEMU_ARM ?= qemu-arm
+# The board has no window system, so it does not get neoks10-panel.
+CROSS_PACKAGES = --workspace --exclude neoks10-panel
 cross:
-	cd emu && $(NICE) $(CARGO) clippy --locked --all-targets --target $(CROSS_TARGET) -- -D warnings
+	cd emu && $(NICE) $(CARGO) clippy --locked $(CROSS_PACKAGES) --all-targets --target $(CROSS_TARGET) -- -D warnings
 	cd emu && CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_RUNNER=$(QEMU_ARM) \
-	    $(NICE) $(CARGO) test --locked --target $(CROSS_TARGET)
-	cd emu && $(NICE) $(CARGO) build --locked --release --target $(CROSS_TARGET)
+	    $(NICE) $(CARGO) test --locked $(CROSS_PACKAGES) --target $(CROSS_TARGET)
+	cd emu && $(NICE) $(CARGO) build --locked $(CROSS_PACKAGES) --release --target $(CROSS_TARGET)
 
 # Boot ITS from the disk image of the ITS build (pdp10-ks): KS10_ITS_DISK
 # names its rp0.dsk; dskdmp.tape and minsys.tape are in the same

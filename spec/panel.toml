@@ -1,0 +1,334 @@
+# The front panel: the lamps, their places and labels, and the colours.
+# docs/front-panel.md describes it. spec/gen_panel.py makes from it the data
+# of the host program and of the PL.
+#
+# The picture is a grid of cells of 8 × 16 pixels. A lamp column is 4 cells
+# wide; there are 36 of them, one for each bit of a word, from cell
+# `picture.left`. A lamp row is three rows of cells: the title, the strip
+# with the labels, and the lamps.
+#
+# The arrangement of the operator panel follows the KI10 [manual] (KI10
+# Central Processor Maintenance Manual, A-MN-KI10-0-MAN1, 3.1.1
+# "Indicators"). The lamps are those that a KS10 with ITS can have.
+
+[picture]
+width = 1280
+height = 720
+left = 8
+
+[lamp]
+# The time constant of the brightness, in milliseconds. A value to try by
+# eye; it has no source.
+tau_ms = 30
+# The colours of the four parts of the lamp shape, off and on: outside, rim,
+# body, centre.
+off = ["101012", "1e2422", "2c3632", "35403b"]
+on = ["101012", "a01008", "f52014", "ff8a6a"]
+
+# At most 8 colours.
+[palette]
+black = "101012"
+white = "e8ece6"
+metal = "b9b1a2"
+light = "4aa7a8"
+dark = "1d5566"
+olive = "77783a"
+
+# Filled areas, in cells: the metal frame, then the two black panels.
+[[area]]
+at = [0, 0]
+size = [160, 45]
+colour = "metal"
+
+[[area]]
+at = [2, 1]
+size = [156, 13]
+colour = "black"
+
+[[area]]
+at = [2, 15]
+size = [156, 29]
+colour = "black"
+
+# The name plate.
+[[area]]
+at = [8, 38]
+size = [44, 4]
+colour = "dark"
+
+[[area]]
+at = [8, 42]
+size = [44, 1]
+colour = "olive"
+
+[[text]]
+at = [8, 38]
+size = [44, 4]
+font = "plate"
+text = "NeoKS10"
+
+[[text]]
+at = [8, 42]
+size = [44, 1]
+font = "title"
+text = "PDP-10 COMPATIBLE PROCESSOR"
+
+# The lamps. Each group is one signal; its lamps have the numbers of the
+# generated table in this order, from left to right.
+#   signal   the name in the generated code
+#   row      the row of cells of the title
+#   column   the lamp column of the first lamp
+#   labels   the text for each lamp, or `count` with `first` for numbers
+#   colours  the strip; the next colour starts at each lamp of `breaks`
+#   source   what the lamp shows
+[[group]]
+signal = "flags"
+title = "PROGRAM FLAGS"
+row = 2
+column = 0
+labels = ["OV", "CRY0", "CRY1", "FOV", "FXU", "DCK", "FPD", "UIO", "TR2", "TR1"]
+colours = ["light", "dark"]
+breaks = [3, 6, 8]
+source = "Bits 0, 1, 2, 3, 11, 12, 4, 6, 9 and 10 of a PC word"
+
+[[group]]
+signal = "apr_flags"
+title = "PROCESSOR FLAGS"
+row = 2
+column = 12
+labels = ["24", "TO80", "PWR", "NXM", "BAD", "ECC", "TIME", "FR80"]
+colours = ["olive"]
+source = "Bits 24 to 31 of RDAPR"
+
+[[group]]
+signal = "ac_block"
+title = "AC BLOCK"
+row = 2
+column = 22
+labels = ["4", "2", "1"]
+colours = ["light"]
+source = "The current AC block"
+
+[[group]]
+signal = "paging"
+title = ""
+row = 2
+column = 27
+labels = ["PAGE"]
+colours = ["dark"]
+source = "The pager and the traps are enabled"
+
+[[group]]
+signal = "disk"
+title = "DISK UNIT"
+row = 8
+column = 0
+count = 8
+first = 0
+colours = ["dark"]
+source = "The drive does a command"
+
+[[group]]
+signal = "tape"
+title = "TAPE"
+row = 8
+column = 10
+labels = ["RUN", "REW"]
+colours = ["dark"]
+source = "The formatter does a command; a transport rewinds"
+
+[[group]]
+signal = "lines"
+title = "TERMINAL LINES"
+row = 8
+column = 14
+labels = ["CTY", "0", "1", "2", "3", "4", "5", "6", "7"]
+colours = ["olive", "dark"]
+breaks = [1]
+source = "Characters to or from the console terminal and the DZ11 lines"
+
+[[group]]
+signal = "chaos"
+title = "CHAOSNET"
+row = 8
+column = 25
+labels = ["RCV", "XMT"]
+colours = ["dark"]
+source = "Messages from and to the Chaosnet"
+
+[[group]]
+signal = "imp"
+title = "TCP/IP"
+row = 8
+column = 29
+labels = ["RCV", "XMT"]
+colours = ["dark"]
+source = "Datagrams from and to the IMP interface"
+
+[[group]]
+signal = "pi_active"
+title = "PI ACTIVE"
+row = 17
+column = 0
+count = 7
+first = 1
+colours = ["olive"]
+source = "The active PI levels (RDPI bits 29 to 35)"
+
+[[group]]
+signal = "pi_in_progress"
+title = "PI IN PROGRESS"
+row = 17
+column = 8
+count = 7
+first = 1
+colours = ["olive"]
+source = "The PI levels in progress (RDPI bits 21 to 27)"
+
+[[group]]
+signal = "pi_on"
+title = ""
+row = 17
+column = 16
+labels = ["PI ON"]
+colours = ["olive"]
+source = "The PI system is on (RDPI bit 28)"
+
+[[group]]
+signal = "mode"
+title = "MODE"
+row = 17
+column = 20
+labels = ["EXEC", "USER"]
+colours = ["dark"]
+source = "Bit 5 of a PC word"
+
+[[group]]
+signal = "stop"
+title = "STOP"
+row = 17
+column = 29
+labels = ["PROG", "MAN"]
+colours = ["olive"]
+source = "The processor stopped: by a HALT instruction, by the operator"
+
+[[group]]
+signal = "run"
+title = ""
+row = 17
+column = 33
+labels = ["RUN"]
+colours = ["olive"]
+source = "The processor runs"
+
+[[group]]
+signal = "power"
+title = ""
+row = 17
+column = 35
+labels = ["POWER"]
+colours = ["olive"]
+source = "The panel gets data"
+
+[[group]]
+signal = "bus_pi_request"
+title = "BUS PI REQUEST"
+row = 22
+column = 0
+count = 7
+first = 1
+colours = ["olive"]
+source = "The PI levels that the Unibus adapters request"
+
+[[group]]
+signal = "pi_request"
+title = "PROGRAM PI REQUEST"
+row = 22
+column = 8
+count = 7
+first = 1
+colours = ["olive"]
+source = "The program requests of WRPI (RDPI bits 11 to 17)"
+
+[[group]]
+signal = "pi_ok"
+title = ""
+row = 22
+column = 16
+labels = ["PI OK"]
+colours = ["olive"]
+source = "No PI level is in progress, and no level has a request"
+
+[[group]]
+signal = "pc"
+title = "PROGRAM COUNTER"
+row = 22
+column = 18
+count = 18
+first = 18
+colours = ["dark", "olive"]
+breaks = [3, 6, 9, 12, 15]
+source = "The PC"
+
+[[group]]
+signal = "instruction"
+title = "INSTRUCTION"
+row = 27
+column = 0
+count = 9
+first = 0
+colours = ["light", "dark"]
+breaks = [3, 6]
+source = "Bits 0 to 8 of the instruction at the PC"
+
+[[group]]
+signal = "accumulator"
+title = "ACCUMULATOR"
+row = 27
+column = 9
+count = 4
+first = 9
+colours = ["dark"]
+source = "Bits 9 to 12 of the instruction"
+
+[[group]]
+signal = "indirect"
+title = "I"
+row = 27
+column = 13
+count = 1
+first = 13
+colours = ["light"]
+source = "Bit 13 of the instruction"
+
+[[group]]
+signal = "index"
+title = "INDEX"
+row = 27
+column = 14
+count = 4
+first = 14
+colours = ["dark"]
+source = "Bits 14 to 17 of the instruction"
+
+[[group]]
+signal = "address"
+title = "ADDRESS"
+row = 27
+column = 18
+count = 18
+first = 18
+colours = ["light", "dark"]
+breaks = [3, 6, 9, 12, 15]
+source = "The effective address of the instruction"
+
+[[group]]
+signal = "memory_data"
+title = "MEMORY DATA"
+row = 32
+column = 0
+count = 36
+first = 0
+colours = ["light", "dark"]
+breaks = [3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33]
+source = "The word at the effective address"

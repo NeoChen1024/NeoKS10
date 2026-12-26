@@ -275,6 +275,14 @@ impl Machine {
     /// Give `ks10-core-soft` the complete state. The caller can then read and
     /// change the machine, or go on with `ks10-core-soft`.
     pub fn sync(&mut self) {
+        self.look();
+        // The caller can change the page tables in memory.
+        self.sweep = true;
+    }
+
+    /// As [`Machine::sync`], for a caller that only reads: the core keeps its
+    /// page table.
+    pub fn look(&mut self) {
         self.sync_pc();
         self.sync_sys();
         for b in 0..8 {
@@ -284,8 +292,6 @@ impl Machine {
             }
         }
         self.stale &= !BLOCKS;
-        // The caller can change the page tables in memory.
-        self.sweep = true;
     }
 
     /// Give the core what changed since its last stop.

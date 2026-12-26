@@ -125,16 +125,22 @@ pub fn peek(m: &Machine, a: Half, user: bool) -> Option<u32> {
     if !m.paging {
         return Some(a.get() as u32);
     }
+    walk(&m.dbr, &m.mem, a, user)
+}
+
+/// [`peek`] with the page table pointers DBR1 to DBR4, for a machine whose
+/// pager is on.
+pub fn walk(dbr: &[W36], mem: &ks10_machine::memory::Memory, a: Half, user: bool) -> Option<u32> {
     let v = a.get();
     let high = v & 0o400000 != 0;
-    let dbr = match (user, high) {
-        (true, false) => m.dbr[0],
-        (true, true) => m.dbr[1],
-        (false, true) => m.dbr[2],
-        (false, false) => m.dbr[3],
-    };
+    let dbr = dbr.get(match (user, high) {
+        (true, false) => 0,
+        (true, true) => 1,
+        (false, true) => 2,
+        (false, false) => 3,
+    })?;
     let ptw_addr = (dbr.get().wrapping_add((v >> 11) & 0o77) & 0o3777777) as u32;
-    let ptw = m.mem.get(ptw_addr as usize)?;
+    let ptw = mem.get(ptw_addr as usize)?;
     let h = if v & 0o2000 != 0 { ptw.rh() } else { ptw.lh() }.get();
     if h >> 16 == 0 {
         return None;

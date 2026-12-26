@@ -48,6 +48,9 @@ console are software on the ARM cores of the same chip.
   `neoks10 run --cpu pl` boots ITS on the board at 100 MHz, and the emulator gives
   the same state from the record of the run. A loop with floating point runs at
   35.4 million instructions in each second.
+- A front panel with lamps in the style of the KI10 shows a running
+  `neoks10` in a window ([`docs/front-panel.md`](docs/front-panel.md)). The
+  same panel on the HDMI output of the board is not built yet.
 
 The parts, the plan and the state of each step are in
 [`docs/architecture.md`](docs/architecture.md).
@@ -82,6 +85,12 @@ The terminal is the KS10 console terminal (CTY). Ctrl-] opens the
 console prompt. Type `boot disk`, then an empty line to return to the CTY.
 At the `DSKDMP` prompt, type `its`, then ESC and `g`. The console commands
 are in [`docs/console.md`](docs/console.md).
+
+The front panel is a program of its own. Start it while `neoks10` runs:
+
+```sh
+cargo run --release -p neoks10-panel -- --control /tmp/neoks10.sock
+```
 
 Other targets: `make check` (formatting, lint, unit tests and the short
 differential run), `make references` (downloads the manuals and the

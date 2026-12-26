@@ -436,6 +436,14 @@ impl Cpu {
         }
     }
 
+    /// Read what the core in the PL changed, for a caller that only reads
+    /// the state.
+    pub fn look(&mut self) {
+        if let Cpu::Pl(m) = self {
+            m.look();
+        }
+    }
+
     pub fn pc(&self) -> Half {
         match self.view() {
             View::Soft(m) => m.pc,
@@ -669,6 +677,11 @@ fn pl_stop(e: ks10_core_pl::Error) -> String {
         ks10_core_pl::Error::Stop(s) => soft_stop(s),
         ks10_core_pl::Error::Fault(t) => format!("the core in the PL: {t}"),
     }
+}
+
+/// The text of a stop is that of a HALT instruction.
+pub fn is_halt(text: &str) -> bool {
+    text.starts_with("halt code ")
 }
 
 fn soft_stop(s: ks10_core_soft::Stop) -> String {

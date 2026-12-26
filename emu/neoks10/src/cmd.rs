@@ -59,6 +59,7 @@ impl Kind {
 pub enum Id {
     Help,
     Cty,
+    Panel,
     Quit,
     CpuShow,
     CpuHalt,
@@ -127,6 +128,12 @@ pub const SPECS: &[Spec] = &[
         id: Id::Cty,
         toks: &[Lit("cty")],
         help: "Return to the CTY (an empty line does the same)",
+        halted: false,
+    },
+    Spec {
+        id: Id::Panel,
+        toks: &[Lit("panel")],
+        help: "Send the lamps of the front panel from now on (control socket, for neoks10-panel)",
         halted: false,
     },
     Spec {
@@ -419,6 +426,7 @@ pub const NOUNS: &[(&str, &str)] = &[
         "The processor: show, halt, continue, step, start, stop-at",
     ),
     ("cty", "The console terminal"),
+    ("panel", "The front panel"),
     ("disk", "The RP06 disk units"),
     ("dz", "The DZ11 lines: Telnet listeners and connections"),
     ("expect", "Wait for text in the CTY output"),
@@ -455,6 +463,7 @@ pub const SPACES: &[(&str, &str)] = &[
 pub enum Command {
     Help,
     Cty,
+    Panel,
     Quit,
     CpuShow,
     CpuHalt,
@@ -909,6 +918,7 @@ fn build(id: Id, v: Vec<Val>) -> Result<Command, String> {
     Ok(match id {
         Id::Help => Command::Help,
         Id::Cty => Command::Cty,
+        Id::Panel => Command::Panel,
         Id::Quit => Command::Quit,
         Id::CpuShow => Command::CpuShow,
         Id::CpuHalt => Command::CpuHalt,

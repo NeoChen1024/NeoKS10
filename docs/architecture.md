@@ -17,7 +17,7 @@ program `neoks10`, which supplies the memory and all the devices.
 | Main memory | PS DDR3 | 512 Ki words **[its]** (`TSYSM==512.`, machine `DB` of the ITS build), 8 bytes for each 36-bit word (4 MiB) |
 | Memory bridge | PL | A write-through cache of 16 Ki words in block RAM, with lines of 8 words and 2 ways ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 11, and "Memory"). A write queue to the PS memory. The ECC of the KS10 memory controller ([`memory-word.md`](memory-word.md)) |
 | Devices | PS, software | Disk (RH11, RP06), tape (RH11, TM03), terminal lines (DZ11), Chaosnet (CH11), IMP interface |
-| Front panel | PL to HDMI | Lamps only. The PL makes the video signal. It has no switches and does not change the processor state |
+| Front panel | PL to HDMI | Lamps only. The PL makes the video signal. It has no switches and does not change the processor state ([`front-panel.md`](front-panel.md)) |
 | Operation | PS, software | The operator console of `neoks10`: a command line, a configuration file, a control socket and scripts. Its escape character is Ctrl-]. The functions of the prompt `KS10>` of the 8080 program (`msg.m80`, `KSPRMT`) **[its]** are commands of the operator console |
 
 The pipelined core runs ITS first: ITS paging and the ITS I/O
@@ -144,7 +144,7 @@ PS to the region").
 | Comparison of the core | `emu/ks10-cosim`, `tb/core/` | Random programs on the core in Verilator, with `ks10-core-soft` as the reference |
 | Emulator program | `emu/neoks10` | Configuration, operator console, control socket, scripts, the host side of the devices and the creation of new images ([`emulator.md`](emulator.md)) |
 | Memory bridge | Built, in simulation (`rtl/core/pdp10_mem.sv`) | In SystemVerilog: the cache, the write queue and the AXI master to the PS memory |
-| Panel | Not built | In SystemVerilog: the lamp brightness and the HDMI signal |
+| Panel | `spec/panel.toml`, `emu/ks10-panel`, `emu/neoks10-panel` | The lamps, and the panel on the screen of a host. The lamp brightness and the HDMI signal in SystemVerilog are not built ([`front-panel.md`](front-panel.md)) |
 | Pipelined core | Not built | In SystemVerilog: a PDP-10 of its own design that runs ITS. It follows levels A and B of [`conformance.md`](conformance.md), not the microcode steps |
 | Microcode core | `archive/ucode-core/` | The archived core with the KS10 data path, without maintenance ([`README.md`](../archive/ucode-core/README.md)) |
 | Differential tests | `emu/ks10-core-soft/tests/oracle.rs`, `oracle/` | Rust tests that run random single instructions on `ks10-core-soft` and on SIMH `pdp10-ks` and KLH10, and compare the results. `oracle/` has the pinned commits and the trace patches ([`verification.md`](verification.md), "Differential runs") |
@@ -202,7 +202,7 @@ test runs.
 | 4a | The microcode-level model | Done. It boots ITS to a login. With the DEC microcode, it boots TOPS-10 7.04 to "Why reload:" ([`microcode-model.md`](microcode-model.md)) |
 | 4b | The core with the KS10 data path, which agrees with the model in co-simulation | Ended at step R2f and archived ("Design decisions", decision 3). It passes its co-simulation, and the DEC diagnostics of its board sessions |
 | 5 | The pipelined core runs ITS on the board, with the devices on the PS ("Steps of the pipelined core") | Done with step P6 ([`core.md`](core.md)). Step P7 is in progress |
-| 6 | Chaosnet, then the IMP interface with TCP/IP, then the front panel on HDMI | Chaosnet and TCP/IP work ([`emulator.md`](emulator.md), "Chaosnet", "TCP/IP"). The front panel is not started |
+| 6 | Chaosnet, then the IMP interface with TCP/IP, then the front panel on HDMI | Chaosnet and TCP/IP work ([`emulator.md`](emulator.md), "Chaosnet", "TCP/IP"). The front panel works in a window on the host; HDMI is not built ([`front-panel.md`](front-panel.md)) |
 
 Goals for the speed (not measurements):
 
@@ -250,6 +250,7 @@ decisions.
 | [`perf-model.md`](perf-model.md) | The performance model of the pipelined core: the method, the instruction mix and the candidates |
 | [`memory-word.md`](memory-word.md) | The storage word in the PS memory, the ECC of the KS10 and the watch registers |
 | [`checkpoint.md`](checkpoint.md) | Checkpoints: contents, loading, test items |
+| [`front-panel.md`](front-panel.md) | The front panel: the lamps, the drawing model, the samples, the host program and the plan for HDMI |
 | [`console-interface.md`](console-interface.md) | The effects of the high-level console, against the DEC 8080 program, and the plan of their comparison |
 | [`csl-model.md`](csl-model.md) | The model of the CSL board (`emu/ks10-csl`), for tests only: the 8080 program, the model, the results |
 
