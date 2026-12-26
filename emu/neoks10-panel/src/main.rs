@@ -17,11 +17,13 @@ const USAGE: &str = "\
 Usage: neoks10-panel [options]
 
 Show the front panel of a running neoks10 in a window. F11 changes to the
-full screen and back.
+full screen and back, + and - change the size.
 
   --control PATH   the control socket (default: NEOKS10_CONTROL, else neoks10.sock)
   --command TEXT   in place of the socket, a shell command that prints what
                    \"neoks10 ctl panel\" prints, for example through ssh
+  --scale N        N x N screen pixels for each pixel of the picture (default: the
+                   scale of the desktop)
   --tau MS         the time constant of the brightness
   --picture FILE   write one picture as a PPM file, and end
   --after MS       the time before the picture (default 500)
@@ -30,6 +32,7 @@ full screen and back.
 struct Options {
     control: PathBuf,
     command: Option<String>,
+    scale: Option<u32>,
     tau: Duration,
     picture: Option<PathBuf>,
     after: Duration,
@@ -40,6 +43,7 @@ fn options(args: impl Iterator<Item = String>) -> Result<Options, String> {
         control: std::env::var_os("NEOKS10_CONTROL")
             .map_or_else(|| "neoks10.sock".into(), PathBuf::from),
         command: None,
+        scale: None,
         tau: Duration::from_millis(TAU_MS.into()),
         picture: None,
         after: Duration::from_millis(500),
@@ -57,6 +61,10 @@ fn options(args: impl Iterator<Item = String>) -> Result<Options, String> {
         match a.as_str() {
             "--control" => o.control = v.into(),
             "--command" => o.command = Some(v),
+            "--scale" => match v.parse() {
+                Ok(n @ 1..=16) => o.scale = Some(n),
+                _ => return Err(format!("{a} {v}: not a number from 1 to 16")),
+            },
             "--tau" => o.tau = ms(&v)?,
             "--picture" => o.picture = Some(v.into()),
             "--after" => o.after = ms(&v)?,
@@ -135,7 +143,7 @@ fn run(o: &Options) -> Result<(), String> {
     let last = connect(o)?;
     match &o.picture {
         Some(p) => write_picture(&last, o, p),
-        None => window::run(last, o.tau),
+        None => window::run(last, o.tau, o.scale),
     }
 }
 

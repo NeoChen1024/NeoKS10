@@ -163,12 +163,16 @@ host.
 no graphics library.
 
 ```sh
-neoks10-panel [--control PATH | --command TEXT] [--tau MS]
+neoks10-panel [--control PATH | --command TEXT] [--scale N] [--tau MS]
               [--picture FILE [--after MS]]
 ```
 
-- The window shows each pixel of the picture as 1, 2 or more whole pixels
-  of the screen. The rest of a larger window has the colour of the frame.
+- The window shows each pixel of the picture as N × N pixels of the screen.
+  N is a whole number. At the start, it is the scale of the desktop, rounded,
+  or the number of `--scale`. `+` and `-` change it. Without `--scale`, the
+  window is not larger than the screen.
+- If the size of the window changes, N is the largest number that fits. The
+  rest of the window has the colour of the frame.
 - F11 changes to the full screen and back.
 - On Wayland, the compositor gives the time of each picture. On X11, a
   timer gives it. If no lamp changes, the program draws nothing.
