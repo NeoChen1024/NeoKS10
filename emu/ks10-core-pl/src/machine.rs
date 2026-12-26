@@ -66,6 +66,10 @@ const BLOCKS: u32 = 0xFF;
 
 /// The lines of the cache.
 const LINES: u32 = 1024;
+/// The instructions of the first start of the core after the idle loop of ITS.
+/// The driver sees the idle loop only at a stop, and most work that ends it is
+/// short, for example a tick of the clock. Each next start has twice the number.
+const FIRST: u64 = 256;
 /// The most clocks of one command to a model.
 const CLOCKS: u64 = 1 << 20;
 /// The time of one clock of the core.
@@ -89,6 +93,8 @@ pub struct Machine {
     clocks_at_start: (u64, u64),
     /// The register PANEL.
     panel: u32,
+    /// The most instructions of the next start, after the idle loop ([`FIRST`]).
+    first: u64,
 }
 
 /// The front panel stays on the screen without this program: its lamps must
@@ -152,6 +158,7 @@ impl Machine {
             patience: 20_000_000,
             clocks_at_start: (0, 0),
             panel: 0,
+            first: u64::MAX,
         };
         let (stopped, _) = m.wait().map_err(|e| format!("{e:?}"))?;
         if map::status::STATE.get(stopped) == map::status::state::IO {
@@ -374,6 +381,7 @@ impl Machine {
                 self.sync();
                 if self.m.idle() {
                     passes += self.m.step_idle(limit)?;
+                    self.first = FIRST;
                     if self.m.console.output.len() != printed {
                         break;
                     }
@@ -389,7 +397,8 @@ impl Machine {
             if prints || until <= self.m.count {
                 until = self.m.count + 1;
             }
-            self.go(until)?;
+            self.go(until.min(self.m.count.saturating_add(self.first)))?;
+            self.first = self.first.saturating_mul(2);
             if prints || self.soft_only() {
                 break;
             }

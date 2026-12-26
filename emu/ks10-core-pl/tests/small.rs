@@ -398,3 +398,33 @@ fn starts_without_work_of_the_ps() {
     let starts = b.counts.starts - starts;
     assert!((10..=12).contains(&starts), "{starts} starts");
 }
+
+/// After a short work, the processor comes back to the idle loop of ITS. The core
+/// does not do the passes of the loop up to the next tick.
+#[test]
+fn the_idle_loop_after_a_short_work() {
+    const AOJA: u64 = 0o344040_000003; // AOJA 1,3 in AC 3
+    let program = [0o201100_000005, 0o254000_000003]; // MOVEI 2,5 / JRST 3
+    let Some((_, mut b)) = both(&program, &[], &[]) else {
+        return;
+    };
+    b.timer.per_ms = 25_000;
+    for _ in 0..3 {
+        b.sync();
+        b.ac[3] = W36::wrap(AOJA);
+        b.pc = Half::wrap(3);
+        let c = b.count;
+        assert!(b.step_idle(c + 1000).unwrap() > 900);
+        b.sync();
+        b.pc = Half::wrap(0o1000);
+        let (c, logic) = (b.count, b.counts.logic);
+        b.step_idle(c + 20_000).unwrap();
+        let logic = b.counts.logic - logic;
+        assert!(
+            (2..=256).contains(&logic),
+            "{logic} instructions in the logic"
+        );
+        b.sync();
+        assert_eq!((b.count, b.ac[2].get()), (c + 20_000, 5));
+    }
+}

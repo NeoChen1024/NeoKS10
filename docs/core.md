@@ -878,7 +878,7 @@ each ms. The program is a loop of MacLisp that adds the sines of square roots:
 - An I/O instruction waits 3.0 µs for the PS on average in the boot, the login and
   MIDAS. This work takes 5.7 s.
 - The driver sees the idle loop of ITS only at a stop. Until then, the core does the
-  passes of the loop, which takes time with `--pace fast`.
+  passes of the loop, which takes time with `--pace fast` ("The time of the PS").
 
 ### The check on the board
 
@@ -1057,6 +1057,35 @@ board" in step P6:
 - An instruction in the ACs has no entry. A jump there costs 6 clocks, 5 before. The
   idle loop of ITS is such a jump. So the boot, the login and MIDAS take 5.9 s with
   `--pace fast`, 5.7 s before: most of the time of this work is the idle loop.
+
+### The time of the PS
+
+If the PS is slow, the core waits. Two parts of the work of the PS took more time than
+necessary:
+
+- **The transfers of the disk.** The guest memory has no CPU cache for the PS. The
+  driver of the disk moved each half of a word alone: two reads, two writes and four
+  calculations of the check bits for each word. Now it moves a word at once if no word
+  can have wrong check bits, and a table gives the check bits.
+- **The idle loop.** After a tick of the clock, the core did up to 10 000 passes of the
+  idle loop before the driver saw it. Now the first start after the idle loop has at most
+  256 instructions, and each next start has twice the number.
+
+**[measured]** 2026-12-26 on the PYNQ-Z2, the bitstream of commit 9995495, `neoks10 run
+--cpu pl --pace fast --mips 30`, one run each. The compile is `FILE-COMPILE` of
+`COMBAT;MASTER` with the MUDDLE compiler. Its time is the difference of two runs:
+
+| Program | Boot and login | Compile |
+|---|---|---|
+| Before | 10.19 s | 5.74 s |
+| The transfers of the disk | 9.08 s | 4.10 s |
+| The transfers and the idle loop | 4.73 s | 4.10 s |
+
+- The compile has 99 million instructions. MUDDLE reads and writes the disk often, so it
+  gets the most from the first change.
+- The logic needs 2.65 s of the 4.10 s.
+- First starts of 128 and 1024 instructions gave 4.80 s and 5.46 s for the boot and the
+  login.
 
 ## Points decided
 

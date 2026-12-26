@@ -234,6 +234,8 @@ struct Outside {
     /// The reads of a word with a reserved bit (docs/memory-word.md, "format
     /// error").
     format_errors: Cell<u64>,
+    /// A word can have wrong check bits: something stored it with them.
+    wrong: bool,
 }
 
 impl Outside {
@@ -312,6 +314,7 @@ impl Memory {
             region,
             lines: Vec::new(),
             format_errors: Cell::new(0),
+            wrong: !self.wrong.is_empty(),
         };
         for a in 0..self.len {
             out.store(a, self.stored(a));
@@ -448,6 +451,16 @@ impl Memory {
         Some(r)
     }
 
+    /// A device can move a word at once in place of its two halves, with the same
+    /// result: no word can have wrong check bits, and nothing logs each write.
+    pub fn whole_words(&self) -> bool {
+        let wrong = match &self.outside {
+            Some(o) => o.wrong,
+            None => !self.wrong.is_empty(),
+        };
+        !wrong && self.status.force == 0 && self.device_log.is_none()
+    }
+
     /// Whether a device read gave bad data since the last call: for the
     /// Unibus adapter.
     pub fn take_device_bad(&mut self) -> bool {
@@ -529,6 +542,7 @@ impl Memory {
             let check = ecc::check_bits(w) ^ force;
             let ok = a < self.len;
             if ok {
+                o.wrong |= force != 0;
                 o.store(a, Stored { data: w, check });
             }
             return ok;
@@ -567,6 +581,7 @@ impl Memory {
             check: (s.check ^ check) & 0o177,
         };
         if let Some(o) = &mut self.outside {
+            o.wrong = true;
             o.store(a, new);
             return true;
         }
@@ -631,6 +646,7 @@ impl Memory {
             }
             if let Some(o) = &mut self.outside {
                 let data = o.stored(a).data;
+                o.wrong = true;
                 o.store(a, Stored { data, check: c });
             } else {
                 self.wrong.insert(a, c);
@@ -886,6 +902,24 @@ mod tests {
         assert!(!m.set(5, bit(0)));
         m.truncate(8);
         assert_eq!(m.len(), 5);
+    }
+
+    // Each check bit makes the parity of its data bits even
+    // (EK-OKS10-TM-002 Figure 5-29).
+    #[test]
+    fn check_bits_are_the_parities_of_the_masks() {
+        let mut x = 1u64;
+        for _ in 0..10_000 {
+            x = x
+                .wrapping_mul(0x5851_F42D_4C95_7F2D)
+                .wrapping_add(0x1405_7B7E_F767_814F);
+            let d = x >> 28;
+            let want = (0..7).map(|i| ((d & ecc::MASKS[i]).count_ones() as u8 & 1) << i);
+            assert_eq!(ecc::check_bits(W36::wrap(d)), want.sum::<u8>(), "{d:o}");
+        }
+        for (n, code) in ecc::CODE_OF_BIT.into_iter().enumerate() {
+            assert_eq!(ecc::check_bits(bit(n)), code, "bit {n}");
+        }
     }
 
     struct Words(Vec<u64>);

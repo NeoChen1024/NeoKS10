@@ -57,13 +57,32 @@ pub const CODE_OF_BIT: [u8; 36] = [
     0o166, // 35
 ];
 
-/// The check bits of `data`: bit i is check bit i of [`MASKS`]. Each
-/// check bit makes the parity of itself and its data bits even.
-pub fn check_bits(data: W36) -> u8 {
-    let d = data.get();
-    let mut c = 0;
-    for (i, m) in MASKS.iter().enumerate() {
-        c |= ((d & m).count_ones() as u8 & 1) << i;
+/// The check bits of each value of each group of 6 data bits. Group 0 has
+/// DEC bits 30 to 35.
+const GROUPS: [[u8; 64]; 6] = {
+    let mut t = [[0; 64]; 6];
+    let mut k = 0;
+    while k < 6 * 64 {
+        let d = (k as u64 % 64) << (6 * (k / 64));
+        let mut i = 0;
+        while i < MASKS.len() {
+            t[k / 64][k % 64] |= ((d & MASKS[i]).count_ones() as u8 & 1) << i;
+            i += 1;
+        }
+        k += 1;
     }
-    c
+    t
+};
+
+/// The check bits of `data`: bit i is check bit i of [`MASKS`]. Each
+/// check bit makes the parity of itself and its data bits even. The check
+/// bits of a word are the exclusive or of those of its groups.
+pub fn check_bits(data: W36) -> u8 {
+    let (left, right) = ((data.get() >> 18) as usize, data.get() as usize);
+    GROUPS[0][right & 0o77]
+        ^ GROUPS[1][right >> 6 & 0o77]
+        ^ GROUPS[2][right >> 12 & 0o77]
+        ^ GROUPS[3][left & 0o77]
+        ^ GROUPS[4][left >> 6 & 0o77]
+        ^ GROUPS[5][left >> 12 & 0o77]
 }

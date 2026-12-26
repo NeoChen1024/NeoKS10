@@ -541,6 +541,7 @@ impl Rh11 {
         };
         let mut wc = self.wc;
         let mut error = false;
+        let whole_words = inc != 0 && !check && mem.whole_words();
         match d.sector() {
             None => {
                 d.er1 |= r::er1::IAE as u16;
@@ -564,19 +565,24 @@ impl Rh11 {
                     if write {
                         buf = [W36::ZERO; WORDS];
                     }
-                    for h in 0..2 * WORDS {
-                        if wc == 0 {
-                            break;
-                        }
+                    let mut h = 0;
+                    while h < 2 * WORDS && wc != 0 {
                         let Some((addr, right)) = uba.map(ba) else {
                             self.cs2 |= r::cs2::NEM as u16;
                             error = true;
                             break 'outer;
                         };
                         let w = &mut buf[h / 2];
+                        // Most transfers have the halves of a word of the disk in
+                        // one word of the memory.
+                        let whole = whole_words && h % 2 == 0 && !right && wc != u16::MAX;
                         // A memory reference that does not complete is a
                         // timeout of the Unibus: NEM.
-                        let done = if write {
+                        let done = if whole && write {
+                            uba.dma_read(mem, addr).map(|m| *w = m)
+                        } else if whole {
+                            mem.device_write(addr, *w).then_some(())
+                        } else if write {
                             uba.dma_read(mem, addr).map(|old| {
                                 let src = if right { old.rh() } else { old.lh() };
                                 *w = if h % 2 == 0 {
@@ -596,8 +602,10 @@ impl Rh11 {
                             error = true;
                             break 'outer;
                         }
-                        ba = (ba + inc) & 0o777777;
-                        wc = wc.wrapping_add(1);
+                        let halves = if whole { 2 } else { 1 };
+                        ba = (ba + halves * inc) & 0o777777;
+                        wc = wc.wrapping_add(halves as u16);
+                        h += halves as usize;
                     }
                     if write && !d.write_sector(s, &buf) {
                         d.er1 |= r::er1::UNS as u16;
@@ -730,5 +738,83 @@ mod tests {
         rh.write(r::CS1, read, 0o177777, &uba, &mut mem, near, &mut ev);
         assert_eq!(ev.len(), 1);
         assert_eq!(ev[0].0, near.wrapping_add(DELAY));
+    }
+
+    // A transfer of whole words has the result of one in halves: the memory, the
+    // disk and the registers. With the log of the device writes, a transfer is in
+    // halves. The addresses, the counts and the pages are random: odd halves,
+    // more than one sector, pages that are not valid, and the end of the memory.
+    #[test]
+    fn whole_words_are_as_halves() {
+        const DISK: usize = 8; // sectors
+        let mut x = 1u64;
+        let mut next = move |n: u64| {
+            x = x
+                .wrapping_mul(0x5851_F42D_4C95_7F2D)
+                .wrapping_add(0x1405_7B7E_F767_814F);
+            (x >> 33) % n
+        };
+        let image: Vec<u8> = (0..DISK * WORDS)
+            .flat_map(|_| (next(1 << 31) << 5 | next(32)).to_le_bytes())
+            .collect();
+        let path = |n| std::env::temp_dir().join(format!("rh11-{}-{n}", std::process::id()));
+        let mut all = [0, 1].map(|n| {
+            std::fs::write(path(n), &image).unwrap();
+            let f = File::options()
+                .read(true)
+                .write(true)
+                .open(path(n))
+                .unwrap();
+            let (mut rh, uba, mut mem, ev) = disk();
+            rh.attach(0, f, false);
+            mem.log_device_writes(n == 1);
+            (rh, uba, mem, ev)
+        });
+        let (mut errors, mut wholes) = (0, 0);
+        for _ in 0..2000 {
+            let pages = [0, 1].map(|_| match next(8) {
+                0 => 0,
+                1 => crate::devregs::uba::page::W_VAL | 2,
+                _ => crate::devregs::uba::page::W_VAL | next(2),
+            });
+            let ba = 2 * next(2048) as u16;
+            let most = [8, 700][next(2) as usize];
+            let wc = (1 + next(most)) as u16;
+            let sector = next(DISK as u64 - 3) as u16;
+            let cmd = [r::cs1_cmd::READ, r::cs1_cmd::WRITE][next(2) as usize] as u16;
+            let got = all.each_mut().map(|(rh, uba, mem, ev)| {
+                uba.page[..2].copy_from_slice(&pages);
+                rh.write(r::CS2, r::cs2::CLR as u16, !0, uba, mem, 0, ev);
+                ev.clear();
+                for (reg, v) in [
+                    (r::BA, ba),
+                    (r::WC, wc.wrapping_neg()),
+                    (r::DA, sector),
+                    (r::CS1, cmd),
+                ] {
+                    rh.write(reg, v, !0, uba, mem, 0, ev);
+                }
+                run(rh, uba, mem, ev);
+                let log = mem.take_device_log().len();
+                let regs = [r::BA, r::WC, r::DA, r::CS1, r::CS2, r::DS].map(|a| rh.read(a));
+                (regs, mem.data().into_owned(), log)
+            });
+            assert_eq!(
+                got[0].0, got[1].0,
+                "BA {ba:o}, {wc} halves, pages {pages:?}"
+            );
+            assert_eq!(
+                got[0].1, got[1].1,
+                "BA {ba:o}, {wc} halves, pages {pages:?}"
+            );
+            errors += u32::from(got[0].0[3] & r::cs1::TRE as u16 != 0);
+            wholes += got[1].2;
+        }
+        assert!(errors > 100 && wholes > 10_000, "{errors} {wholes}");
+        let [a, b] = [0, 1].map(|n| std::fs::read(path(n)).unwrap());
+        assert!(a == b && a != image);
+        for n in [0, 1] {
+            std::fs::remove_file(path(n)).unwrap();
+        }
     }
 }
