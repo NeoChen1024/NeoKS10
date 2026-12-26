@@ -861,13 +861,15 @@ instructions:
 
 | Processor | Wall time |
 |---|---|
-| `--cpu pl` on the board | 2979 s |
+| `--cpu pl` on the board, commit 097cc0c | 1998 s |
+| The same, before the change of "The time of the PS" in [`core.md`](core.md) | 2979 s |
 | `--cpu soft` on an x86-64 computer, with `make its-build` | 1293 s |
 
-The two output tapes have the same 5936 files and 399 links. 941 files other than directories
-have other contents. Each of them also differs between the build with `--cpu soft` and
-the SIMH build of step 0. In the files that were examined, the differences are dates, run
-times and the numbers of generated names.
+The output tape of 1998 s and that of `--cpu soft` have the same 5936 files and 399 links.
+921 files other than directories have other contents. Each of them also differs between the
+build with `--cpu soft` and the SIMH build of step 0. In the files that were examined, the
+differences are dates, run times, the numbers of generated names, and bit 35 of words of
+text.
 
 **[measured]** 2026-11-28, one more run with `--pace fast --mips 30`
 and `run --stats` (1029 s of wall time): the two runs of `neoks10` did
