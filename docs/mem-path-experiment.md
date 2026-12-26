@@ -1,8 +1,13 @@
 # Experiment: the memory path between the PL and the PS
 
-State (2026-11-30): Part B is measured (M1 to M3), except the ECC
-variations of B8 and B9. Part A is measured for the ITS boot (A1).
-Part C and the other workloads of Part A are open.
+State (2026-12-26): the experiment ended. Part B is measured (M1 to M3),
+except the ECC variations of B8 and B9. Part A is measured for the ITS
+boot (A1). Part C and the other workloads of Part A are not done: the
+pipelined core runs ITS on the board with the cache that these results
+gave. The test design and its program are in
+[`archive/memprobe`](../archive/memprobe/README.md). The paths and the
+commands of Part B are those of commit 9995495, the last one with both in
+their place.
 
 Parts A, B and C give the plan. Each number in the plan is a parameter
 to measure or an **[estimate]**. "Inputs to decisions" names the design
@@ -29,7 +34,7 @@ The answers give the clock of the HP port, the cache size, the line size
 and the refill order of the first core ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md),
 decisions 1, 8 and 11). They also give the evidence for the non-cached
 mapping on the PS ([`architecture.md`](architecture.md), "Parts"). The
-depth of the write queue needs Part C, which is open.
+depth of the write queue needs Part C, which is not done.
 
 The experiment has three parts. Part A uses software only. Part B uses
 the board, and it needs no PDP-10 logic. Part C combines the results of
@@ -317,8 +322,9 @@ used.
     "Microcycle"),
     give less than 1 million writes in each second. One port accepted
     about 57 million 1-beat writes in each second (M2b).
-- **Depth of the write queue.** Open. Part C gives it. Step P5 of
-  [`architecture.md`](architecture.md) builds the memory bridge.
+- **Depth of the write queue.** Decided without Part C: 16 words. The
+  performance model gives the clocks for 4 and for 16 words
+  ([`core.md`](core.md), "Step P5").
 - **Non-cached mapping on the PS, or the ACP port.** Decided: the
   non-cached mapping ([`architecture.md`](architecture.md), "Parts").
   Inputs: B8 (the B8 entry) and the full B9 (M1). The ACP port is not

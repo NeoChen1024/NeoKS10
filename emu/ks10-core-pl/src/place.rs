@@ -52,19 +52,19 @@ pub fn on_board(words: usize) -> Result<Place, String> {
     let lock = lock()?;
     board::check_pl_ready().map_err(e)?;
     // With 32-bit data on the port, the 64-bit writes of the core can stop the PS
-    // (docs/unknowns.md). `plio::afi::plan` tells why this program cannot change it.
+    // (docs/unknowns.md). `plio::afi` tells why this program cannot change it.
     let wide = Afi::open()
         .and_then(|a| Ok(!a.is_32bit(0, Channel::Read)? && !a.is_32bit(0, Channel::Write)?));
     if !wide.map_err(|e| format!("the AFI registers: {e}"))? {
         return Err("the port HP0 has 32-bit data: only a reset of the PS changes it".into());
     }
     let regs = board::RegWindow::open("pl", map::WINDOW_BYTES).map_err(e)?;
-    let region = board::Region::open_part(map::HP_BASE.into(), map::HP_SIZE as usize, 0, 8 * words)
-        .map_err(e)?;
+    let map =
+        board::map_region(map::HP_BASE.into(), map::HP_SIZE as usize, 8 * words).map_err(e)?;
     Ok(Place {
         regs: Box::new(regs),
         region: Box::new(Mapped {
-            map: region.into_mapping(),
+            map,
             _lock: Some(lock),
         }),
     })

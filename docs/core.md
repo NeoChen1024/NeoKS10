@@ -446,10 +446,10 @@ The interface of the records permits two in one clock.
 
 ## The timing experiment
 
-`rtl/core-path/core_path.sv` has the paths that decide the number of stages,
-with the widths that the core needs. It has no complete function, and nothing
-tests its function. `make synth-core-path` builds it for the
-`xc7z020clg400-1` to the routed design.
+The experiment has the paths that decide the number of stages, with the widths
+that the core needs. It has no complete function. Its builds for the
+`xc7z020clg400-1` go to the routed design. It ended with this decision, and it
+is in [`archive/core-path`](../archive/core-path/README.md).
 
 **[measured]** 2026-12-25, Vivado 2025.2.1, one build for each cell. The
 value is the longest path into the stage, with the setup time:
@@ -480,7 +480,7 @@ Limits of the experiment:
   it.
 - One build for each cell. The place and route differs from build to build.
 
-**The design of step P7** (`make synth-core`): the core with its memory bridge on
+**The design of step P7** (`make synth`): the core with its memory bridge on
 the port HP0 and its registers on GP0. **[measured]** 2026-12-25, Vivado
 2025.2.1, one build for each period:
 
@@ -896,7 +896,7 @@ the board. `its_boot` compares the state with `ks10-core-soft` each
 |---|---|---|
 | 1, done | The limit and the I/O instructions in the core | `make cosim-core`, `make its-boot-core` |
 | 2, done | The register block, the driver, `neoks10 --cpu pl` | `make cosim-pl`, `make its-boot-pl`, a proof of the registers (`make formal MODULE=pdp10_regs`) |
-| 3, done | The top with the PS7 cell | `make synth-core`, the timing report |
+| 3, done | The top with the PS7 cell | `make synth`, the timing report |
 | 4, done | The board | The ITS boot, the login and MIDAS, and a replay on another computer with the same state and the same output |
 
 ## Step P7

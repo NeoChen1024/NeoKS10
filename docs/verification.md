@@ -46,13 +46,6 @@ This project reads it as a reference only
 - The pipelined core: random programs in Verilator against
   `ks10-core-soft` (`make cosim-core`; [`core.md`](core.md), "The
   comparison").
-- The device side of the archived microcode core: `tests/deadline.rs` of
-  `emu/ks10-core-uop` runs the protocol of the PS for the device stops
-  on the model alone, and must give no miss on the ITS boot (`make
-  microcode`), DSKEC on V117 and DSKAI (`make diag-uop`). Three
-  negative runs must give misses ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision
-  54; [`microcode-model.md`](microcode-model.md), "Tests of the
-  model").
 - `make its-boot KS10_ITS_DISK=PATH`: PATH is `rp0.dsk` of the ITS build
   (`pdp10-ks`); `dskdmp.tape` and `minsys.tape` are in the same
   directory. The target works on copies in `build/its-boot/`.

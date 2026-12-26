@@ -38,7 +38,7 @@ The paths here are the paths of the old tree.
 | `tb/ks10/`, `tb/gen/` | The co-simulation and the proof of `ks10_regs` |
 | `tb/capi/`, `spec/capi.toml`, `emu/ks10-capi/` | The C interface of the microcode-level model |
 | `emu/ks10-pl/` | The driver and the check program of the core, with its stop service (`src/service.rs`) |
-| `emu/ks10-core-uop/` | The parts of the model that only the co-simulation used |
+| `emu/ks10-core-uop/` | The parts of the model that only the co-simulation used, with the test of the device stops (`tests/deadline.rs`). These two came here on 2026-12-26 |
 | `spec/regmap-ks10.toml` | The block `ks10` of the register map, version 7 |
 | `tests/` | The seeds of the random microwords |
 

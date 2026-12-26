@@ -1016,23 +1016,6 @@ the make targets that run them.
   program reads a word, writes a word and loops, and the 8080 writes
   word 32. Expected values: these cycles of the program, at their
   physical addresses, and no AC reference.
-- `deadline.rs`: the protocol of the PS for the device stops of the
-  core ([`pl-core.md`](../archive/ucode-core/docs/pl-core.md), decision 54), on `Stepper::step`. A
-  microcycle with a device effect where the protocol predicts no stop is
-  a miss. **[measured]** 2026-12-02, at 40 ns for each microcycle:
-  - The ITS boot to IN OPERATION with the start of `tb_ks10
-    --its-boot`: 15 893 175 instructions, 126 122 504 microcycles, 0
-    misses. Stops: 51 371 I/O, 175 doorbell, 5803 deadline, 5 CTY.
-    Without the watch: 1 miss, at microcycle 10 346 501, instruction
-    1 150 223 (a CTY input character). Without a new deadline at the I/O
-    stops: 461 misses.
-  - DSKEC on V117 to "END PASS 1.": 0 misses with the DZ11 poll of 1 ms
-    and of 50 ms. Without the doorbell stop: 0 misses with 1 ms, 331
-    with 50 ms.
-  - DSKAI on ITS to "END PASS 64.": 0 misses.
-
-  In each run, the deadline of an I/O word without a device stop
-  (`io_deadline`) equals the deadline after the word.
 - `diag.rs` and `dsxla.rs`: the DEC diagnostics on the model, with the
   ITS microcode and with the DEC microcodes
   ([`verification.md`](verification.md), "Diagnostics").

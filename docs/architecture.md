@@ -138,15 +138,14 @@ PS to the region").
 | Microcode-level model | `emu/ks10-core-uop` | The data path and the assembled ITS microcode, or a DEC microcode that the console loads ([`microcode-model.md`](microcode-model.md)) |
 | CSL board model | `emu/ks10-csl` | For tests only: a model of the CSL board that runs the DEC console program. With `ks10-core-uop`, it boots ITS from the disk to `IN OPERATION` ([`csl-model.md`](csl-model.md)) |
 | PL access | `emu/plio` | The access of the PS to the PL on Linux: the register window, the reserved memory region and the width of the HP ports |
-| Memory path test | `emu/memprobe`, `rtl/memprobe/` | The program and the logic of the memory path test ([`mem-path-experiment.md`](mem-path-experiment.md)) |
 | Performance model | `emu/ks10-perf` | The clocks for each instruction of candidate pipelines, on a workload of `ks10-core-soft` ([`perf-model.md`](perf-model.md)) |
-| Pipelined core | `rtl/core/` | The core of step P3 ([`core.md`](core.md)) |
+| Pipelined core | `rtl/core/`, `fpga/core/`, `emu/ks10-core-pl` | A PDP-10 of its own design that runs ITS, its Vivado build, and its driver on the PS. It follows levels A and B of [`conformance.md`](conformance.md) ([`core.md`](core.md)) |
 | Comparison of the core | `emu/ks10-cosim`, `tb/core/` | Random programs on the core in Verilator, with `ks10-core-soft` as the reference |
 | Emulator program | `emu/neoks10` | Configuration, operator console, control socket, scripts, the host side of the devices and the creation of new images ([`emulator.md`](emulator.md)) |
-| Memory bridge | Built, in simulation (`rtl/core/pdp10_mem.sv`) | In SystemVerilog: the cache, the write queue and the AXI master to the PS memory |
+| Memory bridge | `rtl/core/pdp10_mem.sv` | The cache, the write queue and the AXI master to the PS memory ([`core.md`](core.md), "Step P5") |
 | Panel | `spec/panel.toml`, `rtl/panel/`, `emu/ks10-panel`, `emu/neoks10-panel` | The lamps, the panel on HDMI, and the panel on the screen of a host ([`front-panel.md`](front-panel.md)) |
-| Pipelined core | Not built | In SystemVerilog: a PDP-10 of its own design that runs ITS. It follows levels A and B of [`conformance.md`](conformance.md), not the microcode steps |
 | Microcode core | `archive/ucode-core/` | The archived core with the KS10 data path, without maintenance ([`README.md`](../archive/ucode-core/README.md)) |
+| Ended experiments | `archive/memprobe/`, `archive/core-path/` | The test of the memory path and the timing experiment of the pipelined core, without maintenance ([`mem-path-experiment.md`](mem-path-experiment.md); [`core.md`](core.md), "The timing experiment") |
 | Differential tests | `emu/ks10-core-soft/tests/oracle.rs`, `oracle/` | Rust tests that run random single instructions on `ks10-core-soft` and on SIMH `pdp10-ks` and KLH10, and compare the results. `oracle/` has the pinned commits and the trace patches ([`verification.md`](verification.md), "Differential runs") |
 | Test tools | `tb/` | Verilator co-simulation, mutation, SymbiYosys proofs and the cache model |
 
@@ -197,12 +196,12 @@ test runs.
 |---|---|---|
 | 0 | A reference emulator builds and boots ITS on a host computer. This gives known-good disk images and traces | Done |
 | 1 | The Rust emulator with the software processor passes the diagnostics and boots ITS on a host computer | Done ([`emulator.md`](emulator.md)) |
-| 2 | The same emulator runs on the PS of the board | It builds for the board and passes its tests in qemu-arm. On the board, it ran up to the prompt of DSKDMP |
-| 3 | Measurements of the PS/PL memory path | Part B is measured, and Part A for the ITS boot. The PL cache is decided. Part C is open ([`mem-path-experiment.md`](mem-path-experiment.md)) |
+| 2 | The same emulator runs on the PS of the board | Done with step P6: `neoks10` runs on the PS with the core in the PL. With the software processor, it ran on the board up to the prompt of DSKDMP |
+| 3 | Measurements of the PS/PL memory path | Ended. Part B is measured, and Part A for the ITS boot. The PL cache is decided. Part C is not done ([`mem-path-experiment.md`](mem-path-experiment.md)) |
 | 4a | The microcode-level model | Done. It boots ITS to a login. With the DEC microcode, it boots TOPS-10 7.04 to "Why reload:" ([`microcode-model.md`](microcode-model.md)) |
 | 4b | The core with the KS10 data path, which agrees with the model in co-simulation | Ended at step R2f and archived ("Design decisions", decision 3). It passes its co-simulation, and the DEC diagnostics of its board sessions |
-| 5 | The pipelined core runs ITS on the board, with the devices on the PS ("Steps of the pipelined core") | Done with step P6 ([`core.md`](core.md)). Step P7 is in progress |
-| 6 | Chaosnet, then the IMP interface with TCP/IP, then the front panel on HDMI | Chaosnet and TCP/IP work ([`emulator.md`](emulator.md), "Chaosnet", "TCP/IP"). The front panel works on HDMI and in a window on the host ([`front-panel.md`](front-panel.md)) |
+| 5 | The pipelined core runs ITS on the board, with the devices on the PS ("Steps of the pipelined core") | Done with step P6 ([`core.md`](core.md)). Step P7 made it faster |
+| 6 | Chaosnet, then the IMP interface with TCP/IP, then the front panel on HDMI | Done. Chaosnet and TCP/IP work ([`emulator.md`](emulator.md), "Chaosnet", "TCP/IP"). The front panel works on HDMI and in a window on the host ([`front-panel.md`](front-panel.md)) |
 
 Goals for the speed (not measurements):
 
@@ -228,7 +227,7 @@ Goals for the speed (not measurements):
 | P4 | Done ([`core.md`](core.md), "Step P4"). Paging, traps, interrupts and the I/O instructions with the devices on the PS | The same comparison in the ITS boot; the DEC diagnostics |
 | P5 | Done ([`core.md`](core.md), "Step P5"). The memory bridge: the cache, the write queue and the AXI master | Co-simulation with an AXI model of random latency; a proof of the order; the timing report |
 | P6 | Done ([`core.md`](core.md), "Step P6"). `neoks10` with the core in the PL | The ITS boot on the board; a replay on `ks10-core-soft` |
-| P7 | In progress ([`core.md`](core.md), "Step P7"): the table of targets is done. More instructions in logic, and fewer stalls | The goal for the speed |
+| P7 | Done ([`core.md`](core.md), "Step P7"). Fewer stalls: the table of targets, the return addresses, the words for D and the clears of the page table. The second lane is set aside ([`dual-issue.md`](dual-issue.md)) | The speed on the board |
 
 The core stops at an instruction count, and the events of the devices come only at
 such a stop. So the same input gives the same run on the core and on

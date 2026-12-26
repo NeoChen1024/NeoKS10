@@ -43,7 +43,6 @@ The crates of `emu/`:
 | `plio` | Access to the PL: the register map, the register window, the memory region |
 | `ks10-cosim` | The comparison of the pipelined core with `ks10-core-soft` ([`core.md`](core.md), "The comparison") |
 | `ks10-perf` | The performance model of the pipelined core ([`perf-model.md`](perf-model.md)) |
-| `memprobe` | The program of the memory path test ([`mem-path-experiment.md`](mem-path-experiment.md), Part B) |
 
 The work rules for the Rust code are in [`AGENTS.md`](../AGENTS.md). The
 program has these properties:

@@ -11,9 +11,14 @@
 //! ports").
 //!
 //! The registers are in the PS: a new bitstream does not change them. A
-//! design with 32-bit data sets them itself (board interface, rule 6), and
-//! only while its HP ports have no transaction. This module never sets them
-//! back to 0 (see [`plan`]).
+//! channel goes from 64-bit to 32-bit data, never back. On 2026-11-26, after a
+//! run with 32-bit writes on HP0 and a write of 0 to `32BitEn`, the next run with
+//! 64-bit writes on HP0 stopped after a few writes: one write command stayed in
+//! the AFI (`AFI_WRDEBUG.OutWrCmds` 1), and the PS stopped until a reset. A change
+//! of the bit without traffic had no effect **[measured]**
+//! (docs/mem-path-experiment.md, M2c). Thus this module only reads the bits: a
+//! design with 64-bit data needs `32BitEn` 0, and only a reset of the PS sets it
+//! to 0 again.
 
 use std::io;
 
@@ -53,11 +58,6 @@ pub fn ctrl_offset(port: usize, ch: Channel) -> Option<usize> {
     )
 }
 
-/// The register value `v` with `32BitEn` set to `on`. The other bits stay.
-pub fn with_32bit(v: u32, on: bool) -> u32 {
-    if on { v | EN_32BIT } else { v & !EN_32BIT }
-}
-
 fn bad_port(port: usize) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
@@ -82,83 +82,6 @@ impl Afi {
         let off = ctrl_offset(port, ch).ok_or_else(|| bad_port(port))?;
         Ok(self.map.read32(off) & EN_32BIT != 0)
     }
-
-    /// `32BitEn` of each port: (read channel, write channel).
-    pub fn state(&self) -> io::Result<[(bool, bool); PORTS]> {
-        let mut s = [(false, false); PORTS];
-        for (p, v) in s.iter_mut().enumerate() {
-            *v = (
-                self.is_32bit(p, Channel::Read)?,
-                self.is_32bit(p, Channel::Write)?,
-            );
-        }
-        Ok(s)
-    }
-
-    /// Set `32BitEn` of a channel to `on` (read, modify, write), and read it
-    /// back. Returns the earlier value.
-    pub fn set_32bit(&self, port: usize, ch: Channel, on: bool) -> io::Result<bool> {
-        let off = ctrl_offset(port, ch).ok_or_else(|| bad_port(port))?;
-        let v = self.map.read32(off);
-        if (v & EN_32BIT != 0) != on {
-            self.map.write32(off, with_32bit(v, on));
-        }
-        let now = self.map.read32(off);
-        if (now & EN_32BIT != 0) != on {
-            return Err(io::Error::other(format!(
-                "AFI of HP{port}, {ch:?} channel: 32BitEn stays {} after a write of {}",
-                now & EN_32BIT,
-                u32::from(on)
-            )));
-        }
-        Ok(v & EN_32BIT != 0)
-    }
-
-    /// Prepare the read channel of `rd_port` and the write channel of
-    /// `wr_port` for a run with 32-bit data (`on`) or 64-bit data; see
-    /// [`plan`]. Call it only while the design makes no transaction.
-    pub fn prepare(&self, rd_port: usize, wr_port: usize, on: bool) -> io::Result<()> {
-        for (port, ch) in [(rd_port, Channel::Read), (wr_port, Channel::Write)] {
-            match plan(self.is_32bit(port, ch)?, on) {
-                Action::Keep => {}
-                Action::Set32 => {
-                    self.set_32bit(port, ch, true)?;
-                }
-                Action::Refuse => {
-                    return Err(io::Error::other(format!(
-                        "32BitEn of HP{port}, {ch:?} channel, is 1, and the run has 64-bit data: \
-                         reset the PS first (after 32-bit writes, 64-bit writes on the port \
-                         stopped the PS)"
-                    )));
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-/// What [`Afi::prepare`] does with one channel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Action {
-    Keep,
-    Set32,
-    Refuse,
-}
-
-/// The rule for `32BitEn` (`now`) before a run with 32-bit data (`want32`):
-/// a channel goes from 64-bit to 32-bit data, never back. On 2026-11-26,
-/// after a run with 32-bit writes on HP0 and a write of 0 to `32BitEn`, the
-/// next run with 64-bit writes on HP0 stopped after a few writes: one write
-/// command stayed in the AFI (`AFI_WRDEBUG.OutWrCmds` 1), and the PS stopped
-/// until a reset. A change of the bit without traffic had no effect
-/// **[measured]** (docs/mem-path-experiment.md, M2c). Thus a 64-bit run
-/// needs `32BitEn` 0, and only a reset of the PS sets it to 0 again.
-pub fn plan(now: bool, want32: bool) -> Action {
-    match (now, want32) {
-        (false, false) | (true, true) => Action::Keep,
-        (false, true) => Action::Set32,
-        (true, false) => Action::Refuse,
-    }
 }
 
 #[cfg(test)]
@@ -177,22 +100,5 @@ mod tests {
         assert_eq!(abs(2, Channel::Write), 0xF800_A014);
         assert_eq!(ctrl_offset(4, Channel::Read), None);
         assert!(ctrl_offset(3, Channel::Write).unwrap() + 4 <= PORTS * STRIDE);
-    }
-
-    #[test]
-    fn never_back_to_64() {
-        assert_eq!(plan(false, false), Action::Keep);
-        assert_eq!(plan(false, true), Action::Set32);
-        assert_eq!(plan(true, true), Action::Keep);
-        assert_eq!(plan(true, false), Action::Refuse);
-    }
-
-    #[test]
-    fn only_bit_0_changes() {
-        assert_eq!(with_32bit(0, true), 1);
-        assert_eq!(with_32bit(0xF0, true), 0xF1);
-        assert_eq!(with_32bit(0xF1, false), 0xF0);
-        assert_eq!(with_32bit(0xFFFF_FFFF, false), 0xFFFF_FFFE);
-        assert_eq!(with_32bit(0x0000_0F01, true), 0x0000_0F01);
     }
 }

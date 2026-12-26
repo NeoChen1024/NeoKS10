@@ -241,67 +241,16 @@ fn parse_hex(s: &str) -> Option<u64> {
     u64::from_str_radix(s.strip_prefix("0x").unwrap_or(s), 16).ok()
 }
 
-/// The reserved memory region, mapped without the CPU cache.
-#[derive(Debug)]
-pub struct Region {
-    map: Mapping,
-    /// Physical address of byte 0.
-    pub base: u64,
-}
-
-impl Region {
-    /// Check that the device tree reserves (`base`, `size`), then map it
-    /// through `/dev/mem` with `O_SYNC`.
-    pub fn open(base: u64, size: usize) -> Result<Self, BoardError> {
-        check_region(Path::new("/proc/device-tree"), base, size as u64)?;
-        let map = mmio::map_phys(base, size).map_err(io_err("mmap of /dev/mem"))?;
-        Ok(Region { map, base })
+/// Check that the device tree reserves (`base`, `size`), then map the first
+/// `len` bytes of this region without the CPU cache.
+pub fn map_region(base: u64, size: usize, len: usize) -> Result<Mapping, BoardError> {
+    if len > size {
+        return Err(BoardError::Unexpected(format!(
+            "{len:#x} bytes of a region of {size:#x} bytes"
+        )));
     }
-
-    /// Check that the device tree reserves (`base`, `size`), then map only
-    /// `len` bytes from byte `off` of it. `off` is a multiple of the page size.
-    /// `base` of the result is the physical address of byte 0 of this part.
-    pub fn open_part(base: u64, size: usize, off: usize, len: usize) -> Result<Self, BoardError> {
-        if off.checked_add(len).is_none_or(|end| end > size) {
-            return Err(BoardError::Unexpected(format!(
-                "part {off:#x}+{len:#x} outside the region"
-            )));
-        }
-        check_region(Path::new("/proc/device-tree"), base, size as u64)?;
-        let addr = base + off as u64;
-        let map = mmio::map_phys(addr, len).map_err(io_err("mmap of /dev/mem"))?;
-        Ok(Region { map, base: addr })
-    }
-
-    /// Size in bytes.
-    pub fn len(&self) -> usize {
-        self.map.len()
-    }
-
-    /// Always false.
-    pub fn is_empty(&self) -> bool {
-        self.map.is_empty()
-    }
-
-    /// Read the 32-bit word at byte offset `off`.
-    pub fn read32(&self, off: usize) -> u32 {
-        self.map.read32(off)
-    }
-
-    /// Write the 32-bit word at byte offset `off`.
-    pub fn write32(&self, off: usize, value: u32) {
-        self.map.write32(off, value)
-    }
-
-    /// The mapping, for [`Mapping::pread_from`].
-    pub fn mapping(&self) -> &Mapping {
-        &self.map
-    }
-
-    /// The mapping, for a thread that owns it.
-    pub fn into_mapping(self) -> Mapping {
-        self.map
-    }
+    check_region(Path::new("/proc/device-tree"), base, size as u64)?;
+    mmio::map_phys(base, len).map_err(io_err("mmap of /dev/mem"))
 }
 
 #[cfg(test)]

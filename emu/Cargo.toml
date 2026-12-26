@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["pdp10", "ks10-machine", "ks10-core-soft", "ks10-core-uop", "ks10-core-pl", "ks10-csl", "ks10-perf", "ks10-cosim", "ks10-panel", "plio", "memprobe", "neoks10", "neoks10-panel"]
+members = ["pdp10", "ks10-machine", "ks10-core-soft", "ks10-core-uop", "ks10-core-pl", "ks10-csl", "ks10-perf", "ks10-cosim", "ks10-panel", "plio", "neoks10", "neoks10-panel"]
 
 [workspace.package]
 edition = "2024"

@@ -243,8 +243,7 @@ pub struct Bus {
 }
 
 /// An I/O read, WRU or vector cycle that sent its command in a
-/// microcycle: the request of the core to the PS and the answer
-/// (archive/ucode-core/docs/pl-core.md, "Stops inside a microcycle").
+/// microcycle, and the answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IoRead {
     /// The bus address of VMA after its load ([`Machine::bus_address`]).
@@ -258,9 +257,8 @@ pub struct IoRead {
     pub answer: Option<Answer>,
 }
 
-/// An I/O write that sent its data in a microcycle: the request of the
-/// core to the PS and whether a controller took it (archive/ucode-core/docs/pl-core.md,
-/// "Stops inside a microcycle").
+/// An I/O write that sent its data in a microcycle, and whether a controller
+/// took it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IoWrite {
     /// The bus address of VMA before the clock of the word.
@@ -275,8 +273,7 @@ pub struct IoWrite {
 }
 
 /// What a microcycle wrote, and what the bus and the devices gave in it,
-/// for the co-simulation with the logic (`ks10-capi`; archive/ucode-core/docs/pl-core.md,
-/// "Verification"). The model sets a field when the event happens and
+/// for the tests of the model. The model sets a field when the event happens and
 /// does not clear it: the caller clears the log before a step. `dp` is
 /// set in each microcycle.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -285,29 +282,17 @@ pub struct CycleLog {
     pub dp: W36,
     /// The address of the RAM file word that the microcycle wrote.
     pub ram_write: Option<u16>,
-    /// The address of the main memory word that the processor wrote.
-    pub mem_write: Option<u32>,
     /// The microcycle wrote the page table, with the VMA before its load.
     pub page_write: bool,
     /// An I/O read, WRU or vector cycle sent its command.
     pub io_read: Option<IoRead>,
     /// An I/O write sent its data.
     pub io_write: Option<IoWrite>,
-    /// The CTY service of the 8080 gave INT 10.
-    pub int_10: bool,
     /// A device read of corrected data preset APR flag 29.
     pub corrected: bool,
     /// The MSEC counter carried at the end of the microcycle: the 1 ms
     /// tick (docs/time.md, "Who reads the counters").
     pub tick: bool,
-    /// The requests of the devices (`Io::requests`) after the I/O cycles
-    /// of the microcycle and before its devices. A word without the step
-    /// of the data path (a page fail) keeps the value that the caller set
-    /// before it ([`crate::ucycle::Stepper`]).
-    pub io_bus_req: u8,
-    /// [`Machine::device_deadline`] after the I/O cycles of the
-    /// microcycle and before its devices, if it has an I/O cycle; else 0.
-    pub io_deadline: u64,
 }
 
 /// The most microcycles of a pass of the idle loop that
@@ -1581,12 +1566,8 @@ impl Machine {
         // DPM9 MIX: DP in the data phase). DPMA WRITE CYCLE needs NOT MEM
         // READ (DPMA E17, E21, E14).
         let mut io_taken = false;
-        // The word has an I/O cycle: a write that sends its data, or a
-        // read, WRU or vector cycle that sends its command.
-        let mut io_now = false;
         if bus_cycle && self.cycle.write && !self.cycle.read {
             if io_cycle {
-                io_now = true;
                 // An I/O write: the data goes to the controller in this
                 // word. If the controller takes it, I/O LATCH sets at the
                 // clock (archive/ucode-core/docs/pl-core.md, decision 34).
@@ -1607,7 +1588,6 @@ impl Machine {
                 }
             } else {
                 self.memory.write(address, dp);
-                self.log.mem_write = Some(address as u32);
                 if let Some(t) = &mut self.trace {
                     t.push(trace_entry(self.instructions, TRACE_WRITE, address));
                 }
@@ -1693,18 +1673,10 @@ impl Machine {
         }
         let f = self.vma_flags;
         if started && self.cycle.read && (f.io || f.wru || f.vector) {
-            io_now = true;
             self.io_command()?;
         }
-        // The requests and the deadline after the I/O cycles of the word
-        // and before its devices: the PS gives them to the core at an I/O
-        // stop (archive/ucode-core/docs/pl-core.md, decision 54). The deadline only in a word
-        // with an I/O cycle.
+        // The requests after the I/O cycles of the word and before its devices.
         let devices = self.io.requests();
-        self.log.io_bus_req = devices;
-        if io_now {
-            self.log.io_deadline = self.device_deadline();
-        }
         // DPEB E167 at each clock: the bus request lines and INTERRUPT EN,
         // from the registers before this clock.
         let bus_next = self.bus_request_lines(devices);
@@ -2249,7 +2221,6 @@ impl Machine {
         let now = self.now();
         if !self.csl_model && self.cty.run(now, self.instructions, &mut self.memory) {
             self.int_10();
-            self.log.int_10 = true;
         }
         self.io.poll(now);
         if !self.io.events.is_empty() {

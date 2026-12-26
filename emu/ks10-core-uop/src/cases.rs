@@ -866,7 +866,8 @@ pub fn coverage_cases() -> Vec<Case> {
         ),
         // Different sources for the two halves (LSRC, RSRC)
         // **[microcode]** (simple.42, HLLZ, HLLO, HRRO, XCT1, SFM).
-        // RDTIME is in [`cosim_only_cases`].
+        // Not RDTIME: its result depends on the time base
+        // (docs/microcode-model.md, "The time base").
         c("HLLZ", i(0o510, 1, e), &[(1, M1)], [0o123456_654321, 0], 0),
         c("HLLO", i(0o520, 1, e), &[], [0o123456_654321, 0], 0),
         c("HRRO", i(0o561, 1, e), &[], [0o123456_654321, 0], 0),
@@ -952,44 +953,6 @@ pub fn random_ddivs() -> Vec<Case> {
             }
         })
         .collect()
-}
-
-/// Cases for the co-simulation only. RDTIME (LSRC 4, RSRC 5)
-/// **[microcode]** (inout.50, RDTIME): its result depends on the time base,
-/// and the time base of `ks10-core-soft` is a convention of its own
-/// (docs/microcode-model.md, "The time base"). So `tests/instructions.rs`
-/// does not compare it; the co-simulation compares the logic with the
-/// model at each microcycle.
-pub fn cosim_only_cases() -> Vec<Case> {
-    vec![Case {
-        name: "RDTIME".into(),
-        inst: i(0o702, 4, E as u64),
-        ac: acs(&[]),
-        mem: [0, 0],
-        flags: 0,
-    }]
-}
-
-/// The doorbell case: the doorbell of the 8080, which the load of APR flag
-/// 25 gives when it rises. WRAPR (700200) with E 012000 sets the APR flags
-/// of E bits 24 to 31 (E bit 23, "SET ANY FLAGS"), here flag 25, the
-/// interrupt of the 8080 **[microcode]** (inout.50, WRAPR, WRAPR2: "TURN
-/// OFF INTERRUPT 8080" after the load). The fill a5a5a5a5a5 sets the flag
-/// at power on, so the case runs after the master reset of
-/// archive/ucode-core/docs/pl-core.md, decision 37, which clears the APR flags. In the
-/// co-simulation it is a normal case since step R2e2: the core stops with
-/// DOORBELL in the microcycle in which the model sets the flag
-/// (`cosim_cases` writes it as a `reset_case` line). `ks10-pl cases` runs
-/// it after a master reset at the end of the normal cases since step R2e3
-/// (archive/ucode-core/docs/pl-core.md, decision 50).
-pub fn scope_cases() -> Vec<Case> {
-    vec![Case {
-        name: "WRAPR doorbell".into(),
-        inst: i(0o700, 4, 0o012000),
-        ac: acs(&[]),
-        mem: [0, 0],
-        flags: 0,
-    }]
 }
 
 /// The case that must end as NOT RUN in the co-simulation (archive/ucode-core/docs/pl-core.md,

@@ -121,35 +121,6 @@ impl Mapping {
                 .write_volatile(value)
         }
     }
-
-    /// Read `len` bytes of `file` from `file_offset` into the mapping at
-    /// `off`, with one `pread` call. Returns the number of bytes read.
-    pub fn pread_from(
-        &self,
-        file: &File,
-        file_offset: u64,
-        off: usize,
-        len: usize,
-    ) -> io::Result<usize> {
-        assert!(
-            off.checked_add(len).is_some_and(|end| end <= self.len),
-            "pread of {len} bytes at offset {off:#x} outside a mapping of {:#x} bytes",
-            self.len
-        );
-        let foff = libc::off_t::try_from(file_offset)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "file offset too large"))?;
-        // SAFETY: the destination range is inside the mapping (assert above).
-        // The kernel writes it; no Rust reference to that memory exists.
-        let n = unsafe {
-            libc::pread(
-                file.as_raw_fd(),
-                self.ptr.as_ptr().add(off).cast(),
-                len,
-                foff,
-            )
-        };
-        usize::try_from(n).map_err(|_| io::Error::last_os_error())
-    }
 }
 
 impl Drop for Mapping {
@@ -293,18 +264,5 @@ mod tests {
         let m = Mapping::new(&f, 0, 4096).unwrap();
         std::fs::remove_file(path).unwrap();
         m.write32(2, 0);
-    }
-
-    #[test]
-    fn pread_into_mapping() {
-        let (f, path) = temp_file("pread", 4096);
-        let m = Mapping::new(&f, 0, 4096).unwrap();
-        let src_path = std::env::temp_dir().join(format!("plio-src-{}", std::process::id()));
-        std::fs::write(&src_path, [1u8, 2, 3, 4, 5, 6, 7, 8]).unwrap();
-        let src = File::open(&src_path).unwrap();
-        assert_eq!(m.pread_from(&src, 4, 16, 4).unwrap(), 4);
-        assert_eq!(m.read32(16), u32::from_ne_bytes([5, 6, 7, 8]));
-        std::fs::remove_file(path).unwrap();
-        std::fs::remove_file(src_path).unwrap();
     }
 }

@@ -6,7 +6,7 @@ CARGO     ?= cargo
 VERILATOR ?= verilator
 NICE      ?= nice -n 19
 
-.PHONY: FORCE gen check check-gen check-py check-rust check-rtl check-cachesim check-oracle mem-trace perf cosim cosim-core cosim-pl cosim-panel cosim-memprobe ks10-cosim formal mutate synth synth-memprobe synth-core-path synth-core cross references its-boot its-boot-soft its-boot-neoks10 its-checkpoint its-chaosnet its-tcp its-boot-core mips its-build microcode microcode-test diag diag-soft diag-uop diag-core csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
+.PHONY: FORCE gen check check-gen check-py check-rust check-rtl check-cachesim check-oracle mem-trace perf cosim cosim-core cosim-pl cosim-panel ks10-cosim formal mutate synth cross references its-boot its-boot-soft its-boot-neoks10 its-checkpoint its-chaosnet its-tcp its-boot-core mips its-build microcode microcode-test diag diag-soft diag-uop diag-core csl verify verify-build verify-jobs oracle oracle-sims oracle-klh10
 
 # The targets that need these give them to cargo themselves. Without this,
 # a variable on the command line reaches every recipe, and `cargo test` of
@@ -14,12 +14,6 @@ NICE      ?= nice -n 19
 unexport KS10_ITS_DISK KS10_DIAG_DIR KS10_ORACLE KS10_ORACLE_KLH10 KS10_UCODE_V123 KS10_UCODE_V130 KS10_TOPS10_TAPE
 
 BUILD_DIR ?= build
-MEMPROBE_RTL = rtl/gen/regmap_pkg.sv rtl/memprobe/memprobe_sync.sv \
-               rtl/memprobe/memprobe_pattern.sv rtl/memprobe/memprobe_gen.sv \
-               rtl/memprobe/memprobe_hist_bank.sv rtl/memprobe/memprobe_hist.sv \
-               rtl/memprobe/memprobe_regs.sv \
-               rtl/memprobe/memprobe_core.sv
-MEMPROBE_TOP = rtl/memprobe/memprobe_top.sv
 # The pipelined core (docs/core.md).
 CORE_RTL = rtl/core/pdp10_pkg.sv rtl/gen/pdp10_ops_pkg.sv rtl/core/pdp10_decode.sv \
            rtl/core/pdp10_alu.sv rtl/core/pdp10_divide.sv rtl/core/pdp10_long.sv \
@@ -88,12 +82,8 @@ check-oracle:
 check-rtl:
 	$(VERILATOR) --lint-only -Wall rtl/gen/regmap_pkg.sv
 	$(VERILATOR) --lint-only -Wall rtl/gen/ks10_ecc_pkg.sv
-	$(VERILATOR) --lint-only -Wall --top-module memprobe_top \
-	    tb/memprobe/lint_stubs.sv $(MEMPROBE_RTL) $(MEMPROBE_TOP)
-	for n in 5 6 7; do $(VERILATOR) --lint-only -Wall -Wno-UNUSEDSIGNAL -GSTAGES=$$n \
-	    --top-module core_path rtl/core-path/core_path.sv || exit 1; done
 	$(VERILATOR) --lint-only -Wall -Wno-UNUSEDSIGNAL -Wno-PINMISSING --top-module pdp10_top \
-	    +define+PANEL_STUBS tb/memprobe/lint_stubs.sv $(CORE_RTL) $(CORE_PL_RTL) \
+	    tb/core/lint_stubs.sv $(CORE_RTL) $(CORE_PL_RTL) \
 	    $(filter-out rtl/gen/panel_pkg.sv,$(PANEL_RTL)) rtl/panel/panel_hdmi.sv rtl/core/pdp10_top.sv
 
 # The cache model of Part A of docs/mem-path-experiment.md and its tests.
@@ -126,30 +116,6 @@ perf:
 	mkdir -p $(PERF_DIR)
 	$(NICE) emu/target/release/ks10-perf "$(KS10_ITS_DISK)" $(PERF_DIR)/rp0.dsk > $(PERF_DIR)/report.txt; \
 	    rc=$$?; cat $(PERF_DIR)/report.txt; exit $$rc
-
-# Verilator testbenches. Each seed also selects the ratio of the two clocks.
-TB_CORE = $(BUILD_DIR)/tb/memprobe/tb_core
-
-$(TB_CORE): $(MEMPROBE_RTL) tb/memprobe/tb_core.cpp tb/gen/regmap.h
-	mkdir -p $(BUILD_DIR)/tb/memprobe/obj
-	$(NICE) $(VERILATOR) --cc --exe --build -j 0 -Wall --top-module memprobe_core \
-	    -GBUILD=32\'h5EED0001 -Mdir $(BUILD_DIR)/tb/memprobe/obj -o ../tb_core \
-	    -CFLAGS -O1 -CFLAGS -std=c++17 $(MEMPROBE_RTL) tb/memprobe/tb_core.cpp
-
-# tb_hist with the 4 banks of the design, and with 1 bank (a full FIFO).
-TB_HIST4 = $(BUILD_DIR)/tb/memprobe/tb_hist4
-TB_HIST1 = $(BUILD_DIR)/tb/memprobe/tb_hist1
-HIST_SRC = rtl/memprobe/memprobe_hist_bank.sv rtl/memprobe/memprobe_hist.sv tb/memprobe/tb_hist.cpp
-
-$(TB_HIST4): $(HIST_SRC)
-	mkdir -p $(BUILD_DIR)/tb/memprobe/obj_hist4
-	$(NICE) $(VERILATOR) --cc --exe --build -j 0 -Wall --top-module memprobe_hist -GBANKS_LOG2=2 \
-	    -Mdir $(BUILD_DIR)/tb/memprobe/obj_hist4 -o ../tb_hist4 -CFLAGS -O1 -CFLAGS -std=c++17 $(HIST_SRC)
-
-$(TB_HIST1): $(HIST_SRC)
-	mkdir -p $(BUILD_DIR)/tb/memprobe/obj_hist1
-	$(NICE) $(VERILATOR) --cc --exe --build -j 0 -Wall --top-module memprobe_hist -GBANKS_LOG2=0 \
-	    -Mdir $(BUILD_DIR)/tb/memprobe/obj_hist1 -o ../tb_hist1 -CFLAGS -O1 -CFLAGS -std=c++17 $(HIST_SRC)
 
 # The pipelined core with random programs: ks10-cosim runs the testbench and
 # compares each instruction with ks10-core-soft (docs/core.md).
@@ -197,8 +163,7 @@ cosim-core: $(TB_PDP10) $(TB_PDP10_SMALL) $(TB_PDP10_FORM1) ks10-cosim
 	$(NICE) emu/target/release/ks10-cosim $(TB_PDP10_FORM1) --no-clocks --records $(CORE_RECORDS) & pids="$$pids $$!"; \
 	fail=0; for p in $$pids; do wait $$p || fail=1; done; exit $$fail
 
-# The testbenches of rtl/memprobe with each seed.
-cosim: cosim-core cosim-pl cosim-panel cosim-memprobe
+cosim: cosim-core cosim-pl cosim-panel
 
 # Short programs through the registers, with the driver of the PS.
 cosim-pl: $(TB_PDP10_PL)
@@ -217,63 +182,36 @@ $(TB_PANEL): $(PANEL_RTL) rtl/panel/panel_lamps.sv tb/panel/panel_sim.sv tb/pane
 cosim-panel: $(TB_PANEL)
 	cd emu && KS10_PANEL_MODEL=$(abspath $(TB_PANEL)) $(NICE) $(CARGO) test -q --locked --release -p ks10-panel --test pl
 
-cosim-memprobe: $(TB_CORE) $(TB_HIST4) $(TB_HIST1)
-	for s in $(COSIM_SEEDS); do \
-	    $(NICE) $(TB_HIST4) --banks 4 --seed $$s || exit 1; \
-	    $(NICE) $(TB_HIST1) --banks 1 --seed $$s || exit 1; \
-	    $(NICE) $(TB_CORE) --pattern tests/memprobe-pattern.txt --seed $$s || exit 1; \
-	done
-
 # SymbiYosys tasks: proof and reachability, each with a limit of 600 s
 # (the timeout option of the .sby file). A timeout is not a pass. All modules
 # run; the exit status is 1 if a task of any module did not pass.
-# MODULE selects one of: gen regs. Without MODULE, all run. The file is
-# tb/memprobe/<MODULE>.sby.
-FORMAL_MODULES = gen regs pdp10_mem pdp10_regs
+# MODULE selects one of FORMAL_MODULES. Without MODULE, all run. The file is
+# tb/core/<MODULE>.sby.
+FORMAL_MODULES = pdp10_mem pdp10_regs
 formal:
 	@mkdir -p $(CURDIR)/$(BUILD_DIR)/formal
 	@fail=0; for m in $(or $(MODULE),$(FORMAL_MODULES)); do \
 	    log=$(CURDIR)/$(BUILD_DIR)/formal/$$m.log; \
-	    (cd $$(dirname tb/*/$$m.sby) && $(NICE) sby -f --prefix $(CURDIR)/$(BUILD_DIR)/formal/$$m $$m.sby) \
+	    (cd tb/core && $(NICE) sby -f --prefix $(CURDIR)/$(BUILD_DIR)/formal/$$m $$m.sby) \
 	        > $$log 2>&1; rc=$$?; \
 	    grep -E "DONE \(" $$log | sed "s/^/$$m: /"; \
 	    if [ $$rc -ne 0 ]; then echo "$$m: sby exit status $$rc, see $$log"; fail=1; fi; \
 	done; exit $$fail
 
-# Mutation test of one module of rtl/memprobe, rtl/core or rtl/panel: make mutate
-# MODULE=memprobe_gen. MATCH=<regex> mutates only the lines that match it
+# Mutation test of one module of rtl/core or rtl/panel: make mutate
+# MODULE=pdp10_mem. MATCH=<regex> mutates only the lines that match it
 # (the code of a new behaviour).
 MUTANTS ?= 20
 mutate: ks10-cosim
 	$(PYTHON) tb/mutate.py --module $(MODULE) --count $(MUTANTS) $(if $(MATCH),--match '$(MATCH)')
 
-# Vivado builds of rtl/memprobe. The design is checked at 100 MHz; the other
-# clocks of the HP side (SYNTH_CLOCKS="50 150") are optional: if one does not
-# meet timing, record it, do not change the design for it. Set VIVADO if
-# vivado is not in PATH. Read build/fpga/memprobe-<MHz>/timing.rpt after it.
-SYNTH_CLOCKS ?= 100
-synth: synth-memprobe
-
-synth-memprobe:
-	@for c in $(SYNTH_CLOCKS); do \
-	    echo "memprobe $$c MHz:"; \
-	    CLK_MHZ=$$c OUT=$(CURDIR)/$(BUILD_DIR)/fpga/memprobe-$$c sh fpga/memprobe/build.sh || exit 1; \
-	done
-
-# The timing experiment of the pipelined core (docs/core.md): one build for
-# each number of stages and each clock period in ns. It is a measurement: a
-# build that misses the period is not an error.
-CORE_STAGES ?= 5 6 7
-CORE_PERIODS ?= 8 10
-synth-core-path:
-	@for p in $(CORE_PERIODS); do for n in $(CORE_STAGES); do \
-	    STAGES=$$n PERIOD=$$p OUT=$(CURDIR)/$(BUILD_DIR)/fpga/core-path-$$n-1-$$p sh fpga/core-path/build.sh || exit 1; \
-	done; done
-
-# The pipelined core alone, with block RAM in place of the cache, for each
-# period of CORE_PERIODS. It is a measurement, as synth-core-path.
-synth-core:
-	@for p in $(CORE_PERIODS); do \
+# The Vivado build of the core for each period in ns, and for 10 ns the bitstream.
+# Set VIVADO if vivado is not in PATH. Read groups.rpt and timing.rpt in
+# build/fpga/core-<period>/ after it. A build with another period is a
+# measurement.
+PERIODS ?= 10
+synth:
+	@for p in $(PERIODS); do \
 	    PERIOD=$$p OUT=$(CURDIR)/$(BUILD_DIR)/fpga/core-$$p sh fpga/core/build.sh || exit 1; \
 	done
 
@@ -420,9 +358,7 @@ its-build:
 # spec/micro.py compares its assembly with the listing, line by line. The
 # test emu/ks10-core-uop/tests/ram_file.rs reads the RAM file from the disk as
 # the 8080 does and compares it with the assembly (ucode.rs), and
-# its_boot.rs boots ITS from the disk on the model. tests/deadline.rs runs
-# the protocol of the PS for the device stops of the core on the ITS boot
-# to IN OPERATION (archive/ucode-core/docs/pl-core.md, decision 54). The listing is
+# its_boot.rs boots ITS from the disk on the model. The listing is
 # extracted again only if output.tape is newer.
 MICROCODE_DIR = $(abspath $(BUILD_DIR))/microcode
 MICROCODE_LISTING = $(MICROCODE_DIR)/mcr.262
@@ -445,8 +381,6 @@ microcode-test: $(if $(KS10_ITS_DISK),$(MICROCODE_LISTING))
 	$(PYTHON) spec/micro.py --its $(ITS_TREE) --compare $(MICROCODE_LISTING)
 	cd emu && KS10_ITS_DISK="$(abspath $(KS10_ITS_DISK))" \
 	    $(NICE) $(CARGO) test --locked -p ks10-core-uop --test ram_file --test its_boot --test resume -- --nocapture
-	cd emu && KS10_ITS_DISK="$(abspath $(KS10_ITS_DISK))" \
-	    $(NICE) $(CARGO) test --locked -p ks10-core-uop --test deadline -- --nocapture its_boot
 
 # The DEC KS10 processor diagnostics (docs/verification.md, "Diagnostics").
 # The tape comes from `make references`. t10backup of tapeutils (the
@@ -460,9 +394,6 @@ microcode-test: $(if $(KS10_ITS_DISK),$(MICROCODE_LISTING))
 # boots the TOPS-10 7.04 KS tape BB-X138C-BB with MT, up to the monitor.
 # tests/dsxla.rs makes the diagnostic magtape DSXLA from the files of the
 # diagnostic tape and runs SMCPU.CMD under its monitor SMMAG.
-# tests/deadline.rs runs the protocol of the PS for the device stops of
-# the core on DSKEC with V117 and on DSKAI with the ITS microcode
-# (archive/ucode-core/docs/pl-core.md, decision 54); its ITS boot runs in `make microcode`.
 # The files are extracted again only if the tape is newer than the stamp.
 DIAG_DIR = $(abspath $(BUILD_DIR))/diag
 DIAG_TAPE = references/trailing-edge/tapes/ks_diag_gs.tap.bz2
@@ -535,8 +466,6 @@ diag-uop: $(DIAG_STAMP) $(UCODE_V123_STAMP) $(TOPS10_TAPE)
 	    KS10_UCODE_V123=$(UCODE_V123_DIR)/files/ks10.ram KS10_TOPS10_TAPE=$(TOPS10_TAPE) \
 	    $(NICE) $(CARGO) test --locked --release -p ks10-core-uop \
 	    --test diag --test tops10_tape --test dsxla -- --nocapture
-	cd emu && KS10_DIAG_DIR=$(DIAG_DIR)/files $(NICE) $(CARGO) test --locked --release -p ks10-core-uop \
-	    --test deadline -- --nocapture --skip its_boot
 
 # The DEC 8080 console program for the model of the CSL board
 # (emu/ks10-csl, docs/csl-model.md, "The program"): the ROM images

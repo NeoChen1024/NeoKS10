@@ -10,8 +10,8 @@ plan. Read both first.
 
 ## Status
 
-The emulator and the microcode-level model exist. The core in the PL is a
-pipelined core, which is in progress (`docs/core.md`). An earlier core in the PL is in
+The emulator, the microcode-level model and the pipelined core in the PL
+(`docs/core.md`) run ITS. An earlier core in the PL is in
 `archive/ucode-core/`. `docs/architecture.md`, "Plan", gives the state of each step.
 For the parts that do not exist yet, the layout and the commands in this
 file are a plan. When you create a directory or a command, use the name
@@ -100,11 +100,11 @@ Each statement about the machine in `docs/` or in a code comment has a mark.
 | Path | Contents |
 |---|---|
 | `spec/` | Instruction table, register map (`regmap.toml`), the implementation differences (`impldef.toml`), the processor state of a checkpoint (`state.toml`), the check bits of the memory (`ecc.toml`), the front panel (`panel.toml`, `panel_font.txt`), and their generators. `micro.py` is the microcode assembler |
-| `emu/` | The Rust workspace: emulator, software processor, image tools. `pdp10` has the word type, the instruction tables and the implementation differences from `spec/`. `ks10-machine` is the machine around the processor: the memory size, the Unibus adapters, the devices, the 8080 console and boot commands. `ks10-core-soft` is the software processor. `ks10-core-uop` is the microcode-level model. `ks10-core-pl` is the driver of the pipelined core in the PL, on the board or on its Verilator model. `ks10-perf` is the performance model of the pipelined core. `ks10-cosim` compares that core with `ks10-core-soft`. `ks10-csl` is the CSL board with the DEC 8080 console program, for tests only. `plio` is the access to the PL, with the trait `Regs` for a register window and `plio::sim` for the Verilator model of a design. `memprobe` is the program of the memory path test. `neoks10` is the program `neoks10`: configuration, operator console, control socket, scripts. `ks10-panel` has the lamps and the picture of the front panel, `neoks10-panel` is the program that shows it |
-| `rtl/` | SystemVerilog: core, memory bridge, panel. `rtl/core/` is the pipelined core. `rtl/panel/` is the front panel on HDMI. `rtl/memprobe/` is the test design of the memory path. `rtl/core-path/` is the timing experiment of the pipelined core. `rtl/gen/` has generated files |
-| `tb/` | Verilator co-simulation, mutation scripts (`mutate.py`), SymbiYosys proofs. `tb/cachesim/` is the cache model of Part A of the memory path experiment. `tb/memprobe/` tests `rtl/memprobe/`, `tb/core/` is the testbench of `rtl/core/` for `ks10-cosim`, `tb/panel/` that of `rtl/panel/`. `tb/gen/` has generated files |
-| `fpga/` | Vivado scripts and constraints for the PYNQ-Z2. `fpga/memprobe/` builds `rtl/memprobe/`, `fpga/core-path/` builds `rtl/core-path/`, `fpga/core/` builds `rtl/core/` |
-| `archive/` | Work that ended. `archive/ucode-core/` is the core with the KS10 data path, its tests, its driver and its documents. Do not maintain it, and do not build on its files in place: copy what a live part needs |
+| `emu/` | The Rust workspace: emulator, software processor, image tools. `pdp10` has the word type, the instruction tables and the implementation differences from `spec/`. `ks10-machine` is the machine around the processor: the memory size, the Unibus adapters, the devices, the 8080 console and boot commands. `ks10-core-soft` is the software processor. `ks10-core-uop` is the microcode-level model. `ks10-core-pl` is the driver of the pipelined core in the PL, on the board or on its Verilator model. `ks10-perf` is the performance model of the pipelined core. `ks10-cosim` compares that core with `ks10-core-soft`. `ks10-csl` is the CSL board with the DEC 8080 console program, for tests only. `plio` is the access to the PL, with the trait `Regs` for a register window and `plio::sim` for the Verilator model of a design. `neoks10` is the program `neoks10`: configuration, operator console, control socket, scripts. `ks10-panel` has the lamps and the picture of the front panel, `neoks10-panel` is the program that shows it |
+| `rtl/` | SystemVerilog: core, memory bridge, panel. `rtl/core/` is the pipelined core. `rtl/panel/` is the front panel on HDMI. `rtl/gen/` has generated files |
+| `tb/` | Verilator co-simulation, mutation scripts (`mutate.py`), SymbiYosys proofs. `tb/cachesim/` is the cache model of Part A of the memory path experiment. `tb/core/` is the testbench of `rtl/core/` for `ks10-cosim`, `tb/panel/` that of `rtl/panel/`. `tb/gen/` has generated files |
+| `fpga/` | Vivado scripts and constraints for the PYNQ-Z2. `fpga/core/` builds `rtl/core/` with `rtl/panel/` |
+| `archive/` | Work that ended. `archive/ucode-core/` is the core with the KS10 data path, its tests, its driver and its documents. `archive/memprobe/` is the test of the memory path, `archive/core-path/` the timing experiment of the pipelined core. Do not maintain them, and do not build on their files in place: copy what a live part needs |
 | `oracle/` | Pinned commits and patch files for the reference emulators |
 | `3rdparty/` | Git submodules: `its` is the PDP-10/its fork with the build changes, `PYNQ-Z2` is the board data, `KS10FPGA` is the FPGA KS10 that is a reference for the data path (shallow) |
 | `its/` | The files that PDP-10/its needs under `build/<emulator>/` |
@@ -159,8 +159,7 @@ fails.
   microcode from the dump tape of the ITS build (`output.tape`, next to
   `rp0.dsk`) and compares it with the assembly of `spec/micro.py`. It also
   runs the tests of `emu/ks10-core-uop` that need the disk: the RAM file on
-  the disk, the boot of ITS, and the protocol of the device stops of
-  `tests/deadline.rs` on the boot. The other tests of the model use the
+  the disk and the boot of ITS. The other tests of the model use the
   generated microcode (`ucode.rs`) and are part of `make check`. Run it
   when `emu/ks10-core-uop` or the microcode changes. It extracts the
   listing again only if `output.tape` is newer.
@@ -193,24 +192,17 @@ fails.
   the decoder of the model does not agree with the processor.
 - `make cross` builds the programs of `emu/`, without `neoks10-panel`, for the board (armv7, musl,
   static), and runs their lint and unit tests for that target (qemu-arm).
-- `make cosim` runs `make cosim-core`, `make cosim-pl`, `make cosim-panel` and `make cosim-memprobe`.
+- `make cosim` runs `make cosim-core`, `make cosim-pl` and `make cosim-panel`.
   `make cosim-panel` compares the picture of `rtl/panel/` with that of `emu/ks10-panel`.
   `make cosim-pl` runs short programs with the driver of the PS on the Verilator
   model of the core with its registers. `make
   cosim-core` compares the pipelined core with `ks10-core-soft` on random
   programs (`CORE_RECORDS` instructions for each seed of `COSIM_SEEDS`).
-  `make cosim-memprobe` runs the testbenches of `tb/memprobe/`.
-- `make formal MODULE=<name>` runs `tb/*/<name>.sby`, for example `gen`,
-  `regs` or `pdp10_mem`. `make mutate MODULE=<file>` mutates
-  `rtl/memprobe/<file>.sv`, `rtl/core/<file>.sv` or `rtl/panel/<file>.sv`, for example
-  `pdp10_core`. Of `rtl/core/`, `pdp10_mem` and `pdp10_regs` have a proof.
-- `make synth` builds `fpga/memprobe`. Read `timing.rpt` of the build.
-- `make synth-core-path` builds the timing experiment of the pipelined core
-  (`docs/core.md`) for each number of stages in `CORE_STAGES` and each
-  period in `CORE_PERIODS`, to the routed design. Read `groups.rpt` and
-  `timing.rpt` in `build/fpga/core-path-<stages>-1-<period>/`.
-- `make synth-core` builds `rtl/core/` for each period in `CORE_PERIODS`, and for
-  10 ns the bitstream `core.bit`. Read `groups.rpt` and `timing.rpt`.
+- `make formal MODULE=<name>` runs `tb/core/<name>.sby`: `pdp10_mem` and
+  `pdp10_regs` have a proof. `make mutate MODULE=<file>` mutates
+  `rtl/core/<file>.sv` or `rtl/panel/<file>.sv`, for example `pdp10_core`.
+- `make synth` builds the core with the front panel for each period in `PERIODS`
+  (default: 10 ns), and for 10 ns the bitstream `core.bit`. Read `groups.rpt` and `timing.rpt`.
 - Run heavy jobs (synthesis, formal proofs, the ITS build) with `nice -n 19`.
 - Do not change a file that a test or a synthesis in progress reads.
 - State in the commit message which rows you ran. Do not state a result that

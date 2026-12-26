@@ -126,7 +126,7 @@ impl Mem {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use regmap::memprobe as mp;
+    use regmap::core as map;
 
     #[test]
     fn field_get_put() {
@@ -167,17 +167,13 @@ mod tests {
 
     // The expected values are from spec/regmap.toml, read by hand.
     #[test]
-    fn generated_memprobe_map() {
-        assert_eq!(mp::ID.reset, mp::ID_VALUE);
-        assert_eq!(mp::ID_VALUE, 0x4D50_5242);
-        assert_eq!(mp::STATUS.offset, 0x014);
-        let mode = mp::MODE.reset;
-        assert_eq!(mp::mode::OP.get(mode), mp::mode::op::READ);
-        assert_eq!(mp::mode::PATTERN.get(mode), mp::mode::pattern::SEQ);
-        assert_eq!(mp::mode::LEN.get(mode), 15);
-        assert_eq!(mp::mode::SIZE.get(mode), mp::mode::size::B8);
-        assert_eq!(mp::span_log2::VALUE.get(mp::SPAN_LOG2.reset), 22);
-        assert_eq!(mp::HIST_WR_RESP.word_offset(1023), Some(0x3FFC));
-        assert_eq!(mp::HP_BASE % mp::HP_SIZE, 0);
+    fn generated_map() {
+        assert_eq!(map::ID.reset, map::ID_VALUE);
+        assert_eq!(map::ID_VALUE, 0x5044_5058);
+        assert_eq!(map::STATUS.offset, 0x014);
+        assert_eq!(map::clear::LINES.mask(), 0x0FFE_0000);
+        assert_eq!(map::status::STATE.max(), 3);
+        assert_eq!(map::TRACE.word_offset(511), Some(0x17FC));
+        assert_eq!(map::HP_BASE % map::HP_SIZE, 0);
     }
 }

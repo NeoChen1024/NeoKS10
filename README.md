@@ -7,9 +7,9 @@ The goal is the fastest KS10: no part copies the speed or the timing of
 a real KS10 ([`docs/architecture.md`](docs/architecture.md), "Design
 decisions").
 
-The processor in the FPGA will be a pipelined PDP-10 of its own design. It
+The processor in the FPGA is a pipelined PDP-10 of its own design. It
 follows the contract of [`docs/conformance.md`](docs/conformance.md) and
-is not built yet. Memory, disks, tapes, terminals and a model of the 8080
+runs ITS on the board. Memory, disks, tapes, terminals and a model of the 8080
 console are software on the ARM cores of the same chip.
 
 ## Status
@@ -17,7 +17,18 @@ console are software on the ARM cores of the same chip.
 - `neoks10`, an emulator in Rust, boots ITS 1652 from the disk of an ITS
   build, and a user can log in. It also builds ITS from source (`make
   its-build`).
-- It passes the DEC KS10 CPU diagnostics that apply to the ITS microcode
+- The pipelined core ([`docs/core.md`](docs/core.md)) boots ITS on the board
+  at 100 MHz (`neoks10 run --cpu pl`), and ITS builds itself from source on
+  it. The emulator gives the same state from the record of a run. A MacLisp loop
+  with floating point runs at 35.4 million instructions in each second. The
+  emulator does the rare instructions and the devices.
+- ITS has the Chaosnet and TCP/IP: TELNET, FTP, SMTP and FINGER work
+  between ITS and the host ([`docs/emulator.md`](docs/emulator.md),
+  "Chaosnet" and "TCP/IP").
+- A front panel with lamps in the style of the KI10 shows a running
+  `neoks10` in a window. The logic makes the same panel on the HDMI output of
+  the board ([`docs/front-panel.md`](docs/front-panel.md)).
+- The emulator passes the DEC KS10 CPU diagnostics that apply to the ITS microcode
   (`make diag`).
 - Random instruction tests compare it with two other emulators, SIMH
   `pdp10-ks` and KLH10. Each fault that they found is fixed or recorded
@@ -39,18 +50,6 @@ console are software on the ARM cores of the same chip.
   On the board, it passed DEC diagnostics and agreed with the model. By
   estimate, it is too slow for the goal, so its work ended. It is in
   [`archive/ucode-core`](archive/ucode-core/README.md).
-- The pipelined core ([`docs/core.md`](docs/core.md)) runs the integer, the
-  floating point and most executive instructions in simulation, with paging
-  and interrupts. It boots ITS in simulation and agrees with the emulator at
-  each instruction.
-  It runs the DEC diagnostics that need no paging without an error; the
-  emulator does the rare instructions and the devices.
-  `neoks10 run --cpu pl` boots ITS on the board at 100 MHz, and the emulator gives
-  the same state from the record of the run. A loop with floating point runs at
-  35.4 million instructions in each second.
-- A front panel with lamps in the style of the KI10 shows a running
-  `neoks10` in a window. The logic makes the same panel on the HDMI output of
-  the board ([`docs/front-panel.md`](docs/front-panel.md)).
 
 The parts, the plan and the state of each step are in
 [`docs/architecture.md`](docs/architecture.md).
