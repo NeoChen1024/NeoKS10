@@ -114,6 +114,12 @@ Not everything is perfect: some of the DEC device diagnostics still find faults 
 
 * On the board, at 100 MHz: about 35 MIPS in a MacLisp floating point loop. An instruction takes 2 to 3 clocks,
   depending on the work.
+* For scale, Foonly, Inc. gave 0.4 MIPS for a real KS10, 1.5 MIPS for a KL10, and
+  [3.5](https://bitsavers.trailing-edge.com/pdf/dec/pdp10/KC10_Jupiter/memos/foonly_19840410.pdf) to
+  [4.5 MIPS](https://bitsavers.trailing-edge.com/pdf/foonly/Foonly_Product_Overview.pdf) for their own F1, the one-off
+  ECL machine that rendered parts of *Tron*, and in their words the fastest PDP-10 type machine available. So the board
+  is roughly 90 times a KS10, and 8 to 10 times an F1. They do not say what programs they ran, so take that with a
+  grain of salt.
 * On a PC (`--cpu soft`, Ryzen 7 5700X3D): about 25 MIPS in `make mips`.
 * Boot to login: about 5 seconds on the board, if it does not wait for the real time (`--pace fast`).
 * ITS rebuilds itself from source in 33 minutes on the board, and in 22 minutes on the PC.

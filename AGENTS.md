@@ -346,4 +346,4 @@ voice of the author of the project.
   repository, a quick start, how it is tested, some numbers, and links.
   Details go to `docs/`. Its voice is informal and in the first person: the
   rules of "Document language" do not apply to it. Its numbers are
-  measurements.
+  measurements, or have a link to their source.
